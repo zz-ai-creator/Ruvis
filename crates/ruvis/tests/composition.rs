@@ -518,3 +518,132 @@ fn inset_outline_follows_corners_and_does_not_reflow_children() {
         assert_eq!(s.pixels()[idx(50 * k, 10 * k)], 0x333333);
     }
 }
+
+#[test]
+fn independent_overflow_axes_share_hit_and_group_clips() {
+    let mut s = Scene::new(100, 100, 1.).unwrap();
+    let root = s.root();
+    s.apply(vec![Change::Visual(root, panel(0))]).unwrap();
+    let outer = s.append(root, at(0., 0., 70., 70.), Visual::Empty).unwrap();
+    let parent = s
+        .append(outer, at(10., 10., 30., 30.), Visual::Empty)
+        .unwrap();
+    let child = s
+        .append(parent, at(10., 10., 70., 70.), panel(0xffffff))
+        .unwrap();
+    s.control(child, "Target", Role::Button).unwrap();
+    s.set_opacity(parent, 0.5).unwrap();
+    for (x, y) in [(true, false), (false, true), (true, true), (false, false)] {
+        s.set_overflow_visible(parent, x, y).unwrap();
+        s.render().unwrap();
+        for (px, py, shown) in [
+            (30, 30, true),
+            (50, 30, x),
+            (30, 50, y),
+            (50, 50, x && y),
+            (75, 30, false),
+        ] {
+            assert_eq!(s.hit_test(px, py), shown.then_some(child));
+            let c = s.pixels()[(py * 100 + px) as usize] & 255;
+            assert!(
+                if shown {
+                    (127..=128).contains(&c)
+                } else {
+                    c == 0
+                },
+                "{x}/{y} at {px}/{py}: {c}"
+            );
+        }
+    }
+}
+
+#[test]
+fn independent_panel_colors_reset_to_shared_ink() {
+    let mut s = Scene::new(100, 100, 1.).unwrap();
+    let mut style = at(0., 0., 80., 80.);
+    style.border = Rect::length(4.);
+    let h = s.append(s.root(), style, panel(0)).unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            border: Some(Ink::Rgb(0x112233)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let colors = [0xff0000, 0x00ff00, 0x0000ff, 0xffffff];
+    for enabled in [true, false] {
+        s.set_border_colors(h, enabled.then_some(colors.map(Ink::Rgb)))
+            .unwrap();
+        s.render().unwrap();
+        for (i, (x, y)) in [(40, 1), (78, 40), (40, 78), (1, 40)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                s.pixels()[y * 100 + x],
+                if enabled { colors[i] } else { 0x112233 }
+            );
+        }
+        assert_eq!(s.pixels()[4040], 0);
+    }
+}
+
+#[test]
+fn flex_baselines_follow_shaped_text_instead_of_box_bottoms() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(300 * scale, 100 * scale, scale as f32).unwrap();
+        let mut row = at(0., 0., 300., 100.);
+        row.align_items = AlignItems::BASELINE;
+        let parent = s.append(s.root(), row, Visual::Empty).unwrap();
+        let mut add = |size, height| {
+            s.append(
+                parent,
+                Style {
+                    size: Size {
+                        width: length(100.),
+                        height: length(height),
+                    },
+                    ..Default::default()
+                },
+                Visual::Text("Hg".into(), size, 400, Ink::Rgb(0)),
+            )
+            .unwrap()
+        };
+        let a = add(14., 35.);
+        let b = add(32., 60.);
+        s.render().unwrap();
+        let mut baseline = |h| {
+            s.bounds(h).unwrap().unwrap().edges()[1] as f32
+                + scale as f32 * s.text_metrics(h, None).unwrap().baseline
+        };
+        assert_eq!(baseline(a), baseline(b));
+    }
+}
+
+#[test]
+fn clipped_axis_stops_at_padding_edge_and_diagonals_mix_both_sides() {
+    for k in [1, 2] {
+        let mut s = Scene::new(240 * k, 120 * k, k as f32).unwrap();
+        let mut style = at(16., 16., 64., 64.);
+        style.border = Rect::length(4.);
+        let h = s.append(s.root(), style, panel(0xffffff)).unwrap();
+        s.set_overflow_visible(h, true, false).unwrap();
+        s.set_border_colors(
+            h,
+            Some([0xff0000, 0x008000, 0x0000ff, 0xff00ff].map(Ink::Rgb)),
+        )
+        .unwrap();
+        let child = s
+            .append(h, at(44., 44., 36., 36.), panel(0x123456))
+            .unwrap();
+        s.control(child, "Child", Role::Button).unwrap();
+        s.render().unwrap();
+        let pixel = |x: u32, y: u32| s.pixels()[(y * 240 * k + x) as usize];
+        assert_eq!(pixel(80 * k - 1, 16 * k), 0x7f4000);
+        assert_eq!(pixel(16 * k, 16 * k), 0xff0080);
+        assert_eq!(pixel(84 * k, 76 * k - 1), 0x123456);
+        assert_eq!(pixel(70 * k, 76 * k), 0x0000ff);
+        assert_eq!(s.hit_test(84 * k as i32, 76 * k as i32), None);
+    }
+}

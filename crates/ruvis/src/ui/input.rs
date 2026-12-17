@@ -51,6 +51,7 @@ pub(super) struct Interaction {
     keyboard: bool,
     space: Option<Handle>,
     values: HashMap<Handle, String>,
+    labels: HashMap<Handle, Handle>,
     controls: HashMap<Handle, (String, Role)>,
     focus: Option<Handle>,
     capture: Option<Handle>,
@@ -79,7 +80,28 @@ impl Scene {
             self.refresh_field(h);
         }
         self.record(Event::Semantics(h));
+        if role != Role::Label {
+            self.input.labels.remove(&h);
+        }
         self.input.controls.insert(h, (label, role));
+        Ok(())
+    }
+    /// Forward a label's pointer actions without adding it to the focus order.
+    /// Register the label first. The target can be registered later.
+    pub fn set_label_target(&mut self, label: Handle, target: Option<Handle>) -> Result<(), Error> {
+        self.check(label)?;
+        if !matches!(self.semantics(label), Some((_, Role::Label))) {
+            return Err(Error::Invalid);
+        }
+        if let Some(target) = target {
+            self.check(target)?;
+            if target == label {
+                return Err(Error::Invalid);
+            }
+            self.input.labels.insert(label, target);
+        } else {
+            self.input.labels.remove(&label);
+        }
         Ok(())
     }
     /// Expose a validation error without disabling interaction or changing paint.
@@ -153,7 +175,13 @@ impl Scene {
     }
     /// Topmost registered control under the pointer, respecting ancestor clips.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
-        self.hit_where(x, y, |h| self.eligible(h))
+        let hit = self.hit_where(x, y, |h| {
+            self.eligible(h) || (self.input.labels.contains_key(&h) && self.in_scope(h))
+        })?;
+        if let Some(&target) = self.input.labels.get(&hit) {
+            return (!self.nodes[&hit.1].disabled && self.eligible(target)).then_some(target);
+        }
+        Some(hit)
     }
     fn hit_where(&self, x: i32, y: i32, accept: impl Fn(Handle) -> bool) -> Option<Handle> {
         self.list
@@ -197,6 +225,9 @@ impl Scene {
         if self.input.pressed_node == Some(h) {
             self.input.pressed_node = None;
         }
+        self.input
+            .labels
+            .retain(|label, target| *label != h && *target != h);
         self.input.controls.remove(&h);
         self.input.values.remove(&h);
         if self.captured() == Some(h) {
@@ -269,15 +300,18 @@ impl Scene {
         let old = self.input.space.take();
         self.invalidate_control(old);
     }
-    /// After route_key declines an event, apply button defaults. None means
+    /// After route_key declines an event, apply button, checkbox and radio defaults. None means
     /// unhandled. For Some(true) dispatch Input::Activate once. Some(false)
     /// consumes the edge without activation.
     pub fn button_key(&mut self, event: &KeyInput) -> Option<bool> {
-        let h = self.focused().filter(|h| {
-            self.eligible(*h) && matches!(self.semantics(*h), Some((_, Role::Button)))
-        })?;
+        let h = self.focused().filter(|h| self.eligible(*h))?;
+        let enter = match self.semantics(h)?.1 {
+            Role::Button => true,
+            Role::Checkbox(_) | Role::Radio(_) => false,
+            _ => return None,
+        };
         match event.key.as_str() {
-            "Enter" => Some(event.pressed),
+            "Enter" => Some(enter && event.pressed),
             "Space" | " " if event.pressed => {
                 if !event.repeat {
                     self.cancel_space();

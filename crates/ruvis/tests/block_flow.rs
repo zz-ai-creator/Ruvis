@@ -171,3 +171,63 @@ fn invalid_line_count_rejects_the_whole_batch() {
     s.render().unwrap();
     assert_eq!(edges(&s, h), [0, 0, 20, 20]);
 }
+
+/// A float beside a wrapped label exercises the rectangular leaf contract.
+/// A future inline formatter must query a new interval for each line.
+#[test]
+fn float_and_wrapped_label_use_separate_box_and_text_measurements() {
+    let mut s = Scene::new(200, 160, 1.).unwrap();
+    let parent = s
+        .append(
+            s.root(),
+            Style {
+                display: Display::Block,
+                ..sized(200., 160.)
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let float = s
+        .append(
+            parent,
+            Style {
+                float: Float::Left,
+                display: Display::Block,
+                ..sized(80., 30.)
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let text = s
+        .append(
+            parent,
+            Style {
+                display: Display::Block,
+                ..Default::default()
+            },
+            Visual::Text(
+                "Shaped text needs a line interval beside a float and the full width below it."
+                    .into(),
+                16.,
+                400,
+                Ink::Rgb(0),
+            ),
+        )
+        .unwrap();
+    s.set_text_style(
+        text,
+        TextStyle {
+            wrap: true,
+            line_height: Some(20.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(edges(&s, float), [0, 0, 80, 30]);
+    let [l, t, r, b] = edges(&s, text);
+    let metrics = s.text_metrics(text, Some((r - l) as f32)).unwrap();
+    assert!(metrics.height > 20.);
+    assert_eq!(b - t, metrics.height.ceil() as i32);
+    eprintln!("Float beside rectangular text box: {l},{t}..{r},{b}");
+}

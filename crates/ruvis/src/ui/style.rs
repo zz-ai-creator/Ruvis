@@ -106,6 +106,20 @@ impl Scene {
         }
         false
     }
+    pub(super) fn invalidate_overflow(&mut self, h: Handle) {
+        let node = &self.nodes[&h.1];
+        if node.visible_axes == [false; 2] {
+            return;
+        }
+        if let Some(start) = self.list.iter().position(|d| d.node == h) {
+            for d in self.list.iter().take(node.end).skip(start + 1) {
+                self.damage.invalidate(d.clip);
+                if let Some(sh) = self.nodes.get(&d.node.1).and_then(|n| n.shadow_clip) {
+                    self.damage.invalidate(sh);
+                }
+            }
+        }
+    }
     pub(super) fn invalidate_style(&mut self, h: Handle) {
         let n = self.nodes.get_mut(&h.1).unwrap();
         n.layer = None;
@@ -134,6 +148,7 @@ impl Scene {
         {
             self.damage.invalidate(area);
         }
+        self.invalidate_overflow(h);
         let p = self.nodes.get_mut(&parent).unwrap();
         p.ordered_children = p.ordered_children - usize::from(old != 0) + usize::from(value != 0);
         self.dirty = true;
@@ -162,6 +177,24 @@ impl Scene {
             _ => n.decoration.radii,
         };
         Some((w * self.scale, ink, radii.map(|r| r * self.scale)))
+    }
+    /// Allow descendants to extend outside each axis. Explicit rounded masks still clip both.
+    pub fn set_overflow_visible(&mut self, h: Handle, x: bool, y: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].visible_axes != [x, y] {
+            self.nodes.get_mut(&h.1).unwrap().visible_axes = [x, y];
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
+    /// Override the panel stroke in top, right, bottom, left order.
+    pub fn set_border_colors(&mut self, h: Handle, colors: Option<[Ink; 4]>) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].border_colors != colors {
+            self.nodes.get_mut(&h.1).unwrap().border_colors = colors;
+            self.invalidate_style(h);
+        }
+        Ok(())
     }
     /// Change panel decoration without changing layout.
     pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {

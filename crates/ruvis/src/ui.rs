@@ -94,7 +94,7 @@ impl Image {
             .map_err(|_| Error::Image)
     }
 }
-/// A retained drawing primitive. All children clip to the parent bounds.
+/// A retained drawing primitive. Child clipping defaults to the parent bounds.
 #[derive(Clone, PartialEq)]
 pub enum Visual {
     /// Layout-only container.
@@ -221,6 +221,9 @@ struct Node {
     disabled: bool,
     focus_ring: bool,
     inset_outline: Option<(f32, Ink)>,
+    visible_axes: [bool; 2],
+    text_insets: [f32; 3],
+    border_colors: Option<[Ink; 4]>,
     invalid: bool,
     editor: Option<Editor>,
     visual: Visual,
@@ -253,6 +256,9 @@ impl Node {
             disabled: false,
             focus_ring: true,
             inset_outline: None,
+            visible_axes: [false; 2],
+            text_insets: [0.; 3],
+            border_colors: None,
             invalid: false,
             visual,
             intrinsic: None,
@@ -498,6 +504,7 @@ impl Scene {
                                 })
                                 || matches!(n.inset_outline, Some((_, Ink::Accent)))
                                 || n.decoration.border == Some(Ink::Accent)
+                                || n.border_colors.is_some_and(|c| c.contains(&Ink::Accent))
                                 || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
                         }) {
                             n.layer = None;
@@ -620,6 +627,17 @@ impl Scene {
             }
             e.insets = insets;
         }
+        if matches!(n.visual, Visual::Text(..)) {
+            let insets = l.padding + l.border;
+            let next = [insets.left, insets.top, insets.right];
+            if n.text_insets != next {
+                n.text_insets = next;
+                n.layer = None;
+                if let Some(d) = draw {
+                    self.damage.invalidate(d.clip);
+                }
+            }
+        }
         let moved = n.world != world || n.local != bounds;
         if moved {
             for r in [n.draw, draw].into_iter().flatten() {
@@ -661,21 +679,59 @@ impl Scene {
             self.list.push(d);
         }
         // Reserve the same gutter for child paint and hit testing as for layout.
-        let child_clip = draw.and_then(|d| {
-            let gutter = l.scrollbar_size;
-            if gutter.width == 0. && gutter.height == 0. && !self.scrolls.contains_key(&d.node) {
-                return Some(d.clip);
-            }
-            let b = l.border;
-            let w = l.size.width - b.left - b.right - gutter.width;
-            let h = l.size.height - b.top - b.bottom - gutter.height;
-            if w <= 0. || h <= 0. {
-                return None;
-            }
-            let (left, right) = edges(x + b.left, w);
-            let (top, bottom) = edges(y + b.top, h);
-            composition::mapped(world, Rect::new(left, top, right, bottom)?)?.intersection(d.clip)
-        });
+        let axes = self.nodes[&key].visible_axes;
+        let child_clip = if axes != [false; 2]
+            && inverse.is_some()
+            && self.nodes[&key].clip_radius == 0.
+            && self.layout.style(key).unwrap().display != taffy::Display::None
+        {
+            parent.and_then(|parent| {
+                let [a, b, c, d] = parent.edges();
+                if axes == [true, true] {
+                    return Some(parent);
+                }
+                let gutter = l.scrollbar_size;
+                let border = l.border;
+                let (left, right) =
+                    edges(x + border.left, l.size.width - border.left - border.right);
+                let (top, bottom) =
+                    edges(y + border.top, l.size.height - border.top - border.bottom);
+                let [l, t, r, bottom] =
+                    composition::mapped(world, Rect::new(left, top, right, bottom)?)?.edges();
+                let x = if axes[0] {
+                    (a, c)
+                } else {
+                    (l, r.saturating_sub((gutter.width * s).round() as i32))
+                };
+                let y = if axes[1] {
+                    (b, d)
+                } else {
+                    (t, bottom.saturating_sub((gutter.height * s).round() as i32))
+                };
+                Rect::new(x.0, y.0, x.1, y.1)?.intersection(parent)
+            })
+        } else {
+            draw.and_then(|d| {
+                let gutter = l.scrollbar_size;
+                if gutter.width == 0.
+                    && gutter.height == 0.
+                    && !self.scrolls.contains_key(&d.node)
+                    && self.layout.style(key).unwrap().overflow == taffy::Point::default()
+                {
+                    return Some(d.clip);
+                }
+                let b = l.border;
+                let w = l.size.width - b.left - b.right - gutter.width;
+                let h = l.size.height - b.top - b.bottom - gutter.height;
+                if w <= 0. || h <= 0. {
+                    return None;
+                }
+                let (left, right) = edges(x + b.left, w);
+                let (top, bottom) = edges(y + b.top, h);
+                composition::mapped(world, Rect::new(left, top, right, bottom)?)?
+                    .intersection(d.clip)
+            })
+        };
         let x = x - self
             .horizontal_range(Handle(self.id, key))
             .map_or(0., |r| r.0 as f32);
@@ -738,7 +794,7 @@ impl Scene {
                         self.root,
                         size.map(AvailableSpace::Definite),
                         |input, key, _, style| {
-                            taffy::compute_leaf_layout(
+                            let mut output = taffy::compute_leaf_layout(
                                 input,
                                 style,
                                 |_, _| 0.,
@@ -778,7 +834,33 @@ impl Scene {
                                         height: known.height.unwrap_or(m.height),
                                     }
                                 },
-                            )
+                            );
+                            let n = &self.nodes[&key];
+                            if let Visual::Text(text, size, weight, _) = &n.visual
+                                && !text.is_empty()
+                                && n.editor.is_none()
+                            {
+                                use taffy::util::ResolveOrZero;
+                                let padding = style
+                                    .padding
+                                    .resolve_or_zero(input.parent_size.width, |_, _| 0.);
+                                let border = style
+                                    .border
+                                    .resolve_or_zero(input.parent_size.width, |_, _| 0.);
+                                let inset = padding + border;
+                                let width = (n.text_style != TextStyle::default()).then_some(
+                                    (output.size.width - inset.left - inset.right).max(1.),
+                                );
+                                let buffer =
+                                    self.fonts
+                                        .styled(text, *size, *weight, &n.text_style, width);
+                                for run in paint::aligned_runs(&buffer, 1.) {
+                                    let baseline = inset.top + run.line_y;
+                                    output.baselines.first.get_or_insert(baseline);
+                                    output.baselines.last = Some(baseline);
+                                }
+                            }
+                            output
                         },
                     )
                     .unwrap();

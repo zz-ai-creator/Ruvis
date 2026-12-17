@@ -1018,3 +1018,45 @@ fn pointer_boxes_are_independent_of_activation_capture_and_modal_scope() {
     assert_eq!(s.dispatch(Input::Up(35, 20)), None);
     assert_eq!(s.pressed_node(), None);
 }
+
+#[test]
+fn labels_forward_pointer_and_choices_activate_on_space_release() {
+    for role in [Role::Checkbox(false), Role::Radio(false)] {
+        let mut s = Scene::new(200, 80, 1.).unwrap();
+        let label = s.append(s.root(), at(0., 0., 80., 30.), panel()).unwrap();
+        let target = s.append(s.root(), at(100., 0., 40., 30.), panel()).unwrap();
+        s.control(label, "Choice", Role::Label).unwrap();
+        s.set_label_target(label, Some(target)).unwrap();
+        s.control(target, "Choice", role).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(target));
+        for (key, pressed, active) in [
+            ("Enter", true, false),
+            ("Enter", false, false),
+            ("Space", true, false),
+            ("Space", false, true),
+            ("Space", false, false),
+        ] {
+            assert_eq!(
+                s.button_key(&KeyInput {
+                    key: key.into(),
+                    pressed,
+                    ..Default::default()
+                }),
+                Some(active)
+            );
+        }
+        s.dispatch(Input::Blur);
+        s.dispatch(Input::Down(12, 12));
+        assert_eq!(s.hovered_node(), Some(label));
+        assert_eq!(s.focused(), Some(target));
+        assert_eq!(s.dispatch(Input::Up(12, 12)), Some(target));
+        s.dispatch(Input::Down(12, 12));
+        assert_eq!(s.dispatch(Input::Up(180, 60)), None);
+        s.set_disabled(target, true).unwrap();
+        assert_eq!(s.hit_test(12, 12), None);
+        s.remove(target).unwrap();
+        assert_eq!(s.hit_test(12, 12), None);
+    }
+}

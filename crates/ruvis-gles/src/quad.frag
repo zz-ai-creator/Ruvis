@@ -42,10 +42,36 @@ void main(){
         color=d<0.?vec4(0.):c0*(a*a*(3.-2.*a))*opacity;
         return;
     }
+    vec4 ink=border;
+    if(mode.w>0.) {
+        vec2 center=floor(pixel)+vec2(.5);
+        vec4 dist=vec4(center.y-box.y,box.z-center.x,box.w-center.y,center.x-box.x);
+        vec4 widths=data.yzwx;
+        vec4 inks[4]=vec4[4](c0,c1,axis,border);
+        int order[4]=int[4](0,2,1,3);
+        float nearest=1.e30, nextDist=1.e30;
+        int side=0, second=0;
+        for(int k=0;k<4;k++){
+            int i=order[k];
+            if(widths[i]==0.) continue;
+            float u=dist[i]/widths[i];
+            if(u<=nearest) {
+                nextDist=nearest;second=side;
+                nearest=u;side=i;
+            } else if(u<nextDist){nextDist=u;second=i;}
+        }
+        ink=inks[side];
+        if(nextDist<1.e30 && side%2!=second%2){
+            vec2 w=vec2(widths[side],widths[second]);
+            float delta=(nextDist-nearest)*w.x*w.y/length(w);
+            float weight=floor(min(1.,.5+delta)*255.+.5)/255.;
+            ink=mix(inks[second],ink,weight);
+        }
+    }
     vec2 size=box.zw-box.xy;
     vec2 v=(axis.zw-axis.xy)*size;
     float t=clamp(dot(pixel-box.xy-axis.xy*size,v)/max(dot(v,v),1.e-20),0.,1.);
-    vec4 fill=mix(c0,c1,t)*coverage;
+    vec4 fill=mode.w>0.?vec4(0.):mix(c0,c1,t)*coverage;
     float insideCoverage=clamp(.5-d-mode.z,0.,1.);
     if(any(greaterThan(data,vec4(0.)))) {
         vec4 innerBox=vec4(box.xy+data.xy,box.zw-data.zw);
@@ -53,6 +79,6 @@ void main(){
         insideCoverage=any(greaterThanEqual(innerBox.xy,innerBox.zw)) ? 0. :
             clamp(.5-max(d,distanceToEdges(pixel,innerBox,corners)),0.,1.);
     }
-    vec4 edge=border*(coverage-insideCoverage);
+    vec4 edge=ink*(coverage-insideCoverage);
     color=(edge+fill*(1.-edge.a))*opacity;
 }

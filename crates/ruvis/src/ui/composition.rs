@@ -126,6 +126,7 @@ impl Scene {
             return Err(Error::Invalid);
         }
         if self.nodes[&h.1].opacity != value {
+            self.invalidate_overflow(h);
             self.invalidate_style(h);
             self.nodes.get_mut(&h.1).unwrap().opacity = value;
         }
@@ -164,6 +165,11 @@ impl Scene {
             let Some(n) = self.nodes.get(&k) else {
                 return false;
             };
+            if k != h.1 && n.visible_axes != [false; 2] && n.clip_radius == 0. {
+                // The target clip already includes every constrained ancestor axis.
+                id = self.layout.parent(k);
+                continue;
+            }
             let Some(d) = n.draw else { return false };
             let [l, t, r, b] = d.clip.edges();
             if !(l..r).contains(&x) || !(t..b).contains(&y) {

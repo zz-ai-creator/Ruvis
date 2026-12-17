@@ -330,6 +330,20 @@ impl Graphics {
                 } else {
                     n.decoration.radii.map(|v| v * s.scale)
                 };
+                if let Some(colors) = n.border_colors {
+                    let widths =
+                        paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);
+                    self.driver.add(q);
+                    if widths != [0.; 4] {
+                        // A border-only pass reuses the gradient attributes for four inks.
+                        [q[2], q[3], q[4], q[6]] = colors.map(color);
+                        q[8] = widths;
+                        q[7][2] = widths.into_iter().fold(0., f32::max);
+                        q[7][3] = 1.;
+                        self.driver.add(q);
+                    }
+                    return Ok(());
+                }
                 if let Some(ink) = n.decoration.border {
                     q[6] = color(ink);
                     let widths =
@@ -344,7 +358,10 @@ impl Graphics {
             Visual::Text(text, size, weight, ink) if n.editor.is_none() => {
                 let mut style = n.text_style.clone();
                 style.line_height = style.line_height.map(|h| h * s.scale);
-                let width = (style != TextStyle::default()).then_some((r - x) as f32);
+                let [left, top, right] = n.text_insets.map(|v| (v * s.scale).round() as i32);
+                let width =
+                    (style != TextStyle::default()).then_some((r - x - left - right).max(1) as f32);
+                let (x, y) = (x + left, y + top);
                 let buffer = s.fonts.styled(text, size * s.scale, *weight, &style, width);
                 let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
                 for run in paint::aligned_runs(&buffer, s.scale) {
@@ -404,6 +421,7 @@ impl Backend for Graphics {
             let root = &s.nodes[&s.root];
             let base = if let Visual::Panel(ink, 0.) = root.visual
                 && paint::alpha(ink) == 255
+                && root.border_colors.is_none()
                 && root.gradient.is_none()
                 && root.opacity == 1.
                 && root.clip_radius == 0.
@@ -445,7 +463,7 @@ impl Backend for Graphics {
                 };
                 let n = &s.nodes[&cmd.node.1];
                 let local = n.local.unwrap();
-                let region = n.shadow_clip.map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
+                let region = s.paint_region(frame.commands, index);
                 let Some(region) = region.intersection(area) else {
                     continue;
                 };
@@ -474,7 +492,9 @@ impl Backend for Graphics {
                         q[7][2] = width;
                         q
                     });
-                let simple = n.clip_radius == 0.
+                let simple = n.visible_axes == [false; 2]
+                    && n.border_colors.is_none()
+                    && n.clip_radius == 0.
                     && bars.is_empty()
                     && focus.is_none()
                     && n.decoration == Decoration::default()
@@ -822,6 +842,97 @@ mod tests {
                 .max()
                 .unwrap();
             assert!(peak <= 3, "step {step} peak {peak}");
+        }
+        // Compare the complete frame, including antialiased corners and glyph edges.
+        let mut samples = Vec::new();
+        for scene in [&mut gpu, &mut cpu] {
+            use taffy::prelude::*;
+            let container = scene
+                .append(
+                    scene.root(),
+                    Style {
+                        position: Position::Absolute,
+                        inset: taffy::Rect {
+                            left: length(200.),
+                            top: length(100.),
+                            right: auto(),
+                            bottom: auto(),
+                        },
+                        size: Size {
+                            width: length(40.),
+                            height: length(80.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            scene.set_overflow_visible(container, true, false).unwrap();
+            let tile = scene
+                .append(
+                    container,
+                    Style {
+                        position: Position::Absolute,
+                        size: Size {
+                            width: length(100.),
+                            height: length(60.),
+                        },
+                        border: taffy::Rect::length(4.),
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0x202020), 12.),
+                )
+                .unwrap();
+            scene
+                .set_border_colors(
+                    tile,
+                    Some([0xff0000, 0x00ff00, 0x0000ff, 0xffffff].map(Ink::Rgb)),
+                )
+                .unwrap();
+            scene
+                .append(
+                    tile,
+                    Style {
+                        padding: taffy::Rect::length(6.),
+                        ..Default::default()
+                    },
+                    Visual::Text("Hg".into(), 18., 400, Ink::Rgb(0xffffff)),
+                )
+                .unwrap();
+            samples.push(container);
+        }
+        for alpha in [1., 0.5] {
+            gpu.set_opacity(samples[0], alpha).unwrap();
+            cpu.set_opacity(samples[1], alpha).unwrap();
+            cpu.render().unwrap();
+            let mut frame = None;
+            assert_eq!(host.draw(&mut gpu, &window, &mut frame), None);
+            assert!(frame.unwrap().gpu_atlas_bytes > 4);
+            if alpha == 1. {
+                for (x, y, c) in [
+                    (250, 102, 0xff0000),
+                    (298, 130, 0x00ff00),
+                    (250, 158, 0x0000ff),
+                    (202, 130, 0xffffff),
+                ] {
+                    assert_eq!(gpu.pixels()[y * 840 + x], c);
+                    assert_eq!(cpu.pixels()[y * 840 + x], c);
+                }
+            }
+            if alpha == 0.5 {
+                assert_ne!(gpu.pixels()[130 * 840 + 298], 0x00ff00);
+            }
+            let peak = gpu
+                .pixels()
+                .iter()
+                .zip(cpu.pixels())
+                .flat_map(|(&a, &b)| {
+                    [0, 8, 16].map(|shift| ((a >> shift) & 255u32).abs_diff((b >> shift) & 255u32))
+                })
+                .max()
+                .unwrap();
+            eprintln!("Rounded border and text, opacity {alpha}, peak channel delta {peak}");
+            assert!(peak <= 3);
         }
         let mut editor = Scene::new(840, 480, 1.).unwrap();
         editor.prefer_angle(true);

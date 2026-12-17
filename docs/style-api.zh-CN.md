@@ -7,11 +7,11 @@
 ## 布局和输入
 
 - 显式选择 `Position::Relative` 或 `Absolute` 以启用有符号偏移。静态项忽略偏移。通过 `Change::Layout` 设置 `Display::None` 隐藏子树，恢复原样式即可重新显示。句柄保持有效。渲染后读取几何、焦点和语义。
-- 子节点始终受祖先矩形裁剪。自动垂直滚动使用 `Style.overflow.y = taffy::Overflow::Scroll` 和 `scene.set_scroll_y(h, true)?`，滚动条宽度设为零。允许内容超出时要防止弹性收缩。该便捷接口只开启纵向滚动，与手动滚动区、虚拟列表互斥。用 `scroll_range` 查询，`wheel` 在边界向父级传递，传入 `false` 关闭自动滚动。
+- 子节点默认受祖先矩形裁剪。自动垂直滚动使用 `Style.overflow.y = taffy::Overflow::Scroll` 和 `scene.set_scroll_y(h, true)?`，滚动条宽度设为零。允许内容超出时要防止弹性收缩。该便捷接口只开启纵向滚动，与手动滚动区、虚拟列表互斥。用 `scroll_range` 查询，`wheel` 在边界向父级传递，传入 `false` 关闭自动滚动。
 
 ## 绘制
 
-- `Ink::Rgba` 使用 `0xRRGGBBAA`。面板用 `Visual::Panel(ink, 0.)` 和 `set_decoration`。四角从左上顺时针排列，最大为短边一半。四边共用颜色，各边实线宽度只在 `Style.border` 设置一次。单个外阴影采用平滑距离衰减，面板完全裁掉后不绘制阴影。透明度只作用于自身绘制。
+- `Ink::Rgba` 使用 `0xRRGGBBAA`。面板用 `Visual::Panel(ink, 0.)` 和 `set_decoration`。四角从左上顺时针排列，最大为短边一半。四边默认共用颜色，各边实线宽度只在 `Style.border` 设置一次。单个外阴影采用平滑距离衰减，面板完全裁掉后不绘制阴影。透明度只作用于自身绘制。
 - 组合内容使用独立的文本子节点。对 `Visual::Text` 调用 `set_text_style`，选择首个可用的精确字体名或通用族 `sans-serif`、`serif`、`monospace`，缺失字形由系统回退。默认行高为字号的 1.4 倍。支持左、中、右对齐。折行时长词按字形断开。单行省略按字素簇切分，容不下省略号时留空。折行和省略同时启用会返回 `Error::Invalid`。编辑器有独立的度量规则。
 
 ## 状态与外观
@@ -38,8 +38,8 @@
 
 - `box_sizing` 支持内容盒与边框盒。用 `border` 分别设置左、上、右、下宽度。软件与 GLES 共用内缩规则。宽度不等时，内圆角半径减去相邻两边较大的宽度。
 - `grid_auto_rows`、`grid_auto_columns` 定义隐式轨道，两种密集排列均由 Taffy 定位。`grid_template_areas` 的起止线从 1 开始，终点为排他边界。`grid_template_column_names`、`grid_template_row_names` 按线排列。裸区域名或线名使用 `GridPlacement::NamedLine(name, 0)`，正序号显式指定第几条同名线。
-- `Display::Block`、`contain` 和基线对齐遵循 Taffy 布局语义。叶节点测量只返回尺寸，由 Taffy 合成基线，混合字体时可能与字形基线不同。绘制包含不会额外创建合成层。
-- 按轴设置 `overflow`。`Overflow::Scroll` 按 `scrollbar_width` 预留逻辑宽度，子节点裁剪排除预留区。可见溢出仍受祖先裁剪。使用 `scene.set_scroll_axes(h, horizontal, vertical, bars)?` 自动计算范围，双轴关闭会移除自动滚动区。覆盖式指示条与预留空间相互独立。手动滚动区和虚拟列表保留各自的滚动策略。
+- `Display::Block`、`contain` 和基线对齐遵循 Taffy 布局语义。非空文本叶节点提供排版后的首末行基线，其余叶节点使用布局引擎的回退值。绘制包含不会额外创建合成层。
+- 按轴设置 `overflow`。`Overflow::Scroll` 按 `scrollbar_width` 预留逻辑宽度，子节点裁剪排除预留区。可见溢出需同时在场景和布局中启用。使用 `scene.set_scroll_axes(h, horizontal, vertical, bars)?` 自动计算范围，双轴关闭会移除自动滚动区。覆盖式指示条与预留空间相互独立。手动滚动区和虚拟列表保留各自的滚动策略。
 
 可运行示例见[布局回归测试](../crates/ruvis/tests/style.rs)。
 
@@ -53,3 +53,12 @@
 - 行数为正 `u16`，默认为 1。`append` 和 `apply` 遇到零值时在写入前返回 `Error::Invalid`，整批修改均不会生效。
 
 精确几何和动态更新用例见[块级与弹性布局回归测试](../crates/ruvis/tests/block_flow.rs)。
+
+## 溢出、边框与文字
+
+- `scene.set_overflow_visible(h, x, y)?` 允许子节点沿指定轴越界绘制并响应指针。两个参数默认关闭。另一轴裁剪到内边距外缘，外层裁剪、视口和显式圆角蒙版仍生效。滚动需另行设置。能力标识为 `visible-overflow` 第 1 版。
+- `scene.set_border_colors(h, Some([top, right, bottom, left]))?` 按上、右、下、左指定面板边框颜色，不改变宽度或布局。传入 `None` 恢复 `Decoration::border`。两个渲染器均按到交界对角线的距离混合相邻颜色。能力标识为 `border-colors` 第 1 版。
+- `Visual::Text` 向布局提供排版后的首末行基线，包含顶部内边距与边框。`text_metrics` 仍相对文字内容计算。编辑器基线保持不变。能力标识为 `text-baselines` 第 1 版。基线一致时，不同字体栅格器的像素覆盖仍可能不同。
+- `scene.set_label_target(label, Some(target))?` 将已注册的 `Role::Label` 指针操作转给目标，不增加 Tab 停留点。传入 `None` 解除关联。能力标识为 `label-target` 第 1 版。应另行为目标设置无障碍名称。按键监听器未处理时，`button_key` 会消费复选框与单选框的 Enter 事件，在同一目标上按下并释放空格后激活。应用管理选中状态。
+
+[合成测试](../crates/ruvis/tests/composition.rs) 覆盖裁剪、边框混色与混合字号。[输入测试](../crates/ruvis/tests/application.rs) 覆盖键盘和指针操作。[浮动用例](../crates/ruvis/tests/block_flow.rs) 演示了当前限制。标签只收到一个矩形宽度。文字绕浮动元素逐行排版需要访问块格式化上下文，并让文字排版、定位和命中共享每行可用区间。现有布局树的叶节点回调未提供此上下文。

@@ -110,6 +110,41 @@ pub(super) fn widths(b: taffy::Rect<f32>, scale: f32) -> [f32; 4] {
     [b.left, b.top, b.right, b.bottom].map(|w| w * scale)
 }
 
+fn border_ink(colors: [Ink; 4], local: Rect, widths: [f32; 4], p: sk::Point, accent: u32) -> Ink {
+    let [l, t, r, b] = local.edges().map(|v| v as f32);
+    let [left, top, right, bottom] = widths;
+    let dist = [p.y - t, r - p.x, b - p.y, p.x - l];
+    let w = [top, right, bottom, left];
+    // At joins, interpolate by signed distance to the
+    // diagonal between the two padding edges.
+    let mut side = 0;
+    let mut second = 0;
+    let (mut nearest, mut next) = (f32::INFINITY, f32::INFINITY);
+    for i in [0, 2, 1, 3] {
+        if w[i] == 0. {
+            continue;
+        }
+        let d = dist[i] / w[i];
+        if d <= nearest {
+            next = nearest;
+            second = side;
+            nearest = d;
+            side = i;
+        } else if d < next {
+            next = d;
+            second = i;
+        }
+    }
+    if !next.is_finite() || side % 2 == second % 2 {
+        return colors[side];
+    }
+    let delta = (next - nearest) * w[side] * w[second] / w[side].hypot(w[second]);
+    if delta >= 0.5 {
+        return colors[side];
+    }
+    let coverage = ((0.5 + delta) * 255.).round() / 255.;
+    mix_ink(colors[second], colors[side], coverage, accent)
+}
 // Fold opacity into a single solid paint before quantizing the source.
 // Multiple paints must first flatten into a group at full precision.
 pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
@@ -118,7 +153,8 @@ pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
     };
     let border = widths(border_width, 1.).iter().any(|w| *w > 0.)
         && n.decoration.border.is_some_and(|c| alpha(c) > 0);
-    n.gradient.is_none()
+    n.border_colors.is_none()
+        && n.gradient.is_none()
         && n.editor.is_none()
         && n.decoration.shadow.is_none()
         && (alpha(ink) > 0) != border
@@ -231,6 +267,20 @@ pub struct TextMetrics {
     pub height: f32,
 }
 impl Scene {
+    pub(super) fn paint_region(&self, commands: &[Draw], index: usize) -> Rect {
+        let cmd = commands[index];
+        let n = &self.nodes[&cmd.node.1];
+        let mut region = n.shadow_clip.map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
+        if n.opacity < 1. && n.visible_axes != [false; 2] && n.clip_radius == 0. {
+            for child in &commands[index + 1..n.end.min(commands.len())] {
+                region = region.bounding_box(child.clip);
+                if let Some(shadow) = self.nodes[&child.node.1].shadow_clip {
+                    region = region.bounding_box(shadow);
+                }
+            }
+        }
+        region
+    }
     /// Inspect shaped text with the same fallback and wrapping as label layout.
     pub fn text_metrics(&mut self, h: Handle, width: Option<f32>) -> Result<TextMetrics, Error> {
         self.check(h)?;
@@ -497,7 +547,8 @@ impl Fonts {
                 let [r, g, b] = rgb(ink);
                 let mut style = node.text_style.clone();
                 style.line_height = style.line_height.map(|v| v * scale);
-                let limit = (style != TextStyle::default()).then_some(w);
+                let [left, top, right] = node.text_insets.map(|v| (v * scale).round());
+                let limit = (style != TextStyle::default()).then_some((w - left - right).max(1.));
                 let buffer = self.styled(text, size * scale, *weight, &style, limit);
                 let mut p = sk::Paint {
                     anti_alias: false,
@@ -511,6 +562,7 @@ impl Fonts {
                     &mut self.cache,
                     |_, _, _| Color::rgb(r, g, b),
                     |x, y, w, h, c| {
+                        let (x, y) = (x + left as i32, y + top as i32);
                         // Apply ink opacity to both glyph masks and color glyphs.
                         let a = ((u16::from(c.a()) * u16::from(alpha(*ink)) + 127) / 255) as u8;
                         let c = Color::rgba(c.r(), c.g(), c.b(), a);
@@ -664,6 +716,7 @@ impl Scene {
             Visual::Panel(ink, 0.)
                 if alpha(ink) == 255
                     && self.nodes[&self.root].gradient.is_none()
+                    && self.nodes[&self.root].border_colors.is_none()
                     && self.nodes[&self.root].opacity == 1.
                     && !self.nodes[&self.root].transformed
                     && self.nodes[&self.root].decoration == Decoration::default()
@@ -779,6 +832,7 @@ impl Scene {
                 let cached = if matches!(node.visual, Visual::Panel(_, 0.))
                     && !transformed
                     && node.editor.is_none()
+                    && node.border_colors.is_none()
                     && node.decoration == Decoration::default()
                     && let Some(g) = node.gradient
                     && alpha(g.from) == 255
@@ -834,9 +888,7 @@ impl Scene {
                 continue;
             }
             if focus || bars.is_some() || (node.opacity < 1. && !single) || mask.is_some() {
-                let region = node
-                    .shadow_clip
-                    .map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
+                let region = self.paint_region(commands, index);
                 let backdrop = if (node.opacity < 1. || mask.is_some())
                     && let Some(rect) = region.intersection(area)
                 {
@@ -876,7 +928,16 @@ impl Scene {
                     if !a.transformed {
                         break;
                     }
-                    ancestors.push((a.inverse, a.local.unwrap().edges().map(|x| x as f32)));
+                    let mut edges = a.local.unwrap().edges().map(|x| x as f32);
+                    if a.clip_radius == 0. {
+                        for axis in 0..2 {
+                            if a.visible_axes[axis] {
+                                edges[axis] = f32::NEG_INFINITY;
+                                edges[axis + 2] = f32::INFINITY;
+                            }
+                        }
+                    }
+                    ancestors.push((a.inverse, edges));
                     parent = self.layout.parent(id)
                 }
             }
@@ -947,6 +1008,7 @@ impl Scene {
             if let Visual::Panel(ink, radius) = n.visual
                 && (single
                     || n.editor.is_some()
+                    || n.border_colors.is_some()
                     || n.decoration != Decoration::default()
                     || alpha(ink) != 255
                     || transformed
@@ -1020,7 +1082,10 @@ impl Scene {
                         let ink = n
                             .gradient
                             .map_or(ink, |g| g.sample(local, p.x, p.y, self.accent));
-                        if radii == [0.; 4] && n.decoration.border.is_none() {
+                        if radii == [0.; 4]
+                            && n.decoration.border.is_none()
+                            && n.border_colors.is_none()
+                        {
                             let coverage = if rotated {
                                 let horizontal = (p.x - ll).min(rr - p.x) / footprint[0];
                                 let vertical = (p.y - tt).min(bb - p.y) / footprint[1];
@@ -1039,15 +1104,15 @@ impl Scene {
                         let d = distance(local, radii, p.x, p.y);
                         let dst = &mut self.pixels[y as usize * stride + x as usize];
                         blend(dst, ink, self.accent, (0.5 - d).clamp(0., 1.));
-                        if let Some(color) = n.decoration.border
-                            && stroke > 0.
+                        let coverage = (0.5 - d).clamp(0., 1.) - inner(p.x, p.y, d);
+                        if stroke > 0.
+                            && coverage > 0.
+                            && let Some(color) = n
+                                .border_colors
+                                .map(|colors| border_ink(colors, local, widths, p, self.accent))
+                                .or(n.decoration.border)
                         {
-                            blend(
-                                dst,
-                                color,
-                                self.accent,
-                                (0.5 - d).clamp(0., 1.) - inner(p.x, p.y, d),
-                            );
+                            blend(dst, color, self.accent, coverage);
                         }
                     }
                 }
