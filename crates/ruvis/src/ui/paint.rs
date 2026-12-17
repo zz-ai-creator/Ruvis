@@ -90,7 +90,11 @@ fn composite(foreground: &mut [u32], background: &[u32], alpha: u32) {
 #[inline]
 fn over(rgb: u32, old: u32, alpha: u32) -> u32 {
     let channel = |shift: u32| {
-        (((rgb >> shift) & 255) * alpha + ((old >> shift) & 255) * (255 - alpha) + 127) / 255
+        // Quantize the two premultiplied contributions independently, as
+        // when blending into an eight-bit surface with source-over.
+        let src = ((rgb >> shift) & 255) * alpha;
+        let dst = ((old >> shift) & 255) * (255 - alpha);
+        (src + 127) / 255 + (dst + 127) / 255
     };
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
@@ -1014,18 +1018,22 @@ impl Fonts {
     ) {
         use unicode_segmentation::UnicodeSegmentation;
         let text = e.display();
-        let pad = 10. * scale;
-        let avail = (layer.width() as f32 - 2. * pad).max(1.);
-        let line = style.line_height.unwrap_or(22.4) * scale;
+        let [pl, pt, pr, pb] = e.padding(scale);
+        let right = layer.width() as f32 - pr;
+        let bottom = layer.height() as f32 - pb;
+        let avail = (right - pl).max(1.);
+        let line = e.line_height(style) * scale;
+        let (size, weight) = e.font();
         let buf = self.styled(
             &text,
-            16. * scale,
-            400,
+            size * scale,
+            weight,
             &TextStyle {
+                align: style.align,
                 wrap: e.multi,
                 families: style.families.clone(),
                 line_height: Some(line),
-                ..Default::default()
+                ellipsis: false,
             },
             e.multi.then_some(avail),
         );
@@ -1039,7 +1047,15 @@ impl Fonts {
             let base = starts[run.line_i];
             let y = run.line_top;
             if run.glyphs.is_empty() {
-                e.stops.push((base, 0., y));
+                e.stops.push((
+                    base,
+                    if e.multi {
+                        Editor::offset(style.align, avail, 0.)
+                    } else {
+                        0.
+                    },
+                    y,
+                ));
             }
             for g in run.glyphs {
                 let start = base + g.start;
@@ -1086,22 +1102,41 @@ impl Fonts {
             .min_by_key(|v| v.0.abs_diff(pos))
             .copied()
             .unwrap_or_default();
-        let viewport = (layer.height() as f32 - 2. * pad).max(line);
+        let viewport = (bottom - pt).max(line);
         let (left, top) = if e.multi {
             let max = e.stops.last().map_or(0., |v| v.2 + line - viewport).max(0.);
             e.scroll = e.scroll.min(max).min(cy).max(cy + line - viewport).max(0.);
-            (pad, pad - e.scroll)
+            (pl, pt - e.scroll)
         } else {
-            let max = e.stops.last().map_or(0., |v| v.1 - avail).max(0.);
+            let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
+            let max = (width - avail).max(0.);
             e.scroll = e.scroll.min(max).min(cx).max(cx - avail).max(0.);
             (
-                pad - e.scroll,
-                ((layer.height() as f32 - line) * 0.5).round(),
+                pl + Editor::offset(style.align, avail, width) - e.scroll,
+                (pt + (bottom - pt - line) * 0.5).round(),
             )
         };
+        // A single-line field centers its font box directly. Centering a
+        // CSS line box and then splitting odd leading rounds twice.
+        let baseline_shift = if e.multi {
+            0.
+        } else {
+            buf.lines
+                .first()
+                .and_then(|l| l.layout_opt())
+                .and_then(|lines| lines.first())
+                .zip(aligned_runs(&buf, scale).next())
+                .map_or(0., |(metrics, run)| {
+                    let ascent = (metrics.max_ascent / scale).round();
+                    let descent = (metrics.max_descent / scale).round();
+                    let baseline = (((pt + bottom) / scale + ascent - descent) * 0.5).round();
+                    (baseline * scale).round() - top - run.line_y
+                })
+        };
         e.origin = [left, top];
+        let caret_x = (left + cx).min((right - scale.max(1.)).max(pl));
         e.caret = [
-            (left + cx).round() as i32,
+            caret_x.round() as i32,
             (top + cy).round() as i32,
             line.ceil() as i32,
         ];
@@ -1110,7 +1145,11 @@ impl Fonts {
             ..Default::default()
         };
         let mut rect = |x: f32, y: f32, w: f32, h: f32, c: Color| {
-            if let Some(r) = sk::Rect::from_xywh(left + x, top + y, w, h) {
+            let x0 = (left + x).max(pl);
+            let y0 = (top + y).max(pt);
+            if let Some(r) =
+                sk::Rect::from_ltrb(x0, y0, (left + x + w).min(right), (top + y + h).min(bottom))
+            {
                 paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
                 layer.fill_rect(r, &paint, Transform::identity(), None);
             }
@@ -1128,11 +1167,11 @@ impl Fonts {
             self.system.as_mut().unwrap(),
             &mut self.cache,
             foreground.unwrap_or(Color::rgb(32, 33, 57)),
-            |x, y, w, h, c| rect(x as f32, y as f32, w as f32, h as f32, c),
+            |x, y, w, h, c| rect(x as f32, y as f32 + baseline_shift, w as f32, h as f32, c),
         );
         if focused && cursor.is_some() {
             rect(
-                cx,
+                caret_x - left,
                 cy,
                 scale.max(1.),
                 line,

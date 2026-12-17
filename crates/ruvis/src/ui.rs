@@ -591,6 +591,24 @@ impl Scene {
             });
         let focused = self.focused() == Some(Handle(self.id, key));
         let n = self.nodes.get_mut(&key).unwrap();
+        if let Some(e) = &mut n.editor {
+            let pad = l.padding;
+            let border = l.border;
+            let insets = [
+                pad.left + border.left,
+                pad.top + border.top,
+                pad.right + border.right,
+                pad.bottom + border.bottom,
+            ];
+            if e.layout_padding && e.insets != insets {
+                n.layer = None;
+                e.stops.clear();
+                if let Some(d) = draw {
+                    self.damage.invalidate(d.clip);
+                }
+            }
+            e.insets = insets;
+        }
         let moved = n.world != world || n.local != bounds;
         if moved {
             for r in [n.draw, draw].into_iter().flatten() {
@@ -683,7 +701,7 @@ impl Scene {
                 root.size = fixed;
                 self.layout.set_style(self.root, root).unwrap();
             }
-            for pass in 0..2 {
+            for pass in 0..=1 + self.popup.len() {
                 self.layout
                     .compute_layout_with_measure(
                         self.root,
@@ -733,17 +751,20 @@ impl Scene {
                         },
                     )
                     .unwrap();
-                if pass == 1 || !self.sync_scrolls()? {
+                if pass == 0 && self.sync_scrolls()? {
+                    continue;
+                }
+                self.list.clear();
+                self.collect(
+                    self.root,
+                    0.,
+                    0.,
+                    Rect::new(0, 0, self.width as i32, self.height as i32),
+                );
+                if pass > self.popup.len() || !self.sync_anchored_popups() {
                     break;
                 }
             }
-            self.list.clear();
-            self.collect(
-                self.root,
-                0.,
-                0.,
-                Rect::new(0, 0, self.width as i32, self.height as i32),
-            );
             while let Some(i) = self
                 .popup
                 .iter()

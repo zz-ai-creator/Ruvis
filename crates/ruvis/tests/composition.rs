@@ -381,3 +381,51 @@ fn gradient_lru_evicts_to_the_pixel_budget() {
         assert!(scene.render_cache_bytes() <= 20_000);
     }
 }
+
+#[test]
+fn disabled_group_composites_once_over_light_and_dark_surfaces() {
+    for k in [1, 2] {
+        for (bg, stroke, expected) in [
+            (0xffffff, 0xe0e0e0, 0xe9e9e9),
+            (0x292929, 0x424242, 0x3a3a3a),
+            (0, 0x3ff23f, 0x2caa2c),
+        ] {
+            let mut s = Scene::new(160 * k, 80 * k, k as f32).unwrap();
+            s.apply(vec![Change::Visual(s.root(), panel(bg))]).unwrap();
+            let field = s
+                .append(
+                    s.root(),
+                    Style {
+                        border: Rect::length(1.),
+                        ..at(0., 0., 140., 32.)
+                    },
+                    Visual::Panel(Ink::Rgba(0), 0.),
+                )
+                .unwrap();
+            s.control(field, "Choice", Role::Select(false)).unwrap();
+            s.set_decoration(
+                field,
+                Decoration {
+                    border: Some(Ink::Rgb(stroke)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.append(field, at(0., 0., 24., 10.), panel(stroke))
+                .unwrap();
+            s.render().unwrap();
+            s.set_disabled(field, true).unwrap();
+            s.set_opacity(field, 0.7).unwrap();
+            s.render().unwrap();
+            let pixel = |x: usize, y: usize| s.pixels()[(y * 160 * k as usize + x) * k as usize];
+            for (x, y) in [(10, 0), (2, 2), (40, 31)] {
+                assert_eq!(pixel(x, y), expected);
+            }
+            assert_eq!(pixel(80, 10), bg);
+            assert_eq!(s.hit_test(20, 20), None);
+            s.set_opacity(field, 1.).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.pixels()[10], stroke);
+        }
+    }
+}

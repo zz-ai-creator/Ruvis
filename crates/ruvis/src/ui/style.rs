@@ -168,6 +168,9 @@ impl Scene {
             let n = self.nodes.get_mut(&h.1).unwrap();
             n.intrinsic = None;
             n.text_style = value;
+            if let Some(e) = &mut n.editor {
+                e.stops.clear();
+            }
             self.layout.mark_dirty(h.1).unwrap();
         }
         Ok(())

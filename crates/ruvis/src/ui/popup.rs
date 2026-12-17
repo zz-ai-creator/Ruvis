@@ -6,6 +6,7 @@ pub(super) struct Popup {
     restore: Option<Handle>,
     pub modal: bool,
     side: bool,
+    anchored_height: Option<f32>,
 }
 impl Scene {
     /// Open a modal overlay below the anchor, flipping above it if needed.
@@ -18,6 +19,60 @@ impl Scene {
         visual: Visual,
     ) -> Result<Handle, Error> {
         self.overlay(owner, width, height, visual, true, false)
+    }
+    /// Open a modeless list matching the rendered trigger width. Pointer
+    /// presses inside the list keep keyboard focus on its trigger. The host
+    /// decides whether a trigger or option activation closes the list.
+    pub fn anchored_popup(
+        &mut self,
+        owner: Handle,
+        height: f32,
+        visual: Visual,
+    ) -> Result<Handle, Error> {
+        if !self.eligible(owner) {
+            return Err(Error::Invalid);
+        }
+        let [l, _, r, _] = self.bounds(owner)?.ok_or(Error::Invalid)?.edges();
+        let root = self.overlay(
+            owner,
+            r.abs_diff(l) as f32 / self.scale,
+            height,
+            visual,
+            false,
+            false,
+        )?;
+        let p = self.popup.last_mut().unwrap();
+        p.anchored_height = Some(height);
+        p.restore = Some(owner);
+        self.focus_control(Some(owner));
+        Ok(root)
+    }
+    pub(super) fn sync_anchored_popups(&mut self) -> bool {
+        let [w, h] = self.logical_size();
+        let mut changed = false;
+        for p in &self.popup {
+            let (Some(height), Some(owner)) = (p.anchored_height, self.nodes[&p.owner.1].draw)
+            else {
+                continue;
+            };
+            let [l, _, r, _] = owner.bounds.edges();
+            let mut style = self.layout.style(p.root.1).unwrap().clone();
+            let size = Size {
+                width: length((r.abs_diff(l) as f32 / self.scale).min(w)),
+                height: length(height.min(h)),
+            };
+            if style.size != size {
+                style.size = size;
+                self.layout.set_style(p.root.1, style).unwrap();
+                changed = true;
+            }
+        }
+        changed
+    }
+    pub(super) fn anchored_trigger(&self, x: i32, y: i32) -> Option<Handle> {
+        let p = self.popup.last()?;
+        p.anchored_height?;
+        self.contains_pixel(p.root, x, y).then_some(p.owner)
     }
     /// Open a modal or modeless overlay. Side placement prefers the right of the anchor.
     pub fn overlay(
@@ -57,6 +112,7 @@ impl Scene {
             root,
             owner,
             restore: self.focused(),
+            anchored_height: None,
         });
         self.capture_control(None);
         if modal {
@@ -140,9 +196,10 @@ impl Scene {
         }
     }
     pub(super) fn outside(&self, x: i32, y: i32) -> bool {
-        let Some(h) = self.active_popup() else {
+        let Some(p) = self.popup.last() else {
             return false;
         };
-        !self.contains_pixel(h, x, y)
+        !self.contains_pixel(p.root, x, y)
+            && !(p.anchored_height.is_some() && self.hit_test(x, y) == Some(p.owner))
     }
 }

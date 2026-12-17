@@ -637,3 +637,321 @@ fn custom_focus_ring_preserves_visibility_and_border() {
         assert_eq!(s.pixels()[20], if enabled { s.accent() } else { 0x884422 });
     }
 }
+
+#[test]
+fn pointer_preserves_keyboard_visibility_only_on_the_same_target() {
+    let mut s = Scene::new(200, 60, 1.).unwrap();
+    let [a, b] = [0., 100.].map(|x| {
+        let h = s.append(s.root(), at(x, 0., 90., 40.), panel()).unwrap();
+        s.control(h, "Choice", Role::Button).unwrap();
+        h
+    });
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    for (x, h, visible) in [(10, a, true), (110, b, false), (110, b, false)] {
+        for event in [Input::Down(x, 10), Input::Up(x, 10)] {
+            s.dispatch(event);
+            s.render().unwrap();
+            assert_eq!(s.focused(), Some(h));
+            assert_eq!(s.control_state(h).unwrap().focus_visible, visible);
+        }
+    }
+}
+
+#[test]
+fn editor_content_box_tracks_font_alignment_and_hit_testing() {
+    for k in [1, 2] {
+        let mut s = Scene::new(240 * k, 80 * k, k as f32).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    border: Rect::length(1.),
+                    padding: Rect {
+                        left: length(7.),
+                        right: length(13.),
+                        top: length(4.),
+                        bottom: length(8.),
+                    },
+                    ..at(0., 0., 200., 40.)
+                },
+                panel(),
+            )
+            .unwrap();
+        s.text_field(h, "Value", "Alex").unwrap();
+        s.set_editor_layout_padding(h, true).unwrap();
+        s.set_editor_font(h, 14., 600).unwrap();
+        assert!(s.set_editor_font(h, f32::NAN, 400).is_err());
+        assert!(s.set_editor_font(h, 14., 0).is_err());
+        s.set_editor_color(h, Ink::Rgb(0xffffff)).unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                align: TextAlign::Right,
+                line_height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let scale = k as i32;
+        s.dispatch(Input::Focus(h));
+        s.render().unwrap();
+        assert_eq!(s.caret_area(), Some([185 * scale, 8 * scale, 20 * scale]));
+        s.place_caret(10 * scale, false);
+        assert_eq!(s.editor(h).unwrap().position(), 0);
+        s.render().unwrap();
+        let first = s.caret_area().unwrap()[0];
+        assert!(first > 100 * scale && first < 185 * scale);
+        s.place_caret_at(190 * scale, 20 * scale, false);
+        assert_eq!(s.editor(h).unwrap().position(), 4);
+        s.set_editor_font(h, 24., 700).unwrap();
+        s.render().unwrap();
+        s.place_caret(0, false);
+        s.render().unwrap();
+        assert!(s.caret_area().unwrap()[0] < first);
+        s.set_text_style(h, TextStyle::default()).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.caret_area().unwrap()[0], 8 * scale);
+        s.set_editor_layout_padding(h, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.caret_area().unwrap()[0], 10 * scale);
+        s.text_field(h, "Value", "").unwrap();
+        s.set_editor_layout_padding(h, true).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.caret_area().unwrap()[0], 8 * scale);
+    }
+}
+
+#[test]
+fn right_aligned_arabic_stops_follow_visual_order() {
+    for k in [1, 2] {
+        let mut s = Scene::new(360 * k, 60 * k, k as f32).unwrap();
+        let h = s.append(s.root(), at(0., 0., 328., 32.), panel()).unwrap();
+        let text = "\u{645}\u{631}\u{62d}\u{628}\u{627}";
+        s.text_field(h, "Value", text).unwrap();
+        s.set_editor_font(h, 14., 400).unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                align: TextAlign::Right,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_editor_color(h, Ink::Rgb(0xffffff)).unwrap();
+        s.render().unwrap();
+        let scale = k as usize;
+        let mut pixels = s
+            .pixels()
+            .chunks(360 * scale)
+            .take(32 * scale)
+            .flat_map(|row| {
+                row[..328 * scale]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(x, &v)| (v != 0).then_some(x))
+            });
+        assert!(pixels.next().is_some());
+        assert!(pixels.all(|x| x > 164 * scale && x < 318 * scale));
+        s.dispatch(Input::Focus(h));
+        s.render().unwrap();
+        s.place_caret(325 * k as i32, false);
+        assert_eq!(s.editor(h).unwrap().position(), 0);
+        s.place_caret(0, false);
+        assert_eq!(s.editor(h).unwrap().position(), text.len());
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn single_line_font_box_is_centered_independently_of_leading() {
+    for k in [1, 2] {
+        let mut s = Scene::new(240 * k, 80 * k, k as f32).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    border: Rect::length(1.),
+                    padding: Rect {
+                        left: length(8.),
+                        right: length(8.),
+                        top: length(0.),
+                        bottom: length(0.),
+                    },
+                    ..at(12., 12., 200., 40.)
+                },
+                panel(),
+            )
+            .unwrap();
+        s.text_field(h, "Value", "HHHH").unwrap();
+        s.set_editor_layout_padding(h, true).unwrap();
+        s.set_editor_color(h, Ink::Rgb(0xffffff)).unwrap();
+        for weight in [400, 600] {
+            s.set_editor_font(h, 14., weight).unwrap();
+            for align in [TextAlign::Left, TextAlign::Right] {
+                for height in [19., 20., 21., 22.] {
+                    s.set_text_style(
+                        h,
+                        TextStyle {
+                            align,
+                            families: vec!["Segoe UI".into()],
+                            line_height: Some(height),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    s.render().unwrap();
+                    let scale = k as usize;
+                    let rows: Vec<_> = s
+                        .pixels()
+                        .chunks(240 * scale)
+                        .enumerate()
+                        .filter_map(|(y, row)| {
+                            ((12 * scale..52 * scale).contains(&y)
+                                && row[12 * scale..212 * scale]
+                                    .iter()
+                                    .any(|p| (*p & 255) > 100))
+                            .then_some(y)
+                        })
+                        .collect();
+                    assert_eq!(
+                        rows,
+                        (28 * scale..38 * scale).collect::<Vec<_>>(),
+                        "{weight} {height} {align:?} {k}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn focus_uses_the_configured_contrast_even_while_pressed() {
+    for (bg, fg) in [(0, 0xffffff), (0xffffff, 0), (0, 0x1aebff)] {
+        let mut s = Scene::new(120, 60, 1.).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                at(0., 0., 100., 32.),
+                Visual::Panel(Ink::Rgb(bg), 0.),
+            )
+            .unwrap();
+        s.control(h, "Action", Role::Button).unwrap();
+        s.apply(vec![Change::Accent(fg)]).unwrap();
+        s.render().unwrap();
+        for event in [Input::Tab(false), Input::Down(20, 12), Input::Up(20, 12)] {
+            s.dispatch(event);
+            s.render().unwrap();
+            assert!(s.control_state(h).unwrap().focus_visible);
+            assert_eq!(s.pixels()[30], fg);
+        }
+        s.set_disabled(h, true).unwrap();
+        s.render().unwrap();
+        assert!(!s.control_state(h).unwrap().focus_visible);
+        assert_eq!(s.pixels()[30], bg);
+    }
+}
+
+#[test]
+fn modal_popup_tracks_anchor_hover_and_dismissal() {
+    for k in [1, 2] {
+        let mut s = Scene::new(240 * k, 160 * k, k as f32).unwrap();
+        let owner = s
+            .append(s.root(), at(170., 116., 60., 32.), panel())
+            .unwrap();
+        s.control(owner, "Choice", Role::Select(true)).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(owner));
+        let k = k as i32;
+        for close in [Input::Cancel, Input::Down(180 * k, 124 * k), Input::Blur] {
+            let popup = s.popup(owner, 120., 64., panel()).unwrap();
+            let item = s.append(popup, at(0., 0., 120., 32.), panel()).unwrap();
+            s.control(item, "First", Role::Option(true)).unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.bounds(popup).unwrap().unwrap().edges(),
+                [120 * k, 48 * k, 240 * k, 112 * k]
+            );
+            assert_eq!(s.focused(), Some(item));
+            s.pointer_move(130 * k, 60 * k);
+            assert_eq!(s.hovered(), Some(item));
+            s.dispatch(Input::Down(130 * k, 60 * k));
+            s.pointer_move(180 * k, 124 * k);
+            assert_eq!(s.captured(), Some(item));
+            assert_eq!(s.hovered(), None);
+            s.pointer_move(130 * k, 60 * k);
+            assert_eq!(s.dispatch(Input::Up(130 * k, 60 * k)), Some(item));
+            assert_eq!(s.dispatch(close), None);
+            assert!(s.active_popup().is_none());
+            assert_eq!(s.captured(), None);
+            assert_eq!(s.dispatch(Input::Up(180 * k, 124 * k)), None);
+            assert_eq!(
+                s.focused(),
+                if matches!(close, Input::Blur) {
+                    None
+                } else {
+                    Some(owner)
+                }
+            );
+            s.pointer_leave();
+            assert_eq!(s.hovered(), None);
+            s.render().unwrap();
+        }
+    }
+}
+
+#[test]
+fn anchored_list_follows_layout_and_routes_actions_without_stealing_focus() {
+    let mut s = Scene::new(320, 180, 1.).unwrap();
+    let owner = s
+        .append(s.root(), at(20., 12., 100., 32.), panel())
+        .unwrap();
+    let other = s
+        .append(s.root(), at(248., 12., 60., 32.), panel())
+        .unwrap();
+    s.control(owner, "Choice", Role::Select(true)).unwrap();
+    s.control(other, "Other", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(owner));
+    let p = s.anchored_popup(owner, 60., panel()).unwrap();
+    let item = s.append(p, at(0., 0., 80., 30.), panel()).unwrap();
+    s.control(item, "Choice A", Role::Option(false)).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.bounds(p).unwrap().unwrap().edges(), [20, 48, 120, 108]);
+    s.apply(vec![Change::Layout(
+        owner,
+        Box::new(at(20., 120., 160., 32.)),
+    )])
+    .unwrap();
+    for k in [1, 2, 1] {
+        s.resize(320 * k, 180 * k, k as f32).unwrap();
+        s.render().unwrap();
+        let k = k as i32;
+        assert_eq!(
+            s.bounds(p).unwrap().unwrap().edges(),
+            [20 * k, 56 * k, 180 * k, 116 * k]
+        );
+        s.dispatch(Input::Down(35 * k, 67 * k));
+        assert_eq!(s.captured(), Some(item));
+        assert_eq!(s.hovered(), Some(item));
+        assert_eq!(s.focused(), Some(owner));
+        assert_eq!(s.dispatch(Input::Up(35 * k, 67 * k)), Some(item));
+        assert_eq!(s.focused(), Some(owner));
+        assert_eq!(s.dispatch(Input::Activate), Some(owner));
+        s.dispatch(Input::Down(35 * k, 130 * k));
+        assert_eq!(s.active_popup(), Some(p));
+        assert_eq!(s.dispatch(Input::Up(35 * k, 130 * k)), Some(owner));
+        assert_eq!(s.active_popup(), Some(p));
+    }
+    s.dispatch(Input::Down(260, 20));
+    assert_eq!(s.active_popup(), None);
+    assert_eq!(s.focused(), Some(other));
+    assert_eq!(s.dispatch(Input::Up(260, 20)), Some(other));
+    s.render().unwrap();
+    s.anchored_popup(owner, 60., panel()).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Cancel);
+    assert_eq!(s.active_popup(), None);
+    assert_eq!(s.focused(), Some(owner));
+}

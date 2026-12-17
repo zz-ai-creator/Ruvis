@@ -225,6 +225,12 @@ impl Scene {
         self.input.pointer = Some((x, y));
         self.motion(x, y);
     }
+    /// Hit-test the current pointer once against the live modal scope.
+    /// This target is independent of pointer capture and keyboard focus.
+    pub fn hovered(&self) -> Option<Handle> {
+        let (x, y) = self.input.pointer?;
+        self.hit_test(x, y)
+    }
     /// Clear hover without releasing capture.
     pub fn pointer_leave(&mut self) {
         self.input.pointer = None
@@ -278,10 +284,7 @@ impl Scene {
     pub fn control_state(&self, h: Handle) -> Result<ControlState, Error> {
         self.check(h)?;
         Ok(ControlState {
-            hover: self
-                .input
-                .pointer
-                .is_some_and(|(x, y)| self.hit_test(x, y) == Some(h)),
+            hover: self.hovered() == Some(h),
             pressed: self.captured() == Some(h) || self.input.space == Some(h),
             focus_visible: self.focused() == Some(h) && self.input.keyboard,
             disabled: self.nodes[&h.1].disabled,
@@ -300,7 +303,9 @@ impl Scene {
         match event {
             Input::Down(x, y) | Input::Up(x, y) => {
                 self.input.pointer = Some((x, y));
-                self.input.keyboard = false
+                if matches!(event, Input::Down(..)) && self.focused() != self.hit_test(x, y) {
+                    self.input.keyboard = false;
+                }
             }
             Input::Tab(_) | Input::Focus(_) | Input::Activate => self.input.keyboard = true,
             Input::Blur | Input::Cancel => self.pointer_leave(),
@@ -337,8 +342,12 @@ impl Scene {
         match event {
             Input::Down(x, y) => {
                 let h = self.hit_test(x, y);
-                self.focus_control(h);
-                self.place_caret_at(x, y, false);
+                if let Some(owner) = self.anchored_trigger(x, y) {
+                    self.focus_control(Some(owner));
+                } else {
+                    self.focus_control(h);
+                    self.place_caret_at(x, y, false);
+                }
                 self.capture_control(h);
             }
             Input::Up(x, y) => {
@@ -398,11 +407,7 @@ impl Scene {
         let stroke = (self.scale * 2.).round().max(1.) as i32;
         if !self.nodes[&h.1].transformed {
             // Ancestor clips are already intersected and rounded masks apply at group exit.
-            let color = if self.captured() == Some(h) {
-                0x14152b
-            } else {
-                self.accent
-            };
+            let color = self.accent;
             for j in y..bottom {
                 let start = j as usize * self.width as usize;
                 let row = &mut self.pixels[start + x as usize..start + end as usize];
@@ -426,12 +431,7 @@ impl Scene {
                 let (u, v) = (p.x.floor() as i32, p.y.floor() as i32);
                 let dist = (u - l).min(r - u - 1).min(v - t).min(b - v - 1);
                 if dist < stroke {
-                    self.pixels[j as usize * self.width as usize + i as usize] =
-                        if self.captured() == Some(h) {
-                            0x14152b
-                        } else {
-                            self.accent
-                        };
+                    self.pixels[j as usize * self.width as usize + i as usize] = self.accent;
                 }
             }
         }

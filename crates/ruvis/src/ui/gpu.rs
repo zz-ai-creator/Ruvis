@@ -201,7 +201,8 @@ fn quad(local: Rect, clip: Rect, kind: f32, opacity: f32) -> Instance {
     let mut q = [[0.; 4]; 9];
     q[0] = edges(clip);
     q[1] = edges(local);
-    q[7] = [kind, opacity, 0., 0.];
+    // Match software alpha quantization before the driver rounds UNORM ties.
+    q[7] = [kind, (opacity * 255.).round() / 255., 0., 0.];
     q
 }
 impl Graphics {
@@ -449,14 +450,7 @@ impl Backend for Graphics {
                     .collect();
                 let focus = clip.filter(|_| s.draws_focus_ring(cmd.node)).map(|c| {
                     let mut q = quad(local, c, 0., 1.);
-                    q[6] = rgba(
-                        if s.captured() == Some(cmd.node) {
-                            Ink::Rgb(0x14152b)
-                        } else {
-                            Ink::Accent
-                        },
-                        s.accent,
-                    );
+                    q[6] = rgba(Ink::Accent, s.accent);
                     q[7][2] = (2. * s.scale).round().max(1.);
                     q
                 });
@@ -634,7 +628,7 @@ mod tests {
         let (mut gpu, parent, child) = opacity_scene();
         let (mut cpu, reference, other) = opacity_scene();
         let mut host = Slot::default();
-        for step in 0..8 {
+        for step in 0..15 {
             for (scene, a, b) in [(&mut gpu, parent, child), (&mut cpu, reference, other)] {
                 match step {
                     1 => scene
@@ -655,6 +649,31 @@ mod tests {
                     }
                     6 => scene.set_focus_ring(b, false).unwrap(),
                     7 => scene.set_focus_ring(b, true).unwrap(),
+                    8 => {
+                        scene.dispatch(Input::Down(54, 44));
+                    }
+                    9..=14 => {
+                        let (bg, color) = if step >= 13 {
+                            (0, 0x3ff23f)
+                        } else if step % 2 == 1 {
+                            (0x292929, 0x424242)
+                        } else {
+                            (0xffffff, 0xe0e0e0)
+                        };
+                        scene.set_disabled(b, true).unwrap();
+                        scene.set_gradient(a, None).unwrap();
+                        let group = matches!(step, 11 | 12 | 14);
+                        scene.set_opacity(a, if group { 0.7 } else { 1. }).unwrap();
+                        scene.set_opacity(b, if group { 1. } else { 0.7 }).unwrap();
+                        let fill = if group { Ink::Rgba(0) } else { Ink::Rgb(bg) };
+                        scene
+                            .apply(vec![
+                                Change::Visual(scene.root(), Visual::Panel(Ink::Rgb(bg), 0.)),
+                                Change::Visual(a, Visual::Panel(fill, 0.)),
+                                Change::Visual(b, Visual::Panel(Ink::Rgb(color), 0.)),
+                            ])
+                            .unwrap();
+                    }
                     _ => {}
                 }
             }
@@ -665,6 +684,17 @@ mod tests {
             assert_eq!(stats.gpu_atlas_bytes, 4);
             if step < 4 {
                 assert_eq!(stats.composition_bytes, 60 * 28 * 4);
+            }
+            if step >= 9 {
+                let color = if step >= 13 {
+                    0x2caa2c
+                } else if step % 2 == 1 {
+                    0x3a3a3a
+                } else {
+                    0xe9e9e9
+                };
+                assert_eq!(gpu.pixels()[50 * 840 + 60], color);
+                assert_eq!(cpu.pixels()[50 * 840 + 60], color);
             }
             if step == 1 {
                 assert_eq!(stats.damage, Rect::new(52, 42, 112, 70))

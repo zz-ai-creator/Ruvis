@@ -68,6 +68,9 @@ impl State {
 #[derive(Default)]
 pub struct Editor {
     pub(super) ink: Option<Ink>,
+    font: Option<(f32, u16)>,
+    pub(super) layout_padding: bool,
+    pub(super) insets: [f32; 4],
     pub(super) multi: bool,
     pub(super) stops: Vec<(usize, f32, f32)>,
     pub(super) origin: [f32; 2],
@@ -92,6 +95,29 @@ fn lines(v: &str) -> String {
         .collect()
 }
 impl Editor {
+    pub(super) fn font(&self) -> (f32, u16) {
+        self.font.unwrap_or((16., 400))
+    }
+    pub(super) fn line_height(&self, style: &TextStyle) -> f32 {
+        style.line_height.unwrap_or(self.font().0 * 1.4)
+    }
+    pub(super) fn padding(&self, scale: f32) -> [f32; 4] {
+        if self.layout_padding {
+            self.insets.map(|v| v * scale)
+        } else if self.multi {
+            [10. * scale; 4]
+        } else {
+            [10. * scale, 0., 10. * scale, 0.]
+        }
+    }
+    pub(super) fn offset(align: TextAlign, available: f32, width: f32) -> f32 {
+        let free = (available - width).max(0.);
+        match align {
+            TextAlign::Left => 0.,
+            TextAlign::Right => free,
+            TextAlign::Center => free * 0.5,
+        }
+    }
     /// Create a multiline editor with normalized line endings.
     pub fn multiline(value: &str) -> Self {
         let mut e = Self {
@@ -340,6 +366,44 @@ impl Scene {
         self.refresh_field(h);
         Ok(())
     }
+    /// Set the editor font size in logical pixels and weight without resetting history.
+    pub fn set_editor_font(&mut self, h: Handle, size: f32, weight: u16) -> Result<(), Error> {
+        self.check(h)?;
+        if !size.is_finite() || size <= 0. || size > 512. || !(1..=1000).contains(&weight) {
+            return Err(Error::Invalid);
+        }
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if e.font() != (size, weight) {
+            e.font = Some((size, weight));
+            e.stops.clear();
+            self.refresh_field(h);
+        }
+        Ok(())
+    }
+    /// Use resolved layout padding and border instead of the default editor inset.
+    pub fn set_editor_layout_padding(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if e.layout_padding != enabled {
+            e.layout_padding = enabled;
+            self.dirty = true;
+            e.stops.clear();
+            self.refresh_field(h);
+        }
+        Ok(())
+    }
     /// Set the text and caret color without replacing editor state or history.
     pub fn set_editor_color(&mut self, h: Handle, ink: Ink) -> Result<(), Error> {
         self.check(h)?;
@@ -392,10 +456,11 @@ impl Scene {
         };
         let p = self.unmap_pixel(h, x, y);
         let [l, t, _, _] = self.nodes[&h.1].local.unwrap().edges();
-        if let Some(e) = self.nodes.get_mut(&h.1).unwrap().editor.as_mut()
+        let node = self.nodes.get_mut(&h.1).unwrap();
+        if let Some(e) = node.editor.as_mut()
             && let Some(at) = e.nearest(
                 p.x - l as f32 - e.origin[0],
-                p.y - t as f32 - e.origin[1] - 11.2 * self.scale,
+                p.y - t as f32 - e.origin[1] - e.line_height(&node.text_style) * 0.5 * self.scale,
             )
         {
             e.place(at, extend);
@@ -414,11 +479,21 @@ impl Scene {
         let (Some(e), Some(d)) = (&mut n.editor, n.draw) else {
             return;
         };
-        let x = x as f32 - d.bounds.edges()[0] as f32 - 10. * self.scale + e.scroll;
+        let [l, _, r, _] = d.bounds.edges();
+        let x = x as f32 - l as f32;
+        if !e.multi
+            && let Some(at) = e.nearest(x - e.origin[0], 0.)
+        {
+            e.place(at, extend);
+            self.refresh_field(h);
+            return;
+        }
+        let [left, _, right, _] = e.padding(self.scale);
+        let (size, weight) = e.font();
         let buf = self.fonts.styled(
             e.text(),
-            16. * self.scale,
-            400,
+            size * self.scale,
+            weight,
             &TextStyle {
                 families: n.text_style.families.clone(),
                 line_height: n.text_style.line_height.map(|v| v * self.scale),
@@ -426,6 +501,9 @@ impl Scene {
             },
             None,
         );
+        let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
+        let x = x - left + e.scroll
+            - Editor::offset(n.text_style.align, (r - l) as f32 - left - right, width);
         let index = buf.hit(x, 1.).map_or(e.text().len(), |c| c.index);
         e.place(index, extend);
         self.refresh_field(h);
