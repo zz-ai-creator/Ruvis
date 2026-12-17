@@ -1,0 +1,259 @@
+use super::*;
+
+/// Semantics for a focusable control. Applications own the checked state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Keyboard-scrollable viewport.
+    ScrollArea,
+    /// Editable single-line text.
+    TextInput,
+    /// A momentary action.
+    Button,
+    /// An on/off setting.
+    Switch(bool),
+    /// One selectable option.
+    Radio(bool),
+}
+/// Input in physical client coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    /// Press the primary pointer.
+    Down(i32, i32),
+    /// Release the captured pointer. Outside releases cancel.
+    Up(i32, i32),
+    /// Move to the next control, or previous when true.
+    Tab(bool),
+    /// Activate keyboard focus.
+    Activate,
+    /// Set focus from an accessibility request.
+    Focus(Handle),
+    /// Invoke a specific control.
+    Click(Handle),
+    /// Cancel a gesture.
+    Cancel,
+    /// Clear focus and capture.
+    Blur,
+}
+#[derive(Default)]
+pub(super) struct Interaction {
+    controls: HashMap<Handle, (String, Role)>,
+    focus: Option<Handle>,
+    capture: Option<Handle>,
+}
+impl Handle {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn access_id(self) -> accesskit::NodeId {
+        accesskit::NodeId(self.1.into())
+    }
+}
+impl Scene {
+    /// Register or update a focusable control. Order follows the display list.
+    pub fn control(
+        &mut self,
+        h: Handle,
+        label: impl Into<String>,
+        role: Role,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let label = label.into();
+        if h == self.root() || label.trim().is_empty() {
+            return Err(Error::Invalid);
+        }
+        if role != Role::TextInput && self.editor(h).is_some() {
+            self.nodes.get_mut(&h.1).unwrap().editor = None;
+            self.refresh_field(h);
+        }
+        self.record(Event::Semantics(h));
+        self.input.controls.insert(h, (label, role));
+        Ok(())
+    }
+    /// Current name and role for a control.
+    pub fn semantics(&self, h: Handle) -> Option<(&str, &Role)> {
+        self.input.controls.get(&h).map(|(n, r)| (n.as_str(), r))
+    }
+    /// Focused control.
+    pub fn focused(&self) -> Option<Handle> {
+        self.input.focus
+    }
+    /// Primary pointer capture, if active.
+    pub fn captured(&self) -> Option<Handle> {
+        self.input.capture
+    }
+    pub(super) fn eligible(&self, h: Handle) -> bool {
+        self.in_scope(h)
+            && self.input.controls.contains_key(&h)
+            && self.bounds(h).ok().flatten().is_some()
+    }
+    /// Topmost registered control under the pointer, respecting ancestor clips.
+    pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
+        self.list
+            .iter()
+            .rev()
+            .find(|d| {
+                let [l, t, r, b] = d.clip.edges();
+                (l..r).contains(&x)
+                    && (t..b).contains(&y)
+                    && self.input.controls.contains_key(&d.node)
+                    && self.in_scope(d.node)
+            })
+            .map(|d| d.node)
+    }
+    pub(super) fn invalidate_control(&mut self, h: Option<Handle>) {
+        if let Some(d) = h.and_then(|h| self.nodes.get(&h.1)?.draw) {
+            self.damage.invalidate(d.clip)
+        }
+    }
+    pub(super) fn focus_control(&mut self, h: Option<Handle>) {
+        if self.input.focus != h {
+            self.edit(Edit::Cancel);
+            self.invalidate_control(self.input.focus);
+            self.input.focus = h;
+            self.record(Event::Focus(h));
+            if let Some(h) = h.filter(|h| self.editor(*h).is_some()) {
+                self.refresh_field(h);
+            }
+            self.invalidate_control(h);
+        }
+    }
+    pub(super) fn capture_control(&mut self, h: Option<Handle>) {
+        if self.input.capture != h {
+            self.invalidate_control(self.input.capture);
+            self.input.capture = h;
+            self.invalidate_control(h);
+        }
+    }
+    pub(super) fn forget(&mut self, h: Handle) {
+        self.input.controls.remove(&h);
+        if self.captured() == Some(h) {
+            self.capture_control(None)
+        }
+        if self.focused() == Some(h) {
+            let next = self
+                .list
+                .iter()
+                .cycle()
+                .take(self.list.len() * 2)
+                .skip_while(|d| d.node != h)
+                .take(self.list.len())
+                .find(|d| self.eligible(d.node))
+                .map(|d| d.node);
+            self.focus_control(next);
+        }
+    }
+    pub(super) fn reconcile(&mut self) {
+        if self.captured().is_some_and(|h| !self.eligible(h)) {
+            self.capture_control(None)
+        }
+        if self.focused().is_some_and(|h| !self.eligible(h))
+            || (self.popup.is_some() && self.focused().is_none())
+        {
+            let first = self
+                .list
+                .iter()
+                .find(|d| self.eligible(d.node))
+                .map(|d| d.node);
+            self.focus_control(first);
+        }
+    }
+    /// Route one event against rendered geometry. Returns an activation exactly once.
+    pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
+        self.record(Event::Input(event));
+        let action = self.route_input(event);
+        if let Some(h) = action {
+            self.record(Event::Activate(h));
+        }
+        action
+    }
+    fn route_input(&mut self, event: Input) -> Option<Handle> {
+        if self.popup.is_some() {
+            match event {
+                Input::Cancel => {
+                    self.dismiss();
+                    return None;
+                }
+                Input::Blur => {
+                    self.dismiss();
+                }
+                Input::Down(x, y) if self.outside(x, y) => {
+                    self.dismiss();
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        match event {
+            Input::Down(x, y) => {
+                let h = self.hit_test(x, y);
+                self.focus_control(h);
+                self.place_caret(x, false);
+                self.capture_control(h);
+            }
+            Input::Up(x, y) => {
+                let h = self.captured();
+                self.capture_control(None);
+                return h.filter(|h| self.hit_test(x, y) == Some(*h));
+            }
+            Input::Cancel => {
+                self.capture_control(None);
+                self.edit(Edit::Cancel);
+            }
+            Input::Blur => {
+                self.capture_control(None);
+                self.focus_control(None);
+            }
+            Input::Focus(h) | Input::Click(h) if self.eligible(h) => {
+                self.focus_control(Some(h));
+                if matches!(event, Input::Click(_)) {
+                    return Some(h);
+                }
+            }
+            Input::Tab(reverse) => {
+                self.capture_control(None);
+                let order: Vec<_> = self
+                    .list
+                    .iter()
+                    .map(|d| d.node)
+                    .filter(|h| self.eligible(*h))
+                    .collect();
+                let n = order.len();
+                if n != 0 {
+                    let i = order.iter().position(|h| Some(*h) == self.focused());
+                    let index = if reverse {
+                        (i.unwrap_or(0) + n - 1) % n
+                    } else {
+                        i.map_or(0, |j| (j + 1) % n)
+                    };
+                    self.focus_control(Some(order[index]));
+                }
+            }
+            Input::Activate => return self.focused().filter(|h| self.eligible(*h)),
+            _ => {}
+        }
+        None
+    }
+    pub(super) fn paint_focus(&mut self, area: Rect) {
+        let Some(h) = self.focused() else { return };
+        let Some(d) = self.nodes[&h.1].draw else {
+            return;
+        };
+        let Some(rect) = d.clip.intersection(area) else {
+            return;
+        };
+        let [l, t, r, b] = d.clip.edges();
+        let [x, y, end, bottom] = rect.edges();
+        let stroke = (self.scale * 2.).round().max(1.) as i32;
+        for j in y..bottom {
+            for i in x..end {
+                let dist = (i - l).min(r - i - 1).min(j - t).min(b - j - 1);
+                if dist < stroke {
+                    self.pixels[j as usize * self.width as usize + i as usize] =
+                        if self.captured() == Some(h) {
+                            0x14152b
+                        } else {
+                            self.accent
+                        };
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+# Ruvis 集成契约 v1
+
+[English](integration.md) · [性能测量](measurements.zh-CN.md) · [Rust 接口](../crates/ruvis/src/ui/contract.rs)
+
+启用 `ui` 后检查 `CONTRACT_VERSION` 和 `CAPABILITIES` 中所需能力的名称及 `u16` 版本。版本描述当前源码的 Rust 接口，句柄仅在所属场景有效，不承诺稳定的二进制 ABI。默认构建只提供几何能力。
+
+| 能力 | 版本 | 输入与默认值 | 读取与事件 |
+|---|---:|---|---|
+| scene | 1 | `Scene::new` 接受物理宽高和缩放，初始白底、空根节点 | 句柄、挂载与销毁 |
+| layout | 1 | 替换 Taffy `Style`，默认 Flex，逻辑像素 | `properties`、物理边界与裁剪区域 |
+| paint | 1 | Empty、Panel、Text、Picture，默认强调色 RGB 16655D | 属性、像素、帧失效区域 |
+| batch | 1 | `apply` 先检查句柄和视觉参数，再按顺序写入 | 布局与视觉写入、强调色变化，拒绝的批次不产生写入 |
+| input | 1 | `control` 注册名称和角色，`dispatch` 接收指针、焦点和键盘命令 | 焦点、捕获、激活句柄 |
+| editor | 1 | `text_field` 初始化，`Edit` 按字素簇编辑 | SetText 表示初始化，Edited 表示已提交内容变化 |
+| scroll | 1 | 垂直滚动和定高列表，初始偏移为零 | 当前范围和主动滚动事件 |
+| popup | 1 | 一个模态弹层，初始关闭 | 弹层句柄、焦点与销毁 |
+| clock | 1 | 非零时间间隔，初始无任务 | 下一截止时间、推进和取消 |
+| trace | 1 | `trace(limit)` 开启有界队列，默认关闭 | 借阅、取走记录和读取快照 |
+| desktop | 1 | 仅 `desktop`，等待式窗口、唤醒、模拟输入、调整尺寸和关闭 | 呈现回调提供场景、统计和代理 |
+
+先挂载和注册控件，再调用 `render`。`snapshot` 包含可见几何、语义、滚动、焦点和已提交文本，应按应用数据处理。通过 `properties` 读取布局与视觉属性，通过 `pixels` 单独复制像素。输入返回的激活句柄只处理一次。程序调用 `edit` 与键盘走相同编辑路径，重置字段及其历史用 `text_field`。
+
+事件记录不保存文本内容，覆盖路由和写入，不包含全部平台原始消息。序号从 1 开始，队列溢出时旧记录丢失，发现断号应重新获取快照。桌面呈现回调可通过 `records` 和已读序号跟踪增量。后台调用 `Wake::update` 返回成功仅代表入队。过期句柄导致整批拒绝，代理关闭后应停止发送。
+
+运行 `cargo run --locked --features ui --example trace` 可观察 Down → Focus → Up → Activate → Semantics → Accent → Frame。[集成测试](../crates/ruvis/tests/contract.rs) 验证顺序、溢出、过期批次、物理边界和不依赖字体的像素快照。[桌面测量示例](../crates/ruvis/examples/settings/measure.rs) 验证延迟输入和关闭后拒绝更新。

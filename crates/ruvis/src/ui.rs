@@ -1,0 +1,513 @@
+use crate::{Damage, Rect};
+use resvg::{tiny_skia::Pixmap, usvg};
+use std::{
+    collections::HashMap,
+    prelude::rust_2021::*,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
+mod contract;
+pub use contract::*;
+mod clock;
+mod popup;
+mod scroll;
+pub use clock::ClockId;
+pub use scroll::ScrollKey;
+mod edit;
+mod input;
+pub use edit::{Edit, Editor};
+mod paint;
+pub use input::{Input, Role};
+/// Flex and grid style types, using logical pixels.
+pub use taffy;
+pub use taffy::Style;
+/// Opaque node identity scoped to one scene. The slot includes a generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Handle(u64, NodeId);
+
+/// A solid RGB value or a live reference to the scene accent.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ink {
+    /// Low 24 bits contain red, green, blue.
+    Rgb(u32),
+    /// Resolve from the current theme.
+    Accent,
+}
+/// Decoded image data shared by any number of views.
+#[derive(Clone)]
+pub struct Image(Arc<Source>);
+enum Source {
+    Bitmap(Pixmap),
+    Vector(Box<usvg::Tree>),
+}
+impl Image {
+    /// Decode a PNG once, ready for reuse.
+    pub fn png(data: &[u8]) -> Result<Self, Error> {
+        Pixmap::decode_png(data)
+            .map(|p| Self(Arc::new(Source::Bitmap(p))))
+            .map_err(|_| Error::Image)
+    }
+    /// Parse an SVG with external resource resolution disabled.
+    pub fn svg(data: &[u8]) -> Result<Self, Error> {
+        let mut opts = usvg::Options::default();
+        opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        usvg::Tree::from_data(data, &opts)
+            .map(|t| Self(Arc::new(Source::Vector(Box::new(t)))))
+            .map_err(|_| Error::Image)
+    }
+}
+/// A retained drawing primitive. All children clip to the parent bounds.
+#[derive(Clone)]
+pub enum Visual {
+    /// Layout-only container.
+    Empty,
+    /// Filled panel with logical corner radius.
+    Panel(Ink, f32),
+    /// Unwrapped text, logical font size, weight and foreground.
+    Text(String, f32, u16, Ink),
+    /// Image scaled into its layout bounds.
+    Picture(Image),
+}
+impl Visual {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Panel(_, r) => r.is_finite() && *r >= 0.,
+            Self::Text(_, s, w, _) => {
+                s.is_finite() && *s > 0. && *s <= 512. && (1..=1000).contains(w)
+            }
+            _ => true,
+        }
+    }
+    fn accent(&self) -> bool {
+        matches!(
+            self,
+            Self::Panel(Ink::Accent, _) | Self::Text(_, _, _, Ink::Accent)
+        )
+    }
+}
+/// One typed property write.
+pub enum Change {
+    /// Replace content. Text and image changes can affect intrinsic size.
+    Visual(Handle, Visual),
+    /// Replace flex/grid layout properties.
+    Layout(Handle, Box<Style>),
+    /// Change the accent for all dependent nodes.
+    Accent(u32),
+}
+/// Rejected scene operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// Dead handle or a handle from another scene.
+    Stale,
+    /// Invalid size, scale, visual or root operation.
+    Invalid,
+    /// Unsupported or corrupt image.
+    Image,
+    /// The requested physical surface is too large.
+    Surface,
+}
+/// One entry in paint order, in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Draw {
+    /// Retained visual to draw.
+    pub node: Handle,
+    /// Position and size before clipping.
+    pub bounds: Rect,
+    /// Visible bounds after intersecting all ancestors.
+    pub clip: Rect,
+}
+/// Work performed in the most recent frame.
+#[derive(Default, Debug)]
+pub struct Stats {
+    /// Time from desktop draw entry through software presentation.
+    #[cfg(feature = "desktop")]
+    pub present_time: Option<std::time::Duration>,
+    /// Oldest queued input through presentation, when sent via Wake::input.
+    #[cfg(feature = "desktop")]
+    pub queued_latency: Option<std::time::Duration>,
+    /// Number of intrinsic measurement callbacks, including multiple passes.
+    pub measurements: usize,
+    /// Raster cache misses.
+    pub rasterized: usize,
+    /// Entries intersecting damage.
+    pub painted: usize,
+    /// Repaint bounds, absent on an idle frame.
+    pub damage: Option<Rect>,
+}
+struct Node {
+    editor: Option<Editor>,
+    visual: Visual,
+    intrinsic: Option<Size<f32>>,
+    layer: Option<Pixmap>,
+    draw: Option<Draw>,
+    measures: usize,
+}
+impl Node {
+    fn new(visual: Visual) -> Self {
+        Self {
+            editor: None,
+            visual,
+            intrinsic: None,
+            layer: None,
+            draw: None,
+            measures: 0,
+        }
+    }
+}
+/// Retained UI state and its CPU backing store. Own on the UI thread.
+pub struct Scene {
+    trace: contract::Trace,
+    clocks: clock::Clocks,
+    popup: Option<popup::Popup>,
+    scrolls: HashMap<Handle, scroll::Scroll>,
+    input: input::Interaction,
+    id: u64,
+    root: NodeId,
+    layout: TaffyTree<()>,
+    nodes: HashMap<NodeId, Node>,
+    list: Vec<Draw>,
+    width: u32,
+    height: u32,
+    scale: f32,
+    dirty: bool,
+    damage: Damage,
+    accent: u32,
+    pixels: Vec<u32>,
+    fonts: paint::Fonts,
+}
+impl Scene {
+    /// Create an empty, opaque white viewport. Pass physical dimensions.
+    pub fn new(width: u32, height: u32, scale: f32) -> Result<Self, Error> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut layout = TaffyTree::new();
+        layout.disable_rounding();
+        let root = layout.new_leaf(Style::default()).unwrap();
+        let mut scene = Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            trace: Default::default(),
+            input: Default::default(),
+            clocks: Default::default(),
+            popup: None,
+            scrolls: HashMap::new(),
+            root,
+            layout,
+            nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
+            list: Vec::new(),
+            width: 0,
+            height: 0,
+            scale: 1.,
+            dirty: true,
+            damage: Damage::new(0, 0),
+            accent: 0x16655d,
+            pixels: vec![],
+            fonts: Default::default(),
+        };
+        scene.resize(width, height, scale)?;
+        Ok(scene)
+    }
+    /// Root always fills the viewport. Its layout controls child placement.
+    pub fn root(&self) -> Handle {
+        Handle(self.id, self.root)
+    }
+    fn check(&self, h: Handle) -> Result<(), Error> {
+        if h.0 != self.id || !self.nodes.contains_key(&h.1) {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+    /// Reconfigure the viewport. Hidden or minimized windows should skip zero sizes.
+    pub fn resize(&mut self, w: u32, h: u32, scale: f32) -> Result<(), Error> {
+        if !(0.1..=16.).contains(&scale) || w == 0 || h == 0 {
+            return Err(Error::Invalid);
+        }
+        if u64::from(w) * u64::from(h) > 32_000_000 {
+            return Err(Error::Surface);
+        }
+        if (w, h, scale) == (self.width, self.height, self.scale) {
+            return Ok(());
+        }
+        if scale != self.scale {
+            for n in self.nodes.values_mut() {
+                n.layer = None;
+            }
+        }
+        self.width = w;
+        self.height = h;
+        self.scale = scale;
+        self.pixels.resize((w * h) as usize, 0xffffff);
+        self.damage = Damage::new(w as i32, h as i32);
+        self.damage.invalidate_all();
+        self.dirty = true;
+        Ok(())
+    }
+    /// Append a child. Keep the returned handle for future updates.
+    pub fn append(
+        &mut self,
+        parent: Handle,
+        style: Style,
+        visual: Visual,
+    ) -> Result<Handle, Error> {
+        self.check(parent)?;
+        if self.virtual_rows(parent).is_some() {
+            return Err(Error::Invalid);
+        }
+        if !visual.valid() {
+            return Err(Error::Invalid);
+        }
+        let key = self.layout.new_leaf(style).unwrap();
+        self.layout.add_child(parent.1, key).unwrap();
+        self.nodes.insert(key, Node::new(visual));
+        self.dirty = true;
+        let h = Handle(self.id, key);
+        self.record(Event::Mount(h));
+        Ok(h)
+    }
+    /// Dispose a subtree, invalidate its previous bounds and retire every handle.
+    pub fn remove(&mut self, h: Handle) -> Result<(), Error> {
+        self.check(h)?;
+        if h.1 == self.root {
+            return Err(Error::Invalid);
+        }
+        if self
+            .layout
+            .parent(h.1)
+            .is_some_and(|id| self.virtual_rows(Handle(self.id, id)).is_some())
+        {
+            return Err(Error::Invalid);
+        }
+        self.close_scope(h);
+        self.clocks.retire(h);
+        self.scrolls.remove(&h);
+        for child in self.layout.children(h.1).unwrap() {
+            self.remove(Handle(self.id, child))?
+        }
+        self.forget(h);
+        if let Some(old) = self.nodes.remove(&h.1).unwrap().draw {
+            self.damage.invalidate(old.clip)
+        }
+        self.layout.remove(h.1).unwrap();
+        self.record(Event::Dispose(h));
+        self.dirty = true;
+        Ok(())
+    }
+    /// Validate the complete batch before applying any writes. Later writes win.
+    pub fn apply(&mut self, changes: Vec<Change>) -> Result<(), Error> {
+        for op in &changes {
+            match op {
+                Change::Visual(h, v) => {
+                    self.check(*h)?;
+                    if !v.valid() {
+                        return Err(Error::Invalid);
+                    }
+                }
+                Change::Layout(h, _) => self.check(*h)?,
+                Change::Accent(_) => {}
+            }
+        }
+        for op in changes {
+            match op {
+                Change::Layout(h, style) => {
+                    self.record(Event::Layout(h));
+                    self.layout.set_style(h.1, *style).unwrap();
+                    self.dirty = true;
+                }
+                Change::Visual(h, v) => {
+                    self.record(Event::Visual(h));
+                    let n = self.nodes.get_mut(&h.1).unwrap();
+                    if let Some(old) = n.draw {
+                        self.damage.invalidate(old.clip)
+                    }
+                    if matches!(n.visual, Visual::Text(..) | Visual::Picture(_))
+                        || matches!(v, Visual::Text(..) | Visual::Picture(_))
+                    {
+                        n.intrinsic = None;
+                        self.layout.mark_dirty(h.1).unwrap();
+                        self.dirty = true;
+                    }
+                    n.visual = v;
+                    n.layer = None;
+                }
+                Change::Accent(rgb) => {
+                    if self.accent != rgb {
+                        self.invalidate_control(self.focused());
+                        self.record(Event::Accent(rgb));
+                        self.accent = rgb;
+                        for n in self.nodes.values_mut().filter(|n| n.visual.accent()) {
+                            n.layer = None;
+                            if let Some(draw) = n.draw {
+                                self.damage.invalidate(draw.clip)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Last computed bounds, absent if clipped away.
+    pub fn bounds(&self, h: Handle) -> Result<Option<Rect>, Error> {
+        self.check(h)?;
+        Ok(self.nodes[&h.1].draw.map(|d| d.bounds))
+    }
+    /// Read the current visual and layout slots, including pending writes.
+    pub fn properties(&self, h: Handle) -> Result<(&Visual, &Style), Error> {
+        self.check(h)?;
+        Ok((&self.nodes[&h.1].visual, self.layout.style(h.1).unwrap()))
+    }
+    /// Current scene accent in RGB.
+    pub fn accent(&self) -> u32 {
+        self.accent
+    }
+    /// Cumulative measurement callbacks for one node.
+    pub fn measurements(&self, h: Handle) -> Result<usize, Error> {
+        self.check(h)?;
+        Ok(self.nodes[&h.1].measures)
+    }
+    /// Last display list, including transparent containers.
+    pub fn display_list(&self) -> &[Draw] {
+        &self.list
+    }
+    /// Last rendered pixels in row-major 0x00RRGGBB order.
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
+    }
+    /// Save the backing store to a PNG.
+    pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
+        let mut map = Pixmap::new(self.width, self.height).ok_or(Error::Surface)?;
+        for (p, rgb) in map.data_mut().chunks_exact_mut(4).zip(&self.pixels) {
+            p.copy_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8, 255]);
+        }
+        map.save_png(path).map_err(|_| Error::Image)
+    }
+    fn collect(&mut self, key: NodeId, x: f32, y: f32, parent: Option<Rect>) {
+        let l = self.layout.layout(key).unwrap();
+        let (x, y) = self
+            .popup_position(key, l.size.width, l.size.height)
+            .unwrap_or((x + l.location.x, y + l.location.y));
+        let s = self.scale;
+        let bounds = Rect::new(
+            (x * s).floor() as i32,
+            (y * s).floor() as i32,
+            ((x + l.size.width) * s).ceil() as i32,
+            ((y + l.size.height) * s).ceil() as i32,
+        );
+        let draw = bounds
+            .filter(|_| l.size.width > 0. && l.size.height > 0.)
+            .and_then(|bounds| {
+                Some(Draw {
+                    node: Handle(self.id, key),
+                    bounds,
+                    clip: parent?.intersection(bounds)?,
+                })
+            });
+        let n = self.nodes.get_mut(&key).unwrap();
+        if n.draw != draw {
+            for d in [n.draw, draw].into_iter().flatten() {
+                self.damage.invalidate(d.clip)
+            }
+            n.draw = draw;
+        }
+        if let Some(d) = draw {
+            self.list.push(d);
+        }
+        let y = y - self
+            .scrolls
+            .get(&Handle(self.id, key))
+            .map_or(0., scroll::Scroll::translation);
+        let mut children = self.layout.children(key).unwrap();
+        if key == self.root
+            && let Some(p) = self.active_popup()
+        {
+            children.sort_by_key(|k| *k == p.1);
+        }
+        for child in children {
+            self.collect(child, x, y, draw.map(|d| d.clip));
+        }
+    }
+    /// Flush layout and paint once. Clean frames perform neither pass.
+    pub fn render(&mut self) -> Result<Stats, Error> {
+        let mut stats = Stats::default();
+        if self.dirty {
+            let size = Size {
+                width: self.width as f32 / self.scale,
+                height: self.height as f32 / self.scale,
+            };
+            let mut root = self.layout.style(self.root).unwrap().clone();
+            let fixed = size.map(taffy::style_helpers::length);
+            if root.size != fixed {
+                root.size = fixed;
+                self.layout.set_style(self.root, root).unwrap();
+            }
+            for pass in 0..2 {
+                self.layout
+                    .compute_layout_with_measure(
+                        self.root,
+                        size.map(AvailableSpace::Definite),
+                        |input, key, _, style| {
+                            taffy::compute_leaf_layout(
+                                input,
+                                style,
+                                |_, _| 0.,
+                                |known, _| {
+                                    let n = self.nodes.get_mut(&key).unwrap();
+                                    n.measures += 1;
+                                    stats.measurements += 1;
+                                    let m = n
+                                        .intrinsic
+                                        .get_or_insert_with(|| self.fonts.measure(&n.visual));
+                                    Size {
+                                        width: known.width.unwrap_or(m.width),
+                                        height: known.height.unwrap_or(m.height),
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    .unwrap();
+                if pass == 1 || !self.sync_scrolls()? {
+                    break;
+                }
+            }
+            self.list.clear();
+            self.collect(
+                self.root,
+                0.,
+                0.,
+                Rect::new(0, 0, self.width as i32, self.height as i32),
+            );
+            if self
+                .popup
+                .as_ref()
+                .is_some_and(|p| self.nodes[&p.owner.1].draw.is_none())
+            {
+                self.dismiss();
+                self.list.retain(|d| self.nodes.contains_key(&d.node.1));
+            }
+            self.reconcile();
+            self.dirty = false;
+        }
+        if let Some(area) = self.damage.take() {
+            stats.damage = Some(area);
+            if let Err(e) = self.paint(area, &mut stats) {
+                self.damage.invalidate(area);
+                return Err(e);
+            }
+            self.paint_focus(area);
+            self.record(Event::Frame(area));
+        }
+        Ok(stats)
+    }
+}
+
+impl Scene {
+    /// Viewport size in logical pixels.
+    pub fn logical_size(&self) -> [f32; 2] {
+        [
+            self.width as f32 / self.scale,
+            self.height as f32 / self.scale,
+        ]
+    }
+}

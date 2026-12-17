@@ -1,0 +1,156 @@
+use super::*;
+use std::collections::VecDeque;
+/// Integration protocol revision, independent of the Cargo package version.
+pub const CONTRACT_VERSION: u16 = 1;
+/// Available capabilities and their individual schema revisions.
+pub const CAPABILITIES: &[(&str, u16)] = &[
+    ("scene", 1),
+    ("layout", 1),
+    ("paint", 1),
+    ("batch", 1),
+    ("input", 1),
+    ("editor", 1),
+    ("scroll", 1),
+    ("popup", 1),
+    ("clock", 1),
+    ("trace", 1),
+    #[cfg(feature = "desktop")]
+    ("desktop", 1),
+];
+/// Successful writes and routed events. No text contents are recorded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// A new handle became live.
+    Mount(Handle),
+    /// A handle was retired.
+    Dispose(Handle),
+    /// The caller wrote the layout slot.
+    Layout(Handle),
+    /// The caller wrote the visual slot.
+    Visual(Handle),
+    /// A new RGB accent took effect.
+    Accent(u32),
+    /// Control metadata was registered or replaced.
+    Semantics(Handle),
+    /// A field was initialized by the caller.
+    SetText(Handle),
+    /// An editing command changed the committed value.
+    Edited(Handle),
+    /// A vertical viewport moved to a logical offset.
+    Scroll(Handle, f64),
+    /// An input entered the router.
+    Input(Input),
+    /// Focus changed, including focus recovery after disposal.
+    Focus(Option<Handle>),
+    /// The router emitted an activation.
+    Activate(Handle),
+    /// A render completed with physical damage.
+    Frame(Rect),
+}
+/// Ordered event record. A sequence gap indicates dropped records.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Record {
+    /// Monotonic within a trace session, starting at one.
+    pub sequence: u64,
+    /// Routed event or write.
+    pub event: Event,
+}
+#[derive(Default)]
+pub(super) struct Trace {
+    capacity: usize,
+    seq: u64,
+    records: VecDeque<Record>,
+}
+/// Read-only state of a visible node, in paint order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    /// Geometry in physical pixels.
+    pub draw: Draw,
+    /// Control name and role if registered.
+    pub control: Option<(String, Role)>,
+    /// Committed editor contents, excluding composition.
+    pub value: Option<String>,
+    /// Logical scroll offset and maximum.
+    pub scroll: Option<(f64, f64)>,
+}
+/// Owned snapshot of a flushed scene. Includes field values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    /// Schema revision.
+    pub version: u16,
+    /// Physical width and height.
+    pub size: [u32; 2],
+    /// Physical pixels per logical pixel.
+    pub scale: f32,
+    /// Theme accent.
+    pub accent: u32,
+    /// Keyboard focus.
+    pub focus: Option<Handle>,
+    /// Pointer capture.
+    pub capture: Option<Handle>,
+    /// Active modal overlay.
+    pub popup: Option<Handle>,
+    /// Visible primitives.
+    pub views: Vec<View>,
+}
+impl Scene {
+    /// Reset the trace and keep at most the newest limit records. Zero disables tracing.
+    pub fn trace(&mut self, limit: usize) {
+        self.trace = Trace {
+            capacity: limit,
+            ..Default::default()
+        };
+    }
+    /// Iterate retained events without consuming them.
+    pub fn records(&self) -> impl Iterator<Item = &Record> {
+        self.trace.records.iter()
+    }
+    /// Consume all retained events without resetting the sequence.
+    pub fn drain_records(&mut self) -> impl Iterator<Item = Record> + '_ {
+        self.trace.records.drain(..)
+    }
+    pub(super) fn record(&mut self, event: Event) {
+        let t = &mut self.trace;
+        if t.capacity == 0 {
+            return;
+        }
+        if t.records.len() == t.capacity {
+            t.records.pop_front();
+        }
+        t.seq += 1;
+        t.records.push_back(Record {
+            sequence: t.seq,
+            event,
+        });
+    }
+    pub(super) fn tracing(&self) -> bool {
+        self.trace.capacity != 0
+    }
+    /// Read visible state after render. Returns None while geometry or paint is pending.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        if self.dirty || self.damage.pending().is_some() {
+            return None;
+        }
+        Some(Snapshot {
+            version: CONTRACT_VERSION,
+            size: [self.width, self.height],
+            scale: self.scale,
+            accent: self.accent,
+            focus: self.focused(),
+            capture: self.captured(),
+            popup: self.active_popup(),
+            views: self
+                .list
+                .iter()
+                .map(|&draw| View {
+                    draw,
+                    control: self
+                        .semantics(draw.node)
+                        .map(|(n, r)| (n.to_owned(), r.clone())),
+                    value: self.editor(draw.node).map(|e| e.text().to_owned()),
+                    scroll: self.scroll_range(draw.node),
+                })
+                .collect(),
+        })
+    }
+}

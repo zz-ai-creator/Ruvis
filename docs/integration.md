@@ -1,0 +1,28 @@
+# Ruvis integration contract v1
+
+[简体中文](integration.zh-CN.md) · [Measurements](measurements.md) · [Rust API](../crates/ruvis/src/ui/contract.rs)
+
+Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILITIES` before mounting. Each entry is a name and a `u16` revision. These describe the Rust API in this checkout. Handles are opaque and scoped to one scene. There is no stable binary ABI. The dependency-free default exposes geometry only.
+
+| Capability | Revision | Inputs and defaults | Readback and events |
+|---|---:|---|---|
+| scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
+| layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |
+| paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG or SVG). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |
+| batch | 1 | `apply(Vec<Change>)` validates handles and visual parameters before writing in order. | Layout and Visual report writes, Accent reports a changed value. Invalid batches emit no writes. |
+| input | 1 | `control` registers a label and role. `dispatch(Input)` accepts physical pointer coordinates, Tab direction, activation, focus and cancellation. | `focused`, `captured` and optional activated handle. |
+| editor | 1 | `text_field` initializes single-line text. `Edit` operates on grapheme clusters. | SetText marks initialization. Edited marks committed changes through the editing path. Preedit stays provisional. |
+| scroll | 1 | `scroll_area` or `virtual_list` with logical vertical offset, initially zero. | `scroll_range` and `Scroll(handle,offset)` for explicit moves. |
+| popup | 1 | `popup` mounts one modal overlay. Initially absent. | `active_popup`, focus transitions and disposal. |
+| clock | 1 | `timer` and `animate` use nonzero Duration. No jobs by default. | `deadline`, `tick`, `stop`. |
+| trace | 1 | `trace(limit)` starts a bounded session. Zero disables it. | `records` borrows, `drain_records` consumes. `snapshot` requires a flushed view. |
+| desktop | 1 | Only with `desktop`. Wait-driven window, `Wake::update`, synthetic `input`, resize and close. | Post-presentation callback receives scene, statistics and proxy. |
+
+## Call order
+
+1. Append nodes, retain their handles, register controls and call `render`. A snapshot owns visible geometry, control metadata, scroll state and committed field values. Treat it as application data. Read visual and layout slots through `properties`. Copy `pixels` separately for image comparison.
+2. Route input and use its returned activation once. The application owns application state. Update properties in a batch and render. Traces describe router calls and writes, not every raw platform message. They omit text contents. A direct programmatic edit uses the same editing path as keyboard input. Use `text_field` to reset a field and its history.
+3. Trace sequence numbers start at one. A gap means the bounded queue lost old events. Resynchronize with a fresh snapshot. Tracing is off by default. The desktop callback can inspect `records` using the last observed sequence.
+4. Dispose on the UI thread. A worker can queue a short constructor via `Wake::update`. Queue acceptance does not imply successful application. A delayed write to a retired handle rejects its whole batch. Stop producing work when the proxy reports closure.
+
+Run `cargo run --locked --features ui --example trace`. The [fixture](../crates/ruvis/examples/trace.rs) emits Down → Focus → Up → Activate → Semantics → Accent → Frame. [Integration tests](../crates/ruvis/tests/contract.rs) check sequence numbers, overflow, stale batches, physical bounds and exact font-independent pixels. The [desktop measurement fixture](../crates/ruvis/examples/settings/measure.rs) exercises delayed input and rejection after shutdown.

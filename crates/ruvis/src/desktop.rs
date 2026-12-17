@@ -1,0 +1,348 @@
+//! Wait-driven desktop host. Only owned updates cross the event queue.
+mod access;
+mod edit;
+use crate::ui::{Change, Handle, Input, Scene, Stats};
+use softbuffer::{Context, Surface};
+use std::time::Instant;
+use std::{format, num::NonZeroU32, prelude::rust_2021::*, sync::Arc};
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    window::{Window, WindowId},
+};
+use winit::{
+    event::{ElementState, MouseButton},
+    keyboard::{Key, NamedKey},
+};
+
+impl From<accesskit_winit::Event> for Message {
+    fn from(e: accesskit_winit::Event) -> Self {
+        Self::Access(e)
+    }
+}
+enum Message {
+    Input(Instant, Input),
+    Access(accesskit_winit::Event),
+    Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
+    Resize(u32, u32),
+    Close,
+}
+/// Sendable event-loop proxy. No native window handles cross threads.
+#[derive(Clone)]
+pub struct Wake(EventLoopProxy<Message>);
+impl Wake {
+    /// Queue synthetic input through the same router used by native input.
+    pub fn input(&self, event: Input) -> bool {
+        self.0
+            .send_event(Message::Input(Instant::now(), event))
+            .is_ok()
+    }
+    /// Queue a short UI-thread batch constructor and wake a sleeping event loop. False indicates shutdown.
+    pub fn update(&self, batch: impl FnOnce() -> Vec<Change> + Send + 'static) -> bool {
+        self.0.send_event(Message::Update(Box::new(batch))).is_ok()
+    }
+    /// Ask the window manager for a logical client size.
+    pub fn resize(&self, width: u32, height: u32) -> bool {
+        width > 0 && height > 0 && self.0.send_event(Message::Resize(width, height)).is_ok()
+    }
+    /// Request clean shutdown.
+    pub fn close(&self) -> bool {
+        self.0.send_event(Message::Close).is_ok()
+    }
+}
+struct Host<F, G> {
+    queued: Option<Instant>,
+    adapter: Option<accesskit_winit::Adapter>,
+    activate: G,
+    cursor: Option<(i32, i32)>,
+    shift: bool,
+    shortcut: bool,
+    clipboard: Option<arboard::Clipboard>,
+    ime_allowed: bool,
+    title: String,
+    scene: Scene,
+    surface: Option<Surface<Arc<Window>, Arc<Window>>>,
+    window: Option<Arc<Window>>,
+    wake: Wake,
+    callback: F,
+    error: Option<String>,
+}
+impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
+    fn route(&mut self, input: Input) {
+        let before = (
+            self.scene.focused(),
+            self.scene.captured(),
+            self.scene.active_popup(),
+        );
+        let action = self.scene.dispatch(input);
+        if let Some(h) = action.filter(|h| self.scene.editor(*h).is_none()) {
+            (self.activate)(&mut self.scene, h)
+        }
+        self.sync_ime();
+        if self.editing()
+            || action.is_some()
+            || before
+                != (
+                    self.scene.focused(),
+                    self.scene.captured(),
+                    self.scene.active_popup(),
+                )
+        {
+            if let Some(w) = &self.window {
+                w.request_redraw()
+            }
+        }
+    }
+    fn open(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
+        let [w, h] = self.scene.logical_size();
+        let attrs = Window::default_attributes()
+            .with_visible(false)
+            .with_title(&self.title)
+            .with_inner_size(LogicalSize::new(w, h));
+        let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
+        self.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
+            events,
+            &window,
+            self.wake.0.clone(),
+        ));
+        window.set_visible(true);
+        let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
+        self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
+        window.request_redraw();
+        self.window = Some(window);
+        Ok(())
+    }
+    fn draw(&mut self) -> Result<(), String> {
+        let started = Instant::now();
+        let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
+            return Ok(());
+        };
+        let size = window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return Ok(());
+        };
+        self.scene
+            .resize(w.get(), h.get(), window.scale_factor() as f32)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
+        surface.resize(w, h).map_err(|e| e.to_string())?;
+        let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
+        window.pre_present_notify();
+        let result = if let Some(d) = stats.damage.filter(|_| buffer.age() == 1) {
+            let [l, t, r, b] = d.edges();
+            let stride = w.get() as usize;
+            for j in t..b {
+                let row = j as usize * stride;
+                let span = row + l as usize..row + r as usize;
+                buffer[span.clone()].copy_from_slice(&self.scene.pixels()[span]);
+            }
+            buffer.present_with_damage(&[softbuffer::Rect {
+                x: l as u32,
+                y: t as u32,
+                width: r.abs_diff(l).try_into().unwrap(),
+                height: b.abs_diff(t).try_into().unwrap(),
+            }])
+        } else {
+            buffer.copy_from_slice(self.scene.pixels());
+            buffer.present()
+        };
+        result.map_err(|e| e.to_string())?;
+        let end = Instant::now();
+        stats.present_time = Some(end - started);
+        stats.queued_latency = self.queued.take().map(|t| end.saturating_duration_since(t));
+        if let Some(a) = &mut self.adapter {
+            a.update_if_active(|| access::tree(&self.scene, &self.title));
+        }
+        self.sync_ime();
+        (self.callback)(&self.scene, &stats, &self.wake);
+        Ok(())
+    }
+}
+impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationHandler<Message>
+    for Host<F, G>
+{
+    fn about_to_wait(&mut self, e: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            if self.scene.tick(Instant::now()) > 0 {
+                w.request_redraw();
+            }
+            e.set_control_flow(
+                self.scene
+                    .deadline()
+                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            );
+        } else {
+            e.set_control_flow(ControlFlow::Wait)
+        }
+    }
+    fn resumed(&mut self, e: &ActiveEventLoop) {
+        if self.window.is_none() {
+            if let Err(err) = self.open(e) {
+                self.error = Some(err);
+                e.exit()
+            }
+        }
+    }
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.adapter = None;
+        self.ime_allowed = false;
+        self.scene.dispatch(Input::Blur);
+        self.surface = None;
+        self.window = None;
+    }
+    fn user_event(&mut self, e: &ActiveEventLoop, msg: Message) {
+        match msg {
+            Message::Access(event) => {
+                if self.window.as_ref().map(|w| w.id()) != Some(event.window_id) {
+                    return;
+                }
+                match event.window_event {
+                    accesskit_winit::WindowEvent::InitialTreeRequested => {
+                        self.window.as_ref().unwrap().request_redraw()
+                    }
+                    accesskit_winit::WindowEvent::ActionRequested(req) => {
+                        if let Some(ev) = access::input(&self.scene, req) {
+                            self.route(ev)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Message::Input(start, event) => {
+                self.queued.get_or_insert(start);
+                self.route(event);
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            Message::Close => e.exit(),
+            Message::Resize(w, h) => {
+                if let Some(window) = &self.window {
+                    let _ = window.request_inner_size(LogicalSize::new(w, h));
+                    window.request_redraw();
+                }
+            }
+            Message::Update(batch) => match self.scene.apply(batch()) {
+                Ok(()) => {
+                    if let Some(w) = &self.window {
+                        w.request_redraw()
+                    }
+                }
+                Err(reason) => std::eprintln!("Ruvis rejected update: {reason:?}"),
+            },
+        }
+    }
+    fn window_event(&mut self, e: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.window.as_ref().map(|w| w.id()) != Some(id) {
+            return;
+        }
+        if let Some(a) = &mut self.adapter {
+            a.process_event(self.window.as_ref().unwrap(), &event);
+        }
+        match event {
+            WindowEvent::Focused(false) => {
+                self.shift = false;
+                self.shortcut = false;
+                self.route(Input::Blur);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
+                if self.scene.captured().is_some() && self.editing() {
+                    self.scene.place_caret(position.x.floor() as i32, true);
+                    self.window.as_ref().unwrap().request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let (Some((x, y)), Some(w)) = (self.cursor, &self.window) {
+                    let dy = match delta {
+                        winit::event::MouseScrollDelta::LineDelta(_, dy) => dy as f64 * 36.,
+                        winit::event::MouseScrollDelta::PixelDelta(p) => p.y / w.scale_factor(),
+                    };
+                    if self.scene.wheel(x, y, -dy) {
+                        w.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } => {
+                let (x, y) = self.cursor.unwrap_or((-1, -1));
+                self.route(if state == ElementState::Pressed {
+                    Input::Down(x, y)
+                } else {
+                    Input::Up(x, y)
+                });
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let m = m.state();
+                self.shift = m.shift_key();
+                self.shortcut = if cfg!(target_os = "macos") {
+                    m.super_key()
+                } else {
+                    m.control_key() && !m.alt_key()
+                };
+            }
+            WindowEvent::Ime(event) => self.ime(event),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed => self.key(event),
+            WindowEvent::CloseRequested => e.exit(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.window.as_ref().unwrap().request_redraw()
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(err) = self.draw() {
+                    self.error = Some(err);
+                    e.exit()
+                }
+            }
+            _ => {}
+        }
+    }
+}
+/// Run one native window on the main thread. The callback follows a successful presentation.
+pub fn run(
+    title: &str,
+    scene: Scene,
+    on_present: impl FnMut(&Scene, &Stats, &Wake),
+) -> Result<(), String> {
+    run_interactive(title, scene, |_, _| {}, on_present)
+}
+/// Run a native window and handle activations synchronously on the UI thread.
+pub fn run_interactive(
+    title: &str,
+    scene: Scene,
+    activate: impl FnMut(&mut Scene, Handle),
+    on_present: impl FnMut(&Scene, &Stats, &Wake),
+) -> Result<(), String> {
+    let events = EventLoop::<Message>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
+    events.set_control_flow(ControlFlow::Wait);
+    let mut host = Host {
+        queued: None,
+        adapter: None,
+        activate,
+        cursor: None,
+        shift: false,
+        shortcut: false,
+        clipboard: None,
+        ime_allowed: false,
+        title: title.into(),
+        scene,
+        surface: None,
+        window: None,
+        wake: Wake(events.create_proxy()),
+        callback: on_present,
+        error: None,
+    };
+    events.run_app(&mut host).map_err(|e| e.to_string())?;
+    host.error.map_or(Ok(()), Err)
+}

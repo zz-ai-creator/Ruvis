@@ -1,8 +1,3 @@
-#![no_std]
-#![forbid(unsafe_code)]
-#![deny(missing_docs)]
-#![doc = include_str!("../README.md")]
-
 /// A nonempty, half-open rectangle in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -57,6 +52,10 @@ pub struct Damage {
     pending: Option<Rect>,
 }
 impl Damage {
+    /// Inspect pending damage without consuming it.
+    pub fn pending(&self) -> Option<Rect> {
+        self.pending
+    }
     /// Starts clean. Nonpositive dimensions produce an empty surface.
     pub const fn new(width: i32, height: i32) -> Self {
         Self {

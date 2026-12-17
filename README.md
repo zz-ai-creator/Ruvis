@@ -7,6 +7,45 @@ rendering are outside the scope of this release.
 
 [M9 engine architecture and delivery plan](docs/m9.md) · [简体中文](docs/m9.zh-CN.md)
 
+[Integration contract v1](docs/integration.md) · [Release measurements](docs/measurements.md)
+
+## Run the development version
+
+The default build retains the dependency-free geometry core. Enable `ui` for
+a retained scene with offscreen rendering or `desktop` for a native window.
+Both optional builds require Rust 1.89 or newer and system fonts for text.
+Run from the repository root.
+
+```sh
+cargo run --locked --features desktop --example settings
+cargo run --locked --features desktop --example settings -- --smoke
+cargo run --locked --features desktop --example settings -- --history
+cargo run --locked --features ui --example trace
+cargo test --locked --all-features --all-targets
+cargo test --locked --all-features --doc
+```
+
+The settings example supports four pages, accent selection and in-memory switches.
+Use Tab or Shift+Tab to move focus, Enter or Space to activate and Escape to
+cancel a pointer press. Open General → Workspace name to test single-line editing,
+selection, clipboard shortcuts and the system input method. Settings last
+until the window closes. The demo does not change operating system settings. Smoke mode saves `target/settings.png`, wakes the window from another
+thread, verifies a partial update, requests a resize and exits. Use `--snapshot`
+for a single offscreen image without opening a window.
+
+Open Notifications or use `--history` for a generated history of 100,000 events.
+Scroll with the wheel or focus the list and use the arrow keys, Page Up,
+Page Down, Home and End. Open the sort menu and choose an order with the
+arrow keys and Enter. Escape dismisses the menu. Reduce motion skips the
+menu color transition.
+
+## Workspace
+
+- [crates/ruvis/src](crates/ruvis/src) contains the public library, geometry core, retained UI and desktop host.
+- [crates/ruvis/tests](crates/ruvis/tests) exercises the public API.
+- [crates/ruvis/examples](crates/ruvis/examples) contains the settings preview and its artwork.
+- [docs](docs) contains engine design and milestones.
+
 ## Track a moving element
 
 Invalidate both the old and new bounds. At frame time, take the smallest
