@@ -135,6 +135,52 @@ mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
     #[test]
+    fn text_input_accessibility_and_ime_share_client_pixels() {
+        for scale in [1., 1.25, 2.] {
+            let mut s = Scene::new(800, 600, scale).unwrap();
+            let field = s
+                .append(
+                    s.root(),
+                    Style {
+                        position: Position::Absolute,
+                        inset: crate::ui::taffy::prelude::Rect {
+                            left: length(80.),
+                            top: length(40.),
+                            right: auto(),
+                            bottom: auto(),
+                        },
+                        size: Size {
+                            width: length(200.),
+                            height: length(32.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.text_field(field, "Search", "Query").unwrap();
+            s.render().unwrap();
+            s.dispatch(Input::Focus(field));
+            s.render().unwrap();
+            let t = tree(&s, "Input");
+            let rect = t
+                .nodes
+                .iter()
+                .find(|entry| entry.0 == field.access_id())
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            let edges = s.bounds(field).unwrap().unwrap().edges();
+            assert_eq!(edges, [80., 40., 280., 72.].map(|v| (v * scale) as i32));
+            assert_eq!([rect.x0, rect.y0, rect.x1, rect.y1], edges.map(f64::from));
+            let [x, y, h] = s.caret_area().unwrap();
+            let [l, t, r, b] = edges;
+            assert!((l..r).contains(&x) && y >= t && h > 0 && y + h <= b);
+        }
+    }
+
+    #[test]
     fn menu_relationships_and_disabled_actions() {
         let mut s = Scene::new(360, 90, 1.).unwrap();
         let mut nodes = Vec::new();

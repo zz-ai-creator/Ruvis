@@ -99,7 +99,15 @@ impl FrameGate {
         self.last = Some(now);
     }
 }
+fn client_size(w: f32, h: f32, scale: Option<f32>) -> winit::dpi::Size {
+    let logical = LogicalSize::new(w, h);
+    match scale {
+        Some(value) => logical.to_physical::<u32>(value as f64).into(),
+        None => logical.into(),
+    }
+}
 struct Host<F, G> {
+    fixed_scale: Option<f32>,
     decorated: bool,
     transparent: bool,
     owner: Option<usize>,
@@ -158,7 +166,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             .with_transparent(self.transparent)
             .with_visible(false)
             .with_title(&self.title)
-            .with_inner_size(LogicalSize::new(w, h));
+            .with_inner_size(client_size(w, h, self.fixed_scale));
         let attrs = windows::owned(attrs, parent);
         let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
         self.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
@@ -186,7 +194,12 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             return Ok(());
         };
         self.scene
-            .resize(w.get(), h.get(), window.scale_factor() as f32)
+            .resize(
+                w.get(),
+                h.get(),
+                self.fixed_scale
+                    .unwrap_or_else(|| window.scale_factor() as f32),
+            )
             .map_err(|e| format!("{e:?}"))?;
         (self.before_render)(&mut self.scene);
         #[cfg(all(feature = "gles", windows))]
@@ -327,7 +340,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             Message::Close => e.exit(),
             Message::Resize(w, h) => {
                 if let Some(window) = &self.window {
-                    let _ = window.request_inner_size(LogicalSize::new(w, h));
+                    let _ = window.request_inner_size(client_size(
+                        w as f32,
+                        h as f32,
+                        self.fixed_scale,
+                    ));
                     window.request_redraw();
                 }
             }
@@ -392,7 +409,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                             (dx as f64 * 36., dy as f64 * 36.)
                         }
                         winit::event::MouseScrollDelta::PixelDelta(p) => {
-                            (p.x / w.scale_factor(), p.y / w.scale_factor())
+                            let scale = self
+                                .fixed_scale
+                                .map(f64::from)
+                                .unwrap_or_else(|| w.scale_factor());
+                            (p.x / scale, p.y / scale)
                         }
                     };
                     if self.scene.wheel_xy(x, y, -dx, -dy) {
@@ -480,6 +501,39 @@ pub fn run_with_frame(
     before_render: impl FnMut(&mut Scene) + 'static,
     on_present: impl FnMut(&Scene, &Stats, &Wake),
 ) -> Result<(), String> {
+    run_frame_loop(title, scene, None, activate, before_render, on_present)
+}
+/// Run a single window at a fixed number of physical pixels per logical unit.
+/// The client size and pixel wheel deltas use this scale independently of
+/// monitor DPI. Use run_with_frame to follow the system automatically.
+pub fn run_with_frame_at_scale(
+    title: &str,
+    scene: Scene,
+    scale: f32,
+    activate: impl FnMut(&mut Scene, Handle),
+    before_render: impl FnMut(&mut Scene) + 'static,
+    on_present: impl FnMut(&Scene, &Stats, &Wake),
+) -> Result<(), String> {
+    if !(0.1..=16.).contains(&scale) {
+        return Err("Invalid content scale".into());
+    }
+    run_frame_loop(
+        title,
+        scene,
+        Some(scale),
+        activate,
+        before_render,
+        on_present,
+    )
+}
+fn run_frame_loop(
+    title: &str,
+    scene: Scene,
+    fixed_scale: Option<f32>,
+    activate: impl FnMut(&mut Scene, Handle),
+    before_render: impl FnMut(&mut Scene) + 'static,
+    on_present: impl FnMut(&Scene, &Stats, &Wake),
+) -> Result<(), String> {
     let mut scene = scene;
     scene.warm_fonts();
     let events = EventLoop::<Message>::with_user_event()
@@ -487,6 +541,7 @@ pub fn run_with_frame(
         .map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
+        fixed_scale,
         decorated: true,
         transparent: false,
         owner: None,
@@ -524,6 +579,24 @@ fn appearance(t: winit::window::Theme) -> crate::ui::Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn content_scale_is_independent_of_monitor_scale() {
+        let size = |scale| client_size(800., 600., scale).to_physical::<u32>(1.25);
+        assert_eq!(size(None), winit::dpi::PhysicalSize::new(1000, 750));
+        assert_eq!(size(Some(1.)), winit::dpi::PhysicalSize::new(800, 600));
+        assert_eq!(size(Some(1.5)), winit::dpi::PhysicalSize::new(1200, 900));
+        for invalid in [0., -1., f32::NAN, f32::INFINITY, 17.] {
+            let result = run_with_frame_at_scale(
+                "Scale",
+                Scene::new(10, 10, 1.).unwrap(),
+                invalid,
+                |_, _| {},
+                |_| {},
+                |_, _, _| {},
+            );
+            assert!(result.is_err());
+        }
+    }
     #[test]
     fn burst_updates_share_a_request_and_stop_waking_when_idle() {
         let mut gate = FrameGate::default();

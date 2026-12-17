@@ -247,6 +247,7 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
         .map(|(i, mut s)| {
             s.scene.warm_fonts();
             Some(Host {
+                fixed_scale: None,
                 decorated: s.decorated,
                 transparent: s.transparent,
                 owner: s.owner,

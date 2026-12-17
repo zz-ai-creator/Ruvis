@@ -195,10 +195,13 @@ pub struct Stats {
     pub gradient_builds: usize,
     /// Backdrop buffers reused without growing their allocation.
     pub backdrop_hits: usize,
-    /// Time from desktop draw entry through software presentation.
+    /// Desktop draw entry through software present or GPU swap return.
+    /// Includes resize and the frame hook. Excludes subsequent accessibility
+    /// and IME updates. This does not measure display scanout.
     #[cfg(feature = "desktop")]
     pub present_time: Option<std::time::Duration>,
-    /// Oldest queued input through presentation, when sent via Wake::input.
+    /// Oldest processed Wake::input enqueue through present return.
+    /// Native input and Wake::update do not start this timer.
     #[cfg(feature = "desktop")]
     pub queued_latency: Option<std::time::Duration>,
     /// Number of intrinsic measurement callbacks, including multiple passes.
@@ -1041,6 +1044,11 @@ impl Scene {
 }
 
 impl Scene {
+    /// Current client surface dimensions in physical pixels.
+    pub fn physical_size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
     /// Viewport size in logical pixels.
     pub fn logical_size(&self) -> [f32; 2] {
         [

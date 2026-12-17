@@ -31,7 +31,7 @@ fn label(row: usize, revision: usize) -> Visual {
         Ink::Rgb(0x202020),
     )
 }
-fn build(case: &str) -> (Scene, Handle, Handle, Vec<Handle>) {
+fn create(case: &str) -> (Scene, Handle, Handle, Vec<Handle>) {
     let mut s = Scene::new(800, 600, 1.).unwrap();
     let field = s
         .append(
@@ -83,6 +83,11 @@ fn build(case: &str) -> (Scene, Handle, Handle, Vec<Handle>) {
             s.append(button, box_at(8., 6., 780., 20.), visual).unwrap()
         })
         .collect();
+    (s, field, list, rows)
+}
+
+fn build(case: &str) -> (Scene, Handle, Handle, Vec<Handle>) {
+    let (mut s, field, list, rows) = create(case);
     s.render().unwrap();
     (s, field, list, rows)
 }
@@ -172,8 +177,18 @@ fn panels(verify: bool) {
     }
 }
 
+#[cfg(all(feature = "gles", windows))]
+#[path = "baseline/desktop.rs"]
+mod desktop;
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("--window") => {
+            #[cfg(all(feature = "gles", windows))]
+            return desktop::run();
+            #[cfg(not(all(feature = "gles", windows)))]
+            panic!("--window requires Windows and --features gles");
+        }
         Some("--panels") => return panels(false),
         Some("--verify") => return panels(true),
         _ => {}
