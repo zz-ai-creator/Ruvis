@@ -160,6 +160,14 @@ pub struct Draw {
 /// Work performed in the most recent frame.
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Inclusive time resolving layout and collecting visible nodes when timing is enabled.
+    pub layout_time: std::time::Duration,
+    /// Inclusive time submitting damaged regions, excluding window presentation.
+    pub paint_time: std::time::Duration,
+    /// Text leaf callbacks including baseline calculation, nested in layout time.
+    pub text_layout_time: std::time::Duration,
+    /// Software label and editor content work, nested in paint time.
+    pub text_paint_time: std::time::Duration,
     /// Active hardware renderer string for a successful GLES presentation.
     #[cfg(feature = "gles")]
     pub gpu_renderer: Option<String>,
@@ -313,6 +321,7 @@ pub struct Scene {
     width: u32,
     height: u32,
     scale: f32,
+    render_timing: bool,
     pub(crate) dirty: bool,
     damage: Regions,
     accent: u32,
@@ -353,6 +362,7 @@ impl Scene {
             width: 0,
             height: 0,
             scale: 1.,
+            render_timing: false,
             dirty: true,
             damage: Regions::default(),
             accent: 0x16655d,
@@ -816,6 +826,10 @@ impl Scene {
         }
         self.nodes.get_mut(&key).unwrap().end = self.list.len();
     }
+    /// Enable optional per-render wall times. Disabled by default.
+    pub fn set_render_timing(&mut self, enabled: bool) {
+        self.render_timing = enabled;
+    }
     /// Flush layout and paint once. Clean frames perform neither pass.
     pub fn render(&mut self) -> Result<Stats, Error> {
         self.render_to(Self::submit)
@@ -868,6 +882,9 @@ impl Scene {
                         self.root,
                         size.map(AvailableSpace::Definite),
                         |input, key, _, style| {
+                            let text_start = (self.render_timing
+                                && matches!(self.nodes[&key].visual, Visual::Text(..)))
+                            .then(std::time::Instant::now);
                             let mut output = taffy::compute_leaf_layout(
                                 input,
                                 style,
@@ -894,7 +911,7 @@ impl Scene {
                                                 height: known.height.unwrap_or(flow.height.ceil()),
                                             };
                                         }
-                                        let m = self.fonts.measure_text(
+                                        let m = self.fonts.leaf_metrics(
                                             text,
                                             *size,
                                             *weight,
@@ -902,8 +919,8 @@ impl Scene {
                                             width,
                                         );
                                         return Size {
-                                            width: known.width.unwrap_or(m.width),
-                                            height: known.height.unwrap_or(m.height),
+                                            width: known.width.unwrap_or(m.size.width),
+                                            height: known.height.unwrap_or(m.size.height),
                                         };
                                     }
                                     let m = n
@@ -931,19 +948,26 @@ impl Scene {
                                 if let Some(flow) = &n.flow {
                                     output.baselines.first = Some(inset.top + flow.first);
                                     output.baselines.last = Some(inset.top + flow.last);
+                                    if let Some(t) = text_start {
+                                        stats.text_layout_time += t.elapsed();
+                                    }
                                     return output;
                                 }
                                 let width = (n.text_style != TextStyle::default()).then_some(
                                     (output.size.width - inset.left - inset.right).max(1.),
                                 );
-                                let buffer =
-                                    self.fonts
-                                        .styled(text, *size, *weight, &n.text_style, width);
-                                for run in paint::aligned_runs(&buffer, 1.) {
-                                    let baseline = inset.top + run.line_y;
-                                    output.baselines.first.get_or_insert(baseline);
-                                    output.baselines.last = Some(baseline);
-                                }
+                                let m = self.fonts.leaf_metrics(
+                                    text,
+                                    *size,
+                                    *weight,
+                                    &n.text_style,
+                                    width,
+                                );
+                                output.baselines.first = m.first.map(|v| inset.top + v);
+                                output.baselines.last = m.last.map(|v| inset.top + v);
+                            }
+                            if let Some(t) = text_start {
+                                stats.text_layout_time += t.elapsed();
                             }
                             output
                         },
@@ -992,13 +1016,21 @@ impl Scene {
             self.redraw_all();
         }
         let mut stats = Stats::default();
+        let start = self.render_timing.then(std::time::Instant::now);
         self.resolve_layout(&mut stats)?;
+        if let Some(t) = start {
+            stats.layout_time = t.elapsed();
+        }
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);
             let parts = self.damage.take();
+            let start = self.render_timing.then(std::time::Instant::now);
             if let Err(e) = submit(self, &parts, &mut stats) {
                 self.damage.invalidate(area);
                 return Err(e);
+            }
+            if let Some(t) = start {
+                stats.paint_time = t.elapsed();
             }
             stats.regions = parts;
             self.record(Event::Frame(area));

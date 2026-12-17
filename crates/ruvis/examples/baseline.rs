@@ -31,7 +31,7 @@ fn label(row: usize, revision: usize) -> Visual {
         Ink::Rgb(0x202020),
     )
 }
-fn build() -> (Scene, Handle, Handle, Vec<Handle>) {
+fn build(case: &str) -> (Scene, Handle, Handle, Vec<Handle>) {
     let mut s = Scene::new(800, 600, 1.).unwrap();
     let field = s
         .append(
@@ -47,17 +47,40 @@ fn build() -> (Scene, Handle, Handle, Vec<Handle>) {
     s.scroll_area(list, 3200.).unwrap();
     let rows = (0..100)
         .map(|i| {
+            let mut row = box_at(0., 32. * i as f32, 800., 32.);
+            let border = matches!(case, "border" | "rounded" | "clip" | "text" | "reference");
+            if border {
+                row.border = Rect::length(1.);
+            }
             let button = s
-                .append(
-                    list,
-                    box_at(0., 32. * i as f32, 800., 32.),
-                    Visual::Panel(Ink::Rgb(0xeeeeee), 0.),
+                .append(list, row, Visual::Panel(Ink::Rgb(0xeeeeee), 0.))
+                .unwrap();
+            if border {
+                let ink = Ink::Rgb(0xbdbdbd);
+                s.set_decoration(
+                    button,
+                    Decoration {
+                        radii: if case == "border" { [0.; 4] } else { [4.; 4] },
+                        border: Some(ink),
+                        shadow: None,
+                    },
                 )
                 .unwrap();
+                if case == "reference" {
+                    s.set_border_colors(button, Some([ink; 4])).unwrap();
+                }
+                if case == "clip" {
+                    s.set_clip_radius(button, 4.).unwrap();
+                }
+            }
             s.control(button, format!("Row {:03}", i + 1), Role::Button)
                 .unwrap();
-            s.append(button, box_at(8., 6., 780., 20.), label(i, 0))
-                .unwrap()
+            let visual = if matches!(case, "base" | "text" | "reference") {
+                label(i, 0)
+            } else {
+                Visual::Empty
+            };
+            s.append(button, box_at(8., 6., 780., 20.), visual).unwrap()
         })
         .collect();
     s.render().unwrap();
@@ -79,13 +102,88 @@ fn sample<T>(name: &str, n: usize, mut op: impl FnMut(usize) -> T) {
         times[n - 1]
     );
 }
+fn update(scene: &mut Scene, rows: &[Handle], revision: usize) {
+    scene
+        .apply(
+            rows.iter()
+                .enumerate()
+                .map(|(j, &h)| Change::Visual(h, label(j, revision)))
+                .collect(),
+        )
+        .unwrap();
+}
+
+fn panels(verify: bool) {
+    if !verify {
+        println!("phase,count,p50_us,p95_us,max_us");
+    }
+    for case in if verify {
+        &["text"][..]
+    } else {
+        &["fill", "border", "rounded", "clip", "text"][..]
+    } {
+        let (mut scene, _, _, rows) = build(case);
+        let mut reference = verify.then(|| build("reference"));
+        let mut frame = |i: usize| {
+            let change = |s: &mut Scene, labels: &[Handle]| {
+                if i < 166 {
+                    let delta = match i {
+                        0..=81 => 32.,
+                        82 => 8.,
+                        83 => -8.,
+                        _ => -32.,
+                    };
+                    assert!(s.wheel(400, 300, delta));
+                } else {
+                    update(s, labels, i - 165);
+                }
+            };
+            change(&mut scene, &rows);
+            scene.render().unwrap();
+            if let Some((full, _, _, other)) = &mut reference {
+                change(full, other);
+                // Repaint the complete viewport via the independent per-edge path.
+                full.apply(vec![
+                    Change::Visual(full.root(), Visual::Panel(Ink::Rgb(0), 0.)),
+                    Change::Visual(full.root(), Visual::Empty),
+                ])
+                .unwrap();
+                assert_eq!(
+                    full.render().unwrap().damage.unwrap().edges(),
+                    [0, 0, 800, 600]
+                );
+                assert!(
+                    full.pixels() == scene.pixels(),
+                    "pixel mismatch at frame {i}"
+                );
+            }
+        };
+        if verify {
+            for i in 0..266 {
+                frame(i);
+            }
+            println!("266 full redraws matched");
+        } else {
+            sample(case, 166, &mut frame);
+            if *case == "text" {
+                sample("rounded_batch100", 100, |i| frame(166 + i));
+            }
+        }
+    }
+}
+
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--panels") => return panels(false),
+        Some("--verify") => return panels(true),
+        _ => {}
+    }
     let start = Instant::now();
-    let (mut s, field, list, rows) = build();
+    let (mut s, field, list, rows) = build("base");
     let first = start.elapsed().as_secs_f64() * 1e6;
     println!("phase,count,p50_us,p95_us,max_us");
     println!("first,1,{first:.3},{first:.3},{first:.3}");
-    sample("rebuild", 10, |_| build());
+    sample("rebuild", 10, |_| build("base"));
     sample("idle1000", 300, |_| {
         for _ in 0..1000 {
             std::hint::black_box(s.render().unwrap());
@@ -110,13 +208,7 @@ fn main() {
     });
     assert_eq!(s.accessible_value(field).unwrap().len(), 100);
     sample("batch100", 100, |i| {
-        s.apply(
-            rows.iter()
-                .enumerate()
-                .map(|(j, &h)| Change::Visual(h, label(j, i + 1)))
-                .collect(),
-        )
-        .unwrap();
+        update(&mut s, &rows, i + 1);
         s.render().unwrap()
     });
     let before = Instant::now();

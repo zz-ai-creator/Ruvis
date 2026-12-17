@@ -161,3 +161,99 @@ fn shrinking_after_scale_change_clips_retired_damage() {
         assert!(s.render().unwrap().damage.is_none());
     }
 }
+
+#[test]
+fn timing_is_optional_and_nested_without_changing_pixels() {
+    let mut s = Scene::new(220, 80, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style::default(),
+            Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    let initial = s.render().unwrap();
+    assert!(
+        [
+            initial.layout_time,
+            initial.paint_time,
+            initial.text_layout_time,
+            initial.text_paint_time
+        ]
+        .into_iter()
+        .all(|t| t.is_zero())
+    );
+    let pixels = s.pixels().to_vec();
+    s.set_render_timing(true);
+    for label in ["Next", "Sample"] {
+        s.apply(vec![Change::Visual(
+            h,
+            Visual::Text(label.into(), 14., 400, Ink::Rgb(0)),
+        )])
+        .unwrap();
+        let stats = s.render().unwrap();
+        assert!(stats.text_layout_time <= stats.layout_time);
+        assert!(stats.text_paint_time <= stats.paint_time);
+        assert!(stats.measurements > 0 && stats.painted > 0);
+    }
+    assert_eq!(pixels, s.pixels());
+    assert_eq!(s.render().unwrap().paint_time, std::time::Duration::ZERO);
+}
+
+#[test]
+fn opaque_spans_match_scalar_edges_after_damage_and_resize() {
+    use ruvis::ui::{Decoration, Input, Role};
+    let mut s = Scene::new(200, 70, 1.).unwrap();
+    let mut row = tile(-3.);
+    row.size = Size {
+        width: length(192.),
+        height: length(32.),
+    };
+    row.border = Rect::length(1.);
+    let h = s
+        .append(s.root(), row, Visual::Panel(Ink::Accent, 0.))
+        .unwrap();
+    s.control(h, "Open", Role::Button).unwrap();
+    s.append(
+        s.root(),
+        tile(90.),
+        Visual::Panel(Ink::Rgba(0x10203080), 3.),
+    )
+    .unwrap();
+    for scale in [1., 1.25, 2., 0.75] {
+        s.resize((200. * scale) as u32, (70. * scale) as u32, scale)
+            .unwrap();
+        for r in [0., 0.75, 4., 18., 1000.] {
+            let border = Ink::Rgb(0x345678);
+            s.set_border_colors(h, None).unwrap();
+            s.set_decoration(
+                h,
+                Decoration {
+                    border: Some(border),
+                    radii: [r; 4],
+                    shadow: None,
+                },
+            )
+            .unwrap();
+            s.apply(vec![Change::Accent(if r < 1. {
+                0x005599
+            } else {
+                0x992211
+            })])
+            .unwrap();
+            if r > 4. {
+                s.dispatch(Input::Focus(h));
+            }
+            s.render().unwrap();
+            let pixels = s.pixels().to_vec();
+            s.set_border_colors(h, Some([border; 4])).unwrap();
+            s.apply(vec![
+                Change::Visual(s.root(), panel(1)),
+                Change::Visual(s.root(), Visual::Empty),
+            ])
+            .unwrap();
+            s.render().unwrap();
+            assert!(s.pixels() == pixels, "scale {scale}, radius {r}");
+        }
+    }
+}

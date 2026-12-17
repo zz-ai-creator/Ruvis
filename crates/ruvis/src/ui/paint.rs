@@ -411,9 +411,27 @@ impl Default for Fonts {
             #[cfg(feature = "desktop")]
             pending: None,
             shapes: VecDeque::new(),
+            metrics: Default::default(),
+            metric_order: Default::default(),
             cache: SwashCache::new(),
         }
     }
+}
+// Retain numerical results independently of the much larger glyph buffers.
+// Keys include all inputs to shaping. A digest collision is always a miss.
+#[derive(Clone, Copy)]
+pub(super) struct LeafMetrics {
+    pub size: Size<f32>,
+    pub first: Option<f32>,
+    pub last: Option<f32>,
+}
+struct MetricEntry {
+    text: Box<str>,
+    size: f32,
+    weight: u16,
+    style: TextStyle,
+    width: Option<f32>,
+    result: LeafMetrics,
 }
 struct Shaped {
     text: String,
@@ -429,10 +447,13 @@ pub(super) struct Fonts {
     #[cfg(feature = "desktop")]
     pending: Option<std::thread::JoinHandle<FontSystem>>,
     shapes: VecDeque<Shaped>,
+    metrics: std::collections::HashMap<u64, MetricEntry>,
+    metric_order: VecDeque<u64>,
     pub(super) system: Option<FontSystem>,
     pub(super) cache: SwashCache,
 }
 impl Fonts {
+    #[cfg(test)]
     pub(super) fn shape(&mut self, text: &str, size: f32, weight: u16) -> Rc<Buffer> {
         self.styled(text, size, weight, &TextStyle::default(), None)
     }
@@ -549,14 +570,55 @@ impl Fonts {
     fn intrinsic_width(advance: f32) -> f32 {
         (advance * 64.).ceil() / 64.
     }
-    pub(super) fn measure_text(
+    pub(super) fn leaf_metrics(
         &mut self,
         text: &str,
         size: f32,
         weight: u16,
         style: &TextStyle,
         width: Option<f32>,
-    ) -> Size<f32> {
+    ) -> LeafMetrics {
+        use std::hash::{Hash, Hasher};
+        const CAPACITY: usize = 1024;
+        // Neither the advance nor the vertical metrics of unwrapped,
+        // untruncated text depend on horizontal alignment space.
+        let width = width.filter(|_| style.wrap || style.ellipsis);
+        let cacheable = text.len() <= 128
+            && style.families.len() <= 16
+            && style
+                .families
+                .iter()
+                .map(|s| s.len() + std::mem::size_of::<String>())
+                .sum::<usize>()
+                <= 512;
+        let key = if cacheable {
+            let mut h = std::hash::DefaultHasher::new();
+            (
+                text,
+                size.to_bits(),
+                weight,
+                width.map(f32::to_bits),
+                &style.families,
+                style.line_height.map(f32::to_bits),
+                style.align as u8,
+                style.wrap,
+                style.ellipsis,
+            )
+                .hash(&mut h);
+            let key = h.finish();
+            if let Some(hit) = self.metrics.get(&key)
+                && hit.text.as_ref() == text
+                && hit.size == size
+                && hit.weight == weight
+                && hit.width == width
+                && hit.style == *style
+            {
+                return hit.result;
+            }
+            Some(key)
+        } else {
+            None
+        };
         let buffer = self.styled(text, size, weight, style, width);
         let mut m = Size::<f32>::ZERO;
         for line in buffer.layout_runs() {
@@ -565,22 +627,46 @@ impl Fonts {
         }
         m.width = Self::intrinsic_width(m.width);
         m.height = m.height.ceil();
-        m
+        let mut first = None;
+        let mut last = None;
+        for run in aligned_runs(&buffer, 1.) {
+            first.get_or_insert(run.line_y);
+            last = Some(run.line_y);
+        }
+        let result = LeafMetrics {
+            size: m,
+            first,
+            last,
+        };
+        if let Some(key) = key {
+            if self.metrics.len() == CAPACITY {
+                self.metrics.remove(&self.metric_order.pop_front().unwrap());
+            }
+            if self
+                .metrics
+                .insert(
+                    key,
+                    MetricEntry {
+                        text: text.into(),
+                        size,
+                        weight,
+                        style: style.clone(),
+                        width,
+                        result,
+                    },
+                )
+                .is_none()
+            {
+                self.metric_order.push_back(key);
+            }
+        }
+        result
     }
     pub(super) fn measure(&mut self, v: &Visual) -> Size<f32> {
         match v {
             Visual::Text(text, size, w, _) => {
-                let buffer = self.shape(text, *size, *w);
-                let mut width = 0f32;
-                let mut height = 0f32;
-                for line in buffer.layout_runs() {
-                    width = width.max(line.line_w);
-                    height += line.line_height;
-                }
-                Size {
-                    width: Self::intrinsic_width(width),
-                    height: height.ceil(),
-                }
+                self.leaf_metrics(text, *size, *w, &TextStyle::default(), None)
+                    .size
             }
             Visual::Picture(image) => match image.0.as_ref() {
                 Source::Bitmap(p) => Size {
@@ -1221,8 +1307,44 @@ impl Scene {
                     stats.painted += 1;
                     continue;
                 }
+                // For a solid box with concentric edges, every pixel between
+                // the two corner bands has the same coverage on a scanline.
+                // Use the original edge equations for fractional strokes.
+                let band = if !transformed
+                    && !single
+                    && alpha(ink) == 255
+                    && n.gradient.is_none()
+                    && n.border_colors.is_none()
+                    && radii == [radii[0]; 4]
+                    && widths == [widths[0]; 4]
+                {
+                    let [x0, y0, x1, y1] = local.edges();
+                    let margin = (radii[0].min((y1 - y0) as f32 * 0.5).max(stroke).ceil() as i32)
+                        .saturating_add(1);
+                    let a = x0.saturating_add(margin).max(l);
+                    let z = x1.saturating_sub(margin).min(r);
+                    (a < z).then_some((a, z))
+                } else {
+                    None
+                };
                 for y in t..b {
-                    for x in l..r {
+                    let (a, z) = if let Some((a, z)) = band {
+                        let px = a as f32 + 0.5;
+                        let py = y as f32 + 0.5;
+                        let d = distance(local, radii, px, py);
+                        let mut color = solid(ink, accent);
+                        if stroke > 0.
+                            && let Some(border) = n.decoration.border
+                        {
+                            blend(&mut color, border, accent, 1. - inner(px, py, d));
+                        }
+                        let offset = y as usize * stride;
+                        self.pixels[offset + a as usize..offset + z as usize].fill(color);
+                        (a, z)
+                    } else {
+                        (r, r)
+                    };
+                    for x in (l..a).chain(z..r) {
                         let Some(p) = sample(x, y, false) else {
                             continue;
                         };
@@ -1305,6 +1427,9 @@ impl Scene {
                 continue;
             }
             let [x, y, _, _] = local.edges();
+            let text_start = (self.render_timing
+                && (n.editor.is_some() || matches!(n.visual, Visual::Text(..))))
+            .then(std::time::Instant::now);
             #[cfg(windows)]
             if let Visual::Text(_, _, _, ink) = &n.visual
                 && !transformed
@@ -1325,6 +1450,9 @@ impl Scene {
                 if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {
                     layer.paint(&mut self.pixels, stride, clip, color, [x + left, y + top]);
                     stats.painted += 1;
+                    if let Some(t) = text_start {
+                        stats.text_paint_time += t.elapsed();
+                    }
                     continue;
                 }
             }
@@ -1359,6 +1487,9 @@ impl Scene {
                         );
                     }
                 }
+                if let Some(t) = text_start {
+                    stats.text_paint_time += t.elapsed();
+                }
                 continue;
             }
             for j in top..bottom {
@@ -1380,6 +1511,9 @@ impl Scene {
                         |c: u8, shift: u32| u32::from(c) + (((*to >> shift) & 255) * a + 127) / 255;
                     *to = (mix(p.red(), 16) << 16) | (mix(p.green(), 8) << 8) | mix(p.blue(), 0);
                 }
+            }
+            if let Some(t) = text_start {
+                stats.text_paint_time += t.elapsed();
             }
         }
         Ok(())
