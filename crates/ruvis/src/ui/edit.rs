@@ -2,7 +2,7 @@ use super::*;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Single-line editing commands. Movement is by extended grapheme cluster.
+/// Text editing commands. Movement is by extended grapheme cluster.
 #[derive(Debug)]
 pub enum Edit {
     /// Insert text or commit the current composition.
@@ -25,6 +25,10 @@ pub enum Edit {
     End(bool),
     /// Select all committed text.
     All,
+    /// Move up a visual row.
+    Up(bool),
+    /// Move down a visual row.
+    Down(bool),
     /// Undo one committed edit.
     Undo,
     /// Restore an undone edit.
@@ -60,9 +64,13 @@ impl State {
         }
     }
 }
-/// Single-line value, selection, composition and bounded undo history.
+/// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
+    pub(super) multi: bool,
+    pub(super) stops: Vec<(usize, f32, f32)>,
+    pub(super) origin: [f32; 2],
+
     state: State,
     undo: Vec<State>,
     redo: Vec<State>,
@@ -75,7 +83,77 @@ fn clean(s: &str) -> String {
         .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
         .collect()
 }
+fn lines(v: &str) -> String {
+    v.replace("\r\n", "\n")
+        .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect()
+}
 impl Editor {
+    /// Create a multiline editor with normalized line endings.
+    pub fn multiline(value: &str) -> Self {
+        let mut e = Self {
+            multi: true,
+            ..Default::default()
+        };
+        e.state.text = lines(value);
+        e.state.mov(e.state.text.len(), false);
+        e
+    }
+    /// Whether line breaks are accepted.
+    pub fn is_multiline(&self) -> bool {
+        self.multi
+    }
+    /// Active byte offset in committed text.
+    pub fn position(&self) -> usize {
+        self.state.pos
+    }
+    pub(super) fn nearest(&self, x: f32, y: f32) -> Option<usize> {
+        self.stops
+            .iter()
+            .min_by(|(_, a, b), (_, c, d)| {
+                (y - b)
+                    .abs()
+                    .total_cmp(&(y - d).abs())
+                    .then_with(|| (x - a).abs().total_cmp(&(x - c).abs()))
+            })
+            .map(|t| t.0)
+    }
+    fn navigate(&mut self, cmd: &Edit) -> bool {
+        let Some(i) = self.stops.iter().position(|v| v.0 == self.state.pos) else {
+            return false;
+        };
+        let (_, x, y) = self.stops[i];
+        let (at, extend) = match *cmd {
+            Edit::Up(e) | Edit::Down(e) => {
+                let next = self
+                    .stops
+                    .iter()
+                    .filter(|v| {
+                        if matches!(cmd, Edit::Up(_)) {
+                            v.2 < y
+                        } else {
+                            v.2 > y
+                        }
+                    })
+                    .min_by(|a, b| (a.2 - y).abs().total_cmp(&(b.2 - y).abs()))
+                    .map_or(y, |v| v.2);
+                (self.nearest(x, next).unwrap(), e)
+            }
+            Edit::Left(e) if e || self.selected().is_empty() => {
+                (self.stops[i.saturating_sub(1)].0, e)
+            }
+            Edit::Right(e) if e || self.selected().is_empty() => {
+                (self.stops[(i + 1).min(self.stops.len() - 1)].0, e)
+            }
+            Edit::Home(e) => (self.stops.iter().find(|v| v.2 == y).unwrap().0, e),
+            Edit::End(e) => (self.stops.iter().rev().find(|v| v.2 == y).unwrap().0, e),
+            _ => return false,
+        };
+        self.state.mov(at, extend);
+        true
+    }
     /// Create an editor with an empty history.
     pub fn new(value: &str) -> Self {
         let text = clean(value);
@@ -124,7 +202,9 @@ impl Editor {
         }
     }
     pub(super) fn place(&mut self, i: usize, extend: bool) {
-        self.composition = None;
+        if self.composition.take().is_some() {
+            self.stops.clear();
+        }
         let at = self
             .text()
             .grapheme_indices(true)
@@ -157,7 +237,15 @@ impl Editor {
     /// Apply one command. Preedit updates do not consume undo entries.
     pub fn apply(&mut self, cmd: Edit) {
         use Edit::*;
-        self.composition = None;
+        if self.composition.take().is_some() {
+            self.stops.clear()
+        }
+        if self.navigate(&cmd) {
+            return;
+        }
+        if !matches!(cmd, Edit::Cancel | Edit::All) {
+            self.stops.clear()
+        }
         let s = &mut self.state;
         let r = s.range();
         match cmd {
@@ -168,7 +256,7 @@ impl Editor {
             }
             Preedit(..) => {}
             Commit(v) => {
-                let v = clean(&v);
+                let v = if self.multi { lines(&v) } else { clean(&v) };
                 if !v.is_empty() {
                     self.replace(r, &v)
                 }
@@ -192,8 +280,33 @@ impl Editor {
                 e,
             ),
             Right(e) => s.mov(if !e && !r.is_empty() { r.end } else { s.next() }, e),
-            Home(e) => s.mov(0, e),
-            End(e) => s.mov(s.text.len(), e),
+            Up(e) | Down(e) => {
+                let row = s.text[..s.pos].rfind('\n').map_or(0, |v| v + 1);
+                let col = s.text[row..s.pos].graphemes(true).count();
+                let start = if matches!(cmd, Up(_)) {
+                    s.text[..row.saturating_sub(1)]
+                        .rfind('\n')
+                        .map_or(0, |v| v + 1)
+                } else {
+                    s.text[s.pos..].find('\n').map_or(row, |v| s.pos + v + 1)
+                };
+                let line = s.text[start..].split('\n').next().unwrap();
+                s.mov(
+                    start
+                        + line
+                            .grapheme_indices(true)
+                            .nth(col)
+                            .map_or(line.len(), |v| v.0),
+                    e,
+                );
+            }
+            Home(e) => s.mov(s.text[..s.pos].rfind('\n').map_or(0, |v| v + 1), e),
+            End(e) => s.mov(
+                s.text[s.pos..]
+                    .find('\n')
+                    .map_or(s.text.len(), |v| s.pos + v),
+                e,
+            ),
             All => {
                 s.anchor = 0;
                 s.pos = s.text.len();
@@ -212,6 +325,12 @@ impl Editor {
     }
 }
 impl Scene {
+    /// Mount a wrapping editor with independent history.
+    pub fn text_area(&mut self, h: Handle, label: &str, value: &str) -> Result<(), Error> {
+        self.text_field(h, label, "")?;
+        self.nodes.get_mut(&h.1).unwrap().editor = Some(Editor::multiline(value));
+        Ok(())
+    }
     /// Attach a single-line editor to a panel. The editor owns the panel contents.
     pub fn text_field(&mut self, h: Handle, label: &str, value: &str) -> Result<(), Error> {
         self.control(h, label, Role::TextInput)?;
@@ -255,7 +374,17 @@ impl Scene {
             return;
         };
         let p = self.unmap_pixel(h, x, y);
-        let l = self.nodes[&h.1].local.unwrap().edges()[0];
+        let [l, t, _, _] = self.nodes[&h.1].local.unwrap().edges();
+        if let Some(e) = self.nodes.get_mut(&h.1).unwrap().editor.as_mut()
+            && let Some(at) = e.nearest(
+                p.x - l as f32 - e.origin[0],
+                p.y - t as f32 - e.origin[1] - 11.2 * self.scale,
+            )
+        {
+            e.place(at, extend);
+            self.refresh_field(h);
+            return;
+        }
         self.place_caret(
             (p.x - l as f32 + d.bounds.edges()[0] as f32).floor() as i32,
             extend,

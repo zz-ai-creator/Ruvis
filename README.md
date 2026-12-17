@@ -9,6 +9,8 @@ rendering are outside the scope of this release.
 
 [Integration contract v1](docs/integration.md) · [Initial Release measurements](docs/measurements.md) · [Performance pass](docs/performance.md)
 
+[M10 application and desktop plan](docs/m10.md) · [简体中文](docs/m10.zh-CN.md)
+
 ## Run the development version
 
 The default build retains the dependency-free geometry core. Enable `ui` for
@@ -44,7 +46,7 @@ menu color transition.
 - [crates/ruvis/src](crates/ruvis/src) contains the public library, geometry core, retained UI and desktop host.
 - [crates/ruvis/tests](crates/ruvis/tests) exercises the public API.
 - [crates/ruvis/examples](crates/ruvis/examples) contains the settings preview and its artwork.
-- [docs](docs) contains engine design and milestones.
+- [docs](docs/) contains engine design and milestones.
 
 ## Track a moving element
 

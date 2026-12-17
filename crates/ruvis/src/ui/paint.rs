@@ -2,6 +2,36 @@ use super::*;
 use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
 use resvg::tiny_skia::{self as sk, Transform};
 use std::{collections::VecDeque, rc::Rc};
+fn filtered(p: &Pixmap, x: f32, y: f32) -> sk::ColorU8 {
+    let x = (x - 0.5).max(0.);
+    let y = (y - 0.5).max(0.);
+    let at = |i: u32, j: u32| {
+        p.pixels()
+            [j.min(p.height() - 1) as usize * p.width() as usize + i.min(p.width() - 1) as usize]
+    };
+    let (i, j) = (x as u32, y as u32);
+    let (u, v) = (x.fract(), y.fract());
+    if u == 0. && v == 0. {
+        return at(i, j).demultiply();
+    }
+    let a = at(i, j);
+    let b = at(i + 1, j);
+    let c = at(i, j + 1);
+    let d = at(i + 1, j + 1);
+    let channel = |f: fn(sk::PremultipliedColorU8) -> u8| {
+        let row = |s, t| f(s) as f32 * (1. - u) + f(t) as f32 * u;
+        (row(a, b) * (1. - v) + row(c, d) * v).round() as u8
+    };
+    use sk::PremultipliedColorU8 as C;
+    C::from_rgba(
+        channel(C::red),
+        channel(C::green),
+        channel(C::blue),
+        channel(C::alpha),
+    )
+    .unwrap()
+    .demultiply()
+}
 fn solid(ink: Ink, accent: u32) -> u32 {
     (match ink {
         Ink::Rgb(c) => c,
@@ -51,6 +81,8 @@ impl LinearGradient {
     }
 }
 struct Group {
+    mask: Option<(Transform, Rect, f32)>,
+    bars: Option<Handle>,
     end: usize,
     focus: bool,
     backdrop: Option<(Rect, Vec<u32>, f32)>,
@@ -70,7 +102,7 @@ fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
     *dst = (ch(16) << 16) | (ch(8) << 8) | ch(0);
 }
 // Signed distance to a rounded box, evaluated at pixel centers.
-fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
+pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
     let [l, t, r, d] = b.edges().map(|v| v as f32);
     let (w, h) = ((r - l) * 0.5, (d - t) * 0.5);
     let (x, y) = (x - l - w, y - t - h);
@@ -84,6 +116,43 @@ fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
     .min(h);
     let (a, b) = (x.abs() - w + radius, y.abs() - h + radius);
     a.max(b).min(0.) + (a.max(0.).powi(2) + b.max(0.).powi(2)).sqrt() - radius
+}
+/// Logical metrics for the first baseline and the entire shaped label.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextMetrics {
+    /// First baseline measured from the top.
+    pub baseline: f32,
+    /// Widest shaped line.
+    pub width: f32,
+    /// Combined line heights.
+    pub height: f32,
+}
+impl Scene {
+    /// Inspect shaped text with the same fallback and wrapping as label layout.
+    pub fn text_metrics(&mut self, h: Handle, width: Option<f32>) -> Result<TextMetrics, Error> {
+        self.check(h)?;
+        if width.is_some_and(|w| !w.is_finite() || w <= 0.) {
+            return Err(Error::Invalid);
+        }
+        let n = &self.nodes[&h.1];
+        let Visual::Text(t, size, weight, _) = &n.visual else {
+            return Err(Error::Invalid);
+        };
+        let b = self.fonts.styled(t, *size, *weight, &n.text_style, width);
+        let mut m = TextMetrics {
+            baseline: 0.,
+            width: 0.,
+            height: 0.,
+        };
+        for run in b.layout_runs() {
+            if m.height == 0. {
+                m.baseline = run.line_y
+            }
+            m.width = m.width.max(run.line_w);
+            m.height += run.line_height;
+        }
+        Ok(m)
+    }
 }
 impl Default for Fonts {
     fn default() -> Self {
@@ -360,13 +429,16 @@ impl Fonts {
                     0,
                     0,
                     p.as_ref(),
-                    &sk::PixmapPaint::default(),
-                    Transform::from_scale(w / p.width() as f32, h / p.height() as f32),
+                    &sk::PixmapPaint {
+                        quality: sk::FilterQuality::Bicubic,
+                        ..Default::default()
+                    },
+                    node.fit.mapping(w, h, p.width() as f32, p.height() as f32),
                     None,
                 ),
                 Source::Vector(t) => resvg::render(
                     t,
-                    Transform::from_scale(w / t.size().width(), h / t.size().height()),
+                    node.fit.mapping(w, h, t.size().width(), t.size().height()),
                     &mut layer.as_mut(),
                 ),
             },
@@ -428,19 +500,42 @@ impl Scene {
                 .is_some_and(|g| g.end <= index || index == self.list.len())
             {
                 let g = groups.pop().unwrap();
+                if let Some(h) = g.bars {
+                    self.paint_bars(h, area)
+                }
                 if g.focus {
                     self.paint_focus(area)
                 }
                 if let Some((rect, back, opacity)) = g.backdrop {
                     let [l, t, r, b] = rect.edges();
                     bytes -= back.len() * 4;
-                    let mut old = back.into_iter();
-                    for j in t..b {
+                    let alpha = (opacity * 255.).round() as u32;
+                    for (j, background) in (t..b).zip(back.chunks_exact((r - l) as usize)) {
                         let row = j as usize * stride;
-                        for dst in &mut self.pixels[row + l as usize..row + r as usize] {
-                            let foreground = *dst;
-                            *dst = old.next().unwrap();
-                            blend(dst, Ink::Rgb(foreground), self.accent, opacity);
+                        let foreground = &mut self.pixels[row + l as usize..row + r as usize];
+                        if let Some((inv, rect, radius)) = g.mask {
+                            for (i, (dst, &old)) in
+                                foreground.iter_mut().zip(background).enumerate()
+                            {
+                                let mut p =
+                                    sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
+                                inv.map_point(&mut p);
+                                let coverage =
+                                    (0.5 - distance(rect, [radius; 4], p.x, p.y)).clamp(0., 1.);
+                                let color = *dst;
+                                *dst = old;
+                                blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
+                            }
+                        } else {
+                            for (dst, &old) in foreground.iter_mut().zip(background) {
+                                let channel = |shift: u32| {
+                                    (((*dst >> shift) & 255) * alpha
+                                        + ((old >> shift) & 255) * (255 - alpha)
+                                        + 127)
+                                        / 255
+                                };
+                                *dst = (channel(16) << 16) | (channel(8) << 8) | channel(0);
+                            }
                         }
                     }
                 }
@@ -452,11 +547,21 @@ impl Scene {
             let local = node.local.unwrap();
             let transformed = node.transformed;
             let focus = focused == Some(cmd.node);
-            if focus || node.opacity < 1. {
+            let bars = self
+                .scrollbars(cmd.node)
+                .iter()
+                .any(Option::is_some)
+                .then_some(cmd.node);
+            let mask = (node.clip_radius > 0.).then_some((
+                node.inverse,
+                local,
+                node.clip_radius * self.scale,
+            ));
+            if focus || bars.is_some() || node.opacity < 1. || mask.is_some() {
                 let region = node
                     .shadow_clip
                     .map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
-                let backdrop = if node.opacity < 1.
+                let backdrop = if (node.opacity < 1. || mask.is_some())
                     && let Some(rect) = region.intersection(area)
                 {
                     let [l, t, r, b] = rect.edges();
@@ -476,6 +581,8 @@ impl Scene {
                     None
                 };
                 groups.push(Group {
+                    mask,
+                    bars,
                     end: node.end,
                     focus,
                     backdrop,
@@ -494,6 +601,15 @@ impl Scene {
                 }
             }
             let inverse = node.inverse;
+            let rotated = inverse.kx.abs() > 0.0001 || inverse.ky.abs() > 0.0001;
+            let footprint = if rotated {
+                [
+                    inverse.sx.hypot(inverse.kx).max(0.001),
+                    inverse.ky.hypot(inverse.sy).max(0.001),
+                ]
+            } else {
+                [1., 1.]
+            };
             let [ll, tt, rr, bb] = local.edges().map(|x| x as f32);
             let sample = |x: i32, y: i32, shadow: bool| {
                 let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
@@ -571,11 +687,18 @@ impl Scene {
                             .gradient
                             .map_or(ink, |g| g.sample(local, p.x, p.y, self.accent));
                         if radii == [0.; 4] && n.decoration.border.is_none() {
+                            let coverage = if rotated {
+                                let horizontal = (p.x - ll).min(rr - p.x) / footprint[0];
+                                let vertical = (p.y - tt).min(bb - p.y) / footprint[1];
+                                (0.5 + horizontal.min(vertical)).clamp(0., 1.)
+                            } else {
+                                1.
+                            };
                             blend(
                                 &mut self.pixels[y as usize * stride + x as usize],
                                 ink,
                                 self.accent,
-                                1.,
+                                coverage,
                             );
                             continue;
                         }
@@ -615,6 +738,29 @@ impl Scene {
             let [x, y, right, bottom] = local.edges();
             let w = right.abs_diff(x);
             let h = bottom.abs_diff(y);
+            // Rasterize enlarged labels at their effective device density.
+            let density =
+                if transformed && n.editor.is_none() && matches!(n.visual, Visual::Text(..)) {
+                    let factor = n
+                        .world
+                        .sx
+                        .hypot(n.world.ky)
+                        .max(n.world.kx.hypot(n.world.sy))
+                        .ceil()
+                        .clamp(1., 4.) as u32;
+                    if u64::from(w) * u64::from(h) <= 32_000_000 / u64::from(factor * factor) {
+                        factor
+                    } else {
+                        1
+                    }
+                } else {
+                    1
+                };
+            if n.layer_density != density {
+                n.layer = None;
+                n.layer_density = density
+            }
+            let (w, h) = (w * density, h * density);
             // A fractional translation can change outward-rounded dimensions
             // by one pixel. Unwrapped text is independent of the clip extent.
             let text = n.text_style == TextStyle::default()
@@ -628,10 +774,13 @@ impl Scene {
                 }
             }) {
                 let pad = u32::from(text && (u64::from(w) + 1) * (u64::from(h) + 1) <= 32_000_000);
-                n.layer = Some(
-                    self.fonts
-                        .raster(n, w + pad, h + pad, self.scale, self.accent)?,
-                );
+                n.layer = Some(self.fonts.raster(
+                    n,
+                    w + pad,
+                    h + pad,
+                    self.scale * density as f32,
+                    self.accent,
+                )?);
                 if let Some(e) = &mut n.editor {
                     self.fonts.field(
                         n.layer.as_mut().unwrap(),
@@ -658,9 +807,11 @@ impl Scene {
                         let Some(p) = sample(i, j, false) else {
                             continue;
                         };
-                        let offset = (p.y.floor() as i32).abs_diff(y) as usize * w as usize
-                            + (p.x.floor() as i32).abs_diff(x) as usize;
-                        let c = layer[offset].demultiply();
+                        let c = filtered(
+                            pixmap,
+                            (p.x - x as f32) * density as f32,
+                            (p.y - y as f32) * density as f32,
+                        );
                         let ink = Ink::Rgba(u32::from_be_bytes([
                             c.red(),
                             c.green(),
@@ -704,87 +855,118 @@ impl Scene {
 
 impl Fonts {
     fn field(&mut self, layer: &mut Pixmap, e: &mut Editor, scale: f32, focused: bool) {
+        use unicode_segmentation::UnicodeSegmentation;
         let text = e.display();
-        let buf = self.shape(&text, 16. * scale, 400);
-        let (caret, selection, pre) = e.geometry();
-        let Some(run) = buf.layout_runs().next() else {
-            return;
-        };
-        let at = |i: usize| {
+        let pad = 10. * scale;
+        let avail = (layer.width() as f32 - 2. * pad).max(1.);
+        let line = 22.4 * scale;
+        let buf = self.styled(
+            &text,
+            16. * scale,
+            400,
+            &TextStyle {
+                wrap: e.multi,
+                ..Default::default()
+            },
+            e.multi.then_some(avail),
+        );
+        let (cursor, selection, pre) = e.geometry();
+        let starts: Vec<_> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        e.stops.clear();
+        let mut marks = Vec::new();
+        for run in buf.layout_runs() {
+            let base = starts[run.line_i];
+            let y = run.line_top;
+            if run.glyphs.is_empty() {
+                e.stops.push((base, 0., y));
+            }
             for g in run.glyphs {
-                if i >= g.start && i <= g.end {
-                    let count = text[g.start..g.end].chars().count().max(1);
-                    let f = text[g.start..i].chars().count() as f32 / count as f32;
-                    return g.x + g.w * if g.level.is_rtl() { 1. - f } else { f };
+                let start = base + g.start;
+                let end = base + g.end;
+                let cluster = &text[start..end];
+                let count = cluster.graphemes(true).count().max(1);
+                for (i, k) in cluster
+                    .grapheme_indices(true)
+                    .map(|(k, _)| k)
+                    .chain([cluster.len()])
+                    .enumerate()
+                {
+                    let f = i as f32 / count as f32;
+                    let x = g.x + g.w * if g.level.is_rtl() { 1. - f } else { f };
+                    e.stops.push((start + k, x, y));
+                }
+                if focused && selection.start < end && start < selection.end {
+                    marks.push((g.x, y, g.w, line, Color::rgb(193, 210, 255)))
+                }
+                if pre.start < end && start < pre.end {
+                    marks.push((
+                        g.x,
+                        y + line - 2.,
+                        g.w,
+                        scale.max(1.),
+                        Color::rgb(74, 53, 185),
+                    ))
                 }
             }
-            run.line_w
+        }
+        e.stops
+            .sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)));
+        // Multiple font runs can contribute glyphs to the same grapheme.
+        let mut boundaries: std::collections::HashSet<_> = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        e.stops.retain(|v| boundaries.remove(&v.0));
+        let pos = cursor.unwrap_or(pre.end);
+        let (_, cx, cy) = e
+            .stops
+            .iter()
+            .min_by_key(|v| v.0.abs_diff(pos))
+            .copied()
+            .unwrap_or_default();
+        let viewport = (layer.height() as f32 - 2. * pad).max(line);
+        let (left, top) = if e.multi {
+            let max = e.stops.last().map_or(0., |v| v.2 + line - viewport).max(0.);
+            e.scroll = e.scroll.min(max).min(cy).max(cy + line - viewport).max(0.);
+            (pad, pad - e.scroll)
+        } else {
+            let max = e.stops.last().map_or(0., |v| v.1 - avail).max(0.);
+            e.scroll = e.scroll.min(max).min(cx).max(cx - avail).max(0.);
+            (
+                pad - e.scroll,
+                ((layer.height() as f32 - line) * 0.5).round(),
+            )
         };
-        let x = at(caret.unwrap_or(pre.end));
-        let w = layer.width() as f32;
-        let h = layer.height() as f32;
-        let pad = 10. * scale;
-        let avail = (w - 2. * pad).max(1.);
-        e.scroll = e
-            .scroll
-            .min((run.line_w - avail).max(0.))
-            .max(x - avail)
-            .min(x)
-            .max(0.);
-        let left = pad - e.scroll;
-        let top = ((h - run.line_height) * 0.5).round();
+        e.origin = [left, top];
         e.caret = [
-            (left + x).round() as i32,
-            top as i32,
-            run.line_height.ceil() as i32,
+            (left + cx).round() as i32,
+            (top + cy).round() as i32,
+            line.ceil() as i32,
         ];
         let mut paint = sk::Paint {
             anti_alias: false,
             ..Default::default()
         };
-        let mut rect = |x: f32, y: f32, w: f32, h: f32, color: Color| {
-            if let Some(r) = sk::Rect::from_xywh(x, y, w, h) {
-                paint.set_color_rgba8(color.r(), color.g(), color.b(), color.a());
+        let mut rect = |x: f32, y: f32, w: f32, h: f32, c: Color| {
+            if let Some(r) = sk::Rect::from_xywh(left + x, top + y, w, h) {
+                paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
                 layer.fill_rect(r, &paint, Transform::identity(), None);
             }
         };
-        if focused && !selection.is_empty() {
-            let (a, b) = (at(selection.start), at(selection.end));
-            rect(
-                left + a.min(b),
-                top,
-                (a - b).abs(),
-                run.line_height,
-                Color::rgb(193, 210, 255),
-            );
+        for (x, y, w, h, c) in marks {
+            rect(x, y, w, h, c)
         }
         buf.draw(
             self.system.as_mut().unwrap(),
             &mut self.cache,
             Color::rgb(32, 33, 57),
-            |x, y, w, h, c| {
-                rect(
-                    left.round() + x as f32,
-                    top + y as f32,
-                    w as f32,
-                    h as f32,
-                    c,
-                )
-            },
+            |x, y, w, h, c| rect(x as f32, y as f32, w as f32, h as f32, c),
         );
-        let ink = Color::rgb(74, 53, 185);
-        if !pre.is_empty() {
-            let (a, b) = (at(pre.start), at(pre.end));
-            rect(
-                left + a.min(b),
-                top + run.line_height - 2.,
-                (a - b).abs(),
-                scale.max(1.),
-                ink,
-            );
-        }
-        if focused && caret.is_some() {
-            rect(left + x, top, scale.max(1.), run.line_height, ink);
+        if focused && cursor.is_some() {
+            rect(cx, cy, scale.max(1.), line, Color::rgb(74, 53, 185))
         }
     }
 }

@@ -8,6 +8,17 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 
 | Capability | Revision | Inputs and defaults | Readback and events |
 |---|---:|---|---|
+| text-metrics | 1 | `text_metrics(h, width)` | First baseline, width and height in logical pixels. |
+| multiline | 1 | `text_area`, `Edit::Up/Down`, `place_caret_at` | Wrapped rows, selection, IME and history. |
+| scroll-xy | 1 | `scroll_axes`, `scroll_xy`, `wheel_xy`, `reveal` | `horizontal_range`, `scrollbars`. |
+| keyed-list | 1 | `keyed_list`, `update_keyed` | `keyed_row` returns mounted identities. |
+| overlay-stack | 1 | `overlay(owner, w, h, visual, modal, side)` | `active_popup`, `dismiss`. |
+| gestures | 1 | `on_gesture`, `gesture`, `dispatch_at` | Target to ancestor delivery. |
+| canvas | 1 | `Canvas`, `resources::PathBuilder`, `set_clip_radius` | Shared bitmap and rounded subtree masks. |
+| image-cache | 1 | `Image::decode_async`, `ImageCache`, `set_image_fit` | Worker result and resident bitmap bytes. |
+| easing | 1 | `transition_eased` | Per-property clocks. |
+| semantics | 1 | `semantic_parent`, `Role` | Scoped hierarchy. |
+| windows | 1 | `desktop::run_windows`, `WindowSpec`, `Wake::command` | Requires desktop. |
 | composition | 1 | `ui` provides group opacity, two-stop linear gradients, affine transforms and frame-clock transitions. | `local_point` and `Stats::composition_bytes`. See [composition rules](style-api.md). |
 | stacking | 1 | `ui` provides `Scene::set_z_index(handle, i32)`, initially zero. | Painting, hit testing and Tab traversal follow the display list. |
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `desktop`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
@@ -19,7 +30,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | input | 1 | `control` registers a label and role. `dispatch(Input)` accepts physical pointer coordinates, Tab direction, activation, focus and cancellation. | `focused`, `captured` and optional activated handle. |
 | editor | 1 | `text_field` initializes single-line text. `Edit` operates on grapheme clusters. | SetText marks initialization. Edited marks committed changes through the editing path. Preedit stays provisional. |
 | scroll | 1 | `scroll_area` or `virtual_list` with logical vertical offset, initially zero. | `scroll_range` and `Scroll(handle,offset)` for explicit moves. |
-| popup | 1 | `popup` mounts one modal overlay. Initially absent. | `active_popup`, focus transitions and disposal. |
+| popup | 1 | `popup` mounts a modal overlay. Initially absent. | `active_popup`, focus transitions and disposal. |
 | clock | 1 | `timer` and `animate` use nonzero Duration. No jobs by default. | `deadline`, `tick`, `stop`. |
 | trace | 1 | `trace(limit)` starts a bounded session. Zero disables it. | `records` borrows, `drain_records` consumes. `snapshot` requires a flushed view. |
 | desktop | 1 | Only with `desktop`. Wait-driven window, `Wake::update`, synthetic `input`, resize and close. | Post-presentation callback receives scene, statistics and proxy. |

@@ -8,6 +8,17 @@
 
 | 能力 | 版本 | 输入与默认值 | 读取与事件 |
 |---|---:|---|---|
+| text-metrics | 1 | `text_metrics(h, width)` | 逻辑像素下的首行基线、宽度和高度 |
+| multiline | 1 | `text_area`、`Edit::Up/Down`、`place_caret_at` | 折行、选区、组合输入与历史 |
+| scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
+| keyed-list | 1 | `keyed_list`、`update_keyed` | `keyed_row` 查询已挂载行 |
+| overlay-stack | 1 | `overlay(owner, w, h, visual, modal, side)` | `active_popup`、`dismiss` |
+| gestures | 1 | `on_gesture`、`gesture`、`dispatch_at` | 从目标向祖先冒泡 |
+| canvas | 1 | `Canvas`、`resources::PathBuilder`、`set_clip_radius` | 共享位图与子树圆角裁剪 |
+| image-cache | 1 | `Image::decode_async`、`ImageCache`、`set_image_fit` | 工作线程返回结果与位图字节数 |
+| easing | 1 | `transition_eased` | 各属性独立时钟 |
+| semantics | 1 | `semantic_parent`、`Role` | 按作用域生成语义层级 |
+| windows | 1 | `desktop::run_windows`、`WindowSpec`、`Wake::command` | 需要 desktop |
 | composition | 1 | `ui` 支持分组透明度、双端点线性渐变、仿射变换和时钟过渡。 | `local_point`、`Stats::composition_bytes`，详见[合成规则](style-api.zh-CN.md)。 |
 | stacking | 1 | `ui` 提供 `Scene::set_z_index(handle, i32)`，默认值为零。 | 绘制顺序、命中与 Tab 顺序按显示列表更新。 |
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` 需要 `desktop`。 | 参见[同帧更新示例](../crates/ruvis/examples/frame.rs)。 |
@@ -19,7 +30,7 @@
 | input | 1 | `control` 注册名称和角色，`dispatch` 接收指针、焦点和键盘命令 | 焦点、捕获、激活句柄 |
 | editor | 1 | `text_field` 初始化，`Edit` 按字素簇编辑 | SetText 表示初始化，Edited 表示已提交内容变化 |
 | scroll | 1 | 垂直滚动和定高列表，初始偏移为零 | 当前范围和主动滚动事件 |
-| popup | 1 | 一个模态弹层，初始关闭 | 弹层句柄、焦点与销毁 |
+| popup | 1 | 模态弹层，初始关闭 | 弹层句柄、焦点与销毁 |
 | clock | 1 | 非零时间间隔，初始无任务 | 下一截止时间、推进和取消 |
 | trace | 1 | `trace(limit)` 开启有界队列，默认关闭 | 借阅、取走记录和读取快照 |
 | desktop | 1 | 仅 `desktop`，等待式窗口、唤醒、模拟输入、调整尺寸和关闭 | 呈现回调提供场景、统计和代理 |

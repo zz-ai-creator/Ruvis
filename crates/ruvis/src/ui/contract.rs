@@ -5,6 +5,16 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
+    ("text-metrics", 1),
+    ("multiline", 1),
+    ("scroll-xy", 1),
+    ("keyed-list", 1),
+    ("overlay-stack", 1),
+    ("gestures", 1),
+    ("canvas", 1),
+    ("image-cache", 1),
+    ("easing", 1),
+    ("semantics", 1),
     ("native-style", 1),
     ("stacking", 1),
     ("composition", 1),
@@ -21,6 +31,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("trace", 1),
     #[cfg(feature = "desktop")]
     ("desktop", 1),
+    #[cfg(feature = "desktop")]
+    ("windows", 1),
 ];
 /// Successful writes and routed events. No text contents are recorded.
 #[derive(Clone, Copy, Debug, PartialEq)]

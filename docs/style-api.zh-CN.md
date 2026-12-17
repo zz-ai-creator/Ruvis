@@ -12,7 +12,7 @@
 ## 绘制
 
 - `Ink::Rgba` 使用 `0xRRGGBBAA`。面板用 `Visual::Panel(ink, 0.)` 和 `set_decoration`。四角从左上顺时针排列，最大为短边一半。统一实线宽度只在 `Style.border` 设置一次。单个外阴影采用平滑距离衰减，面板完全裁掉后不绘制阴影。透明度只作用于自身绘制。
-- 组合内容使用独立的文本子节点。对 `Visual::Text` 调用 `set_text_style`，选择首个可用的精确字体名或通用族 `sans-serif`、`serif`、`monospace`，缺失字形由系统回退。默认行高为字号的 1.4 倍。支持左、中、右对齐。折行时长词按字形断开。单行省略按字素簇切分，容不下省略号时留空。折行和省略同时启用会返回 `Error::Invalid`。单行编辑器有独立的度量规则。
+- 组合内容使用独立的文本子节点。对 `Visual::Text` 调用 `set_text_style`，选择首个可用的精确字体名或通用族 `sans-serif`、`serif`、`monospace`，缺失字形由系统回退。默认行高为字号的 1.4 倍。支持左、中、右对齐。折行时长词按字形断开。单行省略按字素簇切分，容不下省略号时留空。折行和省略同时启用会返回 `Error::Invalid`。编辑器有独立的度量规则。
 
 ## 状态与外观
 
@@ -28,6 +28,6 @@
 
 - `scene.set_gradient(h, Some(LinearGradient { start: [0., 0.], end: [1., 0.], from: Ink::Accent, to: Ink::Rgb(0) }))?` 用两个端点定义面板渐变。坐标相对本地边框盒，方向不可为零。采用预乘透明度插值，端点外延用最近颜色。传入 `None` 恢复原有纯色。
 - `scene.set_opacity(h, 0.5)?` 对整棵子树及其阴影只混合一次。取值为 0 至 1，透明节点仍可命中。仅保存受损区域的背景，每像素 4 字节。嵌套快照总量上限为 128,000,000 字节，超限返回 `Error::Surface`。`Stats::composition_bytes` 报告峰值快照数据量。
-- `scene.set_transform(h, Affine { scale: [1., 1.], degrees: 15., translate: [8., 0.] })?` 绕节点中心先缩放再顺时针旋转，最后平移逻辑像素。子树继承变换，布局不变。负缩放可镜像。不可逆变换使子树退出绘制与命中。`bounds` 返回物理轴对齐包围盒，精确命中使用 `local_point(h, x, y)`，返回局部物理坐标。文本和图片按原始像素层最近邻采样。旋转边缘按像素中心裁剪。
-- `scene.transition(h, Transition::Opacity(0.), duration)?` 返回可用 `stop` 中断的时钟句柄。支持 `Opacity`、`Transform` 和纯色面板的 `Color`。同一属性重新定向前先停止旧时钟。线性插值，角度按给定数值变化，最后一帧使用精确目标。桌面宿主负责调度，无窗口时调用 `tick` 后渲染。删除节点自动注销时钟。
+- `scene.set_transform(h, Affine { scale: [1., 1.], degrees: 15., translate: [8., 0.] })?` 绕节点中心先缩放再顺时针旋转，最后平移逻辑像素。子树继承变换，布局不变。负缩放可镜像。不可逆变换使子树退出绘制与命中。`bounds` 返回物理轴对齐包围盒，精确命中使用 `local_point(h, x, y)`，返回局部物理坐标。变换图层使用双线性采样。放大标签在表面预算内最多按 4 倍密度栅格化。旋转面板边缘采用覆盖率抗锯齿。
+- `scene.transition(h, Transition::Opacity(0.), duration)?` 返回可用 `stop` 中断的时钟句柄。支持 `Opacity`、`Transform` 和纯色面板的 `Color`。重新定向会替换同一属性的旧时钟。默认线性插值，使用 `transition_eased` 可指定缓动曲线。角度按给定数值变化，最后一帧使用精确目标。桌面宿主负责调度，无窗口时调用 `tick` 后渲染。删除节点自动注销时钟。
 - 客户端使用 `scene.logical_size()` 处理宽度断点。调整尺寸时，历史损伤先与当前画布求交，再合并与提交。

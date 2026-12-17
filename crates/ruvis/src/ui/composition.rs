@@ -169,10 +169,12 @@ impl Scene {
             if !(l..r).contains(&x) || !(t..b).contains(&y) {
                 return false;
             }
-            if !n.transformed {
-                return true;
-            }
             let p = self.unmap_pixel(d.node, x, y);
+            if n.clip_radius > 0.
+                && paint::distance(n.local.unwrap(), [n.clip_radius * self.scale; 4], p.x, p.y) > 0.
+            {
+                return false;
+            }
             let [l, t, r, b] = n.local.unwrap().edges().map(|v| v as f32);
             if !(l..r).contains(&p.x) || !(t..b).contains(&p.y) {
                 return false;
@@ -188,19 +190,36 @@ impl Scene {
         target: Transition,
         duration: Duration,
     ) -> Result<ClockId, Error> {
+        self.transition_eased(h, target, duration, Easing::Linear)
+    }
+    /// Replace the clock for this property while retaining the last sampled value.
+    pub fn transition_eased(
+        &mut self,
+        h: Handle,
+        target: Transition,
+        duration: Duration,
+        ease: Easing,
+    ) -> Result<ClockId, Error> {
         self.check(h)?;
         let n = &self.nodes[&h.1];
         let lerp = |a: f32, b: f32, t: f32| a * (1. - t) + b * t;
-        match target {
+        let index = match target {
+            Transition::Opacity(_) => 0,
+            Transition::Transform(_) => 1,
+            Transition::Color(_) => 2,
+        };
+        let next = match target {
             Transition::Opacity(end) if (0.0..=1.).contains(&end) => {
                 let start = n.opacity;
                 self.animate(h, duration, move |s, h, t| {
+                    let t = ease.sample(t);
                     let _ = s.set_opacity(h, lerp(start, end, t));
                 })
             }
             Transition::Transform(end) if end.valid() => {
                 let start = n.affine;
                 self.animate(h, duration, move |s, h, t| {
+                    let t = ease.sample(t);
                     let pair =
                         |a: [f32; 2], b: [f32; 2]| [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
                     let _ = s.set_transform(
@@ -221,6 +240,7 @@ impl Scene {
                     return Err(Error::Invalid);
                 }
                 self.animate(h, duration, move |s, h, t| {
+                    let t = ease.sample(t);
                     if let Visual::Panel(_, radius) = s.nodes[&h.1].visual {
                         let ink = if t >= 1. {
                             end
@@ -232,6 +252,35 @@ impl Scene {
                 })
             }
             _ => Err(Error::Invalid),
+        }?;
+        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[index].replace(next) {
+            self.stop(old);
+        }
+        Ok(next)
+    }
+}
+/// Time curves for independently composable property tracks.
+#[derive(Clone, Copy, Default, Debug)]
+pub enum Easing {
+    /// Uniform velocity.
+    #[default]
+    Linear,
+    /// Quadratic acceleration.
+    In,
+    /// Quadratic deceleration.
+    Out,
+    /// Smooth cubic interpolation.
+    Smooth,
+}
+impl Easing {
+    /// Evaluate a normalized time.
+    pub fn sample(self, t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        match self {
+            Self::Linear => t,
+            Self::In => t * t,
+            Self::Out => t * (2. - t),
+            Self::Smooth => t * t * (3. - 2. * t),
         }
     }
 }

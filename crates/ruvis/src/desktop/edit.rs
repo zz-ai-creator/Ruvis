@@ -38,6 +38,16 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
     }
     pub(super) fn key(&mut self, event: KeyEvent) {
         let key = &event.logical_key;
+        if self.shortcut
+            && let Key::Character(c) = key
+            && self.scene.gesture(
+                self.scene.focused().unwrap_or(self.scene.root()),
+                crate::ui::Gesture::Shortcut(c.to_lowercase(), self.shift),
+            )
+        {
+            self.window.as_ref().unwrap().request_redraw();
+            return;
+        }
         if let Some(h) = self
             .scene
             .focused()
@@ -117,6 +127,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         match key {
             Key::Named(NamedKey::Tab) => self.route(Input::Tab(self.shift)),
             Key::Named(NamedKey::Escape) => self.route(Input::Cancel),
+            Key::Named(NamedKey::ArrowUp) if editor.is_multiline() => {
+                self.edit(Edit::Up(self.shift))
+            }
+            Key::Named(NamedKey::ArrowDown) if editor.is_multiline() => {
+                self.edit(Edit::Down(self.shift))
+            }
+            Key::Named(NamedKey::Enter) if editor.is_multiline() => {
+                self.edit(Edit::Commit("\n".into()))
+            }
             Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left(self.shift)),
             Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right(self.shift)),
             Key::Named(NamedKey::Home) => self.edit(Edit::Home(self.shift)),

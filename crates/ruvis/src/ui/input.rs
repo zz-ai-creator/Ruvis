@@ -5,7 +5,7 @@ use super::*;
 pub enum Role {
     /// Keyboard-scrollable viewport.
     ScrollArea,
-    /// Editable single-line text.
+    /// Editable text field or area.
     TextInput,
     /// A momentary action.
     Button,
@@ -13,6 +13,16 @@ pub enum Role {
     Switch(bool),
     /// One selectable option.
     Radio(bool),
+    /// A checkbox with checked state.
+    Checkbox(bool),
+    /// A selector with expanded state.
+    Select(bool),
+    /// A selectable option with selected state.
+    Option(bool),
+    /// Semantic container excluded from tab order.
+    Group,
+    /// Static text excluded from tab order.
+    Label,
 }
 /// Input in physical client coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +86,22 @@ impl Scene {
         }
         self.input.controls.get(&h).map(|(n, r)| (n.as_str(), r))
     }
+    /// Nearest visible semantic ancestor in the active modal scope.
+    pub fn semantic_parent(&self, h: Handle) -> Option<Handle> {
+        self.check(h).ok()?;
+        let mut id = self.layout.parent(h.1);
+        while let Some(k) = id {
+            let parent = Handle(self.id, k);
+            if self.nodes[&k].draw.is_some()
+                && self.in_scope(parent)
+                && self.semantics(parent).is_some()
+            {
+                return Some(parent);
+            }
+            id = self.layout.parent(k)
+        }
+        None
+    }
     /// Focused control.
     pub fn focused(&self) -> Option<Handle> {
         self.input.focus
@@ -86,7 +112,11 @@ impl Scene {
     }
     pub(super) fn eligible(&self, h: Handle) -> bool {
         self.in_scope(h)
-            && self.input.controls.contains_key(&h)
+            && self
+                .input
+                .controls
+                .get(&h)
+                .is_some_and(|(_, role)| !matches!(role, Role::Group | Role::Label))
             && !self.nodes[&h.1].disabled
             && !self.hidden(h)
             && self.bounds(h).ok().flatten().is_some()
@@ -152,7 +182,7 @@ impl Scene {
             self.capture_control(None)
         }
         if self.focused().is_some_and(|h| !self.eligible(h))
-            || (self.popup.is_some() && self.focused().is_none())
+            || (self.popup.iter().any(|p| p.modal) && self.focused().is_none())
         {
             let first = self
                 .list
@@ -171,7 +201,8 @@ impl Scene {
     }
     /// Update the physical pointer position.
     pub fn pointer_move(&mut self, x: i32, y: i32) {
-        self.input.pointer = Some((x, y))
+        self.input.pointer = Some((x, y));
+        self.motion(x, y);
     }
     /// Clear hover without releasing capture.
     pub fn pointer_leave(&mut self) {
@@ -192,9 +223,16 @@ impl Scene {
     }
     /// Route one event against rendered geometry. Returns an activation exactly once.
     pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
+        self.dispatch_at(event, std::time::Instant::now())
+    }
+    /// Route an event at a specified time for deterministic double-click tests.
+    pub fn dispatch_at(&mut self, event: Input, now: std::time::Instant) -> Option<Handle> {
+        if self.route_gesture(event, now) {
+            return None;
+        }
         match event {
             Input::Down(x, y) | Input::Up(x, y) => {
-                self.pointer_move(x, y);
+                self.input.pointer = Some((x, y));
                 self.input.keyboard = false
             }
             Input::Tab(_) | Input::Focus(_) | Input::Activate => self.input.keyboard = true,
@@ -209,18 +247,19 @@ impl Scene {
         action
     }
     fn route_input(&mut self, event: Input) -> Option<Handle> {
-        if self.popup.is_some() {
+        if !self.popup.is_empty() {
             match event {
                 Input::Cancel => {
                     self.dismiss();
                     return None;
                 }
-                Input::Blur => {
-                    self.dismiss();
-                }
+                Input::Blur => while self.dismiss() {},
                 Input::Down(x, y) if self.outside(x, y) => {
+                    let modal = self.popup.last().unwrap().modal;
                     self.dismiss();
-                    return None;
+                    if modal {
+                        return None;
+                    }
                 }
                 _ => {}
             }
@@ -286,6 +325,27 @@ impl Scene {
         let [l, t, r, b] = self.nodes[&h.1].local.unwrap().edges();
         let [x, y, end, bottom] = rect.edges();
         let stroke = (self.scale * 2.).round().max(1.) as i32;
+        if !self.nodes[&h.1].transformed {
+            // Ancestor clips are already intersected and rounded masks apply at group exit.
+            let color = if self.captured() == Some(h) {
+                0x14152b
+            } else {
+                self.accent
+            };
+            for j in y..bottom {
+                let start = j as usize * self.width as usize;
+                let row = &mut self.pixels[start + x as usize..start + end as usize];
+                if j - t < stroke || b - j <= stroke {
+                    row.fill(color)
+                } else {
+                    let left = (l + stroke).clamp(x, end);
+                    let right = (r - stroke).clamp(x, end);
+                    row[..(left - x) as usize].fill(color);
+                    row[(right - x) as usize..].fill(color);
+                }
+            }
+            return;
+        }
         for j in y..bottom {
             for i in x..end {
                 if !self.contains_pixel(h, i, j) {

@@ -1,0 +1,171 @@
+use super::*;
+use std::time::{Duration, Instant};
+/// Higher-level actions delivered to the target then ancestors.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gesture {
+    /// Secondary pointer press.
+    Context(i32, i32),
+    /// Two presses on the same control.
+    Double(i32, i32),
+    /// Captured pointer offset from press.
+    Drag(i32, i32),
+    /// Release after dragging.
+    Drop(i32, i32),
+    /// Cancelled drag.
+    Cancel,
+    /// Platform command key with character and shift modifier.
+    Shortcut(String, bool),
+}
+type Listener = Box<dyn FnMut(Handle, &Gesture) -> bool>;
+#[derive(Default)]
+pub(super) struct Router {
+    listeners: HashMap<Handle, Listener>,
+    last: Option<(Handle, Instant, i32, i32)>,
+    press: Option<(Handle, i32, i32, bool)>,
+    bar: Option<(Handle, usize, f32, f64)>,
+}
+impl Scene {
+    /// Replace an action listener. Return true to stop propagation.
+    pub fn on_gesture(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(Handle, &Gesture) -> bool + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        self.router.listeners.insert(h, Box::new(f));
+        Ok(())
+    }
+    /// Bubble an action through the current modal scope.
+    pub fn gesture(&mut self, target: Handle, event: Gesture) -> bool {
+        if target != self.root() && !self.eligible(target) {
+            return false;
+        }
+        let mut id = Some(target.1);
+        while let Some(k) = id {
+            let h = Handle(self.id, k);
+            if !self.in_scope(h) {
+                break;
+            }
+            if let Some(listener) = self.router.listeners.get_mut(&h)
+                && listener(target, &event)
+            {
+                return true;
+            }
+            id = self.layout.parent(k);
+        }
+        false
+    }
+    pub(super) fn clear_route(&mut self, h: Handle) {
+        self.router.listeners.remove(&h);
+        if self.router.last.is_some_and(|v| v.0 == h) {
+            self.router.last = None
+        }
+        if self.router.press.is_some_and(|v| v.0 == h) {
+            self.router.press = None
+        }
+        if self.router.bar.is_some_and(|v| v.0 == h) {
+            self.router.bar = None
+        }
+    }
+    pub(super) fn motion(&mut self, x: i32, y: i32) -> bool {
+        if let Some((h, axis, start, offset)) = self.router.bar {
+            let Some(rect) = self.scrollbars(h)[axis] else {
+                return false;
+            };
+            let Some(local) = self.nodes[&h.1].local else {
+                return false;
+            };
+            let p = self.unmap_pixel(h, x, y);
+            let pos = [p.x, p.y][axis];
+            let b = local.edges();
+            let t = rect.edges();
+            let travel = (b[axis + 2] - b[axis] - (t[axis + 2] - t[axis])).max(1);
+            let Some((left, mx)) = self.horizontal_range(h) else {
+                return false;
+            };
+            let (top, my) = self.scroll_range(h).unwrap();
+            let v = offset + f64::from((pos - start) / travel as f32) * [mx, my][axis];
+            return if axis == 0 {
+                self.scroll_xy(h, v, top)
+            } else {
+                self.scroll_xy(h, left, v)
+            }
+            .unwrap_or(false);
+        }
+        if let Some((h, a, b, drag)) = self.router.press
+            && self.captured() == Some(h)
+        {
+            let dx = x.saturating_sub(a);
+            let dy = y.saturating_sub(b);
+            if drag || dx.unsigned_abs().max(dy.unsigned_abs()) >= 4 {
+                self.router.press = Some((h, a, b, true));
+                self.gesture(h, Gesture::Drag(dx, dy));
+                return true;
+            }
+        }
+        false
+    }
+    pub(super) fn route_gesture(&mut self, event: Input, now: Instant) -> bool {
+        match event {
+            Input::Down(x, y) => {
+                for d in self.list.iter().rev().filter(|d| self.in_scope(d.node)) {
+                    for (axis, bar) in self.scrollbars(d.node).into_iter().enumerate() {
+                        if let Some(bar) = bar
+                            && let Some([u, v]) = self.local_point(d.node, x, y)
+                        {
+                            let [a, b, c, e] = bar.edges();
+                            if (a..c).contains(&(u as i32)) && (b..e).contains(&(v as i32)) {
+                                let h = d.node;
+                                let p = self.unmap_pixel(h, x, y);
+                                self.router.bar = Some((
+                                    h,
+                                    axis,
+                                    [p.x, p.y][axis],
+                                    [
+                                        self.horizontal_range(h).unwrap().0,
+                                        self.scroll_range(h).unwrap().0,
+                                    ][axis],
+                                ));
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if let Some(h) = self.hit_test(x, y) {
+                    self.router.press = Some((h, x, y, false));
+                    if self.router.last.is_some_and(|(last, time, a, b)| {
+                        last == h
+                            && now.saturating_duration_since(time) <= Duration::from_millis(450)
+                            && x.abs_diff(a).max(y.abs_diff(b)) <= 4
+                    }) {
+                        self.router.last = None;
+                        self.gesture(h, Gesture::Double(x, y));
+                    } else {
+                        self.router.last = Some((h, now, x, y))
+                    }
+                }
+            }
+            Input::Up(x, y) => {
+                if self.router.bar.take().is_some() {
+                    return true;
+                }
+                if let Some((h, _, _, true)) = self.router.press.take()
+                    && self.captured() == Some(h)
+                {
+                    self.capture_control(None);
+                    self.gesture(h, Gesture::Drop(x, y));
+                    return true;
+                }
+            }
+            Input::Cancel | Input::Blur | Input::Tab(_) => {
+                self.router.bar = None;
+                self.router.last = None;
+                if let Some((h, _, _, true)) = self.router.press.take() {
+                    self.gesture(h, Gesture::Cancel);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}

@@ -20,6 +20,12 @@ mod contract;
 pub use contract::*;
 mod clock;
 mod popup;
+/// Bitmap decoding and vector canvas primitives.
+pub mod resources;
+mod route;
+mod rows;
+pub use resources::{Canvas, ImageCache, ImageFit};
+pub use route::Gesture;
 mod scroll;
 pub use clock::ClockId;
 pub use scroll::ScrollKey;
@@ -28,6 +34,7 @@ mod input;
 pub use edit::{Edit, Editor};
 mod paint;
 pub use input::{Input, Role};
+pub use paint::TextMetrics;
 /// Flex and grid style types, using logical pixels.
 pub use taffy;
 pub use taffy::Style;
@@ -60,6 +67,17 @@ enum Source {
 impl Image {
     /// Decode a PNG once, ready for reuse.
     pub fn png(data: &[u8]) -> Result<Self, Error> {
+        if data.get(..8) != Some(b"\x89PNG\r\n\x1a\n")
+            || data.get(12..16) != Some(b"IHDR")
+            || data.len() < 24
+        {
+            return Err(Error::Image);
+        }
+        let width = u32::from_be_bytes(data[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(data[20..24].try_into().unwrap());
+        if u64::from(width) * u64::from(height) > 32_000_000 {
+            return Err(Error::Surface);
+        }
         Pixmap::decode_png(data)
             .map(|p| Self(Arc::new(Source::Bitmap(p))))
             .map_err(|_| Error::Image)
@@ -156,6 +174,10 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
+    tracks: [Option<ClockId>; 3],
+    layer_density: u32,
+    fit: ImageFit,
+    clip_radius: f32,
     gradient: Option<LinearGradient>,
     opacity: f32,
     affine: Affine,
@@ -180,6 +202,10 @@ struct Node {
 impl Node {
     fn new(visual: Visual) -> Self {
         Self {
+            tracks: [None; 3],
+            layer_density: 1,
+            fit: Default::default(),
+            clip_radius: 0.,
             gradient: None,
             opacity: 1.,
             affine: Default::default(),
@@ -205,10 +231,12 @@ impl Node {
 }
 /// Retained UI state and its CPU backing store. Own on the UI thread.
 pub struct Scene {
+    router: route::Router,
     appearance: Appearance,
     trace: contract::Trace,
     clocks: clock::Clocks,
-    popup: Option<popup::Popup>,
+    popup: Vec<popup::Popup>,
+    rows: HashMap<Handle, rows::Rows>,
     scrolls: HashMap<Handle, scroll::Scroll>,
     input: input::Interaction,
     id: u64,
@@ -219,7 +247,7 @@ pub struct Scene {
     width: u32,
     height: u32,
     scale: f32,
-    dirty: bool,
+    pub(crate) dirty: bool,
     damage: Regions,
     accent: u32,
     pixels: Vec<u32>,
@@ -238,7 +266,9 @@ impl Scene {
             appearance: Default::default(),
             input: Default::default(),
             clocks: Default::default(),
-            popup: None,
+            popup: Vec::new(),
+            router: Default::default(),
+            rows: Default::default(),
             scrolls: HashMap::new(),
             root,
             layout,
@@ -305,7 +335,7 @@ impl Scene {
         visual: Visual,
     ) -> Result<Handle, Error> {
         self.check(parent)?;
-        if self.virtual_rows(parent).is_some() {
+        if self.rows.contains_key(&parent) || self.virtual_rows(parent).is_some() {
             return Err(Error::Invalid);
         }
         if !visual.valid() {
@@ -325,20 +355,21 @@ impl Scene {
         if h.1 == self.root {
             return Err(Error::Invalid);
         }
-        if self
-            .layout
-            .parent(h.1)
-            .is_some_and(|id| self.virtual_rows(Handle(self.id, id)).is_some())
-        {
+        if self.layout.parent(h.1).is_some_and(|id| {
+            self.rows.contains_key(&Handle(self.id, id))
+                || self.virtual_rows(Handle(self.id, id)).is_some()
+        }) {
             return Err(Error::Invalid);
         }
         self.set_z_index(h, 0)?;
         self.close_scope(h);
         self.clocks.retire(h);
+        self.rows.remove(&h);
         self.scrolls.remove(&h);
         for child in self.layout.children(h.1).unwrap() {
             self.remove(Handle(self.id, child))?
         }
+        self.clear_route(h);
         self.forget(h);
         let removed = self.nodes.remove(&h.1).unwrap();
         if let Some(rect) = removed.shadow_clip {
@@ -539,15 +570,23 @@ impl Scene {
         if let Some(d) = draw {
             self.list.push(d);
         }
-        let y = y - self
-            .scrolls
-            .get(&Handle(self.id, key))
-            .map_or(0., scroll::Scroll::translation);
+        let x = x - self
+            .horizontal_range(Handle(self.id, key))
+            .map_or(0., |r| r.0 as f32);
+        let y = if self.rows.contains_key(&Handle(self.id, key)) {
+            y
+        } else {
+            y - self
+                .scrolls
+                .get(&Handle(self.id, key))
+                .map_or(0., scroll::Scroll::translation)
+        };
         use taffy::TraversePartialTree;
-        let popup = self
-            .active_popup()
-            .filter(|_| key == self.root)
-            .map(|p| p.1);
+        let overlays = if key == self.root {
+            self.popup.iter().map(|p| p.root.1).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         // Preserve allocation-free traversal for the default stacking order.
         let sorted = (self.nodes[&key].ordered_children != 0).then(|| {
             let mut children = self.layout.children(key).unwrap();
@@ -558,11 +597,11 @@ impl Scene {
             let child = sorted
                 .as_ref()
                 .map_or_else(|| self.layout.child_at_index(key, i).unwrap(), |v| v[i]);
-            if Some(child) != popup {
+            if !overlays.contains(&child) {
                 self.collect(child, x, y, draw.map(|d| d.clip));
             }
         }
-        if let Some(child) = popup {
+        for child in overlays {
             self.collect(child, x, y, draw.map(|d| d.clip));
         }
         self.nodes.get_mut(&key).unwrap().end = self.list.len();
@@ -642,12 +681,13 @@ impl Scene {
                 0.,
                 Rect::new(0, 0, self.width as i32, self.height as i32),
             );
-            if self
+            while let Some(i) = self
                 .popup
-                .as_ref()
-                .is_some_and(|p| self.nodes[&p.owner.1].draw.is_none())
+                .iter()
+                .position(|p| self.nodes[&p.owner.1].draw.is_none())
             {
-                self.dismiss();
+                let h = self.popup[i].root;
+                self.remove(h)?;
                 self.list.retain(|d| self.nodes.contains_key(&d.node.1));
             }
             self.reconcile();

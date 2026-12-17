@@ -24,9 +24,13 @@ struct List {
 }
 pub(super) struct Scroll {
     auto: bool,
-    extent: f64,
-    offset: f64,
-    view: f64,
+    x: f64,
+    max_x: f64,
+    horizontal: bool,
+    bars: bool,
+    pub(super) extent: f64,
+    pub(super) offset: f64,
+    pub(super) view: f64,
     list: Option<List>,
 }
 impl Scroll {
@@ -35,6 +39,115 @@ impl Scroll {
     }
 }
 impl Scene {
+    /// Configure horizontal overflow and optional draggable overlay indicators.
+    pub fn scroll_axes(&mut self, h: Handle, horizontal: bool, bars: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if !self.scrolls.contains_key(&h) {
+            self.set_scroll_y(h, true)?
+        }
+        let s = self.scrolls.get_mut(&h).unwrap();
+        s.horizontal = horizontal;
+        s.bars = bars;
+        self.invalidate_style(h);
+        Ok(())
+    }
+    /// Current and maximum horizontal position.
+    pub fn horizontal_range(&self, h: Handle) -> Option<(f64, f64)> {
+        self.scrolls.get(&h).map(|s| (s.x, s.max_x))
+    }
+    /// Scroll to a logical point on both axes.
+    pub fn scroll_xy(&mut self, h: Handle, x: f64, y: f64) -> Result<bool, Error> {
+        if !x.is_finite() {
+            return Err(Error::Invalid);
+        }
+        let changed = self.scroll_to(h, y)?;
+        let s = self.scrolls.get_mut(&h).unwrap();
+        let x = x.clamp(0., s.max_x);
+        if x == s.x {
+            return Ok(changed);
+        }
+        s.x = x;
+        self.invalidate_control(Some(h));
+        self.dirty = true;
+        Ok(true)
+    }
+    /// Reveal an existing descendant after layout.
+    pub fn reveal(&mut self, h: Handle, child: Handle) -> Result<bool, Error> {
+        self.check(child)?;
+        self.check(h)?;
+        let s = self.scrolls.get(&h).ok_or(Error::Invalid)?;
+        let mut node = child.1;
+        let (mut x, mut y) = (0., 0.);
+        let size = self.layout.layout(node).unwrap().size;
+        while node != h.1 {
+            let l = self.layout.layout(node).unwrap();
+            x += l.location.x;
+            y += l.location.y;
+            node = self.layout.parent(node).ok_or(Error::Invalid)?;
+        }
+        let view = self.layout.layout(node).unwrap().size;
+        let target = |p: f32, len: f32, v: f32, current: f64| {
+            current.max((p + len - v) as f64).min(p as f64)
+        };
+        self.scroll_xy(
+            h,
+            target(x, size.width, view.width, s.x),
+            target(y, size.height, view.height, s.offset),
+        )
+    }
+    /// Local thumb bounds in physical pixels for each scroll axis.
+    pub fn scrollbars(&self, h: Handle) -> [Option<Rect>; 2] {
+        let Some(s) = self.scrolls.get(&h).filter(|s| s.bars) else {
+            return [None, None];
+        };
+        let Some(local) = self.nodes[&h.1].local else {
+            return [None, None];
+        };
+        let [l, t, r, b] = local.edges();
+        let (w, h) = (r - l, b - t);
+        let thick = (6. * self.scale).ceil() as i32;
+        let thumb = |len: i32, max: f64, offset: f64| {
+            let size = ((len as f64 * len as f64 / (len as f64 + max * self.scale as f64)).round()
+                as i32)
+                .max(thick)
+                .min(len);
+            let start = ((len - size) as f64 * offset / max).round() as i32;
+            (start, start + size)
+        };
+        let mut bars = [None, None];
+        if s.max_x > 0. {
+            let (a, b) = thumb(w, s.max_x, s.x);
+            bars[0] = Rect::new(a, (h - thick).max(0), b, h)
+        }
+        if s.extent > s.view {
+            let (a, b) = thumb(h, s.extent - s.view, s.offset);
+            bars[1] = Rect::new((w - thick).max(0), a, w, b)
+        }
+        bars
+    }
+    pub(super) fn paint_bars(&mut self, h: Handle, area: Rect) {
+        let [l, t, _, _] = self.nodes[&h.1].local.unwrap().edges();
+        for bar in self.scrollbars(h).into_iter().flatten() {
+            let [x, y, r, b] = bar.edges();
+            let Some(rect) = composition::mapped(
+                self.nodes[&h.1].world,
+                Rect::new(l + x, t + y, l + r, t + b).unwrap(),
+            )
+            .and_then(|v| v.intersection(area)) else {
+                continue;
+            };
+            let [a, c, d, e] = rect.edges();
+            for j in c..e {
+                for i in a..d {
+                    if self.local_point(h, i, j).is_some_and(|[u, v]| {
+                        (x..r).contains(&(u as i32)) && (y..b).contains(&(v as i32))
+                    }) {
+                        self.pixels[j as usize * self.width as usize + i as usize] = self.accent;
+                    }
+                }
+            }
+        }
+    }
     /// Move a focused viewport by logical lines, pages or directly to its ends.
     pub fn scroll_key(&mut self, h: Handle, key: ScrollKey) -> bool {
         let Some(s) = self.scrolls.get(&h) else {
@@ -53,7 +166,8 @@ impl Scene {
     /// Clip and scroll children vertically within a fixed viewport. Units are logical pixels.
     pub fn scroll_area(&mut self, h: Handle, extent: f64) -> Result<(), Error> {
         self.check(h)?;
-        if !extent.is_finite()
+        if self.rows.contains_key(&h)
+            || !extent.is_finite()
             || extent < 0.
             || extent > 1e15
             || self.scrolls.get(&h).is_some_and(|s| s.list.is_some())
@@ -64,6 +178,10 @@ impl Scene {
             h,
             Scroll {
                 auto: false,
+                x: 0.,
+                max_x: 0.,
+                horizontal: false,
+                bars: false,
                 extent,
                 offset: 0.,
                 view: 0.,
@@ -82,7 +200,7 @@ impl Scene {
             }
             if !enabled {
                 self.scrolls.remove(&h);
-                self.dirty = true
+                self.invalidate_style(h);
             }
         } else if enabled {
             self.scroll_area(h, 0.)?;
@@ -161,12 +279,20 @@ impl Scene {
             return Ok(false);
         }
         s.offset = y;
+        if s.bars {
+            self.invalidate_control(Some(h));
+        }
         self.record(Event::Scroll(h, y));
         self.dirty = true;
         Ok(true)
     }
     /// Route a wheel delta to the innermost viewport, bubbling at the edges.
     pub fn wheel(&mut self, x: i32, y: i32, delta: f64) -> bool {
+        self.wheel_xy(x, y, 0., delta)
+    }
+    /// Route horizontal and vertical movement independently up the ancestor chain.
+    pub fn wheel_xy(&mut self, x: i32, y: i32, mut dx: f64, mut dy: f64) -> bool {
+        let mut moved = false;
         let mut target = self
             .list
             .iter()
@@ -182,25 +308,55 @@ impl Scene {
             .map(|d| d.node);
         while let Some(h) = target {
             if let Some((offset, _)) = self.scroll_range(h) {
-                if self.scroll_to(h, offset + delta).unwrap_or(false) {
-                    return true;
+                let left = self.scrolls[&h].x;
+                if self.scroll_xy(h, left + dx, offset + dy).unwrap_or(false) {
+                    moved = true;
+                    if self.scrolls[&h].x != left {
+                        dx = 0.
+                    }
+                    if self.scrolls[&h].offset != offset {
+                        dy = 0.
+                    }
+                    if dx == 0. && dy == 0. {
+                        return true;
+                    }
                 }
             }
             target = self.layout.parent(h.1).map(|id| Handle(self.id, id));
         }
-        false
+        moved
     }
     pub(super) fn sync_scrolls(&mut self) -> Result<bool, Error> {
         let mut changed = false;
         for h in self.scrolls.keys().copied().collect::<Vec<_>>() {
+            if !self.scrolls.contains_key(&h) {
+                continue;
+            }
             let view = self.layout.layout(h.1).unwrap().size.height as f64;
             let s = self.scrolls.get_mut(&h).unwrap();
+            let old = (s.extent, s.max_x, s.view);
             if s.auto {
                 let l = self.layout.layout(h.1).unwrap();
                 s.extent = view + f64::from(l.scroll_height());
             }
+            s.max_x = if s.horizontal {
+                f64::from(self.layout.layout(h.1).unwrap().scroll_width()).max(0.)
+            } else {
+                0.
+            };
+            s.x = s.x.min(s.max_x);
             s.view = view;
+            if s.bars
+                && old != (s.extent, s.max_x, view)
+                && let Some(d) = self.nodes[&h.1].draw
+            {
+                self.damage.invalidate(d.clip)
+            }
             s.offset = s.offset.min((s.extent - view).max(0.));
+            if self.rows.contains_key(&h) {
+                changed |= self.sync_keyed(h)?;
+                continue;
+            }
             let offset = s.offset;
             let Some(mut list) = s.list.take() else {
                 continue;

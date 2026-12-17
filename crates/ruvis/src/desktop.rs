@@ -1,5 +1,7 @@
 //! Wait-driven desktop host. Only owned updates cross the event queue.
 mod access;
+mod windows;
+pub use windows::{WindowCommand, WindowSpec, run_windows};
 mod edit;
 use crate::ui::{Change, Handle, Input, Scene, Stats};
 use softbuffer::{Context, Surface};
@@ -23,6 +25,8 @@ impl From<accesskit_winit::Event> for Message {
     }
 }
 enum Message {
+    Target(usize, Box<Message>),
+    Command(WindowCommand),
     Input(Instant, Input),
     Access(accesskit_winit::Event),
     Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
@@ -32,30 +36,41 @@ enum Message {
 }
 /// Sendable event-loop proxy. No native window handles cross threads.
 #[derive(Clone)]
-pub struct Wake(EventLoopProxy<Message>);
+pub struct Wake(EventLoopProxy<Message>, Option<usize>);
 impl Wake {
+    fn send(&self, m: Message) -> bool {
+        self.0
+            .send_event(if let Some(id) = self.1 {
+                Message::Target(id, Box::new(m))
+            } else {
+                m
+            })
+            .is_ok()
+    }
+    /// Request a native window operation.
+    pub fn command(&self, op: WindowCommand) -> bool {
+        self.send(Message::Command(op))
+    }
     /// Queue synthetic input through the same router used by native input.
     pub fn input(&self, event: Input) -> bool {
-        self.0
-            .send_event(Message::Input(Instant::now(), event))
-            .is_ok()
+        self.send(Message::Input(Instant::now(), event))
     }
     /// Queue a short UI-thread batch constructor and wake a sleeping event loop. False indicates shutdown.
     pub fn update(&self, batch: impl FnOnce() -> Vec<Change> + Send + 'static) -> bool {
-        self.0.send_event(Message::Update(Box::new(batch))).is_ok()
+        self.send(Message::Update(Box::new(batch)))
     }
     /// Ask the window manager for a logical client size.
     pub fn resize(&self, width: u32, height: u32) -> bool {
-        width > 0 && height > 0 && self.0.send_event(Message::Resize(width, height)).is_ok()
+        width > 0 && height > 0 && self.send(Message::Resize(width, height))
     }
     /// Limit background update presentations to one per interval. The default
     /// is zero. Input, resize and exposure can present pending work sooner.
     pub fn set_update_interval(&self, interval: Duration) -> bool {
-        self.0.send_event(Message::Pace(interval)).is_ok()
+        self.send(Message::Pace(interval))
     }
     /// Request clean shutdown.
     pub fn close(&self) -> bool {
-        self.0.send_event(Message::Close).is_ok()
+        self.send(Message::Close)
     }
 }
 #[derive(Default)]
@@ -85,6 +100,10 @@ impl FrameGate {
     }
 }
 struct Host<F, G> {
+    decorated: bool,
+    transparent: bool,
+    owner: Option<usize>,
+    modal: bool,
     gate: FrameGate,
     queued: Option<Instant>,
     adapter: Option<accesskit_winit::Adapter>,
@@ -131,12 +150,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             }
         }
     }
-    fn open(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
+    fn open(&mut self, events: &ActiveEventLoop, parent: Option<&Window>) -> Result<(), String> {
         let [w, h] = self.scene.logical_size();
         let attrs = Window::default_attributes()
+            .with_decorations(self.decorated)
+            .with_transparent(self.transparent)
             .with_visible(false)
             .with_title(&self.title)
             .with_inner_size(LogicalSize::new(w, h));
+        let attrs = windows::owned(attrs, parent);
         let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
         self.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
             events,
@@ -238,7 +260,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     }
     fn resumed(&mut self, e: &ActiveEventLoop) {
         if self.window.is_none() {
-            if let Err(err) = self.open(e) {
+            if let Err(err) = self.open(e, None) {
                 self.error = Some(err);
                 e.exit()
             }
@@ -274,6 +296,12 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 self.route(event);
                 if let Some(w) = &self.window {
                     w.request_redraw();
+                }
+            }
+            Message::Target(..) => {}
+            Message::Command(op) => {
+                if let Some(w) = &self.window {
+                    op.apply(w)
                 }
             }
             Message::Close => e.exit(),
@@ -318,6 +346,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 let old = self.scene.interaction_flags().0;
                 self.scene
                     .pointer_move(position.x.floor() as i32, position.y.floor() as i32);
+                if self.scene.dirty || self.scene.captured().is_some() {
+                    self.window.as_ref().unwrap().request_redraw();
+                }
                 if old
                     != self
                         .scene
@@ -337,11 +368,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let (Some((x, y)), Some(w)) = (self.cursor, &self.window) {
-                    let dy = match delta {
-                        winit::event::MouseScrollDelta::LineDelta(_, dy) => dy as f64 * 36.,
-                        winit::event::MouseScrollDelta::PixelDelta(p) => p.y / w.scale_factor(),
+                    let (dx, dy) = match delta {
+                        winit::event::MouseScrollDelta::LineDelta(dx, dy) => {
+                            (dx as f64 * 36., dy as f64 * 36.)
+                        }
+                        winit::event::MouseScrollDelta::PixelDelta(p) => {
+                            (p.x / w.scale_factor(), p.y / w.scale_factor())
+                        }
                     };
-                    if self.scene.wheel(x, y, -dy) {
+                    if self.scene.wheel_xy(x, y, -dx, -dy) {
                         w.request_redraw();
                     }
                 }
@@ -350,6 +385,18 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 self.cursor = None;
                 self.scene.pointer_leave();
                 self.window.as_ref().unwrap().request_redraw();
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Right,
+                state: ElementState::Pressed,
+                ..
+            } => {
+                if let Some((x, y)) = self.cursor
+                    && let Some(h) = self.scene.hit_test(x, y)
+                {
+                    self.scene.gesture(h, crate::ui::Gesture::Context(x, y));
+                    self.window.as_ref().unwrap().request_redraw();
+                }
             }
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
@@ -427,6 +474,10 @@ pub fn run_with_frame(
         .map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
+        decorated: true,
+        transparent: false,
+        owner: None,
+        modal: false,
         queued: None,
         gate: Default::default(),
         adapter: None,
@@ -440,7 +491,7 @@ pub fn run_with_frame(
         scene,
         surface: None,
         window: None,
-        wake: Wake(events.create_proxy()),
+        wake: Wake(events.create_proxy(), None),
         before_render: Box::new(before_render),
         callback: on_present,
         error: None,

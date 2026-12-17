@@ -5,7 +5,8 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     let id = scene.root().access_id();
     let mut root = Node::new(accesskit::Role::Window);
     root.set_label(title);
-    let mut nodes = Vec::new();
+    let mut nodes: Vec<(accesskit::NodeId, Node)> = Vec::new();
+    let mut indices = std::collections::HashMap::<_, usize>::new();
     for d in scene.display_list() {
         if !scene.in_scope(d.node) {
             continue;
@@ -14,13 +15,27 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             continue;
         };
         let mut n = Node::new(match role {
+            Role::Checkbox(_) => accesskit::Role::CheckBox,
+            Role::Select(_) => accesskit::Role::ComboBox,
+            Role::Option(_) => accesskit::Role::ListBoxOption,
+            Role::Group => accesskit::Role::Group,
+            Role::Label => accesskit::Role::Label,
+            Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_multiline()) => {
+                accesskit::Role::MultilineTextInput
+            }
             Role::TextInput => accesskit::Role::TextInput,
             Role::ScrollArea => accesskit::Role::ScrollView,
             Role::Button => accesskit::Role::Button,
             Role::Radio(_) => accesskit::Role::RadioButton,
             Role::Switch(_) => accesskit::Role::Switch,
         });
-        if let Role::Radio(v) | Role::Switch(v) = role {
+        if let Role::Option(v) = role {
+            n.set_selected(*v)
+        }
+        if let Role::Select(v) = role {
+            n.set_expanded(*v)
+        }
+        if let Role::Checkbox(v) | Role::Radio(v) | Role::Switch(v) = role {
             n.set_toggled((*v).into())
         }
         n.set_label(label);
@@ -31,12 +46,17 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         n.set_bounds(Rect { x0, y0, x1, y1 });
         if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
             n.set_disabled();
-        } else {
+        } else if !matches!(role, Role::Group | Role::Label) {
             n.add_action(Action::Focus);
             n.add_action(Action::Click);
         }
         let key = d.node.access_id();
-        root.push_child(key);
+        if let Some(i) = scene.semantic_parent(d.node).and_then(|p| indices.get(&p)) {
+            nodes[*i].1.push_child(key)
+        } else {
+            root.push_child(key)
+        }
+        indices.insert(d.node, nodes.len());
         nodes.push((key, n));
     }
     nodes.push((id, root));
@@ -60,5 +80,61 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
         Action::Click => Some(Input::Click(h)),
         Action::Focus => Some(Input::Focus(h)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{Visual, taffy::prelude::*};
+    #[test]
+    fn hierarchy_focus_actions_and_native_roles() {
+        let mut s = Scene::new(380, 200, 1.).unwrap();
+        let fixed = |w| Style {
+            size: Size {
+                width: length(w),
+                height: length(60.),
+            },
+            ..Default::default()
+        };
+        let group = s.append(s.root(), fixed(360.), Visual::Empty).unwrap();
+        s.control(group, "Form", Role::Group).unwrap();
+        let mut children = vec![];
+        for (label, role) in [
+            ("Apply", Role::Button),
+            ("Name", Role::TextInput),
+            ("Choose", Role::Select(false)),
+            ("Option", Role::Option(true)),
+            ("Hint", Role::Label),
+        ] {
+            let h = s.append(group, fixed(68.), Visual::Empty).unwrap();
+            if role == Role::TextInput {
+                s.text_field(h, label, "Example").unwrap()
+            } else {
+                s.control(h, label, role).unwrap()
+            }
+            children.push(h)
+        }
+        s.render().unwrap();
+        s.set_disabled(children[0], true).unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(children[1]));
+        let t = tree(&s, "Form");
+        let node = |h: crate::ui::Handle| {
+            &t.nodes
+                .iter()
+                .find(|entry| entry.0 == h.access_id())
+                .unwrap()
+                .1
+        };
+        assert_eq!(t.focus, children[1].access_id());
+        assert_eq!(node(group).children().len(), 5);
+        assert!(node(children[0]).is_disabled());
+        assert!(!node(children[0]).supports_action(Action::Click));
+        assert_eq!(node(children[1]).value(), Some("Example"));
+        assert_eq!(node(children[2]).role(), accesskit::Role::ComboBox);
+        assert_eq!(node(children[2]).is_expanded(), Some(false));
+        assert_eq!(node(children[3]).is_selected(), Some(true));
+        assert!(!node(children[4]).supports_action(Action::Focus));
     }
 }
