@@ -1,0 +1,11 @@
+[package]
+name = "ruvis"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/zz-ai-creator/Ruvis"
+description = "Native UI primitives for Ruvis, including pixel geometry and damage tracking for partial redraws"
+keywords = ["gui", "ui", "rendering", "geometry", "no-std"]
+categories = ["gui", "no-std"]
+include = ["src/**/*.rs", "README.md", "LICENSE", "Cargo.toml"]
