@@ -71,3 +71,14 @@ Check `("layout-axes", 1)` in `CAPABILITIES`. Pass Taffy 0.16.1 styles directly 
 - Set each `overflow` axis independently. `Overflow::Scroll` reserves `scrollbar_width` in logical units. Child clipping excludes the reserved space. Ancestor clipping still applies to visible overflow. Set `scene.set_scroll_axes(h, horizontal, vertical, bars)?` for automatic ranges. Both axes off removes the automatic viewport. Overlay indicators are optional and independent of the reservation. Manual ranges and virtual lists retain their own scrolling policy.
 
 See [layout regressions](../crates/ruvis/tests/style.rs) for executable examples.
+
+## Block flow and balanced lines
+
+The `ui` feature enables Taffy's block, float and balanced flex layout. Use the same `Style` on creation and on `Change::Layout`. Check `("block-flow", 1)` and `("flex-balance", 1)` in `CAPABILITIES`.
+
+- In a `Display::Block` container, set the child's `float` to `Float::Left`, `Right` or `None`. A subsequent block can clear the left, right or both floats with `Clear::Left`, `Right` or `Both`. Use `Clear::None` to reset. This positions boxes. Text shaping still uses a rectangular measure and does not wrap glyphs around floats.
+- The container's `taffy::TextAlign` places block children. `Auto` follows the writing direction. `LegacyLeft`, `LegacyRight` and `LegacyCenter` place boxes physically, including in RTL. Use the separate text style for glyph alignment.
+- With `FlexWrap::Balance` or `BalanceReverse`, `flex_line_count` requests a minimum line count. Four 40-unit items in 120 units form two pairs instead of three items followed by one. A minimum of two still permits four lines at width 60. Reverse wrapping flips the cross axis. Ordinary wrapping uses the count for cross-axis measurement only. `NoWrap` stays on one line.
+- The default count is one. Both `append` and `apply` reject zero with `Error::Invalid` before changing the scene. The count is a positive `u16`.
+
+See [block and flex regressions](../crates/ruvis/tests/block_flow.rs) for exact bounds and live updates.

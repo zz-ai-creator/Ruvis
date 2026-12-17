@@ -42,3 +42,14 @@
 - 按轴设置 `overflow`。`Overflow::Scroll` 按 `scrollbar_width` 预留逻辑宽度，子节点裁剪排除预留区。可见溢出仍受祖先裁剪。使用 `scene.set_scroll_axes(h, horizontal, vertical, bars)?` 自动计算范围，双轴关闭会移除自动滚动区。覆盖式指示条与预留空间相互独立。手动滚动区和虚拟列表保留各自的滚动策略。
 
 可运行示例见[布局回归测试](../crates/ruvis/tests/style.rs)。
+
+## 块级流与平衡换行
+
+`ui` 启用 Taffy 的块级布局、浮动布局和平衡换行。创建和通过 `Change::Layout` 更新时使用同一个 `Style` 类型。可在 `CAPABILITIES` 中检查 `("block-flow", 1)` 和 `("flex-balance", 1)`。
+
+- 在 `Display::Block` 容器内，将子项的 `float` 设为 `Float::Left`、`Right` 或 `None`。后续块通过 `Clear::Left`、`Right` 或 `Both` 避让对应侧浮动，`Clear::None` 恢复默认。该能力定位盒子。文字仍按矩形区域排版，尚不支持逐行绕排浮动元素。
+- 容器的 `taffy::TextAlign` 控制子块位置。`Auto` 跟随书写方向，`LegacyLeft`、`LegacyRight` 与 `LegacyCenter` 按物理方向对齐，在 RTL 下也保持一致。字形对齐由独立的文字样式控制。
+- 使用 `FlexWrap::Balance` 或 `BalanceReverse` 时，`flex_line_count` 指定期望的最少行数。四个宽 40 的子项在宽 120 的容器内会从普通换行的 3+1 变为 2+2。容器缩至宽 60 时，即使最少行数为 2，也会分成 4 行。反向换行翻转交叉轴。普通换行只在交叉轴测量时使用行数，`NoWrap` 保持单行。
+- 行数为正 `u16`，默认为 1。`append` 和 `apply` 遇到零值时在写入前返回 `Error::Invalid`，整批修改均不会生效。
+
+精确几何和动态更新用例见[块级与弹性布局回归测试](../crates/ruvis/tests/block_flow.rs)。

@@ -385,7 +385,7 @@ impl Scene {
         if self.rows.contains_key(&parent) || self.virtual_rows(parent).is_some() {
             return Err(Error::Invalid);
         }
-        if !visual.valid() {
+        if !visual.valid() || style.flex_line_count == 0 {
             return Err(Error::Invalid);
         }
         let key = self.layout.new_leaf(style).unwrap();
@@ -440,7 +440,12 @@ impl Scene {
                         return Err(Error::Invalid);
                     }
                 }
-                Change::Layout(h, _) => self.check(*h)?,
+                Change::Layout(h, style) => {
+                    self.check(*h)?;
+                    if style.flex_line_count == 0 {
+                        return Err(Error::Invalid);
+                    }
+                }
                 Change::Accent(_) => {}
             }
         }
