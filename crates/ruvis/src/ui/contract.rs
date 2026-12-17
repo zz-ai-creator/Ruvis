@@ -6,6 +6,9 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     ("text-metrics", 1),
+    ("fractional-advances", 1),
+    ("tab-stop", 1),
+    ("composite-roles", 1),
     ("multiline", 1),
     ("scroll-xy", 1),
     ("layout-axes", 1),

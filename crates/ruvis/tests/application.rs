@@ -1021,7 +1021,12 @@ fn pointer_boxes_are_independent_of_activation_capture_and_modal_scope() {
 
 #[test]
 fn labels_forward_pointer_and_choices_activate_on_space_release() {
-    for role in [Role::Checkbox(false), Role::Radio(false)] {
+    for role in [
+        Role::Checkbox(false),
+        Role::Radio(false),
+        Role::Switch(false),
+        Role::Switch(true),
+    ] {
         let mut s = Scene::new(200, 80, 1.).unwrap();
         let label = s.append(s.root(), at(0., 0., 80., 30.), panel()).unwrap();
         let target = s.append(s.root(), at(100., 0., 40., 30.), panel()).unwrap();
@@ -1059,4 +1064,46 @@ fn labels_forward_pointer_and_choices_activate_on_space_release() {
         s.remove(target).unwrap();
         assert_eq!(s.hit_test(12, 12), None);
     }
+}
+
+#[test]
+fn sequential_focus_uses_display_order_even_from_an_excluded_tab() {
+    let mut s = Scene::new(360, 80, 1.).unwrap();
+    let mut items = Vec::new();
+    for (i, role) in [
+        Role::Button,
+        Role::TabList,
+        Role::Tab(true),
+        Role::Tab(false),
+        Role::RadioGroup,
+        Role::ProgressBar,
+        Role::CheckboxMixed,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = s
+            .append(s.root(), at(i as f32 * 50., 0., 44., 40.), panel())
+            .unwrap();
+        s.control(h, "Item", role).unwrap();
+        items.push(h);
+    }
+    s.set_tab_stop(items[3], false).unwrap();
+    s.render().unwrap();
+    for i in [0, 2, 6, 0] {
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(items[i]));
+    }
+    s.dispatch(Input::Down(155, 15));
+    assert_eq!(s.dispatch(Input::Up(155, 15)), Some(items[3]));
+    s.dispatch(Input::Tab(true));
+    assert_eq!(s.focused(), Some(items[2]));
+    s.set_tab_stop(items[2], false).unwrap();
+    s.set_tab_stop(items[3], true).unwrap();
+    s.dispatch(Input::Focus(items[2]));
+    assert_eq!(s.focused(), Some(items[2]));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(items[3]));
+    s.dispatch(Input::Tab(true));
+    assert_eq!(s.focused(), Some(items[0]));
 }

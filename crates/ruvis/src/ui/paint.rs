@@ -458,6 +458,11 @@ impl Fonts {
         }
         buffer
     }
+    // A max-content box must enclose the shaped advance. Use the next
+    // 1/64 logical pixel, leaving glyph positions and metrics untouched.
+    fn intrinsic_width(advance: f32) -> f32 {
+        (advance * 64.).ceil() / 64.
+    }
     pub(super) fn measure_text(
         &mut self,
         text: &str,
@@ -472,7 +477,9 @@ impl Fonts {
             m.width = m.width.max(line.line_w);
             m.height += line.line_height;
         }
-        m.map(f32::ceil)
+        m.width = Self::intrinsic_width(m.width);
+        m.height = m.height.ceil();
+        m
     }
     pub(super) fn measure(&mut self, v: &Visual) -> Size<f32> {
         match v {
@@ -485,7 +492,7 @@ impl Fonts {
                     height += line.line_height;
                 }
                 Size {
-                    width: width.ceil(),
+                    width: Self::intrinsic_width(width),
                     height: height.ceil(),
                 }
             }

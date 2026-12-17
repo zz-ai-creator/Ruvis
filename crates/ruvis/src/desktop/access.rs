@@ -15,7 +15,11 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             continue;
         };
         let mut n = Node::new(match role {
-            Role::Checkbox(_) => accesskit::Role::CheckBox,
+            Role::Tab(_) => accesskit::Role::Tab,
+            Role::TabList => accesskit::Role::TabList,
+            Role::RadioGroup => accesskit::Role::RadioGroup,
+            Role::ProgressBar => accesskit::Role::ProgressIndicator,
+            Role::Checkbox(_) | Role::CheckboxMixed => accesskit::Role::CheckBox,
             Role::Select(_) => accesskit::Role::ComboBox,
             Role::Option(_) => accesskit::Role::ListBoxOption,
             Role::Group => accesskit::Role::Group,
@@ -29,7 +33,10 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Radio(_) => accesskit::Role::RadioButton,
             Role::Switch(_) => accesskit::Role::Switch,
         });
-        if let Role::Option(v) = role {
+        if let Role::CheckboxMixed = role {
+            n.set_toggled(accesskit::Toggled::Mixed);
+        }
+        if let Role::Option(v) | Role::Tab(v) = role {
             n.set_selected(*v)
         }
         if let Role::Select(v) = role {
@@ -57,7 +64,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         n.set_bounds(Rect { x0, y0, x1, y1 });
         if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
             n.set_disabled();
-        } else if !matches!(role, Role::Group | Role::Label) {
+        } else if role.interactive() {
             n.add_action(Action::Focus);
             n.add_action(Action::Click);
         }
@@ -98,6 +105,58 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
 mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
+    #[test]
+    fn composite_and_mixed_states() {
+        let mut s = Scene::new(300, 100, 1.).unwrap();
+        let mut nodes = Vec::new();
+        for role in [
+            Role::TabList,
+            Role::Tab(true),
+            Role::RadioGroup,
+            Role::CheckboxMixed,
+            Role::ProgressBar,
+        ] {
+            let h = s
+                .append(
+                    s.root(),
+                    Style {
+                        size: Size {
+                            width: length(50.),
+                            height: length(40.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.control(h, "Item", role).unwrap();
+            nodes.push(h);
+        }
+        s.set_accessible_value(nodes[4], Some("75%".into()))
+            .unwrap();
+        s.set_tab_stop(nodes[1], false).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Panel");
+        let get = |i: usize| {
+            &t.nodes
+                .iter()
+                .find(|n| n.0 == nodes[i].access_id())
+                .unwrap()
+                .1
+        };
+        assert_eq!(get(0).role(), accesskit::Role::TabList);
+        assert_eq!(get(1).role(), accesskit::Role::Tab);
+        assert_eq!(get(1).is_selected(), Some(true));
+        assert!(get(1).supports_action(Action::Focus));
+        assert_eq!(get(2).role(), accesskit::Role::RadioGroup);
+        assert_eq!(get(3).toggled(), Some(accesskit::Toggled::Mixed));
+        assert_eq!(get(4).role(), accesskit::Role::ProgressIndicator);
+        assert_eq!(get(4).value(), Some("75%"));
+        for i in [0, 2, 4] {
+            assert!(!get(i).supports_action(Action::Focus));
+            assert!(!get(i).supports_action(Action::Click));
+        }
+    }
     #[test]
     fn hierarchy_focus_actions_and_native_roles() {
         let mut s = Scene::new(380, 200, 1.).unwrap();

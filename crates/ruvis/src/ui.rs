@@ -236,6 +236,7 @@ struct Node {
     #[cfg(windows)]
     lcd_layer: Option<lcd::Layer>,
     draw: Option<Draw>,
+    layout_bounds: [f32; 4],
     measures: usize,
 }
 impl Node {
@@ -286,6 +287,7 @@ impl Node {
             #[cfg(windows)]
             lcd_layer: None,
             draw: None,
+            layout_bounds: [0.; 4],
             measures: 0,
         }
     }
@@ -551,6 +553,13 @@ impl Scene {
         }
         Ok(())
     }
+    /// Last visible layout box in absolute logical coordinates [x, y, width, height].
+    /// Includes scrolling and popup placement, before transforms and pixel snapping.
+    pub fn layout_bounds(&self, h: Handle) -> Result<Option<[f32; 4]>, Error> {
+        self.check(h)?;
+        let node = &self.nodes[&h.1];
+        Ok(node.draw.map(|_| node.layout_bounds))
+    }
     /// Last computed bounds, absent if clipped away.
     pub fn bounds(&self, h: Handle) -> Result<Option<Rect>, Error> {
         self.check(h)?;
@@ -674,6 +683,7 @@ impl Scene {
         n.world = world;
         n.inverse = inverse.unwrap_or_default();
         n.local = bounds;
+        n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
         let shadow_clip = draw.and_then(|_| {
             composition::mapped(world, n.decoration.shadow?.bounds(bounds?, s)?)?

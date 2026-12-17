@@ -267,3 +267,47 @@ fn wrapped_labels_reflow_beside_floats_and_after_updates() {
     s.render().unwrap();
     assert_eq!(edges(&s, text), [0, 0, 200, 20]);
 }
+
+#[test]
+fn inline_advances_accumulate_before_edge_snapping() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new((1400. * scale) as u32, (80. * scale) as u32, scale).unwrap();
+        let mut labels = Vec::new();
+        for i in 0..12 {
+            let h = s
+                .append(
+                    s.root(),
+                    Style {
+                        flex_shrink: 0.,
+                        ..Default::default()
+                    },
+                    Visual::Text(format!("Item {i}"), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            if i % 2 == 0 {
+                s.set_text_style(
+                    h,
+                    TextStyle {
+                        line_height: Some(20.),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            labels.push(h);
+        }
+        s.render().unwrap();
+        let mut x = 0f32;
+        for h in labels {
+            let [l, _, r, _] = edges(&s, h);
+            assert_eq!(l, (x.round() * scale) as i32);
+            let [left, _, width, _] = s.layout_bounds(h).unwrap().unwrap();
+            assert!((left - x).abs() < 0.001);
+            let advance = s.text_metrics(h, None).unwrap().width;
+            assert!(width >= advance && width - advance < 1. / 64.);
+            assert_eq!((width * 64.).fract(), 0.);
+            x += width;
+            assert_eq!(r, (x.round() * scale) as i32);
+        }
+    }
+}

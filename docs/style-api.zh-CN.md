@@ -59,7 +59,7 @@
 - `scene.set_overflow_visible(h, x, y)?` 允许子节点沿指定轴越界绘制并响应指针。两个参数默认关闭。另一轴裁剪到内边距外缘，外层裁剪、视口和显式圆角蒙版仍生效。滚动需另行设置。能力标识为 `visible-overflow` 第 1 版。
 - `scene.set_border_colors(h, Some([top, right, bottom, left]))?` 按上、右、下、左指定面板边框颜色，不改变宽度或布局。传入 `None` 恢复 `Decoration::border`。两个渲染器均按到交界对角线的距离混合相邻颜色。能力标识为 `border-colors` 第 1 版。
 - `Visual::Text` 向布局提供排版后的首末行基线，包含顶部内边距与边框。`text_metrics` 仍相对文字内容计算。编辑器基线保持不变。能力标识为 `text-baselines` 第 1 版。基线一致时，不同字体栅格器的像素覆盖仍可能不同。
-- `scene.set_label_target(label, Some(target))?` 将已注册的 `Role::Label` 指针操作转给目标，不增加 Tab 停留点。传入 `None` 解除关联。能力标识为 `label-target` 第 1 版。应另行为目标设置无障碍名称。按键监听器未处理时，`button_key` 会消费复选框与单选框的 Enter 事件，在同一目标上按下并释放空格后激活。应用管理选中状态。
+- `scene.set_label_target(label, Some(target))?` 将已注册的 `Role::Label` 指针操作转给目标，不增加 Tab 停留点。传入 `None` 解除关联。能力标识为 `label-target` 第 1 版。应另行为目标设置无障碍名称。按键监听器未处理时，`button_key` 会消费复选框、单选框与开关的 Enter 事件，在同一目标上按下并释放空格后激活。应用管理选中状态。
 
 [合成测试](../crates/ruvis/tests/composition.rs) 覆盖裁剪、边框混色与混合字号。[输入测试](../crates/ruvis/tests/application.rs) 覆盖键盘和指针操作。[浮动用例](../crates/ruvis/tests/block_flow.rs) 检查行起点、浮动换侧、全宽占用、替换文字和移除浮动元素。
 
@@ -75,3 +75,9 @@
 Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会创建无窗口的 D3D11 上下文，绘制完整一帧并同步读回 `scene.pixels()`。通过 `Stats::gpu_renderer` 查看实际适配器。两份 ANGLE DLL 需放在可执行文件旁。活动窗口和离屏截图共用同一事件线程。设备不可用、其他线程正在使用设备或场景不受支持时，接口返回错误。诊断调用后下一帧会完整重绘。`scene.render()` 仍使用软件渲染。
 
 直角面板具有独立四边颜色、各边完全不透明且宽度为正整数、内部空间非空时，GLES 使用三角网格。先画上下横条，再为左右梯形边框从面积重心到各边插值有符号距离，并用外侧条带覆盖抗锯齿区域。圆角、半透明和退化交界继续使用解析距离。保留式帧缓冲按逻辑坐标从上向下排列，呈现时翻转。直接绘制到窗口时保留原生方向。
+
+## 组合控件与行内测量
+
+- `composite-roles` 第 1 版提供 `Role::Tab(selected)`、`Role::TabList`、`Role::RadioGroup`、`Role::ProgressBar`、`Role::CheckboxMixed` 的原生无障碍映射。用 `set_accessible_value` 提供进度文字。容器及进度条不响应聚焦或激活。选项卡沿用按钮的键盘激活行为，混合态复选框在释放空格时激活。
+- `tab-stop` 第 1 版提供 `scene.set_tab_stop(h, enabled)?`。交互控件默认参与顺序导航。组内只启用一个停留点，移动时更新停留点并调用 `scene.dispatch(Input::Focus(h))`。应用管理方向键策略和选中状态。跳过的成员仍可被指针和显式聚焦访问，Tab 与 Shift+Tab 从其显示位置继续。
+- `fractional-advances` 第 1 版在布局过程中保留文本固有宽度的小数部分。固有宽度向上取至 1/64 逻辑像素，字形位置和 `text_metrics` 保留原始前进距离。渲染后 `scene.layout_bounds(h)?` 返回变换前的绝对逻辑边框盒 `[x, y, width, height]`，包含滚动与弹层定位。完全裁剪时返回 `None`。通过 `bounds` 获取物理绘制边界。相邻文字先累计字形前进距离，再对共享边缘取整。

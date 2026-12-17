@@ -15,6 +15,16 @@ pub enum Role {
     Radio(bool),
     /// A checkbox with checked state.
     Checkbox(bool),
+    /// Partially checked checkbox.
+    CheckboxMixed,
+    /// A tab with its selected state.
+    Tab(bool),
+    /// Semantic group of tabs.
+    TabList,
+    /// Semantic group of radio buttons.
+    RadioGroup,
+    /// Read-only progress indicator.
+    ProgressBar,
     /// A selector with expanded state.
     Select(bool),
     /// A selectable option with selected state.
@@ -23,6 +33,14 @@ pub enum Role {
     Group,
     /// Static text excluded from tab order.
     Label,
+}
+impl Role {
+    pub(crate) fn interactive(&self) -> bool {
+        !matches!(
+            self,
+            Self::Group | Self::Label | Self::TabList | Self::RadioGroup | Self::ProgressBar
+        )
+    }
 }
 /// Input in physical client coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +70,7 @@ pub(super) struct Interaction {
     space: Option<Handle>,
     values: HashMap<Handle, String>,
     labels: HashMap<Handle, Handle>,
+    skip_tab: std::collections::HashSet<Handle>,
     controls: HashMap<Handle, (String, Role)>,
     focus: Option<Handle>,
     capture: Option<Handle>,
@@ -162,13 +181,26 @@ impl Scene {
     pub fn captured(&self) -> Option<Handle> {
         self.input.capture
     }
+    /// Exclude a control from sequential navigation without disabling focus or clicks.
+    pub fn set_tab_stop(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if enabled {
+            self.input.skip_tab.remove(&h);
+        } else {
+            self.input.skip_tab.insert(h);
+        }
+        Ok(())
+    }
+    fn sequential(&self, h: Handle) -> bool {
+        !self.input.skip_tab.contains(&h) && self.eligible(h)
+    }
     pub(super) fn eligible(&self, h: Handle) -> bool {
         self.in_scope(h)
             && self
                 .input
                 .controls
                 .get(&h)
-                .is_some_and(|(_, role)| !matches!(role, Role::Group | Role::Label))
+                .is_some_and(|(_, role)| role.interactive())
             && !self.nodes[&h.1].disabled
             && !self.hidden(h)
             && self.bounds(h).ok().flatten().is_some()
@@ -229,6 +261,7 @@ impl Scene {
             .labels
             .retain(|label, target| *label != h && *target != h);
         self.input.controls.remove(&h);
+        self.input.skip_tab.remove(&h);
         self.input.values.remove(&h);
         if self.captured() == Some(h) {
             self.capture_control(None)
@@ -241,7 +274,7 @@ impl Scene {
                 .take(self.list.len() * 2)
                 .skip_while(|d| d.node != h)
                 .take(self.list.len())
-                .find(|d| self.eligible(d.node))
+                .find(|d| self.sequential(d.node))
                 .map(|d| d.node);
             self.focus_control(next);
         }
@@ -257,7 +290,7 @@ impl Scene {
             let first = self
                 .list
                 .iter()
-                .find(|d| self.eligible(d.node))
+                .find(|d| self.sequential(d.node))
                 .map(|d| d.node);
             self.focus_control(first);
         }
@@ -300,14 +333,14 @@ impl Scene {
         let old = self.input.space.take();
         self.invalidate_control(old);
     }
-    /// After route_key declines an event, apply button, checkbox and radio defaults. None means
+    /// After route_key declines an event, apply button and choice defaults. None means
     /// unhandled. For Some(true) dispatch Input::Activate once. Some(false)
     /// consumes the edge without activation.
     pub fn button_key(&mut self, event: &KeyInput) -> Option<bool> {
         let h = self.focused().filter(|h| self.eligible(*h))?;
         let enter = match self.semantics(h)?.1 {
-            Role::Button => true,
-            Role::Checkbox(_) | Role::Radio(_) => false,
+            Role::Button | Role::Tab(_) => true,
+            Role::Checkbox(_) | Role::CheckboxMixed | Role::Radio(_) | Role::Switch(_) => false,
             _ => return None,
         };
         match event.key.as_str() {
@@ -446,21 +479,23 @@ impl Scene {
             }
             Input::Tab(reverse) => {
                 self.capture_control(None);
-                let order: Vec<_> = self
+                let n = self.list.len();
+                let current = self
                     .list
                     .iter()
-                    .map(|d| d.node)
-                    .filter(|h| self.eligible(*h))
-                    .collect();
-                let n = order.len();
-                if n != 0 {
-                    let i = order.iter().position(|h| Some(*h) == self.focused());
-                    let index = if reverse {
-                        (i.unwrap_or(0) + n - 1) % n
-                    } else {
-                        i.map_or(0, |j| (j + 1) % n)
-                    };
-                    let target = order[index];
+                    .position(|d| Some(d.node) == self.focused());
+                let start = current.unwrap_or(if reverse { 0 } else { n.saturating_sub(1) });
+                let target = (1..=n)
+                    .map(|offset| {
+                        let i = if reverse {
+                            (start + n - offset) % n
+                        } else {
+                            (start + offset) % n
+                        };
+                        self.list[i].node
+                    })
+                    .find(|&h| self.sequential(h));
+                if let Some(target) = target {
                     let entering = self.focused() != Some(target);
                     self.focus_control(Some(target));
                     if entering && self.editor(target).is_some_and(|e| !e.is_multiline()) {
