@@ -5,6 +5,8 @@ pixel geometry and damage tracking for partial redraws. It uses no heap
 allocation, supports `no_std` and has no dependencies. Windowing, widgets and
 rendering are outside the scope of this release.
 
+[M9 engine architecture and delivery plan](docs/m9.md) · [简体中文](docs/m9.zh-CN.md)
+
 ## Track a moving element
 
 Invalidate both the old and new bounds. At frame time, take the smallest
