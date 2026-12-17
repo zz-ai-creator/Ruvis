@@ -476,3 +476,45 @@ fn single_paint_quantizes_after_applying_opacity() {
         }
     }
 }
+
+#[test]
+fn inset_outline_follows_corners_and_does_not_reflow_children() {
+    for k in [1, 2] {
+        let mut s = Scene::new(120 * k, 80 * k, k as f32).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                at(10., 10., 90., 40.),
+                Visual::Panel(Ink::Rgb(0), 8.),
+            )
+            .unwrap();
+        let child = s.append(h, at(10., 0., 70., 30.), panel(0x333333)).unwrap();
+        s.render().unwrap();
+        let before = (s.bounds(h), s.bounds(child));
+        assert_eq!(
+            s.set_inset_outline(h, Some((-1., Ink::Accent))),
+            Err(Error::Invalid)
+        );
+        s.set_inset_outline(h, Some((2., Ink::Accent))).unwrap();
+        s.apply(vec![Change::Accent(0xabcdef)]).unwrap();
+        assert_eq!(s.render().unwrap().measurements, 0);
+        assert_eq!(before, (s.bounds(h), s.bounds(child)));
+        let k = k as usize;
+        let idx = |x, y| y * 120 * k + x;
+        assert_eq!(s.pixels()[idx(10 * k, 10 * k)], 0xffffff);
+        for d in 0..2 * k {
+            for (x, y) in [
+                (50 * k, 10 * k + d),
+                (10 * k + d, 30 * k),
+                (100 * k - 1 - d, 30 * k),
+                (50 * k, 50 * k - 1 - d),
+            ] {
+                assert_eq!(s.pixels()[idx(x, y)], 0xabcdef);
+            }
+        }
+        assert_eq!(s.pixels()[idx(50 * k, 12 * k)], 0x333333);
+        s.set_inset_outline(h, None).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels()[idx(50 * k, 10 * k)], 0x333333);
+    }
+}

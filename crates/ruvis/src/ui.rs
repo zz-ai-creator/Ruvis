@@ -220,6 +220,7 @@ struct Node {
     shadow_clip: Option<Rect>,
     disabled: bool,
     focus_ring: bool,
+    inset_outline: Option<(f32, Ink)>,
     invalid: bool,
     editor: Option<Editor>,
     visual: Visual,
@@ -251,6 +252,7 @@ impl Node {
             shadow_clip: None,
             disabled: false,
             focus_ring: true,
+            inset_outline: None,
             invalid: false,
             visual,
             intrinsic: None,
@@ -489,6 +491,7 @@ impl Scene {
                                     e.ink == Some(Ink::Accent)
                                         || matches!(e.placeholder, Some((_, Ink::Accent)))
                                 })
+                                || matches!(n.inset_outline, Some((_, Ink::Accent)))
                                 || n.decoration.border == Some(Ink::Accent)
                                 || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
                         }) {
@@ -635,7 +638,11 @@ impl Scene {
             n.shadow_clip = shadow_clip;
         }
         if n.draw != draw {
-            if focused || n.editor.is_some() || !matches!(n.visual, Visual::Empty) {
+            if focused
+                || n.inset_outline.is_some()
+                || n.editor.is_some()
+                || !matches!(n.visual, Visual::Empty)
+            {
                 for d in [n.draw, draw].into_iter().flatten() {
                     self.damage.invalidate(d.clip)
                 }

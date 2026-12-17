@@ -460,12 +460,20 @@ impl Backend for Graphics {
                         Rect::new(x + l, y + t, r + l, b + t)?.intersection(clip?)
                     })
                     .collect();
-                let focus = clip.filter(|_| s.draws_focus_ring(cmd.node)).map(|c| {
-                    let mut q = quad(local, c, 0., 1.);
-                    q[6] = rgba(Ink::Accent, s.accent);
-                    q[7][2] = (2. * s.scale).round().max(1.);
-                    q
-                });
+                let focus = clip
+                    .filter(|_| n.inset_outline.is_some() || s.draws_focus_ring(cmd.node))
+                    .map(|c| {
+                        let mut q = quad(local, c, 0., 1.);
+                        let (width, ink, radii) = s.inset_outline(cmd.node).unwrap_or((
+                            (2. * s.scale).round().max(1.),
+                            Ink::Accent,
+                            [0.; 4],
+                        ));
+                        q[5] = radii;
+                        q[6] = rgba(ink, s.accent);
+                        q[7][2] = width;
+                        q
+                    });
                 let simple = n.clip_radius == 0.
                     && bars.is_empty()
                     && focus.is_none()
@@ -653,7 +661,7 @@ mod tests {
         let (mut gpu, parent, child) = opacity_scene();
         let (mut cpu, reference, other) = opacity_scene();
         let mut host = Slot::default();
-        for step in 0..18 {
+        for step in 0..20 {
             for (scene, a, b) in [(&mut gpu, parent, child), (&mut cpu, reference, other)] {
                 match step {
                     1 => scene
@@ -677,7 +685,7 @@ mod tests {
                     8 => {
                         scene.dispatch(Input::Down(54, 44));
                     }
-                    9..=17 => {
+                    9..=16 | 19 => {
                         let (bg, color) = if step >= 13 {
                             (0, 0x3ff23f)
                         } else if step % 2 == 1 {
@@ -700,7 +708,7 @@ mod tests {
                             .unwrap();
                         if step >= 15 {
                             let mut layout = scene.properties(b).unwrap().1.clone();
-                            layout.border = if step == 17 {
+                            layout.border = if step == 19 {
                                 taffy::Rect {
                                     left: taffy::prelude::length(0.),
                                     top: taffy::prelude::length(2.),
@@ -725,7 +733,7 @@ mod tests {
                                     Change::Visual(
                                         b,
                                         Visual::Panel(
-                                            if matches!(step, 15 | 17) {
+                                            if matches!(step, 15 | 19) {
                                                 Ink::Rgba(0)
                                             } else {
                                                 Ink::Rgb(color)
@@ -736,6 +744,21 @@ mod tests {
                                 ])
                                 .unwrap();
                         }
+                    }
+                    17 | 18 => {
+                        scene.set_opacity(b, 1.).unwrap();
+                        scene
+                            .set_decoration(
+                                b,
+                                Decoration {
+                                    radii: [5.; 4],
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                        scene
+                            .set_inset_outline(b, (step == 17).then_some((2., Ink::Rgb(0xff00ff))))
+                            .unwrap();
                     }
                     _ => {}
                 }
@@ -748,8 +771,22 @@ mod tests {
             if step < 4 {
                 assert_eq!(stats.composition_bytes, 60 * 28 * 4);
             }
-            if step >= 9 {
-                let color = if matches!(step, 13 | 15 | 17) {
+            if matches!(step, 17 | 18) {
+                for scene in [&gpu, &cpu] {
+                    for y in 42..45 {
+                        assert_eq!(
+                            scene.pixels()[y * 840 + 70],
+                            if step == 17 && y < 44 {
+                                0xff00ff
+                            } else {
+                                0x3ff23f
+                            }
+                        );
+                    }
+                }
+            }
+            if matches!(step, 9..=16 | 19) {
+                let color = if matches!(step, 13 | 15 | 19) {
                     0x2ca92c
                 } else if step >= 14 {
                     0x2caa2c
@@ -759,7 +796,7 @@ mod tests {
                     0xe9e9e9
                 };
                 for scene in [&gpu, &cpu] {
-                    if step == 17 {
+                    if step == 19 {
                         assert_eq!(scene.pixels()[43 * 840 + 60], color);
                         assert_eq!(scene.pixels()[44 * 840 + 60], 0);
                         assert_eq!(scene.pixels()[50 * 840 + 52], 0);
@@ -767,7 +804,7 @@ mod tests {
                     assert_eq!(scene.pixels()[42 * 840 + 60], color, "step {step}");
                     assert_eq!(
                         scene.pixels()[50 * 840 + 60],
-                        if matches!(step, 15 | 17) { 0 } else { color },
+                        if matches!(step, 15 | 19) { 0 } else { color },
                         "step {step}"
                     );
                 }
@@ -785,6 +822,47 @@ mod tests {
                 .max()
                 .unwrap();
             assert!(peak <= 3, "step {step} peak {peak}");
+        }
+        let mut editor = Scene::new(840, 480, 1.).unwrap();
+        editor.prefer_angle(true);
+        editor.set_angle_readback(true);
+        let h = editor
+            .append(
+                editor.root(),
+                Style {
+                    size: taffy::Size {
+                        width: taffy::style_helpers::length(200.),
+                        height: taffy::style_helpers::length(32.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        editor.text_field(h, "Value", "Alex").unwrap();
+        editor
+            .set_text_style(
+                h,
+                TextStyle {
+                    line_height: Some(20.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        editor.set_editor_font(h, 14., 400).unwrap();
+        let mut frame = None;
+        assert_eq!(host.draw(&mut editor, &window, &mut frame), None);
+        editor.dispatch(Input::Tab(false));
+        for (bg, expected) in [(0xffffff, 0x3367d1), (0x292929, 0x083ca6), (0, 0x00349e)] {
+            editor
+                .apply(vec![Change::Visual(
+                    editor.root(),
+                    Visual::Panel(Ink::Rgb(bg), 0.),
+                )])
+                .unwrap();
+            assert_eq!(host.draw(&mut editor, &window, &mut frame), None);
+            assert!(frame.take().unwrap().gpu_renderer.is_some());
+            assert_eq!(editor.pixels()[7 * 840 + 12], expected);
         }
     }
     #[test]

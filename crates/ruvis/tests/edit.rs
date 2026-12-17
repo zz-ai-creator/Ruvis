@@ -134,7 +134,7 @@ fn tab_entry_selects_single_line_text_without_changing_pointer_or_multiline_beha
     assert_eq!(s.focused(), Some(first));
     assert_eq!(s.editor(first).unwrap().selected(), value);
     s.render().unwrap();
-    assert!(s.pixels().contains(&0xc1d2ff));
+    assert!(s.pixels().contains(&0x3367d1));
     s.edit(Commit("X".into()));
     assert_eq!(s.editor(first).unwrap().text(), "X");
     s.edit(Undo);
@@ -232,4 +232,66 @@ fn hints_are_visual_only_and_read_only_preserves_selection_and_history() {
     assert!(!s.is_invalid(h));
     assert_eq!(s.editor(h).unwrap().placeholder(), None);
     assert!(!has_hint(&s));
+}
+
+#[test]
+fn selection_composites_over_the_current_surface_and_preserves_unselected_ink() {
+    use ruvis::ui::{Change, TextStyle};
+    for k in [1, 2] {
+        let mut s = Scene::new(240 * k, 48 * k, k as f32).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(220.),
+                        height: length(40.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        s.text_field(h, "Value", "HHHH").unwrap();
+        s.set_editor_color(h, Ink::Rgb(0xff0000)).unwrap();
+        s.set_editor_font(h, 20., 700).unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                line_height: Some(28.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        s.set_focus_ring(h, false).unwrap();
+        for (bg, expected) in [
+            (0xffffff, 0x3367d1),
+            (0x292929, 0x083ca6),
+            (0, 0x00349e),
+            (0x222222, 0x073ba5),
+        ] {
+            s.apply(vec![Change::Visual(
+                s.root(),
+                Visual::Panel(Ink::Rgb(bg), 0.),
+            )])
+            .unwrap();
+            s.render().unwrap();
+            assert_eq!(s.editor(h).unwrap().selected(), "HHHH");
+            assert_eq!(s.pixels()[((7 * 240 * k + 11) * k) as usize], expected);
+            assert!(!s.pixels().contains(&0xff0000));
+            assert!(s.pixels().contains(&0xffffff));
+        }
+        s.edit(Home(false));
+        s.edit(Right(true));
+        s.render().unwrap();
+        assert_eq!(s.editor(h).unwrap().selected(), "H");
+        assert!(s.pixels().contains(&0xffffff));
+        assert!(s.pixels().contains(&0xff0000));
+        s.dispatch(Input::Blur);
+        s.render().unwrap();
+        assert!(!s.pixels().contains(&0x073ba5));
+        assert!(s.pixels().contains(&0xff0000));
+    }
 }

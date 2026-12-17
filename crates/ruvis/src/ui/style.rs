@@ -139,6 +139,30 @@ impl Scene {
         self.dirty = true;
         Ok(())
     }
+    /// Paint a solid outline inward from the outer edge, above descendants.
+    /// Width is logical. None or zero restores the normal focus ring policy.
+    pub fn set_inset_outline(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some_and(|(w, _)| !w.is_finite() || w < 0.) {
+            return Err(Error::Invalid);
+        }
+        let value = value.filter(|(w, _)| *w > 0.);
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.inset_outline != value {
+            n.inset_outline = value;
+            self.invalidate_control(Some(h));
+        }
+        Ok(())
+    }
+    pub(super) fn inset_outline(&self, h: Handle) -> Option<(f32, Ink, [f32; 4])> {
+        let n = &self.nodes[&h.1];
+        let (w, ink) = n.inset_outline?;
+        let radii = match n.visual {
+            Visual::Panel(_, radius) if n.decoration.radii == [0.; 4] => [radius; 4],
+            _ => n.decoration.radii,
+        };
+        Some((w * self.scale, ink, radii.map(|r| r * self.scale)))
+    }
     /// Change panel decoration without changing layout.
     pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {
         self.check(h)?;

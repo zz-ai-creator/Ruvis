@@ -103,7 +103,7 @@ struct Group {
     mask: Option<(Transform, Rect, f32)>,
     bars: Option<Handle>,
     end: usize,
-    focus: bool,
+    outline: Option<Handle>,
     backdrop: Option<(Rect, Vec<u32>, f32)>,
 }
 pub(super) fn widths(b: taffy::Rect<f32>, scale: f32) -> [f32; 4] {
@@ -199,7 +199,7 @@ fn draw_aligned(
     scale: f32,
     font_system: &mut FontSystem,
     cache: &mut SwashCache,
-    color: Color,
+    color: impl Fn(usize, usize, usize) -> Color,
     callback: impl FnMut(i32, i32, u32, u32, Color),
 ) {
     use cosmic_text::Renderer;
@@ -212,7 +212,9 @@ fn draw_aligned(
         for glyph in run.glyphs {
             renderer.glyph(
                 glyph.physical((origin_x, run.line_y), 1.),
-                glyph.color_opt.unwrap_or(color),
+                glyph
+                    .color_opt
+                    .unwrap_or_else(|| color(run.line_i, glyph.start, glyph.end)),
             );
         }
     }
@@ -507,7 +509,7 @@ impl Fonts {
                     scale,
                     self.system.as_mut().unwrap(),
                     &mut self.cache,
-                    Color::rgb(r, g, b),
+                    |_, _, _| Color::rgb(r, g, b),
                     |x, y, w, h, c| {
                         // Apply ink opacity to both glyph masks and color glyphs.
                         let a = ((u16::from(c.a()) * u16::from(alpha(*ink)) + 127) / 255) as u8;
@@ -690,8 +692,35 @@ impl Scene {
                 if let Some(h) = g.bars {
                     self.paint_bars(h, area)
                 }
-                if g.focus {
-                    self.paint_focus(area)
+                if let Some(h) = g.outline {
+                    if let Some((stroke, color, radii)) = self.inset_outline(h) {
+                        let n = &self.nodes[&h.1];
+                        let local = n.local.unwrap();
+                        if let Some(clip) = n.draw.and_then(|d| d.clip.intersection(area)) {
+                            let [l, t, r, b] = clip.edges();
+                            for y in t..b {
+                                for x in l..r {
+                                    if n.transformed && !self.contains_pixel(h, x, y) {
+                                        continue;
+                                    }
+                                    let p = self.unmap_pixel(h, x, y);
+                                    let coverage = 0.5 - distance(local, radii, p.x, p.y);
+                                    let edge =
+                                        coverage.clamp(0., 1.) - (coverage - stroke).clamp(0., 1.);
+                                    if edge > 0. {
+                                        blend(
+                                            &mut self.pixels[y as usize * stride + x as usize],
+                                            color,
+                                            self.accent,
+                                            edge,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.paint_focus(area)
+                    }
                 }
                 if let Some((rect, back, opacity)) = g.backdrop {
                     let [l, t, r, b] = rect.edges();
@@ -726,7 +755,7 @@ impl Scene {
             let node = &self.nodes[&cmd.node.1];
             let local = node.local.unwrap();
             let transformed = node.transformed;
-            let focus = self.draws_focus_ring(cmd.node);
+            let focus = node.inset_outline.is_some() || self.draws_focus_ring(cmd.node);
             let bars = self
                 .scrollbars(cmd.node)
                 .iter()
@@ -831,7 +860,7 @@ impl Scene {
                     mask,
                     bars,
                     end: node.end,
-                    focus,
+                    outline: focus.then_some(cmd.node),
                     backdrop,
                 });
             }
@@ -1137,6 +1166,10 @@ impl Fonts {
             .chain(text.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
         e.stops.clear();
+        let selected = |start: usize, end: usize| {
+            focused && !selection.is_empty() && selection.start < end && start < selection.end
+        };
+        let mut highlights: Vec<(f32, f32, f32)> = Vec::new();
         let mut marks = Vec::new();
         for run in buf.layout_runs() {
             let base = starts[run.line_i];
@@ -1167,8 +1200,19 @@ impl Fonts {
                     let x = g.x + g.w * if g.level.is_rtl() { 1. - f } else { f };
                     e.stops.push((start + k, x, y));
                 }
-                if focused && selection.start < end && start < selection.end {
-                    marks.push((g.x, y, g.w, line, Color::rgb(193, 210, 255)))
+                if selected(start, end) && g.w > 0. {
+                    // Coalesce adjacent visual runs so translucent highlights
+                    // never accumulate at shared glyph boundaries.
+                    if let Some((l, t, r)) = highlights.last_mut()
+                        && *t == y
+                        && g.x <= *r + 0.001
+                        && g.x + g.w >= *l - 0.001
+                    {
+                        *l = l.min(g.x);
+                        *r = r.max(g.x + g.w);
+                    } else {
+                        highlights.push((g.x, y, g.x + g.w));
+                    }
                 }
                 if pre.start < end && start < pre.end {
                     marks.push((
@@ -1279,6 +1323,10 @@ impl Fonts {
             let c = solid(ink, accent);
             Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, alpha(ink))
         };
+        // One translucent highlight above the actual panel or ancestor surface.
+        for (x, y, end) in highlights {
+            rect(x, y, end - x, line, Color::rgba(0, 65, 198, 204));
+        }
         for (x, y, w, h, c) in marks {
             rect(x, y, w, h, c)
         }
@@ -1290,7 +1338,13 @@ impl Fonts {
             scale,
             self.system.as_mut().unwrap(),
             &mut self.cache,
-            ink.map(color).unwrap_or(Color::rgb(32, 33, 57)),
+            |row, start, end| {
+                if !selection.is_empty() && selected(starts[row] + start, starts[row] + end) {
+                    Color::rgb(255, 255, 255)
+                } else {
+                    ink.map(color).unwrap_or(Color::rgb(32, 33, 57))
+                }
+            },
             |x, y, w, h, c| {
                 rect(
                     x as f32 - left,
