@@ -219,6 +219,10 @@ struct Node {
     tracks: [Option<ClockId>; 4],
     layer_density: u32,
     fit: ImageFit,
+    image_box: Option<Box<[[f32; 4]; 2]>>,
+    image_background: Option<Ink>,
+    image_position: [f32; 2],
+    clip_ratio: Option<f32>,
     clip_radius: f32,
     gradient: Option<LinearGradient>,
     opacity: f32,
@@ -271,6 +275,10 @@ impl Node {
             tracks: [None; 4],
             layer_density: 1,
             fit: Default::default(),
+            image_box: None,
+            image_background: None,
+            image_position: [0.5; 2],
+            clip_ratio: None,
             clip_radius: 0.,
             gradient: None,
             opacity: 1.,
@@ -546,6 +554,7 @@ impl Scene {
                             n.gradient
                                 .is_some_and(|g| g.from == Ink::Accent || g.to == Ink::Accent)
                                 || n.visual.accent()
+                                || n.image_background == Some(Ink::Accent)
                                 || n.editor.as_ref().is_some_and(|e| {
                                     e.ink == Some(Ink::Accent)
                                         || matches!(e.placeholder, Some((_, Ink::Accent)))
@@ -700,7 +709,23 @@ impl Scene {
         }
         n.world = world;
         n.inverse = inverse.unwrap_or_default();
+        if matches!(n.visual, Visual::Picture(_)) {
+            let next = [
+                paint::widths(l.border, 1.),
+                paint::widths(l.border + l.padding, 1.),
+            ];
+            if n.image_box.as_deref().copied().unwrap_or_default() != next {
+                n.image_box = Some(Box::new(next));
+                n.clear_layer();
+                if let Some(d) = draw {
+                    self.damage.invalidate(d.clip);
+                }
+            }
+        }
         n.local = bounds;
+        if let Some(ratio) = n.clip_ratio {
+            n.clip_radius = ratio * l.size.width.min(l.size.height);
+        }
         n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
         let shadow_clip = draw.and_then(|_| {
@@ -925,6 +950,17 @@ impl Scene {
                                         return Size {
                                             width: known.width.unwrap_or(m.size.width),
                                             height: known.height.unwrap_or(m.size.height),
+                                        };
+                                    }
+                                    if let Visual::Picture(image) = &n.visual {
+                                        let [w, h] = image.intrinsic_size();
+                                        return Size {
+                                            width: known.width.unwrap_or_else(|| {
+                                                known.height.map_or(w, |y| y * w / h)
+                                            }),
+                                            height: known.height.unwrap_or_else(|| {
+                                                known.width.map_or(h, |x| x * h / w)
+                                            }),
                                         };
                                     }
                                     let m = n

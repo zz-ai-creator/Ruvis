@@ -18,17 +18,27 @@ pub enum ImageFit {
     Cover,
     /// Center without scaling.
     Natural,
+    /// Preserve natural dimensions unless containment requires shrinking.
+    ScaleDown,
 }
 impl ImageFit {
-    pub(super) fn mapping(self, w: f32, h: f32, x: f32, y: f32) -> Transform {
+    pub(super) fn mapping(
+        self,
+        w: f32,
+        h: f32,
+        [x, y]: [f32; 2],
+        scale: f32,
+        [px, py]: [f32; 2],
+    ) -> Transform {
         let (a, b) = (w / x, h / y);
         let k = match self {
             Self::Stretch => return Transform::from_scale(a, b),
             Self::Contain => a.min(b),
             Self::Cover => a.max(b),
-            Self::Natural => 1.,
+            Self::Natural => scale,
+            Self::ScaleDown => scale.min(a).min(b),
         };
-        Transform::from_row(k, 0., 0., k, (w - x * k) * 0.5, (h - y * k) * 0.5)
+        Transform::from_row(k, 0., 0., k, (w - x * k) * px, (h - y * k) * py)
     }
 }
 /// Offscreen path surface in physical pixels.
@@ -57,10 +67,24 @@ impl Canvas {
     }
 }
 impl Image {
-    /// Decode PNG, JPEG or static WebP with a bounded output size.
+    /// Intrinsic dimensions in logical pixels before layout.
+    pub fn intrinsic_size(&self) -> [f32; 2] {
+        match self.0.as_ref() {
+            Source::Bitmap(p) => [p.width() as f32, p.height() as f32],
+            Source::Vector(t) => [t.size().width(), t.size().height()],
+        }
+    }
+    /// Decode a PNG, JPEG, static WebP or UTF-8 SVG.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.starts_with(b"\x89PNG") {
             return Self::png(bytes);
+        }
+        let xml = bytes
+            .strip_prefix(&[0xef, 0xbb, 0xbf])
+            .unwrap_or(bytes)
+            .trim_ascii_start();
+        if xml.starts_with(b"<") {
+            return Self::svg(xml);
         }
         let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
@@ -85,10 +109,17 @@ impl Image {
     }
 }
 /// Least-recently-used decoded image cache bounded by bitmap bytes.
+/// Live SVG handles share their tree without keeping it alive after the last
+/// caller drops it. At most 1,024 entries with keys up to 4,096 bytes are kept.
+/// Use an immutable version key and share via an Arc and a Mutex on workers.
 pub struct ImageCache {
     budget: usize,
     used: usize,
-    entries: VecDeque<(String, Image, usize)>,
+    entries: VecDeque<(String, CachedImage, usize)>,
+}
+enum CachedImage {
+    Bitmap(Image),
+    Vector(std::sync::Weak<Source>),
 }
 impl ImageCache {
     /// Set the retained pixel budget.
@@ -107,21 +138,29 @@ impl ImageCache {
     pub fn load(&mut self, key: &str, data: &[u8]) -> Result<Image, Error> {
         if let Some(i) = self.entries.iter().position(|e| e.0 == key) {
             let entry = self.entries.remove(i).unwrap();
-            let img = entry.1.clone();
-            self.entries.push_back(entry);
-            return Ok(img);
+            let existing = match &entry.1 {
+                CachedImage::Bitmap(img) => Some(img.clone()),
+                CachedImage::Vector(tree) => tree.upgrade().map(Image),
+            };
+            if let Some(img) = existing {
+                self.entries.push_back(entry);
+                return Ok(img);
+            }
+            self.used -= entry.2;
         }
         let img = Image::decode(data)?;
-        let Source::Bitmap(p) = img.0.as_ref() else {
-            return Err(Error::Image);
+        // SVG trees have no reliable heap-size metric. Share live trees without
+        // extending their lifetime. Bound keys and metadata separately.
+        let (entry, bytes) = match img.0.as_ref() {
+            Source::Bitmap(p) => (CachedImage::Bitmap(img.clone()), p.data().len()),
+            Source::Vector(_) => (CachedImage::Vector(Arc::downgrade(&img.0)), 0),
         };
-        let bytes = p.data().len();
-        if bytes <= self.budget {
-            while self.used > self.budget - bytes {
+        if self.budget > 0 && bytes <= self.budget && key.len() <= 4096 {
+            while self.used > self.budget - bytes || self.entries.len() >= 1024 {
                 self.used -= self.entries.pop_front().unwrap().2
             }
-            self.entries.push_back((key.into(), img.clone(), bytes));
-            self.used += bytes
+            self.entries.push_back((key.into(), entry, bytes));
+            self.used += bytes;
         }
         Ok(img)
     }
@@ -136,13 +175,52 @@ impl Scene {
         }
         Ok(())
     }
+    /// Position the image within free space. Center is [0.5, 0.5].
+    pub fn set_image_position(&mut self, h: Handle, position: [f32; 2]) -> Result<(), Error> {
+        self.check(h)?;
+        if !position.into_iter().all(f32::is_finite) {
+            return Err(Error::Invalid);
+        }
+        if self.nodes[&h.1].image_position != position {
+            self.nodes.get_mut(&h.1).unwrap().image_position = position;
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
+    /// Set the color beneath a picture, including transparent letterbox areas.
+    pub fn set_image_background(
+        &mut self,
+        h: Handle,
+        background: Option<Ink>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].image_background != background {
+            self.nodes.get_mut(&h.1).unwrap().image_background = background;
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
+    /// Resolve a uniform clipping radius against the shorter side on each layout.
+    pub fn set_clip_radius_ratio(&mut self, h: Handle, ratio: f32) -> Result<(), Error> {
+        self.check(h)?;
+        if !ratio.is_finite() || ratio < 0. {
+            return Err(Error::Invalid);
+        }
+        let ratio = ratio.min(0.5);
+        if self.nodes[&h.1].clip_ratio != Some(ratio) {
+            self.nodes.get_mut(&h.1).unwrap().clip_ratio = Some(ratio);
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
     /// Clip a subtree and its pointer region to a uniform logical radius.
     pub fn set_clip_radius(&mut self, h: Handle, radius: f32) -> Result<(), Error> {
         self.check(h)?;
         if !radius.is_finite() || radius < 0. {
             return Err(Error::Invalid);
         }
-        if self.nodes[&h.1].clip_radius != radius {
+        if self.nodes[&h.1].clip_radius != radius || self.nodes[&h.1].clip_ratio.is_some() {
+            self.nodes.get_mut(&h.1).unwrap().clip_ratio = None;
             self.nodes.get_mut(&h.1).unwrap().clip_radius = radius;
             self.invalidate_style(h);
         }

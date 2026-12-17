@@ -43,6 +43,8 @@ pub enum Role {
     Group,
     /// Static text excluded from tab order.
     Label,
+    /// A non-interactive image with alternative text.
+    Image,
 }
 impl Role {
     pub(crate) fn interactive(&self) -> bool {
@@ -50,6 +52,7 @@ impl Role {
             self,
             Self::Group
                 | Self::Label
+                | Self::Image
                 | Self::TabList
                 | Self::RadioGroup
                 | Self::ProgressBar
@@ -126,6 +129,22 @@ impl Scene {
             self.input.labels.remove(&h);
         }
         self.input.controls.insert(h, (label, role));
+        Ok(())
+    }
+    /// Assign alternative text. Missing or blank text makes the image decorative.
+    pub fn set_image_alt(&mut self, h: Handle, alt: Option<String>) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(label) = alt.filter(|s| !s.trim().is_empty()) {
+            if self.semantics(h) == Some((label.as_str(), &Role::Image)) {
+                return Ok(());
+            }
+            self.control(h, label, Role::Image)?;
+            self.dirty = true;
+        } else if matches!(self.semantics(h), Some((_, Role::Image))) {
+            self.input.controls.remove(&h);
+            self.record(Event::Semantics(h));
+            self.dirty = true;
+        }
         Ok(())
     }
     /// Forward a label's pointer actions without adding it to the focus order.

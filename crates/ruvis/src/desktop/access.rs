@@ -29,6 +29,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Option(_) => accesskit::Role::ListBoxOption,
             Role::Group => accesskit::Role::Group,
             Role::Label => accesskit::Role::Label,
+            Role::Image => accesskit::Role::Image,
             Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_multiline()) => {
                 accesskit::Role::MultilineTextInput
             }

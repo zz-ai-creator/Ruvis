@@ -614,16 +614,10 @@ impl Fonts {
                 self.leaf_metrics(text, *size, *w, &TextStyle::default(), None)
                     .size
             }
-            Visual::Picture(image) => match image.0.as_ref() {
-                Source::Bitmap(p) => Size {
-                    width: p.width() as f32,
-                    height: p.height() as f32,
-                },
-                Source::Vector(t) => Size {
-                    width: t.size().width(),
-                    height: t.size().height(),
-                },
-            },
+            Visual::Picture(image) => {
+                let [width, height] = image.intrinsic_size();
+                Size { width, height }
+            }
             _ => Size::ZERO,
         }
     }
@@ -722,23 +716,120 @@ impl Fonts {
                     },
                 );
             }
-            Visual::Picture(image) => match image.0.as_ref() {
-                Source::Bitmap(p) => layer.draw_pixmap(
-                    0,
-                    0,
-                    p.as_ref(),
-                    &sk::PixmapPaint {
-                        quality: sk::FilterQuality::Bicubic,
-                        ..Default::default()
-                    },
-                    node.fit.mapping(w, h, p.width() as f32, p.height() as f32),
-                    None,
-                ),
-                Source::Vector(t) => {
-                    let transform = node.fit.mapping(w, h, t.size().width(), t.size().height());
-                    raster_vector(t, transform, &mut layer);
+            Visual::Picture(image) => {
+                let [edges, insets] = node.image_box.as_deref().copied().unwrap_or_default();
+                let [left, top, right, bottom] = insets.map(|x| (x * scale).round());
+                let (cw, ch) = (w - left - right, h - top - bottom);
+                let draw = |surface: &mut Pixmap| {
+                    let transform = node.fit.mapping(
+                        cw,
+                        ch,
+                        image.intrinsic_size(),
+                        scale,
+                        node.image_position,
+                    );
+                    // Snap fitted bitmap edges in logical space before raster scaling.
+                    // Preserve the constrained axis and subpixel strips that would collapse.
+                    let mut transform = transform;
+                    if matches!(node.fit, ImageFit::Contain | ImageFit::ScaleDown)
+                        && let Source::Bitmap(bitmap) = image.0.as_ref()
+                    {
+                        let snap =
+                            |origin: &mut f32, factor: &mut f32, pixels: u32, extent: f32| {
+                                let size = pixels as f32 * *factor;
+                                if size < extent - f32::EPSILON * extent {
+                                    let start = (*origin / scale).round() * scale;
+                                    let end = ((*origin + size) / scale).round() * scale;
+                                    if end > start {
+                                        *origin = start;
+                                        *factor = (end - start) / pixels as f32;
+                                    }
+                                }
+                            };
+                        snap(&mut transform.tx, &mut transform.sx, bitmap.width(), cw);
+                        snap(&mut transform.ty, &mut transform.sy, bitmap.height(), ch);
+                    }
+                    match image.0.as_ref() {
+                        Source::Bitmap(p) => surface.draw_pixmap(
+                            0,
+                            0,
+                            p.as_ref(),
+                            &sk::PixmapPaint {
+                                quality: sk::FilterQuality::Bicubic,
+                                ..Default::default()
+                            },
+                            transform,
+                            None,
+                        ),
+                        Source::Vector(t) => raster_vector(t, transform, surface),
+                    }
+                };
+                let colors = node
+                    .border_colors
+                    .or(node.decoration.border.map(|ink| [ink; 4]));
+                if let Some(ink) = node.image_background {
+                    let [r, g, b] = rgb(&ink);
+                    layer.fill(sk::Color::from_rgba8(r, g, b, alpha(ink)));
                 }
-            },
+                if cw > 0. && ch > 0. {
+                    if cw == w && ch == h && node.image_background.is_none() {
+                        draw(&mut layer);
+                    } else {
+                        let mut content =
+                            Pixmap::new(cw as u32, ch as u32).ok_or(Error::Surface)?;
+                        draw(&mut content);
+                        layer.draw_pixmap(
+                            left as i32,
+                            top as i32,
+                            content.as_ref(),
+                            &sk::PixmapPaint::default(),
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+                if let Some(colors) = colors {
+                    let widths = edges.map(|v| v * scale);
+                    let [l, t, r, b] = widths;
+                    let rect =
+                        Rect::new(0, 0, width as i32, height as i32).ok_or(Error::Surface)?;
+                    let (start, end) = (
+                        (l.round() as u32).min(width),
+                        width.saturating_sub(r.round() as u32),
+                    );
+                    for (row, pixels) in layer
+                        .pixels_mut()
+                        .chunks_exact_mut(width as usize)
+                        .enumerate()
+                    {
+                        let y = row as f32 + 0.5;
+                        let left_end = if y < t || y >= h - b { width } else { start };
+                        for col in (0..left_end).chain(end.max(left_end)..width) {
+                            let ink = border_ink(
+                                colors,
+                                rect,
+                                widths,
+                                sk::Point::from_xy(col as f32 + 0.5, y),
+                                accent,
+                            );
+                            let [r, g, b] = rgb(&ink);
+                            let src = sk::ColorU8::from_rgba(r, g, b, alpha(ink)).premultiply();
+                            let dst = &mut pixels[col as usize];
+                            let over = |s: u8, d: u8| {
+                                s + ((u16::from(d) * u16::from(255 - src.alpha()) + 127) / 255)
+                                    as u8
+                            };
+                            *dst = sk::PremultipliedColorU8::from_rgba(
+                                over(src.red(), dst.red()),
+                                over(src.green(), dst.green()),
+                                over(src.blue(), dst.blue()),
+                                over(src.alpha(), dst.alpha()),
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
+            }
         }
         Ok(layer)
     }

@@ -16,6 +16,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | gestures | 1 | `on_gesture`, `gesture`, `dispatch_at` | Target to ancestor delivery. |
 | canvas | 1 | `Canvas`, `resources::PathBuilder`, `set_clip_radius` | Shared bitmap and rounded subtree masks. |
 | image-cache | 1 | `Image::decode_async`, `ImageCache`, `set_image_fit` | Worker result and resident bitmap bytes. |
+| image-layout | 1 | `Image::intrinsic_size`, `set_image_position`, `set_image_background`, `set_image_alt` | Logical dimensions, pixels and non-interactive image semantics. |
 | easing | 1 | `transition_eased` | Per-property clocks. |
 | semantics | 1 | `semantic_parent`, `Role` | Scoped hierarchy. |
 | windows | 1 | `desktop::run_windows`, `WindowSpec`, `Wake::command` | Requires desktop. |
@@ -25,7 +26,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |
-| paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG or SVG). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |
+| paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG, SVG, JPEG or static WebP). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |
 | batch | 1 | `apply(Vec<Change>)` validates handles and visual parameters before writing in order. | Layout and Visual report writes, Accent reports a changed value. Invalid batches emit no writes. |
 | input | 1 | `control` registers a label and role. `dispatch(Input)` accepts physical pointer coordinates, Tab direction, activation, focus and cancellation. | `focused`, `captured` and optional activated handle. |
 | editor | 1 | `text_field` initializes single-line text. `Edit` operates on grapheme clusters. | SetText marks initialization. Edited marks committed changes through the editing path. Preedit stays provisional. |
@@ -43,3 +44,11 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 4. Dispose on the UI thread. A worker can queue a short constructor via `Wake::update`. Queue acceptance does not imply successful application. A delayed write to a retired handle rejects its whole batch. Stop producing work when the proxy reports closure.
 
 Run `cargo run --locked --features ui --example trace`. The [fixture](../crates/ruvis/examples/trace.rs) emits Down → Focus → Up → Activate → Semantics → Accent → Frame. [Integration tests](../crates/ruvis/tests/contract.rs) check sequence numbers, overflow, stale batches, physical bounds and exact font-independent pixels. The [desktop measurement fixture](../crates/ruvis/examples/settings/measure.rs) exercises delayed input and rejection after shutdown.
+
+## Pictures
+
+`Image::decode` accepts PNG, UTF-8 SVG, JPEG and static WebP. It does no file or network lookup. The host supplies bytes and schedules work. Images and caches implement Send and Sync. Share a cache on workers with `Arc<Mutex<ImageCache>>`. The key must identify immutable content. The LRU budget covers decoded bitmap pixels. Live SVG trees are shared through weak references. At most 1,024 entries are retained and keys over 4,096 bytes bypass caching. The budget excludes active images, decoding scratch space and renderer layers.
+
+`Visual::Picture` measures in logical pixels. One definite content dimension sets the other proportionally. Two definite dimensions define the box. The image fits inside padding and border. Stretch, Contain, Cover, Natural and ScaleDown correspond to fill, contain, cover, none and scale-down. Position uses fractions of remaining space, including negative space when cropped. The default is [0.5, 0.5]. Natural dimensions follow display scale.
+
+Apply `set_image_background`, layout border widths and `set_decoration` to the same node. Use `set_clip_radius` for a fixed radius or `set_clip_radius_ratio` for a fraction of the shorter side. A ratio of 0.5 makes a square circular. Opacity applies to the group. `set_image_alt` exposes Role::Image outside the tab order. Blank or absent text removes that role. Software and GLES share the raster layer.

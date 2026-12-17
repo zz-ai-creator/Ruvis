@@ -16,6 +16,7 @@
 | gestures | 1 | `on_gesture`、`gesture`、`dispatch_at` | 从目标向祖先冒泡 |
 | canvas | 1 | `Canvas`、`resources::PathBuilder`、`set_clip_radius` | 共享位图与子树圆角裁剪 |
 | image-cache | 1 | `Image::decode_async`、`ImageCache`、`set_image_fit` | 工作线程返回结果与位图字节数 |
+| image-layout | 1 | `Image::intrinsic_size`、`set_image_position`、`set_image_background`、`set_image_alt` | 逻辑尺寸、像素与非交互图像语义 |
 | easing | 1 | `transition_eased` | 各属性独立时钟 |
 | semantics | 1 | `semantic_parent`、`Role` | 按作用域生成语义层级 |
 | windows | 1 | `desktop::run_windows`、`WindowSpec`、`Wake::command` | 需要 desktop |
@@ -40,3 +41,11 @@
 事件记录不保存文本内容，覆盖路由和写入，不包含全部平台原始消息。序号从 1 开始，队列溢出时旧记录丢失，发现断号应重新获取快照。桌面呈现回调可通过 `records` 和已读序号跟踪增量。后台调用 `Wake::update` 返回成功仅代表入队。过期句柄导致整批拒绝，代理关闭后应停止发送。
 
 运行 `cargo run --locked --features ui --example trace` 可观察 Down → Focus → Up → Activate → Semantics → Accent → Frame。[集成测试](../crates/ruvis/tests/contract.rs) 验证顺序、溢出、过期批次、物理边界和不依赖字体的像素快照。[桌面测量示例](../crates/ruvis/examples/settings/measure.rs) 验证延迟输入和关闭后拒绝更新。
+
+## 图像
+
+`Image::decode` 支持 PNG、UTF-8 SVG、JPEG 和静态 WebP。宿主提供字节并安排任务，解码器不读取外部文件或网络资源。图像和缓存均实现 Send 与 Sync，工作线程可通过 `Arc<Mutex<ImageCache>>` 共享缓存。键必须标识不可变的内容版本。LRU 预算覆盖解码后的位图像素，通过弱引用共享仍在使用的 SVG 树。最多保留 1,024 个条目，超过 4,096 字节的键不进缓存。预算不包含使用中的图像、解码临时内存及渲染图层。
+
+`Visual::Picture` 按逻辑像素测量。只确定一个内容尺寸时等比推导另一轴，同时指定两轴时按给定尺寸布局。图像适配范围为扣除边框和内边距后的内容区。Stretch、Contain、Cover、Natural、ScaleDown 分别对应 fill、contain、cover、none、scale-down。定位按剩余空间比例计算，裁剪时剩余空间可为负值，默认居中 [0.5, 0.5]。自然尺寸跟随显示缩放。
+
+同一节点可通过 `set_image_background`、布局边框宽度及 `set_decoration` 设置背景和边框。使用 `set_clip_radius` 指定固定半径，或通过 `set_clip_radius_ratio` 指定相对短边的比例。正方形设为 0.5 时呈圆形。透明度应用到整组。`set_image_alt` 提供不参与 Tab 顺序的 Role::Image，空白或缺省文本会移除图像角色。软件与 GLES 共用栅格图层。
