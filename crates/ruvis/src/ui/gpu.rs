@@ -387,11 +387,8 @@ impl Graphics {
                 self.driver.add(q)
             }
             Visual::Text(_, _, _, ink) if n.editor.is_none() => {
-                let mut style = n.text_style.clone();
-                style.line_height = style.line_height.map(|h| h * s.scale);
-                let [left, top, right] = n.text_insets.map(|v| (v * s.scale).round() as i32);
-                let width =
-                    (style != TextStyle::default()).then_some((r - x - left - right).max(1) as f32);
+                let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
+                let width = n.label_width(s.scale);
                 let (x, y) = (x + left, y + top);
                 let buffer = n.label_buffer(&mut s.fonts, s.scale, width);
                 let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
@@ -571,6 +568,7 @@ impl Backend for Graphics {
                     && n.clip_radius == 0.
                     && bars.is_empty()
                     && focus.is_none()
+                    && n.shadows().is_empty()
                     && n.decoration == Decoration::default()
                     && matches!(n.visual, Visual::Panel(_, 0.))
                     && n.editor.is_none();
@@ -639,14 +637,14 @@ impl Backend for Graphics {
                 if group.restore.is_some() || !group.bars.is_empty() || group.focus.is_some() {
                     groups.push(group)
                 }
-                if let Some(sh) = n.decoration.shadow
-                    && let Some(c) = n.shadow_clip.and_then(|r| r.intersection(area))
-                {
-                    let mut q = quad(local, c, 2., 1.);
-                    q[2] = rgba(sh.color, s.accent);
-                    q[5] = n.decoration.radii.map(|v| v * s.scale);
-                    q[8] = [sh.x, sh.y, sh.blur, sh.spread].map(|v| v * s.scale);
-                    self.driver.add(q)
+                if let Some(c) = n.shadow_clip.and_then(|r| r.intersection(area)) {
+                    for sh in n.shadows().iter().rev() {
+                        let mut q = quad(local, c, 2., 1.);
+                        q[2] = rgba(sh.color, s.accent);
+                        q[5] = n.decoration.radii.map(|v| v * s.scale);
+                        q[8] = [sh.x, sh.y, sh.blur, sh.spread].map(|v| v * s.scale);
+                        self.driver.add(q)
+                    }
                 }
                 if let Some(clip) = clip
                     && (base.is_none() || cmd.node.1 != s.root)

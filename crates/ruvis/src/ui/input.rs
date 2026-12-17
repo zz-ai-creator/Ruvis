@@ -25,6 +25,16 @@ pub enum Role {
     RadioGroup,
     /// Read-only progress indicator.
     ProgressBar,
+    /// Container for menu commands.
+    Menu,
+    /// A command in a menu.
+    MenuItem,
+    /// A toggle command in a menu.
+    MenuItemCheckbox(bool),
+    /// An exclusive choice in a menu.
+    MenuItemRadio(bool),
+    /// Non-interactive divider.
+    Separator,
     /// A selector with expanded state.
     Select(bool),
     /// A selectable option with selected state.
@@ -38,7 +48,13 @@ impl Role {
     pub(crate) fn interactive(&self) -> bool {
         !matches!(
             self,
-            Self::Group | Self::Label | Self::TabList | Self::RadioGroup | Self::ProgressBar
+            Self::Group
+                | Self::Label
+                | Self::TabList
+                | Self::RadioGroup
+                | Self::ProgressBar
+                | Self::Menu
+                | Self::Separator
         )
     }
 }
@@ -67,9 +83,14 @@ pub(super) struct Interaction {
     pointer: Option<(i32, i32)>,
     pressed_node: Option<Handle>,
     keyboard: bool,
+    last_keyboard: bool,
     space: Option<Handle>,
     values: HashMap<Handle, String>,
     labels: HashMap<Handle, Handle>,
+    expanded: HashMap<Handle, bool>,
+    relations: HashMap<Handle, Handle>,
+    menus: std::collections::HashSet<Handle>,
+    focusable_disabled: std::collections::HashSet<Handle>,
     skip_tab: std::collections::HashSet<Handle>,
     controls: HashMap<Handle, (String, Role)>,
     focus: Option<Handle>,
@@ -181,6 +202,81 @@ impl Scene {
     pub fn captured(&self) -> Option<Handle> {
         self.input.capture
     }
+    /// Set an optional expanded state independent of the control role.
+    pub fn set_expanded(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(v) = value {
+            self.input.expanded.insert(h, v);
+        } else {
+            self.input.expanded.remove(&h);
+        }
+        self.record(Event::Semantics(h));
+        Ok(())
+    }
+    /// Explicit state takes precedence over the legacy selector state.
+    pub fn expanded(&self, h: Handle) -> Option<bool> {
+        self.input
+            .expanded
+            .get(&h)
+            .copied()
+            .or_else(|| match self.semantics(h)?.1 {
+                Role::Select(v) => Some(*v),
+                _ => None,
+            })
+    }
+    /// Associate a control with a live, distinct target in this scene.
+    pub fn set_controls(&mut self, h: Handle, target: Option<Handle>) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(v) = target {
+            self.check(v)?;
+            if v == h {
+                return Err(Error::Invalid);
+            }
+            self.input.relations.insert(h, v);
+        } else {
+            self.input.relations.remove(&h);
+        }
+        self.record(Event::Semantics(h));
+        Ok(())
+    }
+    /// Target of the accessibility controls relation.
+    pub fn controls(&self, h: Handle) -> Option<Handle> {
+        self.input.relations.get(&h).copied()
+    }
+    /// Mark a menu trigger.
+    pub fn set_has_popup(&mut self, h: Handle, value: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if value {
+            self.input.menus.insert(h);
+        } else {
+            self.input.menus.remove(&h);
+        }
+        self.record(Event::Semantics(h));
+        Ok(())
+    }
+    /// Whether a menu can be opened by this control.
+    pub fn has_popup(&self, h: Handle) -> bool {
+        self.input.menus.contains(&h)
+    }
+    /// Allow a disabled command to participate in focus navigation, but not activation.
+    pub fn set_focusable_disabled(&mut self, h: Handle, value: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if value {
+            self.input.focusable_disabled.insert(h);
+        } else {
+            self.input.focusable_disabled.remove(&h);
+        }
+        if self.focused() == Some(h) {
+            self.reconcile();
+        }
+        Ok(())
+    }
+    pub(crate) fn focusable_disabled(&self, h: Handle) -> bool {
+        self.input.focusable_disabled.contains(&h)
+    }
+    fn activatable(&self, h: Handle) -> bool {
+        self.eligible(h) && !self.nodes[&h.1].disabled
+    }
     /// Exclude a control from sequential navigation without disabling focus or clicks.
     pub fn set_tab_stop(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
@@ -201,7 +297,7 @@ impl Scene {
                 .controls
                 .get(&h)
                 .is_some_and(|(_, role)| role.interactive())
-            && !self.nodes[&h.1].disabled
+            && (!self.nodes[&h.1].disabled || self.focusable_disabled(h))
             && !self.hidden(h)
             && self.bounds(h).ok().flatten().is_some()
     }
@@ -233,6 +329,27 @@ impl Scene {
             self.damage.invalidate(d.clip)
         }
     }
+    /// Focus a newly mounted control while keeping pointer or keyboard modality.
+    pub fn focus_preserving_modality(&mut self, h: Handle) -> Result<(), Error> {
+        self.check(h)?;
+        self.resolve_layout(&mut Stats::default())?;
+        if !self.eligible(h) {
+            return Err(Error::Invalid);
+        }
+        if self.input.keyboard != self.input.last_keyboard {
+            self.invalidate_control(self.focused());
+            self.input.keyboard = self.input.last_keyboard;
+        }
+        self.focus_control(Some(h));
+        Ok(())
+    }
+    pub(super) fn use_keyboard(&mut self) {
+        self.input.last_keyboard = true;
+        if !self.input.keyboard {
+            self.input.keyboard = true;
+            self.invalidate_control(self.focused());
+        }
+    }
     pub(super) fn focus_control(&mut self, h: Option<Handle>) {
         if self.input.focus != h {
             self.edit(Edit::Cancel);
@@ -262,6 +379,10 @@ impl Scene {
             .retain(|label, target| *label != h && *target != h);
         self.input.controls.remove(&h);
         self.input.skip_tab.remove(&h);
+        self.input.expanded.remove(&h);
+        self.input.relations.retain(|k, v| *k != h && *v != h);
+        self.input.menus.remove(&h);
+        self.input.focusable_disabled.remove(&h);
         self.input.values.remove(&h);
         if self.captured() == Some(h) {
             self.capture_control(None)
@@ -338,8 +459,16 @@ impl Scene {
     /// consumes the edge without activation.
     pub fn button_key(&mut self, event: &KeyInput) -> Option<bool> {
         let h = self.focused().filter(|h| self.eligible(*h))?;
+        if self.nodes[&h.1].disabled {
+            self.cancel_space();
+            return matches!(event.key.as_str(), "Enter" | "Space" | " ").then_some(false);
+        }
         let enter = match self.semantics(h)?.1 {
-            Role::Button | Role::Tab(_) => true,
+            Role::Button
+            | Role::Tab(_)
+            | Role::MenuItem
+            | Role::MenuItemCheckbox(_)
+            | Role::MenuItemRadio(_) => true,
             Role::Checkbox(_) | Role::CheckboxMixed | Role::Radio(_) | Role::Switch(_) => false,
             _ => return None,
         };
@@ -396,6 +525,7 @@ impl Scene {
         // Drag and scrollbar handlers may consume either edge before routing.
         match event {
             Input::Down(x, y) => {
+                self.input.last_keyboard = false;
                 self.input.pointer = Some((x, y));
                 self.input.pressed_node = self.hovered_node();
             }
@@ -414,7 +544,11 @@ impl Scene {
             Input::Down(x, y) if self.focused() != self.hit_test(x, y) => {
                 self.input.keyboard = false
             }
-            Input::Tab(_) | Input::Focus(_) | Input::Activate => self.input.keyboard = true,
+            Input::Tab(_) | Input::Activate => {
+                self.input.last_keyboard = true;
+                self.input.keyboard = true;
+            }
+            Input::Focus(_) => self.input.keyboard = true,
             Input::Blur | Input::Cancel => self.pointer_leave(),
             _ => {}
         }
@@ -422,7 +556,7 @@ impl Scene {
             self.invalidate_control(self.focused());
         }
         self.record(Event::Input(event));
-        let action = self.route_input(event);
+        let action = self.route_input(event).filter(|&h| self.activatable(h));
         if let Some(h) = action {
             self.record(Event::Activate(h));
         }
@@ -431,6 +565,9 @@ impl Scene {
     fn route_input(&mut self, event: Input) -> Option<Handle> {
         if !self.popup.is_empty() {
             match event {
+                Input::Tab(_) if self.dismiss_on_tab() => {
+                    self.dismiss();
+                }
                 Input::Cancel => {
                     self.dismiss();
                     return None;
@@ -438,13 +575,20 @@ impl Scene {
                 Input::Blur => while self.dismiss() {},
                 Input::Down(x, y) if self.outside(x, y) => {
                     let modal = self.popup.last().unwrap().modal;
+                    let independent = self.dismiss_on_tab();
                     self.dismiss();
-                    if modal {
+                    if modal || (independent && self.hit_test(x, y).is_none()) {
                         return None;
                     }
                 }
                 _ => {}
             }
+        }
+        if let Input::Focus(h) = event
+            && self.dirty
+            && self.check(h).is_ok()
+        {
+            self.resolve_layout(&mut Stats::default()).ok()?;
         }
         match event {
             Input::Down(x, y) => {
@@ -455,7 +599,7 @@ impl Scene {
                     self.focus_control(h);
                     self.place_caret_at(x, y, false);
                 }
-                self.capture_control(h);
+                self.capture_control(h.filter(|&v| self.activatable(v)));
             }
             Input::Up(x, y) => {
                 let h = self.captured();

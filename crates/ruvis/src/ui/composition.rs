@@ -66,6 +66,8 @@ impl Affine {
 /// Target for a frame-clock transition.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Transition {
+    /// Explicit logical layout height.
+    Height(f32),
     /// Subtree opacity.
     Opacity(f32),
     /// Local transform.
@@ -198,6 +200,39 @@ impl Scene {
     ) -> Result<ClockId, Error> {
         self.transition_eased(h, target, duration, Easing::Linear)
     }
+    /// Measure the current target style without painting, animate from a
+    /// logical height, and restore the target dimension on the last frame.
+    pub fn transition_height(
+        &mut self,
+        h: Handle,
+        from: f32,
+        duration: Duration,
+        ease: Easing,
+    ) -> Result<ClockId, Error> {
+        if !ease.valid() || !from.is_finite() || from < 0. || duration.is_zero() {
+            return Err(Error::Invalid);
+        }
+        self.resolved_height(h)?;
+        let end = self.height_dimension(h);
+        let target = self.layout.style(h.1).unwrap().size.height;
+        let next = self.animate(h, duration, move |s, h, t| {
+            let mut style = s.layout.style(h.1).unwrap().clone();
+            let v = ease.sample(t);
+            style.size.height = if t >= 1. {
+                target
+            } else {
+                taffy::Dimension::length((from * (1. - v) + end * v).max(0.))
+            };
+            let _ = s.apply(vec![Change::Layout(h, Box::new(style))]);
+        })?;
+        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[3].replace(next) {
+            self.stop(old);
+        }
+        let mut style = self.layout.style(h.1).unwrap().clone();
+        style.size.height = taffy::Dimension::length(from);
+        self.apply(vec![Change::Layout(h, Box::new(style))])?;
+        Ok(next)
+    }
     /// Replace the clock for this property while retaining the last sampled value.
     pub fn transition_eased(
         &mut self,
@@ -208,18 +243,22 @@ impl Scene {
     ) -> Result<ClockId, Error> {
         self.check(h)?;
         let n = &self.nodes[&h.1];
+        if !ease.valid() {
+            return Err(Error::Invalid);
+        }
         let lerp = |a: f32, b: f32, t: f32| a * (1. - t) + b * t;
         let index = match target {
             Transition::Opacity(_) => 0,
             Transition::Transform(_) => 1,
             Transition::Color(_) => 2,
+            Transition::Height(_) => 3,
         };
         let next = match target {
             Transition::Opacity(end) if (0.0..=1.).contains(&end) => {
                 let start = n.opacity;
                 self.animate(h, duration, move |s, h, t| {
                     let t = ease.sample(t);
-                    let _ = s.set_opacity(h, lerp(start, end, t));
+                    let _ = s.set_opacity(h, lerp(start, end, t).clamp(0., 1.));
                 })
             }
             Transition::Transform(end) if end.valid() => {
@@ -236,6 +275,15 @@ impl Scene {
                             degrees: lerp(start.degrees, end.degrees, t),
                         },
                     );
+                })
+            }
+            Transition::Height(end) if end.is_finite() && end >= 0. => {
+                let start = self.sampled_height(h).ok_or(Error::Invalid)?;
+                self.animate(h, duration, move |s, h, t| {
+                    let mut style = s.layout.style(h.1).unwrap().clone();
+                    style.size.height =
+                        taffy::Dimension::length(lerp(start, end, ease.sample(t)).max(0.));
+                    let _ = s.apply(vec![Change::Layout(h, Box::new(style))]);
                 })
             }
             Transition::Color(end) => {
@@ -277,8 +325,18 @@ pub enum Easing {
     Out,
     /// Smooth cubic interpolation.
     Smooth,
+    /// CSS cubic Bézier timing with control points (x1, y1), (x2, y2).
+    CubicBezier(f32, f32, f32, f32),
 }
 impl Easing {
+    fn valid(self) -> bool {
+        match self {
+            Self::CubicBezier(a, b, c, d) => {
+                (0.0..=1.).contains(&a) && (0.0..=1.).contains(&c) && b.is_finite() && d.is_finite()
+            }
+            _ => true,
+        }
+    }
     /// Evaluate a normalized time.
     pub fn sample(self, t: f32) -> f32 {
         let t = t.clamp(0., 1.);
@@ -287,6 +345,30 @@ impl Easing {
             Self::In => t * t,
             Self::Out => t * (2. - t),
             Self::Smooth => t * t * (3. - 2. * t),
+            Self::CubicBezier(x1, y1, x2, y2) => {
+                if t == 0. || t == 1. || !self.valid() {
+                    return t;
+                }
+                let cubic = |u: f64, a: f32, b: f32| {
+                    let inv = 1. - u;
+                    3. * u * inv * (inv * f64::from(a) + u * f64::from(b)) + u * u * u
+                };
+                // Monotone x, including stationary points with a zero derivative.
+                let (mut lo, mut hi) = (0., 1.);
+                for _ in 0..32 {
+                    let u = (lo + hi) * 0.5;
+                    let x = cubic(u, x1, x2);
+                    if x == f64::from(t) {
+                        return cubic(u, y1, y2) as f32;
+                    }
+                    if x < f64::from(t) {
+                        lo = u;
+                    } else {
+                        hi = u;
+                    }
+                }
+                cubic((lo + hi) * 0.5, y1, y2) as f32
+            }
         }
     }
 }

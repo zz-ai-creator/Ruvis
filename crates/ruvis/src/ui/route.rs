@@ -67,6 +67,17 @@ impl Scene {
         {
             return false;
         }
+        if event.pressed
+            && !event.ctrl
+            && !event.meta
+            && !event.alt
+            && !matches!(
+                event.key.as_str(),
+                "" | "Shift" | "Control" | "Meta" | "Alt" | "AltGraph"
+            )
+        {
+            self.use_keyboard();
+        }
         let mut id = Some(target.1);
         while let Some(k) = id {
             let h = Handle(self.id, k);
@@ -97,7 +108,7 @@ impl Scene {
     }
     /// Bubble an action through the current modal scope.
     pub fn gesture(&mut self, target: Handle, event: Gesture) -> bool {
-        if target != self.root() && !self.eligible(target) {
+        if target != self.root() && (!self.eligible(target) || self.nodes[&target.1].disabled) {
             return false;
         }
         let mut id = Some(target.1);

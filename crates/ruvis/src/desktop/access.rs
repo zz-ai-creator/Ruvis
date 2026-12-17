@@ -15,6 +15,11 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             continue;
         };
         let mut n = Node::new(match role {
+            Role::Menu => accesskit::Role::Menu,
+            Role::MenuItem => accesskit::Role::MenuItem,
+            Role::MenuItemCheckbox(_) => accesskit::Role::MenuItemCheckBox,
+            Role::MenuItemRadio(_) => accesskit::Role::MenuItemRadio,
+            Role::Separator => accesskit::Role::Splitter,
             Role::Tab(_) => accesskit::Role::Tab,
             Role::TabList => accesskit::Role::TabList,
             Role::RadioGroup => accesskit::Role::RadioGroup,
@@ -39,10 +44,25 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Role::Option(v) | Role::Tab(v) = role {
             n.set_selected(*v)
         }
-        if let Role::Select(v) = role {
-            n.set_expanded(*v)
+        if let Some(v) = scene.expanded(d.node) {
+            n.set_expanded(v);
         }
-        if let Role::Checkbox(v) | Role::Radio(v) | Role::Switch(v) = role {
+        if scene.has_popup(d.node) {
+            n.set_has_popup(accesskit::HasPopup::Menu);
+        }
+        if let Some(target) = scene.controls(d.node)
+            && scene.in_scope(target)
+            && scene.semantics(target).is_some()
+            && scene.bounds(target).ok().flatten().is_some()
+        {
+            n.push_controlled(target.access_id());
+        }
+        if let Role::Checkbox(v)
+        | Role::Radio(v)
+        | Role::Switch(v)
+        | Role::MenuItemCheckbox(v)
+        | Role::MenuItemRadio(v) = role
+        {
             n.set_toggled((*v).into())
         }
         n.set_label(label);
@@ -64,6 +84,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         n.set_bounds(Rect { x0, y0, x1, y1 });
         if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
             n.set_disabled();
+            if role.interactive() && scene.focusable_disabled(d.node) {
+                n.add_action(Action::Focus);
+            }
         } else if role.interactive() {
             n.add_action(Action::Focus);
             n.add_action(Action::Click);
@@ -105,6 +128,62 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
 mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
+    #[test]
+    fn menu_relationships_and_disabled_actions() {
+        let mut s = Scene::new(360, 90, 1.).unwrap();
+        let mut nodes = Vec::new();
+        for role in [
+            Role::Button,
+            Role::Menu,
+            Role::MenuItem,
+            Role::MenuItemCheckbox(true),
+            Role::MenuItemRadio(false),
+            Role::Separator,
+        ] {
+            let h = s
+                .append(
+                    s.root(),
+                    Style {
+                        size: Size {
+                            width: length(50.),
+                            height: length(40.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.control(h, "Action", role).unwrap();
+            nodes.push(h);
+        }
+        s.set_has_popup(nodes[0], true).unwrap();
+        s.set_expanded(nodes[0], Some(true)).unwrap();
+        s.set_controls(nodes[0], Some(nodes[1])).unwrap();
+        s.set_focusable_disabled(nodes[2], true).unwrap();
+        s.set_disabled(nodes[2], true).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Commands");
+        let get = |i: usize| {
+            &t.nodes
+                .iter()
+                .find(|n| n.0 == nodes[i].access_id())
+                .unwrap()
+                .1
+        };
+        assert_eq!(get(0).has_popup(), Some(accesskit::HasPopup::Menu));
+        assert_eq!(get(0).is_expanded(), Some(true));
+        assert_eq!(get(0).controls(), &[nodes[1].access_id()]);
+        assert_eq!(get(1).role(), accesskit::Role::Menu);
+        assert!(get(2).is_disabled() && get(2).supports_action(Action::Focus));
+        assert!(!get(2).supports_action(Action::Click));
+        assert_eq!(get(3).role(), accesskit::Role::MenuItemCheckBox);
+        assert_eq!(get(3).toggled(), Some(accesskit::Toggled::True));
+        assert_eq!(get(4).role(), accesskit::Role::MenuItemRadio);
+        assert_eq!(get(4).toggled(), Some(accesskit::Toggled::False));
+        assert!(!get(5).supports_action(Action::Focus));
+        s.remove(nodes[1]).unwrap();
+        assert_eq!(s.controls(nodes[0]), None);
+    }
     #[test]
     fn composite_and_mixed_states() {
         let mut s = Scene::new(300, 100, 1.).unwrap();

@@ -5,6 +5,11 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
+    ("anchored-overlay", 1),
+    ("menu-roles", 1),
+    ("disclosure", 1),
+    ("height-transition", 1),
+    ("box-shadows", 1),
     ("text-metrics", 1),
     ("fractional-advances", 1),
     ("tab-stop", 1),
@@ -99,6 +104,12 @@ pub struct View {
     pub draw: Draw,
     /// Control name and role if registered.
     pub control: Option<(String, Role)>,
+    /// Expanded state, when applicable.
+    pub expanded: Option<bool>,
+    /// Controlled node in the same scene.
+    pub controls: Option<Handle>,
+    /// Indicates a menu trigger.
+    pub has_popup: bool,
     /// Accessible value or committed editor text, excluding composition.
     pub value: Option<String>,
     /// Hint text, independent of the accessible value.
@@ -184,6 +195,9 @@ impl Scene {
                     control: self
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
+                    expanded: self.expanded(draw.node),
+                    controls: self.controls(draw.node),
+                    has_popup: self.has_popup(draw.node),
                     value: self.accessible_value(draw.node).map(str::to_owned),
                     placeholder: self
                         .editor(draw.node)

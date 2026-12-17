@@ -31,6 +31,13 @@ impl Node {
             .unwrap_or_default();
         (x * scale, baseline + (y * scale).round())
     }
+    // Wrapping uses the logical content box. The snapped raster extent may
+    // be narrower than the advance even when the entire line fits.
+    pub(super) fn label_width(&self, scale: f32) -> Option<f32> {
+        let [left, _, right] = self.text_insets;
+        (self.text_style != TextStyle::default())
+            .then(|| ((self.layout_bounds[2] - left - right) * scale).max(1.))
+    }
     pub(super) fn label_buffer(
         &self,
         fonts: &mut paint::Fonts,

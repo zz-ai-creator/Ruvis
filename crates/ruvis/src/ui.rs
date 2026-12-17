@@ -204,7 +204,7 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
-    tracks: [Option<ClockId>; 3],
+    tracks: [Option<ClockId>; 4],
     layer_density: u32,
     fit: ImageFit,
     clip_radius: f32,
@@ -221,6 +221,7 @@ struct Node {
     decoration: Decoration,
     text_style: TextStyle,
     flow: Option<flow::Flow>,
+    shadows: Vec<Shadow>,
     shadow_clip: Option<Rect>,
     disabled: bool,
     focus_ring: bool,
@@ -255,7 +256,7 @@ impl Node {
     }
     fn new(visual: Visual) -> Self {
         Self {
-            tracks: [None; 3],
+            tracks: [None; 4],
             layer_density: 1,
             fit: Default::default(),
             clip_radius: 0.,
@@ -273,6 +274,7 @@ impl Node {
             decoration: Default::default(),
             text_style: Default::default(),
             flow: None,
+            shadows: Vec::new(),
             shadow_clip: None,
             disabled: false,
             focus_ring: true,
@@ -537,7 +539,7 @@ impl Scene {
                                 || matches!(n.inset_outline, Some((_, Ink::Accent)))
                                 || n.decoration.border == Some(Ink::Accent)
                                 || n.border_colors.is_some_and(|c| c.contains(&Ink::Accent))
-                                || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
+                                || n.shadows().iter().any(|s| s.color == Ink::Accent)
                         }) {
                             n.clear_layer();
                             if let Some(r) = n.shadow_clip {
@@ -664,7 +666,9 @@ impl Scene {
         if matches!(n.visual, Visual::Text(..)) {
             let insets = l.padding + l.border;
             let next = [insets.left, insets.top, insets.right];
-            if n.text_insets != next {
+            if n.text_insets != next
+                || (n.text_style != TextStyle::default() && n.layout_bounds[2] != l.size.width)
+            {
                 n.text_insets = next;
                 n.clear_layer();
                 if let Some(d) = draw {
@@ -686,8 +690,12 @@ impl Scene {
         n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
         let shadow_clip = draw.and_then(|_| {
-            composition::mapped(world, n.decoration.shadow?.bounds(bounds?, s)?)?
-                .intersection(parent?)
+            n.shadows()
+                .iter()
+                .filter_map(|sh| {
+                    composition::mapped(world, sh.bounds(bounds?, s)?)?.intersection(parent?)
+                })
+                .reduce(|a, b| a.bounding_box(b))
         });
         if moved || shadow_clip != n.shadow_clip || n.draw != draw {
             for r in [n.shadow_clip, shadow_clip].into_iter().flatten() {
@@ -799,7 +807,12 @@ impl Scene {
             }
         }
         for child in overlays {
-            self.collect(child, x, y, child_clip);
+            self.collect(
+                child,
+                x,
+                y,
+                Rect::new(0, 0, self.width as i32, self.height as i32),
+            );
         }
         self.nodes.get_mut(&key).unwrap().end = self.list.len();
     }
@@ -807,15 +820,35 @@ impl Scene {
     pub fn render(&mut self) -> Result<Stats, Error> {
         self.render_to(Self::submit)
     }
-    fn render_to(
-        &mut self,
-        submit: impl FnOnce(&mut Self, &[Rect], &mut Stats) -> Result<(), Error>,
-    ) -> Result<Stats, Error> {
-        #[cfg(all(feature = "gles", windows))]
-        if std::mem::take(&mut self.offscreen_frame) {
-            self.redraw_all();
+    /// Resolve pending layout without consuming damage or painting. Returns
+    /// the logical border-box height even for clipped and zero-height boxes.
+    pub fn resolved_height(&mut self, h: Handle) -> Result<f32, Error> {
+        self.check(h)?;
+        self.resolve_layout(&mut Stats::default())?;
+        self.check(h)?;
+        Ok(self.layout.layout(h.1).unwrap().size.height)
+    }
+    /// Current absolute height track value, or last layout height for automatic sizes.
+    pub fn sampled_height(&self, h: Handle) -> Option<f32> {
+        self.check(h).ok()?;
+        let height = self.layout.style(h.1).ok()?.size.height;
+        if height.tag() == taffy::Dimension::length(0.).tag() {
+            Some(height.value())
+        } else {
+            Some(self.height_dimension(h))
         }
-        let mut stats = Stats::default();
+    }
+    fn height_dimension(&self, h: Handle) -> f32 {
+        let layout = self.layout.layout(h.1).unwrap();
+        let size = layout.size.height;
+        if self.layout.style(h.1).unwrap().box_sizing == taffy::BoxSizing::ContentBox {
+            let edges = layout.padding + layout.border;
+            (size - edges.top - edges.bottom).max(0.)
+        } else {
+            size
+        }
+    }
+    fn resolve_layout(&mut self, stats: &mut Stats) -> Result<(), Error> {
         if self.dirty {
             let size = Size {
                 width: self.width as f32 / self.scale,
@@ -948,6 +981,18 @@ impl Scene {
             self.reconcile();
             self.dirty = false;
         }
+        Ok(())
+    }
+    fn render_to(
+        &mut self,
+        submit: impl FnOnce(&mut Self, &[Rect], &mut Stats) -> Result<(), Error>,
+    ) -> Result<Stats, Error> {
+        #[cfg(all(feature = "gles", windows))]
+        if std::mem::take(&mut self.offscreen_frame) {
+            self.redraw_all();
+        }
+        let mut stats = Stats::default();
+        self.resolve_layout(&mut stats)?;
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);
             let parts = self.damage.take();

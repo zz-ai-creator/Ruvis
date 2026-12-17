@@ -156,7 +156,7 @@ pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
     n.border_colors.is_none()
         && n.gradient.is_none()
         && n.editor.is_none()
-        && n.decoration.shadow.is_none()
+        && n.shadows().is_empty()
         && (alpha(ink) > 0) != border
 }
 
@@ -188,6 +188,92 @@ fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
     let ch =
         |shift: u32| (((c >> shift) & 255) * a + ((*dst >> shift) & 255) * (255 - a) + 127) / 255;
     *dst = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+}
+// Straight section of a stretchable rounded shadow mask. Reduce the
+// coverage plane in linear steps before filtering large Gaussian kernels.
+struct ShadowProfile {
+    samples: Vec<f32>,
+    ratio: f32,
+    edge: f32,
+}
+
+impl ShadowProfile {
+    fn linear(values: &[f32], center: f32) -> f32 {
+        let x = (center - 0.5).clamp(0., (values.len() - 1) as f32);
+        let i = x as usize;
+        values[i] + (values[(i + 1).min(values.len() - 1)] - values[i]) * x.fract()
+    }
+
+    fn new(bounds: Rect, corners: [f32; 4], blur: f32) -> Option<Self> {
+        const MAX_SIGMA: f32 = 4.;
+        let sigma = blur * 0.5;
+        let radius = corners[0];
+        if sigma <= MAX_SIGMA || radius <= 0. || corners != [radius; 4] {
+            return None;
+        }
+        let pad = 3. * (sigma - 1. / 6.).ceil();
+        let span = 2. * (radius.ceil() + pad) + 1.;
+        let [l, t, r, b] = bounds.edges();
+        let extent = span + 2. * pad;
+        // Bound temporary storage and use analytic coverage for small boxes.
+        if span > (r - l).min(b - t) as f32 || extent > 4096. {
+            return None;
+        }
+        let n = (extent * MAX_SIGMA / sigma).floor() as usize;
+        let mut mask = vec![0.; extent as usize];
+        mask[pad as usize..(extent - pad) as usize].fill(255.);
+        while mask.len() > n {
+            let next = n.max(mask.len().div_ceil(2));
+            mask = (0..next)
+                .map(|i| {
+                    Self::linear(&mask, (i as f32 + 0.5) * mask.len() as f32 / next as f32).round()
+                })
+                .collect();
+        }
+        let ratio = n as f32 / extent;
+        let sigma = sigma * ratio;
+        let support = (3. * sigma).ceil() as isize;
+        let kernel: Vec<_> = (-support..=support)
+            .map(|i| (-0.5 * (i as f32 / sigma).powi(2)).exp())
+            .collect();
+        let sum = kernel.iter().sum::<f32>();
+        let samples = (0..n)
+            .map(|i| {
+                let total = kernel
+                    .iter()
+                    .enumerate()
+                    .map(|(j, w)| w * mask[(i + j).saturating_sub(support as usize).min(n - 1)])
+                    .sum::<f32>();
+                (total / sum).round() / 255.
+            })
+            .collect();
+        Some(Self {
+            samples,
+            ratio,
+            edge: extent - pad,
+        })
+    }
+    fn coverage(&self, d: f32) -> f32 {
+        Self::linear(
+            &self.samples,
+            ((self.edge + d) * self.ratio).max(self.samples.len() as f32 * 0.5),
+        )
+    }
+}
+
+// Gaussian half-plane coverage along the local edge normal. CSS blur
+// radius is twice sigma. Approximate erfc using A&S 7.1.26.
+fn shadow_coverage(distance: f32, blur: f32) -> f32 {
+    if blur == 0. {
+        return (0.5 - distance).clamp(0., 1.);
+    }
+    let x = distance.abs() * std::f32::consts::SQRT_2 / blur;
+    let t = 1. / (1. + 0.3275911 * x);
+    let tail = 0.5
+        * t
+        * (0.2548296 + t * (-0.28449672 + t * (1.4214138 + t * (-1.4531521 + t * 1.0614054))))
+        * (-x * x).exp();
+    if distance < 0. { 1. - tail } else { tail }
 }
 // Signed distance to a rounded box, evaluated at pixel centers.
 pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
@@ -565,10 +651,8 @@ impl Fonts {
             }
             Visual::Text(_, _, _, ink) => {
                 let [r, g, b] = rgb(ink);
-                let mut style = node.text_style.clone();
-                style.line_height = style.line_height.map(|v| v * scale);
-                let [left, top, right] = node.text_insets.map(|v| (v * scale).round());
-                let limit = (style != TextStyle::default()).then_some((w - left - right).max(1.));
+                let [left, top, _] = node.text_insets.map(|v| (v * scale).round());
+                let limit = node.label_width(scale);
                 let buffer = node.label_buffer(self, scale, limit);
                 let mut p = sk::Paint {
                     anti_alias: false,
@@ -618,14 +702,48 @@ impl Fonts {
                     node.fit.mapping(w, h, p.width() as f32, p.height() as f32),
                     None,
                 ),
-                Source::Vector(t) => resvg::render(
-                    t,
-                    node.fit.mapping(w, h, t.size().width(), t.size().height()),
-                    &mut layer.as_mut(),
-                ),
+                Source::Vector(t) => {
+                    let transform = node.fit.mapping(w, h, t.size().width(), t.size().height());
+                    raster_vector(t, transform, &mut layer);
+                }
             },
         }
         Ok(layer)
+    }
+}
+// Integrate small vector layers over a finer grid. The scratch surface
+// is bounded to 4 MiB and discarded before caching the resolved layer.
+fn raster_vector(tree: &resvg::usvg::Tree, transform: Transform, layer: &mut Pixmap) {
+    const GRID: u32 = 4;
+    let (w, h) = (layer.width(), layer.height());
+    if u64::from(w) * u64::from(h) * u64::from(GRID * GRID) > 1024 * 1024 {
+        resvg::render(tree, transform, &mut layer.as_mut());
+        return;
+    }
+    let mut samples = Pixmap::new(w * GRID, h * GRID).unwrap();
+    resvg::render(
+        tree,
+        transform.post_scale(GRID as f32, GRID as f32),
+        &mut samples.as_mut(),
+    );
+    let stride = samples.width() as usize * 4;
+    let grid = GRID as usize;
+    for (row, band) in layer
+        .data_mut()
+        .chunks_exact_mut(w as usize * 4)
+        .zip(samples.data().chunks_exact(stride * grid))
+    {
+        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            let mut sum = [0u32; 4];
+            for line in band.chunks_exact(stride) {
+                for sample in line[x * grid * 4..(x + 1) * grid * 4].chunks_exact(4) {
+                    for i in 0..4 {
+                        sum[i] += u32::from(sample[i]);
+                    }
+                }
+            }
+            pixel.copy_from_slice(&sum.map(|v| ((v + GRID * GRID / 2) / (GRID * GRID)) as u8));
+        }
     }
 }
 impl Scene {
@@ -856,6 +974,7 @@ impl Scene {
                     && !transformed
                     && node.editor.is_none()
                     && node.border_colors.is_none()
+                    && node.shadows().is_empty()
                     && node.decoration == Decoration::default()
                     && let Some(g) = node.gradient
                     && alpha(g.from) == 255
@@ -994,30 +1113,37 @@ impl Scene {
                 }
                 Some(p)
             };
-            if let Some(sh) = node.decoration.shadow
-                && let Some(region) = node.shadow_clip.and_then(|r| r.intersection(area))
-            {
-                let radii = node.decoration.radii.map(|v| v * self.scale);
-                let [l, t, r, b] = region.edges();
-                for y in t..b {
-                    for x in l..r {
-                        let Some(p) = sample(x, y, true) else {
-                            continue;
-                        };
-                        let (px, py) = (p.x, p.y);
-                        if distance(local, radii, px, py) < 0. {
-                            continue;
+            if let Some(region) = node.shadow_clip.and_then(|r| r.intersection(area)) {
+                for sh in node.shadows().iter().rev() {
+                    let radii = node.decoration.radii.map(|v| v * self.scale);
+                    let profile = ShadowProfile::new(local, radii, sh.blur * self.scale);
+                    let [l, t, r, b] = region.edges();
+                    for y in t..b {
+                        for x in l..r {
+                            let Some(p) = sample(x, y, true) else {
+                                continue;
+                            };
+                            let (px, py) = (p.x, p.y);
+                            if distance(local, radii, px, py) < 0. {
+                                continue;
+                            }
+                            let d = distance(
+                                local,
+                                radii,
+                                px - sh.x * self.scale,
+                                py - sh.y * self.scale,
+                            ) - sh.spread * self.scale;
+                            let a = profile.as_ref().map_or_else(
+                                || shadow_coverage(d, sh.blur * self.scale),
+                                |p| p.coverage(d),
+                            );
+                            blend(
+                                &mut self.pixels[y as usize * stride + x as usize],
+                                sh.color,
+                                self.accent,
+                                a,
+                            );
                         }
-                        let d =
-                            distance(local, radii, px - sh.x * self.scale, py - sh.y * self.scale)
-                                - sh.spread * self.scale;
-                        let a = (0.5 - d / (2. * sh.blur * self.scale).max(1.)).clamp(0., 1.);
-                        blend(
-                            &mut self.pixels[y as usize * stride + x as usize],
-                            sh.color,
-                            self.accent,
-                            a * a * (3. - 2. * a),
-                        );
                     }
                 }
             }
@@ -1185,11 +1311,8 @@ impl Scene {
                 && n.editor.is_none()
                 && alpha(*ink) == 255
             {
-                let [left, top, right] = n.text_insets.map(|v| (v * self.scale).round() as i32);
-                let mut style = n.text_style.clone();
-                style.line_height = style.line_height.map(|h| h * self.scale);
-                let width = (style != TextStyle::default())
-                    .then_some((local.edges()[2] - x - left - right).max(1) as f32);
+                let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
+                let width = n.label_width(self.scale);
                 let color = solid(*ink, self.accent);
                 if n.lcd_layer
                     .as_ref()
@@ -1507,6 +1630,77 @@ impl Fonts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rounded_shadow_preserves_filtered_edge_across_scales() {
+        let bounds = Rect::new(0, 0, 400, 400).unwrap();
+        for (scale, alpha) in [(1., 26.), (2., 27.)] {
+            let profile = ShadowProfile::new(bounds, [4. * scale; 4], 16. * scale).unwrap();
+            assert_eq!((36. * profile.coverage(0.5 - 5. * scale)).round(), alpha);
+            let line: Vec<_> = (-100..100).map(|i| profile.coverage(i as f32)).collect();
+            assert!(line.windows(2).all(|v| v[0] >= v[1]));
+            assert_eq!((line[0], line[199]), (1., 0.));
+        }
+    }
+    #[test]
+    fn vector_area_resolve_preserves_translucent_diagonal_coverage() {
+        let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0 L8 8 H0 Z" fill="red" opacity="0.5"/></svg>"#;
+        let tree = resvg::usvg::Tree::from_data(svg, &Default::default()).unwrap();
+        let mut p = Pixmap::new(8, 8).unwrap();
+        raster_vector(&tree, Transform::identity(), &mut p);
+        let diagonal = p.pixel(4, 4).unwrap();
+        assert_eq!(diagonal.red(), diagonal.alpha());
+        assert!(diagonal.alpha() > 0 && diagonal.alpha() < p.pixel(0, 7).unwrap().alpha());
+        assert_eq!(p.pixel(7, 0).unwrap().alpha(), 0);
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn fractional_layout_does_not_wrap_again_at_paint_time() {
+        use taffy::prelude::*;
+        for scale in [1., 2.] {
+            let mut scene = Scene::new(320, 120, scale).unwrap();
+            let h = scene
+                .append(
+                    scene.root(),
+                    Style {
+                        position: Position::Absolute,
+                        ..Default::default()
+                    },
+                    Visual::Text("After".into(), 14., 600, Ink::Rgb(0)),
+                )
+                .unwrap();
+            let style = TextStyle {
+                families: vec!["Segoe UI".into()],
+                line_height: Some(20.),
+                wrap: true,
+                ..Default::default()
+            };
+            scene.set_text_style(h, style.clone()).unwrap();
+            scene.render().unwrap();
+            let wrapped = scene.pixels().to_vec();
+            let logical = scene.layout_bounds(h).unwrap().unwrap()[2];
+            let measured = scene.text_metrics(h, None).unwrap().width;
+            assert!(logical >= measured);
+            let n = &scene.nodes[&h.1];
+            assert_eq!(n.label_width(scale), Some(logical * scale));
+            assert_eq!(
+                n.label_buffer(&mut scene.fonts, scale, n.label_width(scale))
+                    .layout_runs()
+                    .count(),
+                1
+            );
+            scene
+                .set_text_style(
+                    h,
+                    TextStyle {
+                        wrap: false,
+                        ..style
+                    },
+                )
+                .unwrap();
+            scene.render().unwrap();
+            assert_eq!(wrapped, scene.pixels());
+        }
+    }
     #[cfg(target_os = "windows")]
     #[test]
     fn system_face_for_shaped_label() {

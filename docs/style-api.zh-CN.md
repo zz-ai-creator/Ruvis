@@ -81,3 +81,15 @@ Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会�
 - `composite-roles` 第 1 版提供 `Role::Tab(selected)`、`Role::TabList`、`Role::RadioGroup`、`Role::ProgressBar`、`Role::CheckboxMixed` 的原生无障碍映射。用 `set_accessible_value` 提供进度文字。容器及进度条不响应聚焦或激活。选项卡沿用按钮的键盘激活行为，混合态复选框在释放空格时激活。
 - `tab-stop` 第 1 版提供 `scene.set_tab_stop(h, enabled)?`。交互控件默认参与顺序导航。组内只启用一个停留点，移动时更新停留点并调用 `scene.dispatch(Input::Focus(h))`。应用管理方向键策略和选中状态。跳过的成员仍可被指针和显式聚焦访问，Tab 与 Shift+Tab 从其显示位置继续。
 - `fractional-advances` 第 1 版在布局过程中保留文本固有宽度的小数部分。固有宽度向上取至 1/64 逻辑像素，字形位置和 `text_metrics` 保留原始前进距离。渲染后 `scene.layout_bounds(h)?` 返回变换前的绝对逻辑边框盒 `[x, y, width, height]`，包含滚动与弹层定位。完全裁剪时返回 `None`。通过 `bounds` 获取物理绘制边界。相邻文字先累计字形前进距离，再对共享边缘取整。
+
+## 锚点弹层与展开收起
+
+- `anchored-overlay` 第 1 版提供 `scene.anchored_overlay(owner, width, height, gap, visual, modal, side)?`。先渲染锚点。宽高与非负间距使用逻辑像素。默认在下方打开，`side` 为真时优先右侧。空间不足时选择更宽裕的一侧并限制在视口内，窗口恢复后重新采用请求尺寸。关闭弹层时一并移除子树。用 `set_overflow_visible(panel, true, true)` 允许子节点阴影越过面板，最终仍按视口裁剪。
+- `Input::Cancel` 和显式关闭在原焦点仍有效时将其恢复。Tab 关闭独立弹层并继续顺序导航。非模态弹层外部点击可将焦点移给目标控件。`focus_preserving_modality(h)?` 先完成待处理布局，再保持当前输入方式转焦。普通按键在调用监听器之前恢复键盘焦点指示。
+- `menu-roles` 第 1 版新增 `Menu`、`MenuItem`、`MenuItemCheckbox(bool)`、`MenuItemRadio(bool)` 和 `Separator`。在禁用前调用 `set_focusable_disabled(h, true)?` 可保留聚焦与按键路由，禁用项不会触发激活。用 `set_tab_stop` 管理组内顺序焦点。
+- `disclosure` 第 1 版提供 `set_has_popup(trigger, true)?`、`set_expanded(trigger, Some(open))?`、`set_controls(trigger, Some(panel))?`。可通过 `has_popup`、`expanded`、`controls` 和帧快照读取。目标被移除时自动清除关系，展开状态由应用更新。
+- `height-transition` 第 1 版提供只布局不绘制的边框盒高度测量 `resolved_height(h)?`，以及当前高度属性采样 `sampled_height(h)`。先记录当前值，再应用目标样式，最后调用 `transition_height(h, from, duration, easing)?`。末帧恢复目标尺寸，包括自动高度。`Transition::Height(px)` 以显式高度为终点。确定性回放时用同一递增时间序列调用 `set_clock_time(Some(now))` 和 `tick(now)`。传入 `None` 恢复实时时钟。
+- `box-shadows` 第 1 版提供 `set_box_shadows(h, &[front, back])?`。第一层外阴影位于最前方，空切片恢复 `Decoration::shadow`。软件与 GLES 均沿边缘法线近似计算高斯覆盖，标准差等于模糊半径的一半。圆角处可能与完整二维卷积有差异。当圆角半径一致、模糊范围较大且盒子有可拉伸的中心区域时，软件渲染会对降采样的覆盖蒙版滤波。GLES 继续使用解析近似，个别像素可能不同。
+- `Easing::CubicBezier(x1, y1, x2, y2)` 先反解时间坐标，再采样输出。两个 x 坐标均须在 [0, 1] 范围内。
+- `focus_preserving_modality(h)?` 按最近一次输入方式移交焦点。鼠标点击已获键盘焦点的触发器时，触发器可以保留焦点指示，新菜单按鼠标方式获得焦点。
+- 绘制换行时保留内容宽度的小数部分。小型矢量图在有内存上限的临时缓冲区内进行面积采样。

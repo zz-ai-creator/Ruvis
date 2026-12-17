@@ -23,6 +23,7 @@ enum Mode {
 }
 #[derive(Default)]
 pub(super) struct Clocks {
+    time: Option<Instant>,
     next: u64,
     jobs: BTreeMap<ClockId, Job>,
 }
@@ -32,6 +33,10 @@ impl Clocks {
     }
 }
 impl Scene {
+    /// Override the start time for newly scheduled timers and animations.
+    pub fn set_clock_time(&mut self, time: Option<Instant>) {
+        self.clocks.time = time;
+    }
     fn schedule(
         &mut self,
         owner: Handle,
@@ -43,7 +48,7 @@ impl Scene {
         if duration.is_zero() {
             return Err(Error::Invalid);
         }
-        let start = Instant::now();
+        let start = self.clocks.time.unwrap_or_else(Instant::now);
         let end = start.checked_add(duration).ok_or(Error::Invalid)?;
         let due = if matches!(mode, Mode::Animation) {
             start

@@ -80,10 +80,25 @@ impl Default for Shadow {
         }
     }
 }
+impl Node {
+    pub(super) fn shadows(&self) -> &[Shadow] {
+        if self.shadows.is_empty() {
+            self.decoration.shadow.as_slice()
+        } else {
+            &self.shadows
+        }
+    }
+}
 impl Shadow {
+    fn valid(self) -> bool {
+        self.blur >= 0.
+            && [self.x, self.y, self.blur, self.spread]
+                .iter()
+                .all(|v| v.is_finite())
+    }
     pub(super) fn bounds(self, b: Rect, s: f32) -> Option<Rect> {
         let [l, t, r, d] = b.edges().map(|v| v as f32);
-        let e = (self.blur + self.spread) * s + 1.;
+        let e = (1.5 * self.blur + self.spread) * s + 1.;
         Rect::new(
             (l + self.x * s - e).floor() as i32,
             (t + self.y * s - e).floor() as i32,
@@ -196,13 +211,23 @@ impl Scene {
         }
         Ok(())
     }
+    /// Outer shadows in front-to-back order. An empty slice restores the decoration shadow.
+    pub fn set_box_shadows(&mut self, h: Handle, shadows: &[Shadow]) -> Result<(), Error> {
+        self.check(h)?;
+        if shadows.iter().any(|s| !s.valid()) {
+            return Err(Error::Invalid);
+        }
+        if self.nodes[&h.1].shadows != shadows {
+            self.invalidate_style(h);
+            self.nodes.get_mut(&h.1).unwrap().shadows = shadows.to_vec();
+        }
+        Ok(())
+    }
     /// Change panel decoration without changing layout.
     pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {
         self.check(h)?;
         if value.radii.iter().any(|r| !r.is_finite() || *r < 0.)
-            || value.shadow.is_some_and(|s| {
-                s.blur < 0. || [s.x, s.y, s.blur, s.spread].iter().any(|v| !v.is_finite())
-            })
+            || value.shadow.is_some_and(|s| !s.valid())
         {
             return Err(Error::Invalid);
         }

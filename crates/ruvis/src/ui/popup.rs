@@ -7,6 +7,7 @@ pub(super) struct Popup {
     pub modal: bool,
     side: bool,
     anchored_height: Option<f32>,
+    independent: Option<[f32; 3]>,
 }
 impl Scene {
     /// Open a modal overlay below the anchor, flipping above it if needed.
@@ -47,18 +48,47 @@ impl Scene {
         self.focus_control(Some(owner));
         Ok(root)
     }
+    /// Independent logical width, height and anchor gap. Prefer below or,
+    /// for side placement, right. Focus returns when the overlay closes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn anchored_overlay(
+        &mut self,
+        owner: Handle,
+        width: f32,
+        height: f32,
+        gap: f32,
+        visual: Visual,
+        modal: bool,
+        side: bool,
+    ) -> Result<Handle, Error> {
+        if gap < 0. || !gap.is_finite() {
+            return Err(Error::Invalid);
+        }
+        let root = self.overlay(owner, width, height, visual, modal, side)?;
+        self.popup.last_mut().unwrap().independent = Some([width, height, gap]);
+        Ok(root)
+    }
+    pub(super) fn dismiss_on_tab(&self) -> bool {
+        self.popup.last().is_some_and(|p| p.independent.is_some())
+    }
     pub(super) fn sync_anchored_popups(&mut self) -> bool {
         let [w, h] = self.logical_size();
         let mut changed = false;
         for p in &self.popup {
-            let (Some(height), Some(owner)) = (p.anchored_height, self.nodes[&p.owner.1].draw)
-            else {
+            let Some(owner) = self.nodes[&p.owner.1].draw else {
                 continue;
             };
             let [l, _, r, _] = owner.bounds.edges();
+            let (width, height) = if let Some([width, height, _]) = p.independent {
+                (width, height)
+            } else if let Some(height) = p.anchored_height {
+                (r.abs_diff(l) as f32 / self.scale, height)
+            } else {
+                continue;
+            };
             let mut style = self.layout.style(p.root.1).unwrap().clone();
             let size = Size {
-                width: length((r.abs_diff(l) as f32 / self.scale).min(w)),
+                width: length(width.min(w)),
                 height: length(height.min(h)),
             };
             if style.size != size {
@@ -113,6 +143,7 @@ impl Scene {
             owner,
             restore: self.focused(),
             anchored_height: None,
+            independent: None,
         });
         self.capture_control(None);
         if modal {
@@ -132,6 +163,24 @@ impl Scene {
         }
         let [l, t, r, b] = self.nodes[&p.owner.1].draw?.clip.edges();
         let [w, h] = self.logical_size();
+        if let Some([_, _, gap]) = p.independent {
+            let [l, t, r, b] = [l, t, r, b].map(|x| x as f32 / self.scale);
+            let place = |a: f32, b: f32, size: f32, limit: f32| {
+                let after = limit - b - gap;
+                let before = a - gap;
+                let start = if after >= size || after >= before {
+                    b + gap
+                } else {
+                    before - size
+                };
+                start.clamp(0., (limit - size).max(0.))
+            };
+            return Some(if p.side {
+                (place(l, r, width, w), t.clamp(0., (h - height).max(0.)))
+            } else {
+                (l.clamp(0., (w - width).max(0.)), place(t, b, height, h))
+            });
+        }
         if p.side {
             let right = r as f32 / self.scale;
             let x = if right + width <= w {
@@ -201,5 +250,6 @@ impl Scene {
         };
         !self.contains_pixel(p.root, x, y)
             && !(p.anchored_height.is_some() && self.hit_test(x, y) == Some(p.owner))
+            && !(p.independent.is_some() && !p.modal && self.contains_pixel(p.owner, x, y))
     }
 }

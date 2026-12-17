@@ -23,6 +23,13 @@ float distanceToEdges(vec2 p,vec4 edges,vec4 corners) {
     return min(max(v.x,v.y),0.)+length(max(v,vec2(0.)))-r;
 }
 float distanceToBox(vec2 p){return distanceToEdges(p,box,radii);}
+float shadowCoverage(float distancePx,float blur){
+    if(blur==0.) return clamp(.5-distancePx,0.,1.);
+    float x=abs(distancePx)*sqrt(2.)/blur;
+    float t=1./(1.+.3275911*x);
+    float tail=.5*t*(.2548296+t*(-.28449672+t*(1.4214138+t*(-1.4531521+t*1.0614054))))*exp(-x*x);
+    return distancePx<0.?1.-tail:tail;
+}
 void main(){
     float opacity=mode.y;
     if(mode.x==1. || mode.x==4.) {
@@ -39,8 +46,8 @@ void main(){
         return;
     }
     if(mode.x==2.) {
-        float a=clamp(.5-(distanceToBox(pixel-data.xy)-data.w)/max(1.,2.*data.z),0.,1.);
-        color=d<0.?vec4(0.):c0*(a*a*(3.-2.*a))*opacity;
+        float a=shadowCoverage(distanceToBox(pixel-data.xy)-data.w,data.z);
+        color=d<0.?vec4(0.):c0*a*opacity;
         return;
     }
     vec4 ink=border;

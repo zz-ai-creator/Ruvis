@@ -1107,3 +1107,350 @@ fn sequential_focus_uses_display_order_even_from_an_excluded_tab() {
     s.dispatch(Input::Tab(true));
     assert_eq!(s.focused(), Some(items[0]));
 }
+
+#[test]
+fn independent_overlay_geometry_and_focus() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new((300. * scale) as u32, (200. * scale) as u32, scale).unwrap();
+        let owner = s
+            .append(s.root(), at(240., 150., 40., 24.), panel())
+            .unwrap();
+        let next = s.append(s.root(), at(20., 10., 40., 24.), panel()).unwrap();
+        for h in [owner, next] {
+            s.control(h, "Trigger", Role::Button).unwrap();
+        }
+        s.set_has_popup(owner, true).unwrap();
+        s.dispatch(Input::Focus(owner));
+        assert_eq!(s.focused(), Some(owner));
+        for exit in [Input::Cancel, Input::Down(1, 1), Input::Tab(false)] {
+            let menu = s
+                .anchored_overlay(owner, 138., 70., 0., panel(), false, false)
+                .unwrap();
+            s.control(menu, "Commands", Role::Menu).unwrap();
+            s.set_controls(owner, Some(menu)).unwrap();
+            s.set_expanded(owner, Some(true)).unwrap();
+            let item = s.append(menu, at(0., 0., 120., 30.), panel()).unwrap();
+            s.control(item, "Next", Role::MenuItem).unwrap();
+            s.dispatch(Input::Focus(item));
+            assert_eq!(s.focused(), Some(item));
+            assert_eq!(s.layout_bounds(menu).unwrap(), Some([162., 80., 138., 70.]));
+            s.render().unwrap();
+            let snap = s.snapshot().unwrap();
+            let trigger = snap.views.iter().find(|v| v.draw.node == owner).unwrap();
+            assert!(trigger.has_popup);
+            assert_eq!(
+                (trigger.controls, trigger.expanded),
+                (Some(menu), Some(true))
+            );
+            s.dispatch(exit);
+            assert_eq!(s.active_popup(), None);
+            assert_eq!(s.controls(owner), None);
+            assert_eq!(
+                s.focused(),
+                Some(if matches!(exit, Input::Tab(_)) {
+                    next
+                } else {
+                    owner
+                })
+            );
+        }
+        let side = s
+            .anchored_overlay(owner, 120., 80., 6., panel(), false, true)
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(
+            s.layout_bounds(side).unwrap(),
+            Some([114., 120., 120., 80.])
+        );
+        s.resize((300. * scale) as u32, (180. * scale) as u32, scale)
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(
+            s.layout_bounds(side).unwrap(),
+            Some([114., 100., 120., 80.])
+        );
+        assert!(s.dismiss());
+        assert_eq!(s.focused(), Some(next));
+        assert!(
+            s.anchored_overlay(owner, 120., 80., f32::NAN, panel(), false, false)
+                .is_err()
+        );
+    }
+}
+#[test]
+fn disabled_menu_item_accepts_navigation_but_never_activates() {
+    let mut s = Scene::new(180, 80, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 120., 32.), panel()).unwrap();
+    s.control(h, "Preview", Role::MenuItem).unwrap();
+    s.set_focusable_disabled(h, true).unwrap();
+    s.set_disabled(h, true).unwrap();
+    s.on_key(h, |_, k| k.key == "ArrowDown").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(h));
+    assert!(s.route_key(&KeyInput {
+        key: "ArrowDown".into(),
+        pressed: true,
+        ..Default::default()
+    }));
+    for key in ["Enter", "Space"] {
+        for pressed in [true, false] {
+            assert_eq!(
+                s.button_key(&KeyInput {
+                    key: key.into(),
+                    pressed,
+                    ..Default::default()
+                }),
+                Some(false)
+            );
+        }
+    }
+    for event in [
+        Input::Click(h),
+        Input::Activate,
+        Input::Down(4, 4),
+        Input::Up(4, 4),
+    ] {
+        assert_eq!(s.dispatch(event), None);
+        assert_eq!(s.captured(), None);
+    }
+    s.set_focusable_disabled(h, false).unwrap();
+    assert_eq!(s.focused(), None);
+}
+#[test]
+fn height_track_resolves_auto_reverses_and_restores_without_paint() {
+    let mut s = Scene::new(180, 80, 1.).unwrap();
+    let mut style = at(0., 100., 120., 0.);
+    style.size.height = auto();
+    let h = s.append(s.root(), style.clone(), panel()).unwrap();
+    s.append(
+        h,
+        Style {
+            size: Size {
+                width: length(120.),
+                height: length(60.),
+            },
+            ..Default::default()
+        },
+        panel(),
+    )
+    .unwrap();
+    assert_eq!(s.resolved_height(h).unwrap(), 60.);
+    assert_eq!(s.bounds(h).unwrap(), None);
+    assert!(s.snapshot().is_none());
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    s.set_clock_time(Some(start));
+    s.transition_height(h, 0., ms(100), Easing::Linear).unwrap();
+    assert_eq!(s.sampled_height(h), Some(0.));
+    s.tick(start + ms(50));
+    assert_eq!(s.sampled_height(h), Some(30.));
+    s.set_clock_time(Some(start + ms(50)));
+    s.transition(h, Transition::Height(0.), ms(100)).unwrap();
+    s.tick(start + ms(100));
+    assert_eq!(s.resolved_height(h).unwrap(), 15.);
+    s.tick(start + ms(150));
+    assert_eq!(s.resolved_height(h).unwrap(), 0.);
+    s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+    s.set_clock_time(Some(start + ms(150)));
+    s.transition_height(h, 0., ms(100), Easing::Linear).unwrap();
+    s.tick(start + ms(250));
+    assert_eq!(s.properties(h).unwrap().1.size.height, auto());
+    assert_eq!(s.resolved_height(h).unwrap(), 60.);
+    assert!(s.render().unwrap().damage.is_some());
+}
+
+#[test]
+fn automatic_content_box_height_does_not_count_insets_twice() {
+    let mut s = Scene::new(200, 160, 1.).unwrap();
+    let mut style = at(0., 0., 100., 0.);
+    style.size.height = auto();
+    style.box_sizing = BoxSizing::ContentBox;
+    style.padding = Rect::length(5.);
+    style.border = Rect::length(2.);
+    let h = s.append(s.root(), style, panel()).unwrap();
+    s.append(
+        h,
+        Style {
+            size: Size {
+                width: length(80.),
+                height: length(60.),
+            },
+            ..Default::default()
+        },
+        panel(),
+    )
+    .unwrap();
+    let t = Instant::now();
+    s.set_clock_time(Some(t));
+    assert_eq!(s.resolved_height(h).unwrap(), 74.);
+    assert_eq!(s.sampled_height(h), Some(60.));
+    s.transition_height(h, 0., Duration::from_millis(100), Easing::Linear)
+        .unwrap();
+    for (ms, content) in [(0, 0.), (50, 30.), (100, 60.)] {
+        s.tick(t + Duration::from_millis(ms));
+        assert_eq!(s.resolved_height(h).unwrap(), content + 14.);
+        assert_eq!(s.sampled_height(h), Some(content));
+    }
+}
+
+#[test]
+fn focus_transfer_preserves_pointer_until_navigation_is_consumed() {
+    let mut s = Scene::new(220, 180, 1.).unwrap();
+    let trigger = s
+        .append(s.root(), at(10., 10., 100., 32.), panel())
+        .unwrap();
+    s.control(trigger, "Open", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(trigger));
+    s.dispatch(Input::Down(15, 15));
+    assert!(s.control_state(trigger).unwrap().focus_visible);
+    assert_eq!(s.dispatch(Input::Up(15, 15)), Some(trigger));
+    let menu = s
+        .anchored_overlay(trigger, 138., 80., 0., panel(), true, false)
+        .unwrap();
+    let item = s.append(menu, at(0., 0., 110., 30.), panel()).unwrap();
+    s.control(item, "First", Role::MenuItem).unwrap();
+    s.on_key(item, |_, k| k.key == "ArrowDown").unwrap();
+    s.focus_preserving_modality(item).unwrap();
+    assert_eq!(s.focused(), Some(item));
+    assert!(!s.control_state(item).unwrap().focus_visible);
+    assert!(s.route_key(&KeyInput {
+        key: "ArrowDown".into(),
+        pressed: true,
+        ..Default::default()
+    }));
+    assert!(s.control_state(item).unwrap().focus_visible);
+    s.dispatch(Input::Down(15, 15));
+    assert_eq!(s.active_popup(), None);
+    assert_eq!(s.focused(), Some(trigger));
+    assert_eq!(s.dispatch(Input::Up(15, 15)), None);
+}
+
+#[test]
+fn modeless_overlay_routes_outside_button_and_recovers_after_resize() {
+    let mut s = Scene::new(260, 210, 1.).unwrap();
+    let trigger = s.append(s.root(), at(8., 8., 70., 30.), panel()).unwrap();
+    let other = s.append(s.root(), at(166., 8., 70., 30.), panel()).unwrap();
+    for h in [trigger, other] {
+        s.control(h, "Action", Role::Button).unwrap();
+    }
+    s.dispatch(Input::Focus(trigger));
+    let menu = s
+        .anchored_overlay(trigger, 138., 100., 2., panel(), false, false)
+        .unwrap();
+    s.resize(120, 96, 1.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(menu).unwrap(), Some([0., 0., 120., 96.]));
+    s.resize(260, 210, 1.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(menu).unwrap(), Some([8., 40., 138., 100.]));
+    s.dispatch(Input::Down(180, 20));
+    assert_eq!(s.active_popup(), None);
+    assert_eq!(s.focused(), Some(other));
+    assert_eq!(s.dispatch(Input::Up(180, 20)), Some(other));
+}
+
+#[test]
+fn overlay_shadow_order_fallback_and_damage() {
+    let mut scene = Scene::new(210, 180, 1.).unwrap();
+    let owner = scene
+        .append(scene.root(), at(24., 8., 60., 24.), panel())
+        .unwrap();
+    scene.control(owner, "Open", Role::Button).unwrap();
+    scene.render().unwrap();
+    let popup = scene
+        .anchored_overlay(owner, 110., 70., 0., panel(), false, false)
+        .unwrap();
+    let ink = |rgb| Shadow {
+        y: 12.,
+        color: Ink::Rgb(rgb),
+        ..Default::default()
+    };
+    scene
+        .set_decoration(
+            popup,
+            Decoration {
+                shadow: Some(ink(0x0000ff)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    scene
+        .set_box_shadows(popup, &[ink(0xff0000), ink(0x00ff00)])
+        .unwrap();
+    scene.render().unwrap();
+    let sample = |s: &Scene| s.pixels()[108 * 210 + 70];
+    assert_eq!(sample(&scene), 0xff0000);
+    assert!(
+        scene
+            .set_box_shadows(
+                popup,
+                &[Shadow {
+                    blur: -1.,
+                    ..Default::default()
+                }]
+            )
+            .is_err()
+    );
+    assert!(scene.render().unwrap().damage.is_none());
+    scene.set_box_shadows(popup, &[]).unwrap();
+    scene.render().unwrap();
+    assert_eq!(sample(&scene), 0x0000ff);
+    scene.dismiss();
+    scene.render().unwrap();
+    assert_eq!(sample(&scene), 0xffffff);
+}
+
+#[test]
+fn cubic_bezier_inverts_time_before_sampling_height() {
+    let curve = Easing::CubicBezier(0., 0., 0., 1.);
+    assert_eq!(curve.sample(0.125), 0.5);
+    assert_eq!(curve.sample(0.), 0.);
+    assert_eq!(curve.sample(1.), 1.);
+    let mut s = Scene::new(180, 160, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 40., 120.), panel()).unwrap();
+    let start = Instant::now();
+    s.set_clock_time(Some(start));
+    assert!(
+        s.transition_height(
+            h,
+            0.,
+            Duration::from_millis(400),
+            Easing::CubicBezier(-1., 0., 1., 1.)
+        )
+        .is_err()
+    );
+    s.transition_height(h, 0., Duration::from_millis(400), curve)
+        .unwrap();
+    s.tick(start + Duration::from_millis(50));
+    assert_eq!(s.sampled_height(h), Some(60.));
+}
+
+#[test]
+fn reverse_tab_exits_menu_relative_to_its_owner() {
+    for with_previous in [false, true] {
+        let mut s = Scene::new(320, 240, 1.).unwrap();
+        let mut button = |x, name| {
+            let h = s.append(s.root(), at(x, 10., 60., 24.), panel()).unwrap();
+            s.control(h, name, Role::Button).unwrap();
+            h
+        };
+        let previous = with_previous.then(|| button(0., "Previous"));
+        let owner = button(80., "Owner");
+        let after = button(160., "After");
+        s.dispatch(Input::Focus(owner));
+        let menu = s
+            .anchored_overlay(owner, 138., 70., 0., panel(), false, false)
+            .unwrap();
+        s.control(menu, "Commands", Role::Menu).unwrap();
+        let item = s.append(menu, at(0., 0., 120., 30.), panel()).unwrap();
+        s.control(item, "Item", Role::MenuItem).unwrap();
+        s.focus_preserving_modality(item).unwrap();
+        assert_eq!(s.focused(), Some(item));
+        s.dispatch(Input::Tab(true));
+        assert_eq!(s.focused(), Some(previous.unwrap_or(after)));
+        assert!(s.layout_bounds(menu).is_err());
+    }
+}
