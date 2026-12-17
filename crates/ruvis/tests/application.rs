@@ -1454,3 +1454,130 @@ fn reverse_tab_exits_menu_relative_to_its_owner() {
         assert!(s.layout_bounds(menu).is_err());
     }
 }
+
+#[test]
+fn nested_anchor_chain_routes_from_leaf_to_owner() {
+    for k in [1, 2] {
+        for exit in 0..9 {
+            let mut s = Scene::new(400 * k, 250 * k, k as f32).unwrap();
+            let mut button = |x| {
+                let h = s.append(s.root(), at(x, 0., 60., 30.), panel()).unwrap();
+                s.control(h, "Action", Role::Button).unwrap();
+                h
+            };
+            let prev = button(0.);
+            let owner = button(280.);
+            let next = button(100.);
+            s.dispatch(Input::Focus(owner));
+            let root = s
+                .anchored_overlay(owner, 100., 120., 0., panel(), false, false)
+                .unwrap();
+            s.control(root, "Menu", Role::Menu).unwrap();
+            let sub = s.append(root, at(4., 4., 92., 30.), panel()).unwrap();
+            s.control(sub, "Submenu", Role::MenuItem).unwrap();
+            s.dispatch(Input::Focus(sub));
+            let child = s
+                .anchored_overlay(sub, 100., 90., 2., panel(), false, true)
+                .unwrap();
+            s.control(child, "Nested", Role::Menu).unwrap();
+            let leaf = s.append(child, at(4., 4., 92., 30.), panel()).unwrap();
+            s.control(leaf, "Leaf", Role::MenuItem).unwrap();
+            for (anchor, target) in [(owner, root), (sub, child)] {
+                s.set_has_popup(anchor, true).unwrap();
+                s.set_expanded(anchor, Some(true)).unwrap();
+                s.set_controls(anchor, Some(target)).unwrap();
+            }
+            s.dispatch(Input::Focus(leaf));
+            assert_eq!(s.popup_parent(), Some(root));
+            assert_eq!(
+                s.layout_bounds(child).unwrap(),
+                Some([182., 34., 100., 90.])
+            );
+            assert_eq!(s.controls(sub), Some(child));
+            assert_eq!(s.focused(), Some(leaf));
+            let k = k as i32;
+            match exit {
+                7 => {
+                    let sibling = s.append(root, at(4., 44., 92., 30.), panel()).unwrap();
+                    s.control(sibling, "Sibling", Role::MenuItem).unwrap();
+                    s.render().unwrap();
+                    s.dispatch(Input::Down(310 * k, 85 * k));
+                    assert_eq!(s.active_popup(), Some(root));
+                    assert_eq!(s.dispatch(Input::Up(310 * k, 85 * k)), Some(sibling));
+                    assert_eq!(s.focused(), Some(sibling));
+                    s.dismiss();
+                }
+                8 => {
+                    let top = s
+                        .anchored_overlay(leaf, 80., 50., 0., panel(), false, true)
+                        .unwrap();
+                    assert_eq!(s.popup_parent(), Some(child));
+                    s.trace(64);
+                    s.remove(root).unwrap();
+                    let order: Vec<_> = s
+                        .records()
+                        .filter_map(|r| match r.event {
+                            Event::Dispose(h) if [root, child, top].contains(&h) => Some(h),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(order, [top, child, root]);
+                }
+
+                0 => {
+                    s.dispatch(Input::Cancel);
+                    assert_eq!(s.focused(), Some(sub));
+                    assert_eq!(s.active_popup(), Some(root));
+                    assert_eq!(s.controls(sub), None);
+                    s.dispatch(Input::Cancel);
+                }
+                1 | 2 => {
+                    s.dispatch(Input::Tab(exit == 2));
+                }
+                3 => {
+                    s.dispatch(Input::Down(110 * k, 10 * k));
+                    assert_eq!(s.dispatch(Input::Up(110 * k, 10 * k)), Some(next));
+                }
+                4 => {
+                    s.remove(root).unwrap();
+                }
+                5 => {
+                    assert_eq!(s.dismiss_chain(), 2);
+                }
+                _ => {
+                    s.dispatch(Input::Down(399 * k, 249 * k));
+                }
+            }
+            assert_eq!(s.active_popup(), None);
+            assert_eq!(s.controls(owner), None);
+            assert_eq!(
+                s.focused(),
+                Some(match exit {
+                    1 | 3 => next,
+                    2 => prev,
+                    _ => owner,
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn required_description_is_distinct_from_name_and_value() {
+    let mut s = Scene::new(200, 60, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 180., 36.), panel()).unwrap();
+    s.text_field(h, "Name", "Ada").unwrap();
+    s.set_required(h, true).unwrap();
+    s.set_accessible_description(h, Some("Full name".into()))
+        .unwrap();
+    s.render().unwrap();
+    let snap = s.snapshot().unwrap();
+    let v = snap.views.iter().find(|v| v.draw.node == h).unwrap();
+    assert!(v.required);
+    assert_eq!(v.description.as_deref(), Some("Full name"));
+    assert_eq!(v.value.as_deref(), Some("Ada"));
+    s.remove(h).unwrap();
+    assert!(!s.required(h));
+    assert_eq!(s.accessible_description(h), None);
+    assert!(s.set_required(h, true).is_err());
+}

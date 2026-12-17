@@ -93,3 +93,12 @@ Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会�
 - `Easing::CubicBezier(x1, y1, x2, y2)` 先反解时间坐标，再采样输出。两个 x 坐标均须在 [0, 1] 范围内。
 - `focus_preserving_modality(h)?` 按最近一次输入方式移交焦点。鼠标点击已获键盘焦点的触发器时，触发器可以保留焦点指示，新菜单按鼠标方式获得焦点。
 - 绘制换行时保留内容宽度的小数部分。小型矢量图在有内存上限的临时缓冲区内进行面积采样。
+
+## 嵌套弹层与字段语义
+
+- `nested-overlays` 第 1 版依据锚点的布局祖先识别父层。用 `anchored_overlay(owner, width, height, gap, visual, false, true)?` 创建非模态侧向菜单。优先向右，空间不足时可向左翻转，并限制在视口内。
+- `popup_parent()` 返回顶层锚点所在的弹层。`dismiss()` 和 `Input::Cancel` 退出一层。`dismiss_chain()` 返回关闭的层数，遇到无关弹层或非独立尺寸的父层时停止。删除祖先先销毁子层。
+- 指针按下可退回父菜单项或离开整条菜单链。Tab 和 Shift+Tab 退出菜单链后从恢复的焦点继续遍历，在窗口内回绕。宿主维护展开状态，并通过 `set_controls` 将各触发器关联到对应的已挂载目标。移除目标会清空关联。
+- `field-description` 第 1 版提供 `set_required(h, bool)?`、`required(h)`、`set_accessible_description(h, Option<String>)?` 和 `accessible_description(h)`。快照和 AccessKit 分开提供描述、名称与值。宿主负责解析描述引用并执行校验。
+
+参见[软件渲染基准](baseline.zh-CN.md)。

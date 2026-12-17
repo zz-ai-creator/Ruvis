@@ -6,6 +6,8 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     ("anchored-overlay", 1),
+    ("nested-overlays", 1),
+    ("field-description", 1),
     ("menu-roles", 1),
     ("disclosure", 1),
     ("height-transition", 1),
@@ -110,6 +112,10 @@ pub struct View {
     pub controls: Option<Handle>,
     /// Indicates a menu trigger.
     pub has_popup: bool,
+    /// Whether the field requires a value.
+    pub required: bool,
+    /// Supplementary help text.
+    pub description: Option<String>,
     /// Accessible value or committed editor text, excluding composition.
     pub value: Option<String>,
     /// Hint text, independent of the accessible value.
@@ -198,6 +204,8 @@ impl Scene {
                     expanded: self.expanded(draw.node),
                     controls: self.controls(draw.node),
                     has_popup: self.has_popup(draw.node),
+                    required: self.required(draw.node),
+                    description: self.accessible_description(draw.node).map(str::to_owned),
                     value: self.accessible_value(draw.node).map(str::to_owned),
                     placeholder: self
                         .editor(draw.node)

@@ -55,3 +55,7 @@ required-features = ["ui"]
 [[example]]
 name = "gles"
 required-features = ["gles"]
+
+[[example]]
+name = "baseline"
+required-features = ["ui"]

@@ -122,3 +122,12 @@ Square-cornered panels with four opaque, positive integer border widths and a no
 - `Easing::CubicBezier(x1, y1, x2, y2)` solves the time coordinate before sampling the output. Both x coordinates must lie in [0, 1].
 - `focus_preserving_modality(h)?` transfers the most recent input modality. Clicking an already keyboard-focused trigger can retain its own indicator while opening a pointer-focused menu.
 - Wrapping uses fractional content widths through paint. Small vector images use area sampling within a bounded temporary buffer.
+
+## Nested overlays and field semantics
+
+- `nested-overlays` revision 1 uses the anchor's layout ancestry to identify the parent. Use `anchored_overlay(owner, width, height, gap, visual, false, true)?` for a modeless side menu. Placement prefers the right, flips left when necessary and clamps to the viewport.
+- `popup_parent()` returns the enclosing overlay of the top anchor. `dismiss()` and `Input::Cancel` pop one level. `dismiss_chain()` returns the number of dismissed layers, stopping at a separate stack or an enclosing non-independent overlay. Removing an ancestor disposes descendants first.
+- A pointer press can return to a parent item or leave the menu chain. Tab and Shift+Tab exit the chain and traverse relative to restored focus, wrapping within the window. The host updates expanded state and binds each trigger to its own mounted target with `set_controls`. Removing a target clears its relation.
+- `field-description` revision 1 adds `set_required(h, bool)?`, `required(h)`, `set_accessible_description(h, Option<String>)?` and `accessible_description(h)`. Snapshots and AccessKit expose description separately from name and value. Hosts resolve description references and implement validation.
+
+See the [software benchmark](baseline.md).

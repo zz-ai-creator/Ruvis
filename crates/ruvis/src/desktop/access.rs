@@ -47,6 +47,12 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Some(v) = scene.expanded(d.node) {
             n.set_expanded(v);
         }
+        if scene.required(d.node) {
+            n.set_required();
+        }
+        if let Some(text) = scene.accessible_description(d.node) {
+            n.set_description(text);
+        }
         if scene.has_popup(d.node) {
             n.set_has_popup(accesskit::HasPopup::Menu);
         }
@@ -156,6 +162,9 @@ mod tests {
             s.control(h, "Action", role).unwrap();
             nodes.push(h);
         }
+        s.set_required(nodes[0], true).unwrap();
+        s.set_accessible_description(nodes[0], Some("Help".into()))
+            .unwrap();
         s.set_has_popup(nodes[0], true).unwrap();
         s.set_expanded(nodes[0], Some(true)).unwrap();
         s.set_controls(nodes[0], Some(nodes[1])).unwrap();
@@ -170,6 +179,8 @@ mod tests {
                 .unwrap()
                 .1
         };
+        assert!(get(0).is_required());
+        assert_eq!(get(0).description(), Some("Help"));
         assert_eq!(get(0).has_popup(), Some(accesskit::HasPopup::Menu));
         assert_eq!(get(0).is_expanded(), Some(true));
         assert_eq!(get(0).controls(), &[nodes[1].access_id()]);

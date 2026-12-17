@@ -85,6 +85,8 @@ pub(super) struct Interaction {
     keyboard: bool,
     last_keyboard: bool,
     space: Option<Handle>,
+    required: std::collections::HashSet<Handle>,
+    descriptions: HashMap<Handle, String>,
     values: HashMap<Handle, String>,
     labels: HashMap<Handle, Handle>,
     expanded: HashMap<Handle, bool>,
@@ -164,6 +166,38 @@ impl Scene {
             self.input.values.remove(&h);
         }
         Ok(())
+    }
+    /// Expose a required field without enforcing application validation.
+    pub fn set_required(&mut self, h: Handle, value: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if value {
+            self.input.required.insert(h);
+        } else {
+            self.input.required.remove(&h);
+        }
+        Ok(())
+    }
+    /// Whether the field must be filled.
+    pub fn required(&self, h: Handle) -> bool {
+        self.input.required.contains(&h)
+    }
+    /// Set supplementary text independently of the name and value.
+    pub fn set_accessible_description(
+        &mut self,
+        h: Handle,
+        value: Option<String>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(text) = value {
+            self.input.descriptions.insert(h, text);
+        } else {
+            self.input.descriptions.remove(&h);
+        }
+        Ok(())
+    }
+    /// Supplementary accessible description.
+    pub fn accessible_description(&self, h: Handle) -> Option<&str> {
+        self.input.descriptions.get(&h).map(String::as_str)
     }
     /// Read the committed editor text or the explicit semantic value.
     pub fn accessible_value(&self, h: Handle) -> Option<&str> {
@@ -377,6 +411,8 @@ impl Scene {
         self.input
             .labels
             .retain(|label, target| *label != h && *target != h);
+        self.input.required.remove(&h);
+        self.input.descriptions.remove(&h);
         self.input.controls.remove(&h);
         self.input.skip_tab.remove(&h);
         self.input.expanded.remove(&h);
@@ -566,7 +602,7 @@ impl Scene {
         if !self.popup.is_empty() {
             match event {
                 Input::Tab(_) if self.dismiss_on_tab() => {
-                    self.dismiss();
+                    self.dismiss_chain();
                 }
                 Input::Cancel => {
                     self.dismiss();
@@ -574,10 +610,20 @@ impl Scene {
                 }
                 Input::Blur => while self.dismiss() {},
                 Input::Down(x, y) if self.outside(x, y) => {
-                    let modal = self.popup.last().unwrap().modal;
                     let independent = self.dismiss_on_tab();
-                    self.dismiss();
-                    if modal || (independent && self.hit_test(x, y).is_none()) {
+                    loop {
+                        let modal = self.popup.last().unwrap().modal;
+                        let parent = self.popup_parent();
+                        self.dismiss();
+                        if modal {
+                            return None;
+                        }
+                        if parent.is_none() || self.active_popup() != parent || !self.outside(x, y)
+                        {
+                            break;
+                        }
+                    }
+                    if independent && self.hit_test(x, y).is_none() {
                         return None;
                     }
                 }

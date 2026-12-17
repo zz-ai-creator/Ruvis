@@ -68,6 +68,32 @@ impl Scene {
         self.popup.last_mut().unwrap().independent = Some([width, height, gap]);
         Ok(root)
     }
+    /// Enclosing overlay of the top anchor, independent of stacking order.
+    pub fn popup_parent(&self) -> Option<Handle> {
+        let mut id = Some(self.popup.last()?.owner.1);
+        while let Some(node) = id {
+            if let Some(p) = self.popup.iter().find(|p| p.root.1 == node) {
+                return Some(p.root);
+            }
+            id = self.layout.parent(node);
+        }
+        None
+    }
+    /// Close the top overlay and its contiguous independent ancestors.
+    pub fn dismiss_chain(&mut self) -> usize {
+        let mut count = 0;
+        loop {
+            let parent = self.popup_parent();
+            if !self.dismiss() {
+                break;
+            }
+            count += 1;
+            if parent.is_none() || self.active_popup() != parent || !self.dismiss_on_tab() {
+                break;
+            }
+        }
+        count
+    }
     pub(super) fn dismiss_on_tab(&self) -> bool {
         self.popup.last().is_some_and(|p| p.independent.is_some())
     }
@@ -227,6 +253,26 @@ impl Scene {
         false
     }
     pub(super) fn close_scope(&mut self, h: Handle) {
+        if self.popup.iter().any(|p| p.root == h) {
+            while let Some(child) = self
+                .popup
+                .iter()
+                .rev()
+                .find(|p| {
+                    let mut node = Some(p.owner.1);
+                    while let Some(id) = node {
+                        if id == h.1 {
+                            return true;
+                        }
+                        node = self.layout.parent(id);
+                    }
+                    false
+                })
+                .map(|p| p.root)
+            {
+                self.remove(child).unwrap();
+            }
+        }
         while let Some(p) = self.popup.iter().find(|p| p.owner == h) {
             let root = p.root;
             self.remove(root).unwrap();
