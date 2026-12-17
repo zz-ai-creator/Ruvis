@@ -1045,7 +1045,17 @@ impl Scene {
                     n.decoration.radii.map(|v| v * self.scale)
                 };
                 let widths = widths(self.layout.layout(cmd.node.1).unwrap().border, self.scale);
-                let stroke = widths.into_iter().fold(0., f32::max);
+                // An opaque border matching the fill shares its outer coverage.
+                // Painting it twice would darken the antialiased silhouette.
+                let stroke = if n.gradient.is_none()
+                    && n.border_colors.is_none()
+                    && n.decoration.border == Some(ink)
+                    && alpha(ink) == 255
+                {
+                    0.
+                } else {
+                    widths.into_iter().fold(0., f32::max)
+                };
                 let inner = |x: f32, y: f32, d: f32| {
                     if widths == [stroke; 4] {
                         return (0.5 - d - stroke).clamp(0., 1.);
@@ -1141,7 +1151,11 @@ impl Scene {
                                 .map(|colors| border_ink(colors, local, widths, p, self.accent))
                                 .or(n.decoration.border)
                         {
-                            blend(dst, color, self.accent, coverage);
+                            if alpha(ink) == 0 && n.border_colors.is_none() && coverage < 1. {
+                                blend_single(dst, premultiplied(color, self.accent, 1.), coverage);
+                            } else {
+                                blend(dst, color, self.accent, coverage);
+                            }
                         }
                     }
                 }

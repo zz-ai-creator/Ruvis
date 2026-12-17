@@ -373,8 +373,10 @@ impl Graphics {
                     }
                     return Ok(());
                 }
-                if let Some(ink) = n.decoration.border {
-                    q[6] = color(ink);
+                if let Some(edge) = n.decoration.border
+                    && (n.gradient.is_some() || edge != *ink || paint::alpha(edge) != 255)
+                {
+                    q[6] = color(edge);
                     let widths =
                         paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);
                     q[7][2] = widths.into_iter().fold(0., f32::max);

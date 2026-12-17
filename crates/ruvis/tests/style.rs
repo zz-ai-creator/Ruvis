@@ -580,3 +580,34 @@ fn dense_grid_backfills_and_flex_uses_synthesized_baselines() {
     assert_eq!(s.bounds(a).unwrap().unwrap().edges(), [0, 120, 30, 140]);
     assert_eq!(s.bounds(b).unwrap().unwrap().edges(), [30, 100, 60, 140]);
 }
+
+#[test]
+fn matching_opaque_border_preserves_round_silhouette() {
+    for scale in [1, 2] {
+        let mut scene = Scene::new(48 * scale, 24 * scale, scale as f32).unwrap();
+        let ink = Ink::Rgb(0x287bc4);
+        for x in [0., 24.] {
+            let mut style = at(x, 0., 16., 16.);
+            style.border = Rect::length(1.);
+            let h = scene
+                .append(scene.root(), style, Visual::Panel(ink, 8.))
+                .unwrap();
+            if x > 0. {
+                scene
+                    .set_decoration(
+                        h,
+                        Decoration {
+                            border: Some(ink),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        scene.render().unwrap();
+        for row in scene.pixels().chunks_exact(48 * scale as usize) {
+            let (left, right) = row.split_at(24 * scale as usize);
+            assert_eq!(left, right);
+        }
+    }
+}
