@@ -143,6 +143,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         window.set_visible(true);
         let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
         self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
+        self.scene.set_appearance(appearance(
+            window.theme().unwrap_or(winit::window::Theme::Light),
+        ));
         window.request_redraw();
         self.window = Some(window);
         Ok(())
@@ -298,12 +301,26 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             a.process_event(self.window.as_ref().unwrap(), &event);
         }
         match event {
+            WindowEvent::ThemeChanged(theme) => {
+                self.scene.set_appearance(appearance(theme));
+                self.window.as_ref().unwrap().request_redraw();
+            }
             WindowEvent::Focused(false) => {
                 self.shift = false;
                 self.shortcut = false;
                 self.route(Input::Blur);
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let old = self.cursor.and_then(|(x, y)| self.scene.hit_test(x, y));
+                self.scene
+                    .pointer_move(position.x.floor() as i32, position.y.floor() as i32);
+                if old
+                    != self
+                        .scene
+                        .hit_test(position.x.floor() as i32, position.y.floor() as i32)
+                {
+                    self.window.as_ref().unwrap().request_redraw();
+                }
                 self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
                 if self.scene.captured().is_some() && self.editing() {
                     self.scene.place_caret(position.x.floor() as i32, true);
@@ -321,7 +338,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     }
                 }
             }
-            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                self.scene.pointer_leave();
+                self.window.as_ref().unwrap().request_redraw();
+            }
             WindowEvent::MouseInput {
                 button: MouseButton::Left,
                 state,
@@ -404,6 +425,13 @@ pub fn run_interactive(
     };
     events.run_app(&mut host).map_err(|e| e.to_string())?;
     host.error.map_or(Ok(()), Err)
+}
+
+fn appearance(t: winit::window::Theme) -> crate::ui::Appearance {
+    match t {
+        winit::window::Theme::Light => crate::ui::Appearance::Light,
+        winit::window::Theme::Dark => crate::ui::Appearance::Dark,
+    }
 }
 
 #[cfg(test)]

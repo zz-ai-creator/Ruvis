@@ -23,6 +23,7 @@ struct List {
     row: Box<dyn Fn(usize) -> Visual>,
 }
 pub(super) struct Scroll {
+    auto: bool,
     extent: f64,
     offset: f64,
     view: f64,
@@ -62,6 +63,7 @@ impl Scene {
         self.scrolls.insert(
             h,
             Scroll {
+                auto: false,
                 extent,
                 offset: 0.,
                 view: 0.,
@@ -69,6 +71,23 @@ impl Scene {
             },
         );
         self.dirty = true;
+        Ok(())
+    }
+    /// Derive vertical extent from layout. Manual and virtual viewports are exclusive.
+    pub fn set_scroll_y(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(s) = self.scrolls.get(&h) {
+            if !s.auto {
+                return Err(Error::Invalid);
+            }
+            if !enabled {
+                self.scrolls.remove(&h);
+                self.dirty = true
+            }
+        } else if enabled {
+            self.scroll_area(h, 0.)?;
+            self.scrolls.get_mut(&h).unwrap().auto = true;
+        }
         Ok(())
     }
     /// Populate an empty viewport with fixed-height visual rows. The scene owns the recycled children.
@@ -175,6 +194,10 @@ impl Scene {
         for h in self.scrolls.keys().copied().collect::<Vec<_>>() {
             let view = self.layout.layout(h.1).unwrap().size.height as f64;
             let s = self.scrolls.get_mut(&h).unwrap();
+            if s.auto {
+                let l = self.layout.layout(h.1).unwrap();
+                s.extent = view + f64::from(l.scroll_height());
+            }
             s.view = view;
             s.offset = s.offset.min((s.extent - view).max(0.));
             let offset = s.offset;

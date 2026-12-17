@@ -2,10 +2,13 @@
 
 [English](integration.md) · [性能测量](measurements.zh-CN.md) · [Rust 接口](../crates/ruvis/src/ui/contract.rs)
 
+[原生样式能力](style-capabilities.zh-CN.md)
+
 启用 `ui` 后检查 `CONTRACT_VERSION` 和 `CAPABILITIES` 中所需能力的名称及 `u16` 版本。版本描述当前源码的 Rust 接口，句柄仅在所属场景有效，不承诺稳定的二进制 ABI。默认构建只提供几何能力。
 
 | 能力 | 版本 | 输入与默认值 | 读取与事件 |
 |---|---:|---|---|
+| native-style | 1 | `ui` 提供隐藏、裁剪、自动滚动、面板、文本、状态和外观。系统外观跟踪需要 `desktop`。 | [调用方式和限制](style-api.zh-CN.md) |
 | scene | 1 | `Scene::new` 接受物理宽高和缩放，初始白底、空根节点 | 句柄、挂载与销毁 |
 | layout | 1 | 替换 Taffy `Style`，默认 Flex，逻辑像素 | `properties`、物理边界与裁剪区域 |
 | paint | 1 | Empty、Panel、Text、Picture，默认强调色 RGB 16655D | 属性、像素、帧失效区域 |

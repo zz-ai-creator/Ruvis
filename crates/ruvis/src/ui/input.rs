@@ -36,6 +36,8 @@ pub enum Input {
 }
 #[derive(Default)]
 pub(super) struct Interaction {
+    pointer: Option<(i32, i32)>,
+    keyboard: bool,
     controls: HashMap<Handle, (String, Role)>,
     focus: Option<Handle>,
     capture: Option<Handle>,
@@ -69,6 +71,9 @@ impl Scene {
     }
     /// Current name and role for a control.
     pub fn semantics(&self, h: Handle) -> Option<(&str, &Role)> {
+        if self.hidden(h) {
+            return None;
+        }
         self.input.controls.get(&h).map(|(n, r)| (n.as_str(), r))
     }
     /// Focused control.
@@ -82,6 +87,8 @@ impl Scene {
     pub(super) fn eligible(&self, h: Handle) -> bool {
         self.in_scope(h)
             && self.input.controls.contains_key(&h)
+            && !self.nodes[&h.1].disabled
+            && !self.hidden(h)
             && self.bounds(h).ok().flatten().is_some()
     }
     /// Topmost registered control under the pointer, respecting ancestor clips.
@@ -91,10 +98,7 @@ impl Scene {
             .rev()
             .find(|d| {
                 let [l, t, r, b] = d.clip.edges();
-                (l..r).contains(&x)
-                    && (t..b).contains(&y)
-                    && self.input.controls.contains_key(&d.node)
-                    && self.in_scope(d.node)
+                (l..r).contains(&x) && (t..b).contains(&y) && self.eligible(d.node)
             })
             .map(|d| d.node)
     }
@@ -155,8 +159,38 @@ impl Scene {
             self.focus_control(first);
         }
     }
+    /// Update the physical pointer position.
+    pub fn pointer_move(&mut self, x: i32, y: i32) {
+        self.input.pointer = Some((x, y))
+    }
+    /// Clear hover without releasing capture.
+    pub fn pointer_leave(&mut self) {
+        self.input.pointer = None
+    }
+    /// Inspect a live control's interaction flags.
+    pub fn control_state(&self, h: Handle) -> Result<ControlState, Error> {
+        self.check(h)?;
+        Ok(ControlState {
+            hover: self
+                .input
+                .pointer
+                .is_some_and(|(x, y)| self.hit_test(x, y) == Some(h)),
+            pressed: self.captured() == Some(h),
+            focus_visible: self.focused() == Some(h) && self.input.keyboard,
+            disabled: self.nodes[&h.1].disabled,
+        })
+    }
     /// Route one event against rendered geometry. Returns an activation exactly once.
     pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
+        match event {
+            Input::Down(x, y) | Input::Up(x, y) => {
+                self.pointer_move(x, y);
+                self.input.keyboard = false
+            }
+            Input::Tab(_) | Input::Focus(_) | Input::Activate => self.input.keyboard = true,
+            Input::Blur | Input::Cancel => self.pointer_leave(),
+            _ => {}
+        }
         self.record(Event::Input(event));
         let action = self.route_input(event);
         if let Some(h) = action {

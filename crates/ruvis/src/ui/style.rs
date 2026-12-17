@@ -1,0 +1,170 @@
+use super::*;
+/// System appearance hint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    /// Light surfaces.
+    #[default]
+    Light,
+    /// Dark surfaces.
+    Dark,
+}
+/// Horizontal line alignment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    /// Left edge.
+    #[default]
+    Left,
+    /// Centered.
+    Center,
+    /// Right edge.
+    Right,
+}
+/// Text layout in logical pixels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextStyle {
+    /// Ordered preferred font families.
+    pub families: Vec<String>,
+    /// Explicit line height, or 1.4 em.
+    pub line_height: Option<f32>,
+    /// Horizontal placement.
+    pub align: TextAlign,
+    /// Break lines to fit.
+    pub wrap: bool,
+    /// Truncate a single line at a grapheme boundary.
+    pub ellipsis: bool,
+}
+/// Native interaction state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ControlState {
+    /// Topmost pointer target.
+    pub hover: bool,
+    /// Current pointer capture.
+    pub pressed: bool,
+    /// Focus via keyboard or accessibility.
+    pub focus_visible: bool,
+    /// Excluded from interaction.
+    pub disabled: bool,
+}
+/// Panel paint with border thickness taken from layout.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Decoration {
+    /// Clockwise radii starting at top left.
+    pub radii: [f32; 4],
+    /// Uniform stroke inside the border box.
+    pub border: Option<Ink>,
+    /// Outer shadow.
+    pub shadow: Option<Shadow>,
+}
+/// Outer shadow in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// Horizontal offset.
+    pub x: f32,
+    /// Vertical offset.
+    pub y: f32,
+    /// Edge falloff radius.
+    pub blur: f32,
+    /// Signed expansion.
+    pub spread: f32,
+    /// Shadow ink.
+    pub color: Ink,
+}
+impl Default for Shadow {
+    fn default() -> Self {
+        Self {
+            x: 0.,
+            y: 0.,
+            blur: 0.,
+            spread: 0.,
+            color: Ink::Rgba(0),
+        }
+    }
+}
+impl Shadow {
+    pub(super) fn bounds(self, b: Rect, s: f32) -> Option<Rect> {
+        let [l, t, r, d] = b.edges().map(|v| v as f32);
+        let e = (self.blur + self.spread) * s + 1.;
+        Rect::new(
+            (l + self.x * s - e).floor() as i32,
+            (t + self.y * s - e).floor() as i32,
+            (r + self.x * s + e).ceil() as i32,
+            (d + self.y * s + e).ceil() as i32,
+        )
+    }
+}
+impl Scene {
+    pub(super) fn hidden(&self, h: Handle) -> bool {
+        if self.check(h).is_err() {
+            return true;
+        }
+        let mut id = Some(h.1);
+        while let Some(k) = id {
+            if self.layout.style(k).unwrap().display == taffy::Display::None {
+                return true;
+            }
+            id = self.layout.parent(k)
+        }
+        false
+    }
+    pub(super) fn invalidate_style(&mut self, h: Handle) {
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        n.layer = None;
+        for r in [n.shadow_clip, n.draw.map(|d| d.clip)]
+            .into_iter()
+            .flatten()
+        {
+            self.damage.invalidate(r)
+        }
+        self.dirty = true;
+    }
+    /// Change panel decoration without changing layout.
+    pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {
+        self.check(h)?;
+        if value.radii.iter().any(|r| !r.is_finite() || *r < 0.)
+            || value.shadow.is_some_and(|s| {
+                s.blur < 0. || [s.x, s.y, s.blur, s.spread].iter().any(|v| !v.is_finite())
+            })
+        {
+            return Err(Error::Invalid);
+        }
+        if self.nodes[&h.1].decoration != value {
+            self.invalidate_style(h);
+            self.nodes.get_mut(&h.1).unwrap().decoration = value;
+        }
+        Ok(())
+    }
+    /// Set text shaping and layout inputs.
+    pub fn set_text_style(&mut self, h: Handle, value: TextStyle) -> Result<(), Error> {
+        self.check(h)?;
+        if value.wrap && value.ellipsis
+            || value.line_height.is_some_and(|v| !v.is_finite() || v <= 0.)
+        {
+            return Err(Error::Invalid);
+        }
+        if self.nodes[&h.1].text_style != value {
+            self.invalidate_style(h);
+            let n = self.nodes.get_mut(&h.1).unwrap();
+            n.intrinsic = None;
+            n.text_style = value;
+            self.layout.mark_dirty(h.1).unwrap();
+        }
+        Ok(())
+    }
+    /// Toggle interaction without deleting semantics.
+    pub fn set_disabled(&mut self, h: Handle, disabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].disabled != disabled {
+            self.nodes.get_mut(&h.1).unwrap().disabled = disabled;
+            self.reconcile();
+        }
+        Ok(())
+    }
+    /// Current platform hint.
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+    /// Inject a platform appearance event.
+    pub fn set_appearance(&mut self, value: Appearance) {
+        self.appearance = value
+    }
+}

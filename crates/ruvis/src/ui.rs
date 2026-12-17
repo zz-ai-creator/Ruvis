@@ -1,4 +1,6 @@
 use crate::Rect;
+mod style;
+pub use style::*;
 mod regions;
 use regions::Regions;
 use resvg::{tiny_skia::Pixmap, usvg};
@@ -35,6 +37,8 @@ pub struct Handle(u64, NodeId);
 pub enum Ink {
     /// Low 24 bits contain red, green, blue.
     Rgb(u32),
+    /// Packed RRGGBBAA.
+    Rgba(u32),
     /// Resolve from the current theme.
     Accent,
 }
@@ -147,6 +151,10 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
+    decoration: Decoration,
+    text_style: TextStyle,
+    shadow_clip: Option<Rect>,
+    disabled: bool,
     editor: Option<Editor>,
     visual: Visual,
     intrinsic: Option<Size<f32>>,
@@ -158,6 +166,10 @@ impl Node {
     fn new(visual: Visual) -> Self {
         Self {
             editor: None,
+            decoration: Default::default(),
+            text_style: Default::default(),
+            shadow_clip: None,
+            disabled: false,
             visual,
             intrinsic: None,
             layer: None,
@@ -168,6 +180,7 @@ impl Node {
 }
 /// Retained UI state and its CPU backing store. Own on the UI thread.
 pub struct Scene {
+    appearance: Appearance,
     trace: contract::Trace,
     clocks: clock::Clocks,
     popup: Option<popup::Popup>,
@@ -197,6 +210,7 @@ impl Scene {
         let mut scene = Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             trace: Default::default(),
+            appearance: Default::default(),
             input: Default::default(),
             clocks: Default::default(),
             popup: None,
@@ -301,7 +315,11 @@ impl Scene {
             self.remove(Handle(self.id, child))?
         }
         self.forget(h);
-        if let Some(old) = self.nodes.remove(&h.1).unwrap().draw {
+        let removed = self.nodes.remove(&h.1).unwrap();
+        if let Some(rect) = removed.shadow_clip {
+            self.damage.invalidate(rect)
+        }
+        if let Some(old) = removed.draw {
             self.damage.invalidate(old.clip)
         }
         self.layout.remove(h.1).unwrap();
@@ -329,6 +347,9 @@ impl Scene {
                     self.record(Event::Layout(h));
                     if self.layout.style(h.1).unwrap() == &*style {
                         continue;
+                    }
+                    if self.layout.style(h.1).unwrap().border != style.border {
+                        self.invalidate_style(h);
                     }
                     self.layout.set_style(h.1, *style).unwrap();
                     self.dirty = true;
@@ -359,8 +380,15 @@ impl Scene {
                         self.invalidate_control(self.focused());
                         self.record(Event::Accent(rgb));
                         self.accent = rgb;
-                        for n in self.nodes.values_mut().filter(|n| n.visual.accent()) {
+                        for n in self.nodes.values_mut().filter(|n| {
+                            n.visual.accent()
+                                || n.decoration.border == Some(Ink::Accent)
+                                || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
+                        }) {
                             n.layer = None;
+                            if let Some(r) = n.shadow_clip {
+                                self.damage.invalidate(r)
+                            }
                             if let Some(draw) = n.draw {
                                 self.damage.invalidate(draw.clip)
                             }
@@ -439,6 +467,18 @@ impl Scene {
             });
         let focused = self.focused() == Some(Handle(self.id, key));
         let n = self.nodes.get_mut(&key).unwrap();
+        let shadow_clip = draw.and_then(|d| {
+            n.decoration
+                .shadow?
+                .bounds(d.bounds, s)?
+                .intersection(parent?)
+        });
+        if shadow_clip != n.shadow_clip || n.draw != draw {
+            for r in [n.shadow_clip, shadow_clip].into_iter().flatten() {
+                self.damage.invalidate(r)
+            }
+            n.shadow_clip = shadow_clip;
+        }
         if n.draw != draw {
             if focused || n.editor.is_some() || !matches!(n.visual, Visual::Empty) {
                 for d in [n.draw, draw].into_iter().flatten() {
@@ -496,10 +536,34 @@ impl Scene {
                                 input,
                                 style,
                                 |_, _| 0.,
-                                |known, _| {
+                                |known, available| {
                                     let n = self.nodes.get_mut(&key).unwrap();
                                     n.measures += 1;
                                     stats.measurements += 1;
+                                    if let Visual::Text(text, size, weight, _) = &n.visual
+                                        && n.text_style != TextStyle::default()
+                                    {
+                                        let width = known.width.or(match available.width {
+                                            AvailableSpace::Definite(w) => Some(w),
+                                            AvailableSpace::MinContent
+                                                if n.text_style.wrap || n.text_style.ellipsis =>
+                                            {
+                                                Some(1.)
+                                            }
+                                            _ => None,
+                                        });
+                                        let m = self.fonts.measure_text(
+                                            text,
+                                            *size,
+                                            *weight,
+                                            &n.text_style,
+                                            width,
+                                        );
+                                        return Size {
+                                            width: known.width.unwrap_or(m.width),
+                                            height: known.height.unwrap_or(m.height),
+                                        };
+                                    }
                                     let m = n
                                         .intrinsic
                                         .get_or_insert_with(|| self.fonts.measure(&n.visual));

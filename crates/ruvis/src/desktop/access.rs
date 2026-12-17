@@ -29,8 +29,12 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         let [x0, y0, x1, y1] = d.clip.edges().map(f64::from);
         n.set_bounds(Rect { x0, y0, x1, y1 });
-        n.add_action(Action::Focus);
-        n.add_action(Action::Click);
+        if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
+            n.set_disabled();
+        } else {
+            n.add_action(Action::Focus);
+            n.add_action(Action::Click);
+        }
         let key = d.node.access_id();
         root.push_child(key);
         nodes.push((key, n));

@@ -5,6 +5,7 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
+    ("native-style", 1),
     ("layout", 1),
     ("paint", 1),
     ("batch", 1),

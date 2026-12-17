@@ -2,10 +2,13 @@
 
 [简体中文](integration.zh-CN.md) · [Measurements](measurements.md) · [Rust API](../crates/ruvis/src/ui/contract.rs)
 
+[Native style capabilities](style-capabilities.md)
+
 Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILITIES` before mounting. Each entry is a name and a `u16` revision. These describe the Rust API in this checkout. Handles are opaque and scoped to one scene. There is no stable binary ABI. The dependency-free default exposes geometry only.
 
 | Capability | Revision | Inputs and defaults | Readback and events |
 |---|---:|---|---|
+| native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |
 | paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG or SVG). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |

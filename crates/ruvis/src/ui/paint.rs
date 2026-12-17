@@ -5,8 +5,38 @@ use std::{collections::VecDeque, rc::Rc};
 fn solid(ink: Ink, accent: u32) -> u32 {
     (match ink {
         Ink::Rgb(c) => c,
+        Ink::Rgba(c) => c >> 8,
         Ink::Accent => accent,
     }) & 0xffffff
+}
+fn alpha(ink: Ink) -> u8 {
+    if let Ink::Rgba(v) = ink { v as u8 } else { 255 }
+}
+fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
+    let a = (alpha(ink) as f32 * coverage).round() as u32;
+    if a == 0 {
+        return;
+    }
+    let c = solid(ink, accent);
+    let ch =
+        |shift: u32| (((c >> shift) & 255) * a + ((*dst >> shift) & 255) * (255 - a) + 127) / 255;
+    *dst = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+}
+// Signed distance to a rounded box, evaluated at pixel centers.
+fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
+    let [l, t, r, d] = b.edges().map(|v| v as f32);
+    let (w, h) = ((r - l) * 0.5, (d - t) * 0.5);
+    let (x, y) = (x - l - w, y - t - h);
+    let radius = radii[match (x < 0., y < 0.) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+        _ => 3,
+    }]
+    .min(w)
+    .min(h);
+    let (a, b) = (x.abs() - w + radius, y.abs() - h + radius);
+    a.max(b).min(0.) + (a.max(0.).powi(2) + b.max(0.).powi(2)).sqrt() - radius
 }
 impl Default for Fonts {
     fn default() -> Self {
@@ -24,6 +54,8 @@ struct Shaped {
     size: f32,
     weight: u16,
     buffer: Rc<Buffer>,
+    style: TextStyle,
+    width: Option<f32>,
 }
 pub(super) struct Fonts {
     #[cfg(feature = "desktop")]
@@ -34,12 +66,23 @@ pub(super) struct Fonts {
 }
 impl Fonts {
     pub(super) fn shape(&mut self, text: &str, size: f32, weight: u16) -> Rc<Buffer> {
-        if let Some(hit) = self
-            .shapes
-            .iter()
-            .rev()
-            .find(|s| s.size == size && s.weight == weight && s.text == text)
-        {
+        self.styled(text, size, weight, &TextStyle::default(), None)
+    }
+    fn styled(
+        &mut self,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+    ) -> Rc<Buffer> {
+        if let Some(hit) = self.shapes.iter().rev().find(|s| {
+            s.size == size
+                && s.weight == weight
+                && s.text == text
+                && s.style == *style
+                && s.width == width
+        }) {
             return Rc::clone(&hit.buffer);
         }
         #[cfg(feature = "desktop")]
@@ -47,16 +90,76 @@ impl Fonts {
             self.system = job.join().ok();
         }
         let system = self.system.get_or_insert_with(FontSystem::new);
-        let mut buffer = Buffer::new(system, Metrics::new(size, size * 1.4));
-        buffer.set_wrap(system, Wrap::None);
-        buffer.set_text(
-            system,
-            text,
-            &Attrs::new().weight(Weight(weight)),
-            Shaping::Advanced,
-            None,
-        );
-        buffer.shape_until_scroll(system, false);
+        use cosmic_text::{Align, Family};
+        use unicode_segmentation::UnicodeSegmentation;
+        let family = style
+            .families
+            .iter()
+            .find_map(|name| {
+                Some(match name.as_str() {
+                    "sans-serif" => Family::SansSerif,
+                    "serif" => Family::Serif,
+                    "monospace" => Family::Monospace,
+                    _ => {
+                        system
+                            .db()
+                            .faces()
+                            .flat_map(|f| f.families.iter())
+                            .find(|(n, _)| n == name)?;
+                        return Some(Family::Name(name));
+                    }
+                })
+            })
+            .unwrap_or(Family::SansSerif);
+        let attrs = Attrs::new().weight(Weight(weight)).family(family);
+        let mut build = |value: &str| {
+            let mut b = Buffer::new(
+                system,
+                Metrics::new(size, style.line_height.unwrap_or(size * 1.4)),
+            );
+            b.set_wrap(
+                system,
+                if style.wrap {
+                    Wrap::WordOrGlyph
+                } else {
+                    Wrap::None
+                },
+            );
+            b.set_size(system, width, None);
+            let align = match style.align {
+                TextAlign::Left => Align::Left,
+                TextAlign::Center => Align::Center,
+                TextAlign::Right => Align::Right,
+            };
+            b.set_text(
+                system,
+                value,
+                &attrs,
+                Shaping::Advanced,
+                width.map(|_| align),
+            );
+            b.shape_until_scroll(system, false);
+            b
+        };
+        let line = if style.ellipsis {
+            text.lines().next().unwrap_or("")
+        } else {
+            text
+        };
+        let mut buffer = build(line);
+        if let Some(limit) = width.filter(|_| style.ellipsis) {
+            let fits = |b: &Buffer| b.layout_runs().all(|r| r.line_w <= limit);
+            if !fits(&buffer) {
+                let ends: Vec<_> = line.grapheme_indices(true).map(|(i, _)| i).collect();
+                let candidate = |i: usize| format!("{}…", &line[..i]);
+                let count = ends.partition_point(|&i| fits(&build(&candidate(i))));
+                buffer = if count == 0 {
+                    build("")
+                } else {
+                    build(&candidate(ends[count - 1]))
+                };
+            }
+        }
         let buffer = Rc::new(buffer);
         if text.len() <= 256 {
             if self.shapes.len() == 32 {
@@ -67,9 +170,27 @@ impl Fonts {
                 size,
                 weight,
                 buffer: Rc::clone(&buffer),
+                style: style.clone(),
+                width,
             });
         }
         buffer
+    }
+    pub(super) fn measure_text(
+        &mut self,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+    ) -> Size<f32> {
+        let buffer = self.styled(text, size, weight, style, width);
+        let mut m = Size::<f32>::ZERO;
+        for line in buffer.layout_runs() {
+            m.width = m.width.max(line.line_w);
+            m.height += line.line_height;
+        }
+        m.map(f32::ceil)
     }
     pub(super) fn measure(&mut self, v: &Visual) -> Size<f32> {
         match v {
@@ -101,7 +222,7 @@ impl Fonts {
     }
     fn raster(
         &mut self,
-        v: &Visual,
+        node: &Node,
         width: u32,
         height: u32,
         scale: f32,
@@ -110,10 +231,12 @@ impl Fonts {
         if u64::from(width) * u64::from(height) > 32_000_000 {
             return Err(Error::Surface);
         }
+        let v = &node.visual;
         let mut layer = Pixmap::new(width, height).ok_or(Error::Surface)?;
         let rgb = |ink: &Ink| {
             let c = match ink {
                 Ink::Rgb(c) => *c,
+                Ink::Rgba(c) => c >> 8,
                 Ink::Accent => accent,
             };
             [(c >> 16) as u8, (c >> 8) as u8, c as u8]
@@ -125,7 +248,7 @@ impl Fonts {
             Visual::Panel(ink, r) => {
                 let [red, green, blue] = rgb(ink);
                 let mut p = sk::Paint::default();
-                p.set_color_rgba8(red, green, blue, 255);
+                p.set_color_rgba8(red, green, blue, alpha(*ink));
                 let r = (r * scale).min(w / 2.).min(h / 2.);
                 let mut path = sk::PathBuilder::new();
                 path.move_to(r, 0.);
@@ -149,7 +272,10 @@ impl Fonts {
             }
             Visual::Text(text, size, weight, ink) => {
                 let [r, g, b] = rgb(ink);
-                let buffer = self.shape(text, size * scale, *weight);
+                let mut style = node.text_style.clone();
+                style.line_height = style.line_height.map(|v| v * scale);
+                let limit = (style != TextStyle::default()).then_some(w);
+                let buffer = self.styled(text, size * scale, *weight, &style, limit);
                 let mut p = sk::Paint {
                     anti_alias: false,
                     ..Default::default()
@@ -159,6 +285,9 @@ impl Fonts {
                     &mut self.cache,
                     Color::rgb(r, g, b),
                     |x, y, w, h, c| {
+                        // Apply ink opacity to both glyph masks and color glyphs.
+                        let a = ((u16::from(c.a()) * u16::from(alpha(*ink)) + 127) / 255) as u8;
+                        let c = Color::rgba(c.r(), c.g(), c.b(), a);
                         // Swash usually emits one coverage pixel at a time. Avoid
                         // constructing a fill pipeline unless glyphs overlap.
                         if w == 1 && h == 1 && (x as u32) < width && (y as u32) < height {
@@ -225,7 +354,9 @@ impl Scene {
         let [left, top, right, bottom] = area.edges();
         let base = match self.nodes[&self.root].visual {
             Visual::Panel(ink, 0.)
-                if self.nodes[&self.root].editor.is_none()
+                if alpha(ink) == 255
+                    && self.nodes[&self.root].decoration == Decoration::default()
+                    && self.nodes[&self.root].editor.is_none()
                     && self.nodes[&self.root]
                         .draw
                         .is_some_and(|d| d.clip.intersection(area) == Some(area)) =>
@@ -239,11 +370,71 @@ impl Scene {
             self.pixels[row + left as usize..row + right as usize].fill(base.unwrap_or(0xffffff));
         }
         for cmd in &self.list {
+            let node = &self.nodes[&cmd.node.1];
+            if let Some(sh) = node.decoration.shadow
+                && let Some(region) = node.shadow_clip.and_then(|r| r.intersection(area))
+            {
+                let radii = node.decoration.radii.map(|v| v * self.scale);
+                let [l, t, r, b] = region.edges();
+                for y in t..b {
+                    for x in l..r {
+                        let px = x as f32 + 0.5;
+                        let py = y as f32 + 0.5;
+                        if distance(cmd.bounds, radii, px, py) < 0. {
+                            continue;
+                        }
+                        let d = distance(
+                            cmd.bounds,
+                            radii,
+                            px - sh.x * self.scale,
+                            py - sh.y * self.scale,
+                        ) - sh.spread * self.scale;
+                        let a = (0.5 - d / (2. * sh.blur * self.scale).max(1.)).clamp(0., 1.);
+                        blend(
+                            &mut self.pixels[y as usize * stride + x as usize],
+                            sh.color,
+                            self.accent,
+                            a * a * (3. - 2. * a),
+                        );
+                    }
+                }
+            }
             let Some(clip) = cmd.clip.intersection(area) else {
                 continue;
             };
             let n = self.nodes.get_mut(&cmd.node.1).unwrap();
             if matches!(n.visual, Visual::Empty) && n.editor.is_none() {
+                continue;
+            }
+            if let Visual::Panel(ink, radius) = n.visual
+                && n.editor.is_none()
+                && (n.decoration != Decoration::default() || alpha(ink) != 255)
+            {
+                let [l, t, r, b] = clip.edges();
+                let radii = if n.decoration.radii == [0.; 4] {
+                    [radius * self.scale; 4]
+                } else {
+                    n.decoration.radii.map(|v| v * self.scale)
+                };
+                let stroke = self.layout.layout(cmd.node.1).unwrap().border.left * self.scale;
+                for y in t..b {
+                    for x in l..r {
+                        let d = distance(cmd.bounds, radii, x as f32 + 0.5, y as f32 + 0.5);
+                        let dst = &mut self.pixels[y as usize * stride + x as usize];
+                        blend(dst, ink, self.accent, (0.5 - d).clamp(0., 1.));
+                        if let Some(color) = n.decoration.border
+                            && stroke > 0.
+                        {
+                            blend(
+                                dst,
+                                color,
+                                self.accent,
+                                (0.5 - d).clamp(0., 1.) - (0.5 - d - stroke).clamp(0., 1.),
+                            );
+                        }
+                    }
+                }
+                stats.painted += 1;
                 continue;
             }
             if let Visual::Panel(ink, 0.) = n.visual
@@ -265,7 +456,9 @@ impl Scene {
             let h = bottom.abs_diff(y);
             // A fractional translation can change outward-rounded dimensions
             // by one pixel. Unwrapped text is independent of the clip extent.
-            let text = n.editor.is_none() && matches!(n.visual, Visual::Text(..));
+            let text = n.text_style == TextStyle::default()
+                && n.editor.is_none()
+                && matches!(n.visual, Visual::Text(..));
             if n.layer.as_ref().is_none_or(|p| {
                 if text {
                     p.width() < w || p.height() < h || p.width() - w > 2 || p.height() - h > 2
@@ -274,13 +467,10 @@ impl Scene {
                 }
             }) {
                 let pad = u32::from(text && (u64::from(w) + 1) * (u64::from(h) + 1) <= 32_000_000);
-                n.layer = Some(self.fonts.raster(
-                    &n.visual,
-                    w + pad,
-                    h + pad,
-                    self.scale,
-                    self.accent,
-                )?);
+                n.layer = Some(
+                    self.fonts
+                        .raster(n, w + pad, h + pad, self.scale, self.accent)?,
+                );
                 if let Some(e) = &mut n.editor {
                     self.fonts.field(
                         n.layer.as_mut().unwrap(),
