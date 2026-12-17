@@ -39,8 +39,8 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             n.set_toggled((*v).into())
         }
         n.set_label(label);
-        if let Some(e) = scene.editor(d.node) {
-            n.set_value(e.text());
+        if let Some(value) = scene.accessible_value(d.node) {
+            n.set_value(value);
         }
         let [x0, y0, x1, y1] = d.clip.edges().map(f64::from);
         n.set_bounds(Rect { x0, y0, x1, y1 });

@@ -112,6 +112,8 @@ impl Slot {
                     gpu.driver.present()?;
                     stats.gpu_renderer = Some(gpu.driver.renderer.clone());
                     stats.gpu_batches = gpu.driver.calls;
+                    stats.gpu_atlas_bytes = gpu.driver.atlas_bytes();
+                    stats.gpu_partial = gpu.driver.partial();
                     Ok(stats)
                 });
             match result {
@@ -157,6 +159,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Atlas {
+    side: i32,
     slots: HashMap<Resource, Entry>,
     x: i32,
     y: i32,
@@ -164,15 +167,15 @@ struct Atlas {
 }
 impl Atlas {
     fn place(&mut self, [w, h]: [i32; 2]) -> Option<[i32; 2]> {
-        if w > SIDE || h > SIDE || w <= 0 || h <= 0 {
+        if w > self.side || h > self.side || w <= 0 || h <= 0 {
             return None;
         }
-        if self.x + w > SIDE {
+        if self.x + w > self.side {
             self.y += self.row;
             self.x = 0;
             self.row = 0
         }
-        if self.y + h > SIDE {
+        if self.y + h > self.side {
             return None;
         }
         let origin = [self.x, self.y];
@@ -220,8 +223,15 @@ impl Graphics {
             pos
         } else {
             // A rewind cannot overwrite bytes referenced by queued instances.
-            self.driver.flush();
-            self.atlas = Atlas::default();
+            let mut side = (self.atlas.side * 2).clamp(512, SIDE);
+            while side < SIDE && side < size[0].max(size[1]) {
+                side *= 2
+            }
+            self.driver.reset_atlas(side);
+            self.atlas = Atlas {
+                side,
+                ..Default::default()
+            };
             self.atlas.place(size).ok_or(Error::Surface)?
         };
         self.driver
@@ -297,7 +307,7 @@ impl Graphics {
         let color = |i| rgba(i, s.accent);
         match &n.visual {
             Visual::Empty if n.editor.is_none() => return Ok(()),
-            Visual::Panel(ink, radius) if n.editor.is_none() => {
+            Visual::Panel(ink, radius) => {
                 let mut q = quad(local, clip, 0., opacity);
                 if let Some(g) = n.gradient {
                     q[2] = color(g.from);
@@ -333,20 +343,21 @@ impl Graphics {
                     }
                 }
             }
-            _ => {
-                let key = Resource::Layer(cmd.node);
-                let before = stats.rasterized;
-                s.prepare_layer(cmd, local, false, s.focused(), stats)?;
-                let entry = if before == stats.rasterized
-                    && let Some(e) = self.atlas.slots.get(&key)
-                {
-                    *e
-                } else {
-                    let pixmap = s.nodes[&cmd.node.1].layer.as_ref().unwrap();
-                    self.upload(key, [r - x, b - y], [0, 0], pixmap.data(), stats)?
-                };
-                self.sprite(entry, x, y, clip, opacity)
-            }
+            _ => {}
+        }
+        if n.editor.is_some() || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..)) {
+            let key = Resource::Layer(cmd.node);
+            let before = stats.rasterized;
+            s.prepare_layer(cmd, local, false, s.focused(), stats)?;
+            let entry = if before == stats.rasterized
+                && let Some(e) = self.atlas.slots.get(&key)
+            {
+                *e
+            } else {
+                let pixmap = s.nodes[&cmd.node.1].layer.as_ref().unwrap();
+                self.upload(key, [r - x, b - y], [0, 0], pixmap.data(), stats)?
+            };
+            self.sprite(entry, x, y, clip, opacity)
         }
         stats.painted += 1;
         Ok(())
@@ -359,10 +370,41 @@ struct Group {
     focus: Option<Instance>,
     bytes: usize,
 }
+// The four disjoint strips preserve the parent gradient's local coordinates.
+// Only the inner rectangle needs to flatten overlapping descendants.
+fn outside(outer: Rect, inner: Rect) -> impl Iterator<Item = Rect> {
+    let [l, t, r, b] = outer.edges();
+    let [x, y, u, v] = inner.edges();
+    [
+        Rect::new(l, t, r, y),
+        Rect::new(l, v, r, b),
+        Rect::new(l, y, x, v),
+        Rect::new(u, y, r, v),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 impl Backend for Graphics {
     fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
         for &area in frame.regions {
-            self.driver.clear(area.edges());
+            let root = &s.nodes[&s.root];
+            let base = if let Visual::Panel(ink, 0.) = root.visual
+                && paint::alpha(ink) == 255
+                && root.gradient.is_none()
+                && root.opacity == 1.
+                && root.clip_radius == 0.
+                && root.decoration == Decoration::default()
+                && root.editor.is_none()
+                && root
+                    .draw
+                    .is_some_and(|d| d.clip.intersection(area) == Some(area))
+            {
+                Some(rgba(ink, s.accent))
+            } else {
+                None
+            };
+            self.driver.clear(area.edges(), base.unwrap_or([1.; 4]));
             let mut groups: Vec<Group> = Vec::new();
             let mut bytes = 0;
             for index in 0..=frame.commands.len() {
@@ -418,13 +460,44 @@ impl Backend for Graphics {
                     q[7][2] = (2. * s.scale).round().max(1.);
                     q
                 });
-                let leaf = n.end == index + 1
-                    && n.clip_radius == 0.
+                let simple = n.clip_radius == 0.
                     && bars.is_empty()
                     && focus.is_none()
                     && n.decoration == Decoration::default()
                     && matches!(n.visual, Visual::Panel(_, 0.))
                     && n.editor.is_none();
+
+                let mut leaf = simple && n.end == index + 1;
+                let mut region = region;
+                let mut clip = clip;
+                if simple
+                    && !leaf
+                    && n.opacity < 1.
+                    && let Some(outer) = clip
+                {
+                    let overlap = frame.commands[index + 1..n.end.min(frame.commands.len())]
+                        .iter()
+                        .filter_map(|d| {
+                            let node = &s.nodes[&d.node.1];
+                            node.shadow_clip
+                                .map_or(d.clip, |r| r.bounding_box(d.clip))
+                                .intersection(outer)
+                        })
+                        .reduce(Rect::bounding_box);
+                    if let Some(inner) = overlap {
+                        if inner != outer {
+                            let opacity = n.opacity;
+                            for strip in outside(outer, inner) {
+                                self.visual(s, cmd, strip, opacity, stats)?;
+                            }
+                            region = inner;
+                            clip = Some(inner);
+                        }
+                    } else {
+                        leaf = true
+                    }
+                }
+                let n = &s.nodes[&cmd.node.1];
                 let mut group = Group {
                     end: n.end,
                     bars,
@@ -461,7 +534,9 @@ impl Backend for Graphics {
                     q[8] = [sh.x, sh.y, sh.blur, sh.spread].map(|v| v * s.scale);
                     self.driver.add(q)
                 }
-                if let Some(clip) = clip {
+                if let Some(clip) = clip
+                    && (base.is_none() || cmd.node.1 != s.root)
+                {
                     self.visual(s, cmd, clip, if leaf { n.opacity } else { 1. }, stats)?
                 }
             }
@@ -474,8 +549,132 @@ impl Backend for Graphics {
 mod tests {
     use super::*;
     #[test]
+    fn partition_covers_every_pixel_once_even_at_clipped_edges() {
+        let outer = Rect::new(3, 7, 11, 12).unwrap();
+        for x in 3..11 {
+            for y in 7..12 {
+                for r in x + 1..=11 {
+                    for b in y + 1..=12 {
+                        let inner = Rect::new(x, y, r, b).unwrap();
+                        let mut coverage = [0; 40];
+                        for part in outside(outer, inner).chain(std::iter::once(inner)) {
+                            let [left, top, right, bottom] = part.edges();
+                            assert_eq!(part.intersection(outer), Some(part));
+                            for row in top..bottom {
+                                for col in left..right {
+                                    coverage[((row - 7) * 8 + col - 3) as usize] += 1;
+                                }
+                            }
+                        }
+                        assert_eq!(coverage, [1; 40]);
+                    }
+                }
+            }
+        }
+    }
+
+    fn opacity_scene() -> (Scene, Handle, Handle) {
+        use taffy::prelude::{Position, Size, auto, length};
+        let style = |left: f32, top: f32, width: f32, height: f32| Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(left),
+                top: length(top),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(width),
+                height: length(height),
+            },
+            ..Default::default()
+        };
+        let mut scene = Scene::new(840, 480, 1.).unwrap();
+        scene.prefer_angle(true);
+        scene.set_angle_readback(true);
+        let parent = scene
+            .append(
+                scene.root(),
+                style(10., 10., 820., 460.),
+                Visual::Panel(Ink::Rgb(0), 0.),
+            )
+            .unwrap();
+        scene
+            .set_gradient(
+                parent,
+                Some(LinearGradient {
+                    from: Ink::Rgb(0x2233aa),
+                    to: Ink::Rgb(0xee7733),
+                    start: [0.1, 0.2],
+                    end: [0.7, 0.9],
+                }),
+            )
+            .unwrap();
+        scene.set_opacity(parent, 0.6).unwrap();
+        let child = scene
+            .append(
+                parent,
+                style(42., 32., 60., 28.),
+                Visual::Panel(Ink::Rgb(0xffffff), 0.),
+            )
+            .unwrap();
+        (scene, parent, child)
+    }
+
+    #[allow(deprecated)]
+    fn verify_partial_frames(events: &winit::event_loop::EventLoop<()>) {
+        let window = Arc::new(
+            events
+                .create_window(
+                    Window::default_attributes()
+                        .with_inner_size(winit::dpi::PhysicalSize::new(840, 480)),
+                )
+                .unwrap(),
+        );
+        let (mut gpu, parent, child) = opacity_scene();
+        let (mut cpu, reference, other) = opacity_scene();
+        let mut host = Slot::default();
+        for step in 0..4 {
+            for (scene, a, b) in [(&mut gpu, parent, child), (&mut cpu, reference, other)] {
+                match step {
+                    1 => scene
+                        .apply(std::vec![Change::Visual(
+                            b,
+                            Visual::Panel(Ink::Rgb(0x009030), 0.)
+                        )])
+                        .unwrap(),
+                    2 => scene.set_opacity(a, 0.35).unwrap(),
+                    3 => scene.set_opacity(b, 0.4).unwrap(),
+                    _ => {}
+                }
+            }
+            cpu.render().unwrap();
+            let mut frame = None;
+            assert_eq!(host.draw(&mut gpu, &window, &mut frame), None);
+            let stats = frame.unwrap();
+            assert_eq!(stats.gpu_atlas_bytes, 4);
+            assert_eq!(stats.composition_bytes, 60 * 28 * 4);
+            if step == 1 {
+                assert_eq!(stats.damage, Rect::new(52, 42, 112, 70))
+            }
+            let peak = gpu
+                .pixels()
+                .iter()
+                .zip(cpu.pixels())
+                .flat_map(|(&a, &b)| {
+                    [0, 8, 16].map(|shift| ((a >> shift) & 255u32).abs_diff((b >> shift) & 255u32))
+                })
+                .max()
+                .unwrap();
+            assert!(peak <= 3, "step {step} peak {peak}");
+        }
+    }
+    #[test]
     fn atlas_shelves_reserve_the_tallest_item_and_reject_overflow() {
-        let mut atlas = Atlas::default();
+        let mut atlas = Atlas {
+            side: SIDE,
+            ..Default::default()
+        };
         assert_eq!(atlas.place([0, 1]), None);
         assert_eq!(atlas.place([SIDE + 1, 1]), None);
         assert_eq!(atlas.place([1, 10]), Some([0, 0]));
@@ -500,6 +699,7 @@ mod tests {
     fn swap_failure_replays_then_falls_back() {
         use winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows};
         let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        verify_partial_frames(&events);
         let window = Arc::new(
             events
                 .create_window(
@@ -571,7 +771,9 @@ mod tests {
             )
             .unwrap();
         assert!(host.draw(&mut s, &window, &mut frame).is_none());
-        assert!(frame.take().unwrap().gpu_uploads > 0);
+        let first = frame.take().unwrap();
+        assert!(first.gpu_uploads > 0);
+        assert_eq!(first.gpu_atlas_bytes, 512 * 512 * 4);
         s.set_opacity(label, 0.5).unwrap();
         assert!(host.draw(&mut s, &window, &mut frame).is_none());
         assert_eq!(frame.take().unwrap().gpu_uploads, 0);

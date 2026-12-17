@@ -21,7 +21,7 @@ The snippet assumes the application forwards a feature named `gles` to `ruvis/gl
 | ID | Implementation | Verification |
 |---|---|---|
 | P2-1 | Request an [ANGLE D3D11 display](https://chromium.googlesource.com/angle/angle/+/main/extensions/EGL_ANGLE_platform_angle_d3d.txt), ES 3 context and HWND surface. | Check the renderer string on each adapter, swap and resize the client. |
-| P2-2 | Consume ordered Draw handles and physical damage through the existing Backend interface. | Replay changed regions against a retained RGBA8 canvas. |
+| P2-2 | Consume ordered Draw handles and physical damage through the existing Backend interface. | Replay changed regions against retained color storage. |
 | P2-3 | Instance rectangle fills, independent corner radii, inset stroke and two-stop linear gradients. | Compare readback with the software scene, including partial opacity. |
 | P2-4 | Shape with the existing font system. Upload colored glyphs, decoded images, SVG rasters and editor layers into a shared atlas. | Check atlas boundaries, uploads and reuse. |
 | P2-5 | Intersect clips, shade outer shadows and save the background for nested opacity and rounded clips. | Exercise overlapping children and a rounded, translucent parent. |
@@ -31,11 +31,23 @@ The snippet assumes the application forwards a feature named `gles` to `ruvis/gl
 
 ## Frame and resource ownership
 
-The UI thread prepares layout and damage once and borrows commands for submission. The Windows driver crate isolates native calls. The main crate continues to forbid unsafe code. Each window owns a context, an offscreen framebuffer, an atlas and reusable snapshot textures. Displays are shared by adapter on one event thread. Surface size changes recreate the EGL surface. Suspension releases window resources.
+The UI thread prepares layout and damage and borrows commands for synchronous submission. Native calls live in the Windows driver crate. Each window owns a context, an atlas and reusable snapshot textures. The event thread shares displays by adapter. A resize recreates the window surface. Suspension releases the resources.
 
-The renderer clears only dirty rectangles. Each instance carries clip and local bounds, premultiplied colors, gradient endpoints, radii, border, opacity and texture coordinates. A batch ends at a snapshot, texture change, atlas rewind or 4,096 instances. The 2,048 × 2,048 RGBA8 atlas costs 16 MiB per active context. It packs rows and flushes pending work before reusing storage. Glyph keys include subpixel position, font, size and ink. Raster images and editors use retained handles and are uploaded again after rerasterization.
+### Preservation and submission
 
-For group opacity, copy the clipped backdrop, render descendants in order, then mix the saved backdrop over the result using the inverse group coverage. This applies opacity once to the combined result. A simple leaf can blend directly. A complete canvas blit precedes each swap because a new back buffer may have undefined contents. A 4K canvas alone costs about 31.6 MiB. Driver allocations, snapshot textures, the CPU surface and the swap chain are additional. The backdrop texture pool is limited to 32 million pixels per context. The software render cache budget does not limit GPU allocations.
+When EGL advertises [EGL_NV_post_sub_buffer](https://registry.khronos.org/EGL/extensions/NV/EGL_NV_post_sub_buffer.txt), the host requests the extension at surface creation and checks the resulting surface. A supported surface retains its color buffer. The renderer clears and replays disjoint damage directly into that buffer and posts their bounding rectangle once, converting top-left coordinates to EGL's bottom-left origin. Even a full post uses the same operation to preserve subsequent partial draws. An exposure without damage posts the full retained image. The swap interval is unchanged.
+
+Other surfaces retain a private RGBA8 framebuffer and blit it to the default target before swapping. This fallback costs about 31.6 MiB for a 4K color attachment. A partial post avoids the application-side full blit. The driver and compositor may still copy pixels or wait for earlier work. Inspect `Stats::gpu_partial` for the active path.
+
+### Fills and groups
+
+An opaque undecorated root supplies the damage clear color. Rectangular fills of at least 131,072 physical pixels without stroke or radius use a short shader. The vertex stage projects each corner onto the gradient axis. The fragment stage clamps the interpolated factor before mixing premultiplied colors. Other primitives share the general shader. Batches flush on pipeline changes, snapshots, atlas rewind or 4,096 instances.
+
+For a plain rectangular panel with group opacity, compute the union bounds of visible descendants and shadows inside the damaged panel. Draw up to four disjoint outer strips with direct opacity using the original gradient coordinates. Only the inner rectangle needs a saved background. Draw the inner fill and children before mixing the background back once. A childless panel blends directly. Rounded clips, focus rings, scrollbars and decoration keep the general snapshot path. Nested groups use one scratch texture per active depth with a combined limit of 32 million pixels per context.
+
+### Atlas growth
+
+A solid-only scene uses a one-pixel placeholder. The first glyph or raster starts a square RGBA8 atlas with a minimum side of 512 pixels (1 MiB). When the shelf allocator fills up, the renderer flushes queued users, drops old placements and doubles the side up to 2,048 (16 MiB). The atlas rewinds at the limit. Glyph keys include font, size, subpixel position and ink. Images and editors use retained handles and upload after rerasterization. `Stats::gpu_atlas_bytes` reports the current pixel payload. The software cache budget excludes GPU storage, presentation buffers and driver allocations.
 
 ## Limits and recovery
 

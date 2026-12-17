@@ -27,7 +27,7 @@ void main(){
         color=texelFetch(source,ivec2(floor(pixel-box.xy+data.xy)),0)*opacity;
         return;
     }
-    float d=distanceToBox(pixel);
+    float d=mode.x==0. && mode.z==0. && all(equal(radii,vec4(0.))) ? -1. : distanceToBox(pixel);
     float coverage=clamp(.5-d,0.,1.);
     if(mode.x==3.) {
         ivec2 xy=ivec2(floor(pixel-data.xy));

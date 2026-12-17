@@ -109,8 +109,7 @@ struct Host<F, G> {
     adapter: Option<accesskit_winit::Adapter>,
     activate: G,
     cursor: Option<(i32, i32)>,
-    shift: bool,
-    shortcut: bool,
+    modifiers: winit::keyboard::ModifiersState,
     clipboard: Option<arboard::Clipboard>,
     ime_allowed: bool,
     title: String,
@@ -359,8 +358,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 self.window.as_ref().unwrap().request_redraw();
             }
             WindowEvent::Focused(false) => {
-                self.shift = false;
-                self.shortcut = false;
+                self.modifiers = Default::default();
                 self.route(Input::Blur);
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -432,20 +430,14 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 });
             }
             WindowEvent::ModifiersChanged(m) => {
-                let m = m.state();
-                self.shift = m.shift_key();
-                self.shortcut = if cfg!(target_os = "macos") {
-                    m.super_key()
-                } else {
-                    m.control_key() && !m.alt_key()
-                };
+                self.modifiers = m.state();
             }
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
-            } if event.state == ElementState::Pressed => self.key(event),
+            } => self.key(event),
             WindowEvent::CloseRequested => e.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.window.as_ref().unwrap().request_redraw()
@@ -504,8 +496,7 @@ pub fn run_with_frame(
         adapter: None,
         activate,
         cursor: None,
-        shift: false,
-        shortcut: false,
+        modifiers: Default::default(),
         clipboard: None,
         ime_allowed: false,
         title: title.into(),

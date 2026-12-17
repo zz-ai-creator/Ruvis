@@ -139,8 +139,8 @@ fn main() {
         move |s, stats, wake| {
             let i = stage.get();
             println!(
-                "Frame {i}, renderer {:?}, fallback {:?}, batches {}, uploads {}",
-                stats.gpu_renderer, stats.gpu_fallback, stats.gpu_batches, stats.gpu_uploads
+                "Frame {i}, renderer {:?}, fallback {:?}, batches {}, uploads {}, atlas bytes {}, partial {}",
+                stats.gpu_renderer, stats.gpu_fallback, stats.gpu_batches, stats.gpu_uploads, stats.gpu_atlas_bytes, stats.gpu_partial
             );
             if fallback {
                 assert!(stats.gpu_renderer.is_none() && stats.gpu_fallback.is_some());

@@ -21,7 +21,11 @@ pub struct Driver {
     egl: egl::Context,
     pub renderer: String,
     program: gl::NativeProgram,
+    fill: gl::NativeProgram,
+    filling: bool,
     atlas: Texture,
+    atlas_side: i32,
+    damage: Option<[i32; 4]>,
     canvas: Texture,
     fbo: gl::NativeFramebuffer,
     size: Size,
@@ -61,24 +65,26 @@ impl Driver {
             if !renderer.contains("Direct3D11") || renderer.contains("Microsoft Basic Render") {
                 return Err(format!("Expected hardware D3D11, received {renderer}"));
             }
-            let program = g.create_program()?;
-            for (kind, src) in [
-                (gl::VERTEX_SHADER, include_str!("quad.vert")),
-                (gl::FRAGMENT_SHADER, include_str!("quad.frag")),
-            ] {
-                let shader = g.create_shader(kind)?;
-                g.shader_source(shader, src);
-                g.compile_shader(shader);
-                if !g.get_shader_compile_status(shader) {
-                    return Err(g.get_shader_info_log(shader));
+            let link = |vert: &str, frag: &str| -> Result<gl::NativeProgram, String> {
+                let program = g.create_program()?;
+                for (kind, src) in [(gl::VERTEX_SHADER, vert), (gl::FRAGMENT_SHADER, frag)] {
+                    let shader = g.create_shader(kind)?;
+                    g.shader_source(shader, src);
+                    g.compile_shader(shader);
+                    if !g.get_shader_compile_status(shader) {
+                        return Err(g.get_shader_info_log(shader));
+                    }
+                    g.attach_shader(program, shader);
+                    g.delete_shader(shader);
                 }
-                g.attach_shader(program, shader);
-                g.delete_shader(shader);
-            }
-            g.link_program(program);
-            if !g.get_program_link_status(program) {
-                return Err(g.get_program_info_log(program));
-            }
+                g.link_program(program);
+                if !g.get_program_link_status(program) {
+                    return Err(g.get_program_info_log(program));
+                }
+                Ok(program)
+            };
+            let program = link(include_str!("quad.vert"), include_str!("quad.frag"))?;
+            let fill = link(include_str!("fill.vert"), include_str!("fill.frag"))?;
             g.use_program(Some(program));
             let vao = g.create_vertex_array()?;
             g.bind_vertex_array(Some(vao));
@@ -97,7 +103,7 @@ impl Driver {
                 g.vertex_attrib_divisor(i, 1);
             }
             let atlas = g.create_texture()?;
-            storage(&g, atlas, [SIDE, SIDE]);
+            storage(&g, atlas, [1, 1]);
             let canvas = g.create_texture()?;
             let fbo = g.create_framebuffer()?;
             g.enable(gl::BLEND);
@@ -108,7 +114,11 @@ impl Driver {
                 gl: g,
                 renderer,
                 program,
+                fill,
+                filling: false,
                 atlas,
+                atlas_side: 1,
+                damage: None,
                 canvas,
                 fbo,
                 size: [0; 2],
@@ -130,8 +140,9 @@ impl Driver {
         let g = &self.gl;
         // SAFETY: bind made this driver's context current.
         unsafe {
-            g.bind_framebuffer(gl::FRAMEBUFFER, Some(self.fbo));
-            if self.size != size {
+            self.damage = None;
+            g.bind_framebuffer(gl::FRAMEBUFFER, (!self.egl.partial).then_some(self.fbo));
+            if self.size != size && !self.egl.partial {
                 storage(g, self.canvas, size);
                 g.framebuffer_texture_2d(
                     gl::FRAMEBUFFER,
@@ -143,28 +154,51 @@ impl Driver {
                 if g.check_framebuffer_status(gl::FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE {
                     return Err("Incomplete canvas".into());
                 }
+            }
+            if self.size != size {
                 self.size = size;
                 g.viewport(0, 0, size[0], size[1]);
-                g.uniform_2_f32(
-                    g.get_uniform_location(self.program, "viewport").as_ref(),
-                    size[0] as f32,
-                    size[1] as f32,
-                );
+                for program in [self.fill, self.program] {
+                    g.use_program(Some(program));
+                    g.uniform_2_f32(
+                        g.get_uniform_location(program, "viewport").as_ref(),
+                        size[0] as f32,
+                        size[1] as f32,
+                    );
+                }
+                self.filling = false;
             }
         }
         Ok(())
     }
-    pub fn clear(&mut self, [l, t, r, b]: [i32; 4]) {
+    pub fn clear(&mut self, [l, t, r, b]: [i32; 4], color: [f32; 4]) {
+        self.damage = Some(match self.damage {
+            Some([x, y, r0, b0]) => [x.min(l), y.min(t), r0.max(r), b0.max(b)],
+            None => [l, t, r, b],
+        });
         self.flush();
         unsafe {
             self.gl.enable(gl::SCISSOR_TEST);
             self.gl.scissor(l, self.size[1] - b, r - l, b - t);
-            self.gl.clear_color(1., 1., 1., 1.);
+            self.gl.clear_color(color[0], color[1], color[2], color[3]);
             self.gl.clear(gl::COLOR_BUFFER_BIT);
             self.gl.disable(gl::SCISSOR_TEST);
         }
     }
     pub fn add(&mut self, q: Instance) {
+        // Large rectangular fills use a separate pipeline. Small instances
+        // stay together to avoid a shader change for each UI primitive.
+        let [l, t, r, b] = q[0];
+        let fill =
+            q[7][0] == 0. && q[7][2] == 0. && q[5] == [0.; 4] && (r - l) * (b - t) >= 131_072.;
+        if self.filling != fill {
+            self.flush();
+            self.filling = fill;
+            unsafe {
+                self.gl
+                    .use_program(Some(if fill { self.fill } else { self.program }));
+            }
+        }
         self.batch.push(q);
         if self.batch.len() == 4096 {
             self.flush()
@@ -192,11 +226,26 @@ impl Driver {
         self.batch.clear();
         self.calls += 1;
     }
+    /// Reallocate only after flushing all users of the previous atlas.
+    pub fn reset_atlas(&mut self, side: i32) {
+        assert!((1..=SIDE).contains(&side));
+        self.flush();
+        if self.atlas_side != side {
+            storage(&self.gl, self.atlas, [side, side]);
+            self.atlas_side = side;
+        }
+    }
+    pub fn atlas_bytes(&self) -> usize {
+        (self.atlas_side * self.atlas_side * 4) as usize
+    }
+    pub fn partial(&self) -> bool {
+        self.egl.partial
+    }
     pub fn upload(&mut self, [x, y]: Size, [w, h]: Size, rgba: &[u8]) -> Result<(), String> {
         if !(1..=SIDE).contains(&w)
             || !(1..=SIDE).contains(&h)
-            || !(0..=SIDE - w).contains(&x)
-            || !(0..=SIDE - h).contains(&y)
+            || !(0..=self.atlas_side - w).contains(&x)
+            || !(0..=self.atlas_side - h).contains(&y)
             || rgba.len() != (w * h * 4) as usize
         {
             return Err("Invalid atlas upload".into());
@@ -309,13 +358,67 @@ impl Driver {
         // is current. Never rely on preserved swap-chain contents.
         unsafe {
             let g = &self.gl;
-            g.bind_framebuffer(gl::DRAW_FRAMEBUFFER, None);
-            g.blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+            if !self.egl.partial {
+                g.bind_framebuffer(gl::DRAW_FRAMEBUFFER, None);
+                g.blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+            }
             let err = g.get_error();
             if err != gl::NO_ERROR {
                 return Err(format!("GLES error {err:#x}"));
             }
         }
-        self.egl.swap()
+        self.egl.swap(self.damage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Exercise the complete-copy path on the same device as partial posts.
+    #[test]
+    #[ignore = "Requires a Windows desktop with ANGLE next to the test binary"]
+    #[allow(deprecated)]
+    fn preserve_pixels_between_posts() {
+        use winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows};
+        let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        for force_blit in [false, true] {
+            let window = Arc::new(
+                events
+                    .create_window(
+                        Window::default_attributes()
+                            .with_inner_size(winit::dpi::PhysicalSize::new(160, 90)),
+                    )
+                    .unwrap(),
+            );
+            let mut driver = Driver::open(window, None).unwrap();
+            if force_blit {
+                driver.egl.partial = false;
+            }
+            driver.begin([160, 90]).unwrap();
+            let path = driver.partial();
+            if force_blit {
+                assert!(!path)
+            }
+            driver.clear([0, 0, 160, 90], [1., 0., 0., 1.]);
+            driver.present().unwrap();
+            driver.begin([160, 90]).unwrap();
+            driver.clear([7, 9, 20, 18], [0., 1., 0., 1.]);
+            driver.clear([42, 34, 68, 62], [0., 0., 1., 1.]);
+            assert_eq!(driver.damage, Some([7, 9, 68, 62]));
+            driver.present().unwrap();
+            driver.begin([160, 90]).unwrap();
+            let mut pixels = vec![0; 160 * 90];
+            driver.read_rgb(&mut pixels).unwrap();
+            for (i, pixel) in pixels.iter().enumerate() {
+                let expected = match (i % 160, i / 160) {
+                    (7..20, 9..18) => 0x00ff00,
+                    (42..68, 34..62) => 0x0000ff,
+                    _ => 0xff0000,
+                };
+                assert_eq!(*pixel, expected, "partial={path}, pixel={i}");
+            }
+            driver.present().unwrap();
+        }
     }
 }

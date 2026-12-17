@@ -67,6 +67,7 @@ impl State {
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
+    pub(super) ink: Option<Ink>,
     pub(super) multi: bool,
     pub(super) stops: Vec<(usize, f32, f32)>,
     pub(super) origin: [f32; 2],
@@ -337,6 +338,22 @@ impl Scene {
         self.nodes.get_mut(&h.1).unwrap().editor = Some(Editor::new(value));
         self.record(Event::SetText(h));
         self.refresh_field(h);
+        Ok(())
+    }
+    /// Set the text and caret color without replacing editor state or history.
+    pub fn set_editor_color(&mut self, h: Handle, ink: Ink) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if e.ink != Some(ink) {
+            e.ink = Some(ink);
+            self.refresh_field(h);
+        }
         Ok(())
     }
     /// Read the state of a mounted editor.

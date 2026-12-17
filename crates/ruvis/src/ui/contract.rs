@@ -85,7 +85,7 @@ pub struct View {
     pub draw: Draw,
     /// Control name and role if registered.
     pub control: Option<(String, Role)>,
-    /// Committed editor contents, excluding composition.
+    /// Accessible value or committed editor text, excluding composition.
     pub value: Option<String>,
     /// Logical scroll offset and maximum.
     pub scroll: Option<(f64, f64)>,
@@ -164,7 +164,7 @@ impl Scene {
                     control: self
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
-                    value: self.editor(draw.node).map(|e| e.text().to_owned()),
+                    value: self.accessible_value(draw.node).map(str::to_owned),
                     scroll: self.scroll_range(draw.node),
                 })
                 .collect(),

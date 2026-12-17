@@ -38,11 +38,61 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
     }
     pub(super) fn key(&mut self, event: KeyEvent) {
         let key = &event.logical_key;
-        if self.shortcut
+        let pressed = event.state == ElementState::Pressed;
+        if self
+            .scene
+            .focused()
+            .and_then(|h| self.scene.editor(h))
+            .is_some_and(|e| e.composing())
+        {
+            if pressed && matches!(key, Key::Named(NamedKey::Escape)) {
+                self.edit(Edit::Cancel)
+            }
+            return;
+        }
+        let m = self.modifiers;
+        let shift = m.shift_key();
+        let shortcut = if cfg!(target_os = "macos") {
+            m.super_key()
+        } else {
+            m.control_key() && !m.alt_key()
+        };
+        let logical = match key {
+            Key::Named(named) => Some(format!("{named:?}")),
+            Key::Character(text) => Some(text.to_string()),
+            _ => None,
+        };
+        if let Some(key) = logical {
+            let edge = crate::ui::KeyInput {
+                key,
+                pressed,
+                repeat: event.repeat,
+                shift,
+                ctrl: m.control_key(),
+                alt: m.alt_key(),
+                meta: m.super_key(),
+            };
+            if self.scene.route_key(&edge) {
+                self.window.as_ref().unwrap().request_redraw();
+                return;
+            }
+            if let Some(activate) = self.scene.button_key(&edge) {
+                if activate {
+                    self.route(Input::Activate);
+                }
+                self.window.as_ref().unwrap().request_redraw();
+                return;
+            }
+        }
+        if !pressed {
+            return;
+        }
+
+        if shortcut
             && let Key::Character(c) = key
             && self.scene.gesture(
                 self.scene.focused().unwrap_or(self.scene.root()),
-                crate::ui::Gesture::Shortcut(c.to_lowercase(), self.shift),
+                crate::ui::Gesture::Shortcut(c.to_lowercase(), shift),
             )
         {
             self.window.as_ref().unwrap().request_redraw();
@@ -78,7 +128,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     {
                         self.route(Input::Tab(matches!(key, Key::Named(NamedKey::ArrowUp))))
                     }
-                    Key::Named(NamedKey::Tab) => self.route(Input::Tab(self.shift)),
+                    Key::Named(NamedKey::Tab) => self.route(Input::Tab(shift)),
                     Key::Named(NamedKey::Escape) => self.route(Input::Cancel),
                     Key::Named(NamedKey::Enter | NamedKey::Space) => self.route(Input::Activate),
                     _ => {}
@@ -87,17 +137,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             return;
         }
         let editor = self.scene.editor(self.scene.focused().unwrap()).unwrap();
-        if editor.composing() {
-            if matches!(key, Key::Named(NamedKey::Escape)) {
-                self.edit(Edit::Cancel)
-            }
-            return;
-        }
-        if self.shortcut {
+        if shortcut {
             if let Key::Character(c) = key {
                 match c.to_ascii_lowercase().as_str() {
                     "a" => self.edit(Edit::All),
-                    "z" if !self.shift => self.edit(Edit::Undo),
+                    "z" if !shift => self.edit(Edit::Undo),
                     "z" | "y" => self.edit(Edit::Redo),
                     "c" | "x" if !editor.selected().is_empty() => {
                         let selected = editor.selected().to_string();
@@ -125,21 +169,19 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             return;
         }
         match key {
-            Key::Named(NamedKey::Tab) => self.route(Input::Tab(self.shift)),
+            Key::Named(NamedKey::Tab) => self.route(Input::Tab(shift)),
             Key::Named(NamedKey::Escape) => self.route(Input::Cancel),
-            Key::Named(NamedKey::ArrowUp) if editor.is_multiline() => {
-                self.edit(Edit::Up(self.shift))
-            }
+            Key::Named(NamedKey::ArrowUp) if editor.is_multiline() => self.edit(Edit::Up(shift)),
             Key::Named(NamedKey::ArrowDown) if editor.is_multiline() => {
-                self.edit(Edit::Down(self.shift))
+                self.edit(Edit::Down(shift))
             }
             Key::Named(NamedKey::Enter) if editor.is_multiline() => {
                 self.edit(Edit::Commit("\n".into()))
             }
-            Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left(self.shift)),
-            Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right(self.shift)),
-            Key::Named(NamedKey::Home) => self.edit(Edit::Home(self.shift)),
-            Key::Named(NamedKey::End) => self.edit(Edit::End(self.shift)),
+            Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left(shift)),
+            Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right(shift)),
+            Key::Named(NamedKey::Home) => self.edit(Edit::Home(shift)),
+            Key::Named(NamedKey::End) => self.edit(Edit::End(shift)),
             Key::Named(NamedKey::Backspace) => self.edit(Edit::Backspace),
             Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
             _ => {

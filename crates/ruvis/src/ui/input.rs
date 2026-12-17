@@ -48,6 +48,8 @@ pub enum Input {
 pub(super) struct Interaction {
     pointer: Option<(i32, i32)>,
     keyboard: bool,
+    space: Option<Handle>,
+    values: HashMap<Handle, String>,
     controls: HashMap<Handle, (String, Role)>,
     focus: Option<Handle>,
     capture: Option<Handle>,
@@ -78,6 +80,23 @@ impl Scene {
         self.record(Event::Semantics(h));
         self.input.controls.insert(h, (label, role));
         Ok(())
+    }
+    /// Set a semantic value independently of the accessible name. None clears it.
+    /// A mounted editor always exposes its committed text.
+    pub fn set_accessible_value(&mut self, h: Handle, value: Option<String>) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(value) = value {
+            self.input.values.insert(h, value);
+        } else {
+            self.input.values.remove(&h);
+        }
+        Ok(())
+    }
+    /// Read the committed editor text or the explicit semantic value.
+    pub fn accessible_value(&self, h: Handle) -> Option<&str> {
+        self.editor(h)
+            .map(|e| e.text())
+            .or_else(|| self.input.values.get(&h).map(String::as_str))
     }
     /// Current name and role for a control.
     pub fn semantics(&self, h: Handle) -> Option<(&str, &Role)> {
@@ -144,6 +163,7 @@ impl Scene {
         if self.input.focus != h {
             self.edit(Edit::Cancel);
             self.invalidate_control(self.input.focus);
+            self.input.space = None;
             self.input.focus = h;
             self.record(Event::Focus(h));
             if let Some(h) = h.filter(|h| self.editor(*h).is_some()) {
@@ -161,6 +181,7 @@ impl Scene {
     }
     pub(super) fn forget(&mut self, h: Handle) {
         self.input.controls.remove(&h);
+        self.input.values.remove(&h);
         if self.captured() == Some(h) {
             self.capture_control(None)
         }
@@ -208,6 +229,35 @@ impl Scene {
     pub fn pointer_leave(&mut self) {
         self.input.pointer = None
     }
+    pub(super) fn cancel_space(&mut self) {
+        let old = self.input.space.take();
+        self.invalidate_control(old);
+    }
+    /// After route_key declines an event, apply button defaults. None means
+    /// unhandled. For Some(true) dispatch Input::Activate once. Some(false)
+    /// consumes the edge without activation.
+    pub fn button_key(&mut self, event: &KeyInput) -> Option<bool> {
+        let h = self.focused().filter(|h| {
+            self.eligible(*h) && matches!(self.semantics(*h), Some((_, Role::Button)))
+        })?;
+        match event.key.as_str() {
+            "Enter" => Some(event.pressed),
+            "Space" | " " if event.pressed => {
+                if !event.repeat {
+                    self.cancel_space();
+                    self.input.space = Some(h);
+                    self.invalidate_control(Some(h));
+                }
+                Some(false)
+            }
+            "Space" | " " => {
+                let activate = self.input.space == Some(h);
+                self.cancel_space();
+                Some(activate)
+            }
+            _ => None,
+        }
+    }
     /// Inspect a live control's interaction flags.
     pub fn control_state(&self, h: Handle) -> Result<ControlState, Error> {
         self.check(h)?;
@@ -216,7 +266,7 @@ impl Scene {
                 .input
                 .pointer
                 .is_some_and(|(x, y)| self.hit_test(x, y) == Some(h)),
-            pressed: self.captured() == Some(h),
+            pressed: self.captured() == Some(h) || self.input.space == Some(h),
             focus_visible: self.focused() == Some(h) && self.input.keyboard,
             disabled: self.nodes[&h.1].disabled,
         })
@@ -277,6 +327,7 @@ impl Scene {
                 return h.filter(|h| self.hit_test(x, y) == Some(*h));
             }
             Input::Cancel => {
+                self.cancel_space();
                 self.capture_control(None);
                 self.edit(Edit::Cancel);
             }

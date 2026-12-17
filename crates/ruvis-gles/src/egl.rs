@@ -15,7 +15,9 @@ type Handle = *mut c_void;
 type Bool = u32;
 const END: i32 = 0x3038;
 
+type Post = unsafe extern "system" fn(Handle, Handle, i32, i32, i32, i32) -> Bool;
 struct Display {
+    post: Option<Post>,
     raw: Handle,
     config: Handle,
     egl: Library,
@@ -89,7 +91,21 @@ impl Display {
                 ),
                 "initialize D3D11",
             )?;
+            let extensions =
+                proc!(egl,b"eglQueryString",(Handle,i32)->*const std::ffi::c_char)(raw, 0x3055);
+            let post = if !extensions.is_null()
+                && std::ffi::CStr::from_ptr(extensions)
+                    .to_bytes()
+                    .split(|b| *b == b' ')
+                    .any(|s| s == b"EGL_NV_post_sub_buffer")
+            {
+                let address = get(c"eglPostSubBufferNV".as_ptr().cast());
+                (!address.is_null()).then(|| std::mem::transmute::<Handle, Post>(address))
+            } else {
+                None
+            };
             let mut d = Self {
+                post,
                 raw,
                 config: null_mut(),
                 egl,
@@ -131,6 +147,7 @@ impl Drop for Display {
     }
 }
 pub struct Context {
+    pub partial: bool,
     d: Rc<Display>,
     pub window: Arc<Window>,
     context: Handle,
@@ -154,6 +171,7 @@ impl Context {
                 return Err("Cannot create GLES 3 context".into());
             }
             let mut c = Self {
+                partial: false,
                 d,
                 window,
                 context,
@@ -203,12 +221,23 @@ impl Context {
                 else {
                     return Err("Expected HWND".into());
                 };
-                self.surface = proc!(self.d.egl,b"eglCreateWindowSurface",(Handle,Handle,Handle,*const i32)->Handle)(
-                    self.d.raw,
-                    self.d.config,
-                    h.hwnd.get() as Handle,
-                    [END].as_ptr(),
-                );
+                let create = proc!(self.d.egl,b"eglCreateWindowSurface",(Handle,Handle,Handle,*const i32)->Handle);
+                let native = h.hwnd.get() as Handle;
+                self.partial = false;
+                if self.d.post.is_some() {
+                    self.surface =
+                        create(self.d.raw, self.d.config, native, [0x30be, 1, END].as_ptr());
+                    if !self.surface.is_null() {
+                        let mut supported = 0;
+                        let query =
+                            proc!(self.d.egl,b"eglQuerySurface",(Handle,Handle,i32,*mut i32)->Bool);
+                        self.partial = query(self.d.raw, self.surface, 0x30be, &mut supported) != 0
+                            && supported == 1;
+                    }
+                }
+                if self.surface.is_null() {
+                    self.surface = create(self.d.raw, self.d.config, native, [END].as_ptr());
+                }
                 if self.surface.is_null() {
                     return Err("Cannot create EGL window surface".into());
                 }
@@ -225,9 +254,20 @@ impl Context {
             )
         }
     }
-    pub fn swap(&self) -> Result<(), String> {
+    pub fn swap(&self, damage: Option<[i32; 4]>) -> Result<(), String> {
         self.window.pre_present_notify();
         unsafe {
+            if self.partial
+                && let Some(post) = self.d.post
+            {
+                // NV_post_sub_buffer preserves the color buffer, including on
+                // full posts. A plain swap would invalidate the next partial draw.
+                let [l, t, r, b] = damage.unwrap_or([0, 0, self.size[0], self.size[1]]);
+                return check(
+                    post(self.d.raw, self.surface, l, self.size[1] - b, r - l, b - t),
+                    "post sub-buffer",
+                );
+            }
             check(
                 proc!(self.d.egl,b"eglSwapBuffers",(Handle,Handle)->Bool)(self.d.raw, self.surface),
                 "swap buffers",

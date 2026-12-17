@@ -25,7 +25,7 @@ pub mod resources;
 mod route;
 mod rows;
 pub use resources::{Canvas, ImageCache, ImageFit};
-pub use route::Gesture;
+pub use route::{Gesture, KeyInput};
 mod scroll;
 pub use clock::ClockId;
 pub use scroll::ScrollKey;
@@ -163,6 +163,12 @@ pub struct Stats {
     /// Instanced draw calls issued by the GPU backend.
     #[cfg(feature = "gles")]
     pub gpu_batches: usize,
+    /// Allocated RGBA8 glyph and image atlas payload.
+    #[cfg(feature = "gles")]
+    pub gpu_atlas_bytes: usize,
+    /// Whether the window uses a preserved EGL color buffer and partial posts.
+    #[cfg(feature = "gles")]
+    pub gpu_partial: bool,
     /// Number of atlas uploads in this frame.
     #[cfg(feature = "gles")]
     pub gpu_uploads: usize,
@@ -475,6 +481,9 @@ impl Scene {
                             n.gradient
                                 .is_some_and(|g| g.from == Ink::Accent || g.to == Ink::Accent)
                                 || n.visual.accent()
+                                || n.editor
+                                    .as_ref()
+                                    .is_some_and(|e| e.ink == Some(Ink::Accent))
                                 || n.decoration.border == Some(Ink::Accent)
                                 || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
                         }) {
@@ -544,15 +553,25 @@ impl Scene {
             .popup_position(key, l.size.width, l.size.height)
             .unwrap_or((x + l.location.x, y + l.location.y));
         let s = self.scale;
-        let bounds = Rect::new(
-            (x * s).floor() as i32,
-            (y * s).floor() as i32,
-            ((x + l.size.width) * s).ceil() as i32,
-            ((y + l.size.height) * s).ceil() as i32,
-        );
         let p = self.layout.parent(key).map(|id| &self.nodes[&id]);
         let affine = self.nodes[&key].affine;
         let transformed = p.is_some_and(|v| v.transformed) || affine != Affine::default();
+        // Snap shared layout edges in logical space before device scaling.
+        // Keep conservative coverage for transforms, hairlines and the viewport.
+        let edges = |start: f32, size: f32| {
+            let end = start + size;
+            if !transformed && key != self.root && size >= 1. {
+                let snap = |v: f32| ((v + 0.5).floor() * s).round() as i32;
+                let pair = (snap(start), snap(end));
+                if pair.0 < pair.1 {
+                    return pair;
+                }
+            }
+            ((start * s).floor() as i32, (end * s).ceil() as i32)
+        };
+        let (left, right) = edges(x, l.size.width);
+        let (top, bottom) = edges(y, l.size.height);
+        let bounds = Rect::new(left, top, right, bottom);
         let world = p
             .map_or(Transform::identity(), |p| p.world)
             .pre_concat(bounds.map_or(Transform::identity(), |b| affine.matrix(b, s)));

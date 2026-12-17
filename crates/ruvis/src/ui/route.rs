@@ -7,7 +7,8 @@ pub enum Gesture {
     Context(i32, i32),
     /// Two presses on the same control.
     Double(i32, i32),
-    /// Captured pointer offset from press.
+    /// Captured pointer offset from press in physical pixels. Return true
+    /// to claim the drag and suppress activation on release.
     Drag(i32, i32),
     /// Release after dragging.
     Drop(i32, i32),
@@ -16,15 +17,74 @@ pub enum Gesture {
     /// Platform command key with character and shift modifier.
     Shortcut(String, bool),
 }
+/// Logical keyboard event delivered before built-in desktop actions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyInput {
+    /// Logical character or named key such as ArrowDown, Space or Escape.
+    pub key: String,
+    /// True on key down, false on key up.
+    pub pressed: bool,
+    /// True for auto-repeated presses.
+    pub repeat: bool,
+    /// Shift modifier.
+    pub shift: bool,
+    /// Control modifier.
+    pub ctrl: bool,
+    /// Alt or Option modifier.
+    pub alt: bool,
+    /// Windows or Command modifier.
+    pub meta: bool,
+}
+type KeyListener = Box<dyn FnMut(Handle, &KeyInput) -> bool>;
 type Listener = Box<dyn FnMut(Handle, &Gesture) -> bool>;
 #[derive(Default)]
 pub(super) struct Router {
     listeners: HashMap<Handle, Listener>,
+    keys: HashMap<Handle, KeyListener>,
     last: Option<(Handle, Instant, i32, i32)>,
     press: Option<(Handle, i32, i32, bool)>,
     bar: Option<(Handle, usize, f32, f64)>,
 }
 impl Scene {
+    /// Replace a keyboard listener. Return true to consume the event before
+    /// built-in editing, shortcuts, scrolling and activation.
+    pub fn on_key(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(Handle, &KeyInput) -> bool + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        self.router.keys.insert(h, Box::new(f));
+        Ok(())
+    }
+    /// Offer an event to the focused target and its ancestors. Returns whether
+    /// consumed. IME composition keeps ownership of its keys. The caller runs
+    /// any platform defaults for unconsumed presses.
+    pub fn route_key(&mut self, event: &KeyInput) -> bool {
+        let target = self.focused().unwrap_or(self.root());
+        if (target != self.root() && !self.eligible(target))
+            || self.editor(target).is_some_and(|e| e.composing())
+        {
+            return false;
+        }
+        let mut id = Some(target.1);
+        while let Some(k) = id {
+            let h = Handle(self.id, k);
+            if !self.in_scope(h) {
+                break;
+            }
+            if let Some(f) = self.router.keys.get_mut(&h)
+                && f(target, event)
+            {
+                if matches!(event.key.as_str(), "Space" | " ") && !event.pressed {
+                    self.cancel_space();
+                }
+                return true;
+            }
+            id = self.layout.parent(k);
+        }
+        false
+    }
     /// Replace an action listener. Return true to stop propagation.
     pub fn on_gesture(
         &mut self,
@@ -57,6 +117,7 @@ impl Scene {
     }
     pub(super) fn clear_route(&mut self, h: Handle) {
         self.router.listeners.remove(&h);
+        self.router.keys.remove(&h);
         if self.router.last.is_some_and(|v| v.0 == h) {
             self.router.last = None
         }
@@ -98,9 +159,12 @@ impl Scene {
             let dx = x.saturating_sub(a);
             let dy = y.saturating_sub(b);
             if drag || dx.unsigned_abs().max(dy.unsigned_abs()) >= 4 {
-                self.router.press = Some((h, a, b, true));
-                self.gesture(h, Gesture::Drag(dx, dy));
-                return true;
+                let handled = self.gesture(h, Gesture::Drag(dx, dy));
+                if drag || handled {
+                    self.router.press = Some((h, a, b, true));
+                    self.router.last = None;
+                    return true;
+                }
             }
         }
         false

@@ -362,7 +362,11 @@ impl Fonts {
         if u64::from(width) * u64::from(height) > 32_000_000 {
             return Err(Error::Surface);
         }
-        let v = &node.visual;
+        let v = if node.editor.is_some() && matches!(node.visual, Visual::Panel(..)) {
+            &Visual::Empty
+        } else {
+            &node.visual
+        };
         let mut layer = Pixmap::new(width, height).ok_or(Error::Surface)?;
         let rgb = |ink: &Ink| {
             let c = match ink {
@@ -542,6 +546,7 @@ impl Scene {
                     e,
                     self.scale,
                     focused == Some(cmd.node),
+                    self.accent,
                 );
             }
             if self.fonts.cache.image_cache.len() > 1024
@@ -818,8 +823,8 @@ impl Scene {
                 continue;
             }
             if let Visual::Panel(ink, radius) = n.visual
-                && n.editor.is_none()
-                && (n.decoration != Decoration::default()
+                && (n.editor.is_some()
+                    || n.decoration != Decoration::default()
                     || alpha(ink) != 255
                     || transformed
                     || n.gradient.is_some())
@@ -870,8 +875,10 @@ impl Scene {
                         }
                     }
                 }
-                stats.painted += 1;
-                continue;
+                if n.editor.is_none() {
+                    stats.painted += 1;
+                    continue;
+                }
             }
             if let Visual::Panel(ink, 0.) = n.visual
                 && n.editor.is_none()
@@ -947,7 +954,14 @@ impl Scene {
 }
 
 impl Fonts {
-    fn field(&mut self, layer: &mut Pixmap, e: &mut Editor, scale: f32, focused: bool) {
+    fn field(
+        &mut self,
+        layer: &mut Pixmap,
+        e: &mut Editor,
+        scale: f32,
+        focused: bool,
+        accent: u32,
+    ) {
         use unicode_segmentation::UnicodeSegmentation;
         let text = e.display();
         let pad = 10. * scale;
@@ -1049,17 +1063,27 @@ impl Fonts {
                 layer.fill_rect(r, &paint, Transform::identity(), None);
             }
         };
+        let foreground = e.ink.map(|ink| {
+            let c = solid(ink, accent);
+            Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, alpha(ink))
+        });
         for (x, y, w, h, c) in marks {
             rect(x, y, w, h, c)
         }
         buf.draw(
             self.system.as_mut().unwrap(),
             &mut self.cache,
-            Color::rgb(32, 33, 57),
+            foreground.unwrap_or(Color::rgb(32, 33, 57)),
             |x, y, w, h, c| rect(x as f32, y as f32, w as f32, h as f32, c),
         );
         if focused && cursor.is_some() {
-            rect(cx, cy, scale.max(1.), line, Color::rgb(74, 53, 185))
+            rect(
+                cx,
+                cy,
+                scale.max(1.),
+                line,
+                foreground.unwrap_or(Color::rgb(74, 53, 185)),
+            )
         }
     }
 }
