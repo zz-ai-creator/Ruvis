@@ -122,7 +122,7 @@ impl Scene {
     }
     pub(super) fn invalidate_style(&mut self, h: Handle) {
         let n = self.nodes.get_mut(&h.1).unwrap();
-        n.layer = None;
+        n.clear_layer();
         for r in [n.shadow_clip, n.draw.map(|d| d.clip)]
             .into_iter()
             .flatten()
@@ -224,6 +224,12 @@ impl Scene {
             self.invalidate_style(h);
             let n = self.nodes.get_mut(&h.1).unwrap();
             n.intrinsic = None;
+            if value.wrap {
+                self.wrapped.insert(h.1);
+            } else {
+                self.wrapped.remove(&h.1);
+            }
+            n.flow = None;
             n.text_style = value;
             if let Some(e) = &mut n.editor {
                 e.stops.clear();

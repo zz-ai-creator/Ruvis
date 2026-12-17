@@ -172,10 +172,9 @@ fn invalid_line_count_rejects_the_whole_batch() {
     assert_eq!(edges(&s, h), [0, 0, 20, 20]);
 }
 
-/// A float beside a wrapped label exercises the rectangular leaf contract.
-/// A future inline formatter must query a new interval for each line.
+/// The first two lines must avoid the float. Later lines regain the full width.
 #[test]
-fn float_and_wrapped_label_use_separate_box_and_text_measurements() {
+fn wrapped_labels_reflow_beside_floats_and_after_updates() {
     let mut s = Scene::new(200, 160, 1.).unwrap();
     let parent = s
         .append(
@@ -229,5 +228,42 @@ fn float_and_wrapped_label_use_separate_box_and_text_measurements() {
     let metrics = s.text_metrics(text, Some((r - l) as f32)).unwrap();
     assert!(metrics.height > 20.);
     assert_eq!(b - t, metrics.height.ceil() as i32);
-    eprintln!("Float beside rectangular text box: {l},{t}..{r},{b}");
+    let first_ink = |s: &Scene, y: usize| {
+        (0..200)
+            .find(|x| (y..y + 20).any(|row| s.pixels()[row * 200 + x] != 0xffffff))
+            .unwrap()
+    };
+    assert!(first_ink(&s, 0) >= 80 && first_ink(&s, 20) >= 80);
+    assert!(first_ink(&s, 40) < 80);
+    s.apply(vec![Change::Visual(
+        text,
+        Visual::Text("Short".into(), 16., 400, Ink::Rgb(0)),
+    )])
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(edges(&s, text), [0, 0, 200, 20]);
+    update(
+        &mut s,
+        float,
+        Style {
+            float: Float::Right,
+            display: Display::Block,
+            ..sized(80., 30.)
+        },
+    );
+    assert!(first_ink(&s, 0) < 80);
+    update(
+        &mut s,
+        float,
+        Style {
+            float: Float::Left,
+            display: Display::Block,
+            ..sized(200., 40.)
+        },
+    );
+    assert_eq!(edges(&s, text), [0, 0, 200, 60]);
+    assert!(s.pixels()[..40 * 200].iter().all(|p| *p == 0xffffff));
+    s.remove(float).unwrap();
+    s.render().unwrap();
+    assert_eq!(edges(&s, text), [0, 0, 200, 20]);
 }

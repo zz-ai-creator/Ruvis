@@ -11,6 +11,7 @@ flat in vec4 border;
 flat in vec4 mode;
 flat in vec4 data;
 uniform sampler2D source;
+uniform vec2 viewport;
 out vec4 color;
 
 float distanceToEdges(vec2 p,vec4 edges,vec4 corners) {
@@ -24,7 +25,7 @@ float distanceToEdges(vec2 p,vec4 edges,vec4 corners) {
 float distanceToBox(vec2 p){return distanceToEdges(p,box,radii);}
 void main(){
     float opacity=mode.y;
-    if(mode.x==1.) {
+    if(mode.x==1. || mode.x==4.) {
         color=texelFetch(source,ivec2(floor(pixel-box.xy+data.xy)),0)*opacity;
         return;
     }
@@ -32,7 +33,7 @@ void main(){
     float coverage=clamp(.5-d,0.,1.);
     if(mode.x==3.) {
         ivec2 xy=ivec2(floor(pixel-data.xy));
-        xy.y=int(data.z)-1-xy.y;
+        if(viewport.y>0.) xy.y=int(data.z)-1-xy.y;
         float a=1.-opacity*(mode.w>0.?coverage:1.);
         color=vec4(texelFetch(source,xy,0).rgb*a,a);
         return;

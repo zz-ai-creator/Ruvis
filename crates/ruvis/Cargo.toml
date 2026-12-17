@@ -14,10 +14,11 @@ include = ["src/**/*.rs", "examples/**", "tests/**", "LICENSE", "Cargo.toml"]
 [features]
 default = []
 gles = ["desktop", "dep:ruvis-gles"]
-ui = ["dep:image", "dep:taffy", "dep:resvg", "dep:cosmic-text", "dep:unicode-segmentation"]
+ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:cosmic-text", "dep:unicode-segmentation"]
 desktop = ["ui", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:arboard"]
 
 [target.'cfg(windows)'.dependencies]
+ruvis-dwrite = { path = "../ruvis-dwrite", version = "=0.1.0-alpha.1", optional = true }
 ruvis-gles = { path = "../ruvis-gles", version = "=0.1.0-alpha.1", optional = true }
 
 [dependencies]

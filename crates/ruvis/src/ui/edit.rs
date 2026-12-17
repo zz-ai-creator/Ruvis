@@ -486,7 +486,7 @@ impl Scene {
     }
     pub(super) fn refresh_field(&mut self, h: Handle) {
         if let Some(n) = self.nodes.get_mut(&h.1) {
-            n.layer = None;
+            n.clear_layer();
             self.invalidate_control(Some(h));
         }
     }

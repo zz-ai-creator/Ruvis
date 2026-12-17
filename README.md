@@ -47,6 +47,7 @@ menu color transition.
 ## Workspace
 
 - [crates/ruvis/src](crates/ruvis/src) contains the public library, geometry core, retained UI and desktop host.
+- [crates/ruvis-dwrite](crates/ruvis-dwrite) isolates Windows DirectWrite glyph mask generation for the UI feature.
 - [crates/ruvis/tests](crates/ruvis/tests) exercises the public API.
 - [crates/ruvis/examples](crates/ruvis/examples) contains the settings preview and its artwork.
 - [docs](docs/) contains engine design and milestones.

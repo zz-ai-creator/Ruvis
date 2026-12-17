@@ -21,7 +21,35 @@ impl Scene {
     pub fn set_angle_readback(&mut self, enabled: bool) {
         self.readback = enabled
     }
-    fn redraw_all(&mut self) {
+    /// Render a complete offscreen D3D11 frame into pixels(). This diagnostic
+    /// creates a fresh ANGLE context and synchronously reads back its canvas.
+    /// No software fallback is attempted.
+    pub fn render_angle(&mut self) -> Result<Stats, String> {
+        let mut gpu = Graphics {
+            driver: Driver::offscreen(self.angle_adapter)?,
+            atlas: Atlas::default(),
+        };
+        gpu.driver.begin([self.width as i32, self.height as i32])?;
+        self.redraw_all();
+        let frame = self.render_to(|s, parts, stats| {
+            if s.list.iter().any(|d| s.nodes[&d.node.1].transformed) {
+                return Err(Error::Surface);
+            }
+            s.dispatch_frame(&mut gpu, parts, stats)
+        });
+        // Keep the completed frame observable until another backing store takes over.
+        self.offscreen_frame = true;
+        let mut stats = frame.map_err(|e| format!("Offscreen rendering failed: {e:?}"))?;
+        if let Err(reason) = gpu.driver.read_rgb(&mut self.pixels) {
+            self.redraw_all();
+            return Err(reason);
+        }
+        stats.gpu_renderer = Some(gpu.driver.renderer.clone());
+        stats.gpu_batches = gpu.driver.calls;
+        stats.gpu_atlas_bytes = gpu.driver.atlas_bytes();
+        Ok(stats)
+    }
+    pub(super) fn redraw_all(&mut self) {
         self.damage
             .reset(Rect::new(0, 0, self.width as i32, self.height as i32).unwrap());
     }
@@ -148,6 +176,7 @@ impl Slot {
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Resource {
     Glyph(CacheKey, u32),
+    Lcd(CacheKey, u32),
     Layer(Handle),
 }
 #[derive(Clone, Copy)]
@@ -355,19 +384,62 @@ impl Graphics {
                 }
                 self.driver.add(q)
             }
-            Visual::Text(text, size, weight, ink) if n.editor.is_none() => {
+            Visual::Text(_, _, _, ink) if n.editor.is_none() => {
                 let mut style = n.text_style.clone();
                 style.line_height = style.line_height.map(|h| h * s.scale);
                 let [left, top, right] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let width =
                     (style != TextStyle::default()).then_some((r - x - left - right).max(1) as f32);
                 let (x, y) = (x + left, y + top);
-                let buffer = s.fonts.styled(text, size * s.scale, *weight, &style, width);
+                let buffer = n.label_buffer(&mut s.fonts, s.scale, width);
                 let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
                 for run in paint::aligned_runs(&buffer, s.scale) {
                     for glyph in run.glyphs {
-                        let g = glyph.physical((0., run.line_y), 1.);
-                        if let Some(e) = self.glyph(&mut s.fonts, g.cache_key, c, stats)? {
+                        let g = glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y), 1.);
+                        if paint::alpha(*ink) == 255
+                            && let Some(glyph) = s.fonts.lcd.glyph(
+                                s.fonts.system.as_ref().unwrap(),
+                                glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y), 1.),
+                            )
+                        {
+                            let mask = &glyph.mask;
+                            if mask.width == 0 || mask.height == 0 {
+                                continue;
+                            }
+                            let id = Resource::Lcd(glyph.key, c);
+                            let entry = if let Some(e) = self.atlas.slots.get(&id) {
+                                *e
+                            } else {
+                                let coverage = s.fonts.lcd.coverage(c >> 8);
+                                let pixels: Vec<_> = mask
+                                    .pixels
+                                    .chunks_exact(3)
+                                    .flat_map(|p| {
+                                        let [r, g, b] = coverage
+                                            .rgb(p, f32::from_bits(glyph.key.font_size_bits));
+                                        [r, g, b, 255]
+                                    })
+                                    .collect();
+                                stats.rasterized += 1;
+                                self.upload(
+                                    id,
+                                    [mask.width as i32, mask.height as i32],
+                                    [0, 0],
+                                    &pixels,
+                                    stats,
+                                )?
+                            };
+                            let (l, t) = (x + glyph.x, y + glyph.y);
+                            if let Some(bounds) =
+                                Rect::new(l, t, l + entry.size[0], t + entry.size[1])
+                                && let Some(region) = bounds.intersection(clip)
+                            {
+                                let mut q = quad(bounds, region, 4., opacity);
+                                q[2] = color(*ink);
+                                q[8] = [entry.pos[0] as f32, entry.pos[1] as f32, 0., 0.];
+                                self.driver.add(q);
+                            }
+                        } else if let Some(e) = self.glyph(&mut s.fonts, g.cache_key, c, stats)? {
                             self.sprite(e, x + g.x, y + g.y, clip, opacity)
                         }
                     }
@@ -594,7 +666,69 @@ impl Backend for Graphics {
 
 #[cfg(test)]
 mod tests {
+    static EVENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::*;
+    #[test]
+    #[ignore = "requires Windows ANGLE D3D11"]
+    fn offscreen_border_mesh() {
+        let _event = EVENT.lock().unwrap();
+        use taffy::prelude::*;
+        for k in [1, 2] {
+            let mut scene = Scene::new(240 * k, 120 * k, k as f32).unwrap();
+            for x in [16., 128.] {
+                let node = scene
+                    .append(
+                        scene.root(),
+                        Style {
+                            position: Position::Absolute,
+                            inset: taffy::Rect {
+                                left: length(x),
+                                top: length(16.),
+                                right: auto(),
+                                bottom: auto(),
+                            },
+                            size: Size {
+                                width: length(64.),
+                                height: length(64.),
+                            },
+                            border: taffy::Rect::length(4.),
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                    )
+                    .unwrap();
+                scene
+                    .set_border_colors(
+                        node,
+                        Some([0xff0000, 0x008000, 0x0000ff, 0xff00ff].map(Ink::Rgb)),
+                    )
+                    .unwrap();
+            }
+            scene.render().unwrap();
+            let software = scene.pixels().to_vec();
+            let stats = scene.render_angle().unwrap();
+            assert!(stats.gpu_renderer.is_some());
+            assert_eq!(scene.snapshot().unwrap().size, [240 * k, 120 * k]);
+            let px = |x: u32, y: u32| scene.pixels()[(y * 240 * k + x) as usize];
+            for x in [16, 128] {
+                assert_eq!(px((x + 32) * k, 17 * k), 0xff0000);
+                assert_eq!(px((x + 62) * k, 48 * k), 0x008000);
+                assert_eq!(px((x + 32) * k, 78 * k), 0x0000ff);
+                assert_eq!(px((x + 1) * k, 48 * k), 0xff00ff);
+                eprintln!(
+                    "{k} {x} {:?}",
+                    (1..=4 * k)
+                        .map(|i| px((x + 64) * k - i, 80 * k - i) & 255)
+                        .collect::<Vec<_>>()
+                );
+            }
+            let gpu = scene.pixels().to_vec();
+            scene.render().unwrap();
+            assert_eq!(scene.pixels(), software);
+            scene.render_angle().unwrap();
+            assert_eq!(scene.pixels(), gpu);
+        }
+    }
     #[test]
     fn partition_covers_every_pixel_once_even_at_clipped_edges() {
         let outer = Rect::new(3, 7, 11, 12).unwrap();
@@ -899,6 +1033,54 @@ mod tests {
                     Visual::Text("Hg".into(), 18., 400, Ink::Rgb(0xffffff)),
                 )
                 .unwrap();
+            let flow = scene
+                .append(
+                    scene.root(),
+                    Style {
+                        position: Position::Absolute,
+                        display: Display::Block,
+                        inset: taffy::Rect {
+                            left: length(350.),
+                            top: length(100.),
+                            right: auto(),
+                            bottom: auto(),
+                        },
+                        size: Size {
+                            width: length(200.),
+                            height: length(140.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                )
+                .unwrap();
+            scene
+                .append(
+                    flow,
+                    Style {
+                        float: taffy::Float::Left,
+                        display: Display::Block,
+                        size: Size {
+                            width: length(60.),
+                            height: length(40.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0x7799cc), 0.),
+                )
+                .unwrap();
+            let copy=scene.append(flow,Style{display:Display::Block,..Default::default()},
+                Visual::Text("Lines start beside the float and extend to the full width after the floating margin box ends.".into(),14.,400,Ink::Rgb(0))).unwrap();
+            scene
+                .set_text_style(
+                    copy,
+                    TextStyle {
+                        wrap: true,
+                        line_height: Some(20.),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
             samples.push(container);
         }
         for alpha in [1., 0.5] {
@@ -908,6 +1090,14 @@ mod tests {
             let mut frame = None;
             assert_eq!(host.draw(&mut gpu, &window, &mut frame), None);
             assert!(frame.unwrap().gpu_atlas_bytes > 4);
+            for row in 100..240 {
+                let span = row * 840 + 350..row * 840 + 550;
+                assert_eq!(
+                    &cpu.pixels()[span.clone()],
+                    &gpu.pixels()[span],
+                    "flow row {row}"
+                );
+            }
             if alpha == 1. {
                 for (x, y, c) in [
                     (250, 102, 0xff0000),
@@ -1004,6 +1194,7 @@ mod tests {
     #[ignore = "Requires an interactive Windows desktop and ANGLE DLLs beside the test executable"]
     #[allow(deprecated)]
     fn swap_failure_replays_then_falls_back() {
+        let _event = EVENT.lock().unwrap();
         use winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows};
         let events = EventLoop::builder().with_any_thread(true).build().unwrap();
         verify_partial_frames(&events);

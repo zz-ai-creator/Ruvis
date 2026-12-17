@@ -22,7 +22,7 @@ flat out vec4 data;
 void main() {
     vec2 t = vec2(float(gl_VertexID & 1),float(gl_VertexID >> 1));
     pixel = mix(clipBox.xy,clipBox.zw,t);
-    gl_Position = vec4(pixel / viewport * vec2(2.,-2.) + vec2(-1.,1.),0.,1.);
+    gl_Position = vec4(pixel / viewport * vec2(2.,-2.) + vec2(-1.,sign(viewport.y)),0.,1.);
     box=bounds; c0=first; c1=last; axis=gradient;
     radii=corners; border=stroke; mode=params; data=extra;
 }

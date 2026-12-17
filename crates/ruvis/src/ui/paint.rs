@@ -231,7 +231,7 @@ pub(super) fn aligned_runs(
 
 fn draw_aligned(
     buffer: &Buffer,
-    origin_x: f32,
+    origin: impl Fn(usize, f32) -> (f32, f32),
     scale: f32,
     font_system: &mut FontSystem,
     cache: &mut SwashCache,
@@ -247,7 +247,7 @@ fn draw_aligned(
     for run in aligned_runs(buffer, scale) {
         for glyph in run.glyphs {
             renderer.glyph(
-                glyph.physical((origin_x, run.line_y), 1.),
+                glyph.physical(origin(run.line_i, run.line_y), 1.),
                 glyph
                     .color_opt
                     .unwrap_or_else(|| color(run.line_i, glyph.start, glyph.end)),
@@ -291,6 +291,15 @@ impl Scene {
         let Visual::Text(t, size, weight, _) = &n.visual else {
             return Err(Error::Invalid);
         };
+        if let Some(f) = &n.flow
+            && width.is_none_or(|w| w == f.width)
+        {
+            return Ok(TextMetrics {
+                baseline: f.first,
+                width: f.advance,
+                height: f.height,
+            });
+        }
         let b = self.fonts.styled(t, *size, *weight, &n.text_style, width);
         let mut m = TextMetrics {
             baseline: 0.,
@@ -310,6 +319,8 @@ impl Scene {
 impl Default for Fonts {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            lcd: Default::default(),
             system: None,
             #[cfg(feature = "desktop")]
             pending: None,
@@ -327,6 +338,8 @@ struct Shaped {
     width: Option<f32>,
 }
 pub(super) struct Fonts {
+    #[cfg(windows)]
+    pub(super) lcd: lcd::Cache,
     #[cfg(feature = "desktop")]
     pending: Option<std::thread::JoinHandle<FontSystem>>,
     shapes: VecDeque<Shaped>,
@@ -543,20 +556,20 @@ impl Fonts {
                     None,
                 );
             }
-            Visual::Text(text, size, weight, ink) => {
+            Visual::Text(_, _, _, ink) => {
                 let [r, g, b] = rgb(ink);
                 let mut style = node.text_style.clone();
                 style.line_height = style.line_height.map(|v| v * scale);
                 let [left, top, right] = node.text_insets.map(|v| (v * scale).round());
                 let limit = (style != TextStyle::default()).then_some((w - left - right).max(1.));
-                let buffer = self.styled(text, size * scale, *weight, &style, limit);
+                let buffer = node.label_buffer(self, scale, limit);
                 let mut p = sk::Paint {
                     anti_alias: false,
                     ..Default::default()
                 };
                 draw_aligned(
                     &buffer,
-                    0.,
+                    |line, y| node.text_origin(line, scale, y),
                     scale,
                     self.system.as_mut().unwrap(),
                     &mut self.cache,
@@ -627,7 +640,10 @@ impl Scene {
     }
     /// Count of cached short text layouts and glyph images.
     pub fn text_cache_entries(&self) -> (usize, usize) {
-        (self.fonts.shapes.len(), self.fonts.cache.image_cache.len())
+        let count = self.fonts.cache.image_cache.len();
+        #[cfg(windows)]
+        let count = count + self.fonts.lcd.len();
+        (self.fonts.shapes.len(), count)
     }
     pub(super) fn prepare_layer(
         &mut self,
@@ -1006,7 +1022,8 @@ impl Scene {
                 continue;
             }
             if let Visual::Panel(ink, radius) = n.visual
-                && (single
+                && (radius > 0.
+                    || single
                     || n.editor.is_some()
                     || n.border_colors.is_some()
                     || n.decoration != Decoration::default()
@@ -1103,7 +1120,12 @@ impl Scene {
                         }
                         let d = distance(local, radii, p.x, p.y);
                         let dst = &mut self.pixels[y as usize * stride + x as usize];
-                        blend(dst, ink, self.accent, (0.5 - d).clamp(0., 1.));
+                        let cover = (0.5 - d).clamp(0., 1.);
+                        if cover > 0. && cover < 1. {
+                            blend_single(dst, premultiplied(ink, self.accent, 1.), cover);
+                        } else {
+                            blend(dst, ink, self.accent, cover);
+                        }
                         let coverage = (0.5 - d).clamp(0., 1.) - inner(p.x, p.y, d);
                         if stroke > 0.
                             && coverage > 0.
@@ -1136,6 +1158,32 @@ impl Scene {
                 continue;
             }
             let [x, y, _, _] = local.edges();
+            #[cfg(windows)]
+            if let Visual::Text(_, _, _, ink) = &n.visual
+                && !transformed
+                && n.editor.is_none()
+                && alpha(*ink) == 255
+            {
+                let [left, top, right] = n.text_insets.map(|v| (v * self.scale).round() as i32);
+                let mut style = n.text_style.clone();
+                style.line_height = style.line_height.map(|h| h * self.scale);
+                let width = (style != TextStyle::default())
+                    .then_some((local.edges()[2] - x - left - right).max(1) as f32);
+                let color = solid(*ink, self.accent);
+                if n.lcd_layer
+                    .as_ref()
+                    .is_none_or(|cache| cache.width != width)
+                {
+                    let layer = lcd::Layer::build(n, &mut self.fonts, self.scale, width, color);
+                    stats.rasterized += usize::from(layer.is_some());
+                    self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer;
+                }
+                if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {
+                    layer.paint(&mut self.pixels, stride, clip, color, [x + left, y + top]);
+                    stats.painted += 1;
+                    continue;
+                }
+            }
             let density = self.prepare_layer(cmd, local, transformed, focused, stats)?;
             stats.painted += 1;
             let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
@@ -1399,7 +1447,7 @@ impl Fonts {
         // it after rasterization loses the subpixel phase of aligned text.
         draw_aligned(
             &buf,
-            paint_left,
+            |_, y| (paint_left, y),
             scale,
             self.system.as_mut().unwrap(),
             &mut self.cache,
@@ -1438,6 +1486,57 @@ impl Fonts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn system_face_for_shaped_label() {
+        let mut fonts = Fonts::default();
+        for (size, height) in [(14., 20.), (32., 44.)] {
+            let style = TextStyle {
+                families: vec!["Segoe UI".into()],
+                line_height: Some(height),
+                ..Default::default()
+            };
+            let b = fonts.styled("H", size, 400, &style, Some(100.));
+            let run = aligned_runs(&b, 1.).next().unwrap();
+            let glyph = &run.glyphs[0];
+            let face = fonts
+                .system
+                .as_ref()
+                .unwrap()
+                .db()
+                .face(glyph.font_id)
+                .unwrap();
+            eprintln!(
+                "Size {size} font {:?} PostScript {} glyph {} weight {:?} advance {} baseline {}",
+                glyph.font_id,
+                face.post_script_name,
+                glyph.glyph_id,
+                face.weight,
+                glyph.w,
+                run.line_y
+            );
+            if fonts
+                .system
+                .as_ref()
+                .unwrap()
+                .db()
+                .faces()
+                .any(|info| info.post_script_name == "SegoeUI")
+            {
+                assert_eq!(face.post_script_name, "SegoeUI");
+                assert_eq!(face.weight, Weight(400));
+                assert!(
+                    fonts
+                        .lcd
+                        .glyph(
+                            fonts.system.as_ref().unwrap(),
+                            glyph.physical((0., run.line_y), 1.)
+                        )
+                        .is_some()
+                );
+            }
+        }
+    }
     #[cfg(target_os = "windows")]
     #[test]
     fn browser_line_boxes_at_multiple_scales() {

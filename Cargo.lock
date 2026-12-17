@@ -2058,11 +2058,19 @@ dependencies = [
  "cosmic-text",
  "image",
  "resvg",
+ "ruvis-dwrite",
  "ruvis-gles",
  "softbuffer",
  "taffy",
  "unicode-segmentation",
  "winit",
+]
+
+[[package]]
+name = "ruvis-dwrite"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

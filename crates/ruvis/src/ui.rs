@@ -33,8 +33,11 @@ mod edit;
 mod input;
 pub use edit::{Edit, Editor};
 mod backend;
+mod flow;
 #[cfg(all(feature = "gles", windows))]
 pub(crate) mod gpu;
+#[cfg(windows)]
+mod lcd;
 mod paint;
 pub use input::{Input, Role};
 pub use paint::TextMetrics;
@@ -217,6 +220,7 @@ struct Node {
     ordered_children: usize,
     decoration: Decoration,
     text_style: TextStyle,
+    flow: Option<flow::Flow>,
     shadow_clip: Option<Rect>,
     disabled: bool,
     focus_ring: bool,
@@ -229,10 +233,25 @@ struct Node {
     visual: Visual,
     intrinsic: Option<Size<f32>>,
     layer: Option<Pixmap>,
+    #[cfg(windows)]
+    lcd_layer: Option<lcd::Layer>,
     draw: Option<Draw>,
     measures: usize,
 }
 impl Node {
+    fn clear_layer(&mut self) {
+        self.layer = None;
+        #[cfg(windows)]
+        {
+            self.lcd_layer = None;
+        }
+    }
+    fn layer_bytes(&self) -> usize {
+        let size = self.layer.as_ref().map_or(0, |p| p.data().len());
+        #[cfg(windows)]
+        let size = size + self.lcd_layer.as_ref().map_or(0, lcd::Layer::bytes);
+        size
+    }
     fn new(visual: Visual) -> Self {
         Self {
             tracks: [None; 3],
@@ -252,6 +271,7 @@ impl Node {
             editor: None,
             decoration: Default::default(),
             text_style: Default::default(),
+            flow: None,
             shadow_clip: None,
             disabled: false,
             focus_ring: true,
@@ -263,6 +283,8 @@ impl Node {
             visual,
             intrinsic: None,
             layer: None,
+            #[cfg(windows)]
+            lcd_layer: None,
             draw: None,
             measures: 0,
         }
@@ -270,6 +292,7 @@ impl Node {
 }
 /// Retained UI state and its CPU backing store. Own on the UI thread.
 pub struct Scene {
+    wrapped: std::collections::HashSet<NodeId>,
     router: route::Router,
     appearance: Appearance,
     trace: contract::Trace,
@@ -297,6 +320,8 @@ pub struct Scene {
     angle_adapter: Option<u64>,
     #[cfg(all(feature = "gles", windows))]
     readback: bool,
+    #[cfg(all(feature = "gles", windows))]
+    offscreen_frame: bool,
     fonts: paint::Fonts,
 }
 impl Scene {
@@ -307,6 +332,7 @@ impl Scene {
         layout.disable_rounding();
         let root = layout.new_leaf(Style::default()).unwrap();
         let mut scene = Self {
+            wrapped: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             trace: Default::default(),
             appearance: Default::default(),
@@ -334,6 +360,8 @@ impl Scene {
             angle_adapter: None,
             #[cfg(all(feature = "gles", windows))]
             readback: false,
+            #[cfg(all(feature = "gles", windows))]
+            offscreen_frame: false,
             fonts: Default::default(),
         };
         scene.resize(width, height, scale)?;
@@ -362,7 +390,7 @@ impl Scene {
         }
         if scale != self.scale {
             for n in self.nodes.values_mut() {
-                n.layer = None;
+                n.clear_layer();
             }
         }
         self.width = w;
@@ -424,6 +452,7 @@ impl Scene {
         }
         self.clear_route(h);
         self.forget(h);
+        self.wrapped.remove(&h.1);
         let removed = self.nodes.remove(&h.1).unwrap();
         if let Some(rect) = removed.shadow_clip {
             self.damage.invalidate(rect)
@@ -482,12 +511,13 @@ impl Scene {
                         && (matches!(n.visual, Visual::Text(..) | Visual::Picture(_))
                             || matches!(v, Visual::Text(..) | Visual::Picture(_)))
                     {
+                        n.flow = None;
                         n.intrinsic = None;
                         self.layout.mark_dirty(h.1).unwrap();
                         self.dirty = true;
                     }
                     n.visual = v;
-                    n.layer = None;
+                    n.clear_layer();
                 }
                 Change::Accent(rgb) => {
                     if self.accent != rgb {
@@ -507,7 +537,7 @@ impl Scene {
                                 || n.border_colors.is_some_and(|c| c.contains(&Ink::Accent))
                                 || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
                         }) {
-                            n.layer = None;
+                            n.clear_layer();
                             if let Some(r) = n.shadow_clip {
                                 self.damage.invalidate(r)
                             }
@@ -544,12 +574,7 @@ impl Scene {
     pub fn pixel_bytes(&self) -> usize {
         self.pixels.capacity() * 4
             + self.software.bytes()
-            + self
-                .nodes
-                .values()
-                .filter_map(|n| n.layer.as_ref())
-                .map(|p| p.data().len())
-                .sum::<usize>()
+            + self.nodes.values().map(Node::layer_bytes).sum::<usize>()
     }
     /// Last display list, including transparent containers.
     pub fn display_list(&self) -> &[Draw] {
@@ -632,7 +657,7 @@ impl Scene {
             let next = [insets.left, insets.top, insets.right];
             if n.text_insets != next {
                 n.text_insets = next;
-                n.layer = None;
+                n.clear_layer();
                 if let Some(d) = draw {
                     self.damage.invalidate(d.clip);
                 }
@@ -671,7 +696,7 @@ impl Scene {
                 }
             }
             if draw.is_none() {
-                n.layer = None;
+                n.clear_layer();
             }
             n.draw = draw;
         }
@@ -776,6 +801,10 @@ impl Scene {
         &mut self,
         submit: impl FnOnce(&mut Self, &[Rect], &mut Stats) -> Result<(), Error>,
     ) -> Result<Stats, Error> {
+        #[cfg(all(feature = "gles", windows))]
+        if std::mem::take(&mut self.offscreen_frame) {
+            self.redraw_all();
+        }
         let mut stats = Stats::default();
         if self.dirty {
             let size = Size {
@@ -788,7 +817,9 @@ impl Scene {
                 root.size = fixed;
                 self.layout.set_style(self.root, root).unwrap();
             }
-            for pass in 0..=1 + self.popup.len() {
+            let mut pass = 0;
+            let mut flow_passes = 0;
+            while pass <= 1 + self.popup.len() {
                 self.layout
                     .compute_layout_with_measure(
                         self.root,
@@ -814,6 +845,12 @@ impl Scene {
                                             }
                                             _ => None,
                                         });
+                                        if let Some(flow) = &n.flow {
+                                            return Size {
+                                                width: known.width.unwrap_or(flow.width),
+                                                height: known.height.unwrap_or(flow.height.ceil()),
+                                            };
+                                        }
                                         let m = self.fonts.measure_text(
                                             text,
                                             *size,
@@ -848,6 +885,11 @@ impl Scene {
                                     .border
                                     .resolve_or_zero(input.parent_size.width, |_, _| 0.);
                                 let inset = padding + border;
+                                if let Some(flow) = &n.flow {
+                                    output.baselines.first = Some(inset.top + flow.first);
+                                    output.baselines.last = Some(inset.top + flow.last);
+                                    return output;
+                                }
                                 let width = (n.text_style != TextStyle::default()).then_some(
                                     (output.size.width - inset.left - inset.right).max(1.),
                                 );
@@ -864,7 +906,12 @@ impl Scene {
                         },
                     )
                     .unwrap();
+                if flow_passes < self.wrapped.len() && self.sync_flow() {
+                    flow_passes += 1;
+                    continue;
+                }
                 if pass == 0 && self.sync_scrolls()? {
+                    pass += 1;
                     continue;
                 }
                 self.list.clear();
@@ -877,6 +924,7 @@ impl Scene {
                 if pass > self.popup.len() || !self.sync_anchored_popups() {
                     break;
                 }
+                pass += 1;
             }
             while let Some(i) = self
                 .popup

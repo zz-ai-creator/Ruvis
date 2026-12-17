@@ -14,6 +14,9 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("border-colors", 1),
     ("text-baselines", 1),
     ("block-flow", 1),
+    ("float-text", 1),
+    #[cfg(windows)]
+    ("directwrite-masks", 1),
     ("flex-balance", 1),
     ("keyed-list", 1),
     ("overlay-stack", 1),

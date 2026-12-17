@@ -1,0 +1,110 @@
+//! DirectWrite mask generation for file-backed font faces.
+#![cfg(windows)]
+use std::{mem::ManuallyDrop, path::Path};
+use windows::{
+    Win32::Graphics::DirectWrite::*,
+    core::{HSTRING, Interface},
+};
+
+/// A shared system factory with display rendering parameters.
+pub struct Rasterizer(IDWriteFactory, IDWriteRenderingParams);
+/// One face from a font file or collection.
+pub struct Face(IDWriteFontFace);
+/// Interleaved RGB stripe coverage relative to a glyph origin.
+pub struct Mask {
+    pub left: i32,
+    pub top: i32,
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+impl Rasterizer {
+    pub fn new() -> Option<Self> {
+        // SAFETY: the requested interface owns the reference returned by DirectWrite.
+        unsafe {
+            let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+            let params = factory.CreateRenderingParams().ok()?;
+            Some(Self(factory, params))
+        }
+    }
+    pub fn face(&self, path: &Path, index: u32) -> Option<Face> {
+        let path = HSTRING::from(path.as_os_str());
+        // SAFETY: the filename and output parameters outlive the synchronous calls.
+        unsafe {
+            let file = self.0.CreateFontFileReference(&path, None).ok()?;
+            let mut supported = Default::default();
+            let mut file_type = Default::default();
+            let mut kind = Default::default();
+            let mut count = 0;
+            file.Analyze(&mut supported, &mut file_type, Some(&mut kind), &mut count)
+                .ok()?;
+            if !supported.as_bool() || index >= count {
+                return None;
+            }
+            let face = self
+                .0
+                .CreateFontFace(kind, &[Some(file)], index, DWRITE_FONT_SIMULATIONS_NONE)
+                .ok()?;
+            if face
+                .cast::<IDWriteFontFace2>()
+                .is_ok_and(|f| f.IsColorFont().as_bool())
+            {
+                return None;
+            }
+            Some(Face(face))
+        }
+    }
+    pub fn mask(&self, face: &Face, id: u16, size: f32, x: f32) -> Option<Mask> {
+        if !size.is_finite() || size <= 0. || !x.is_finite() {
+            return None;
+        }
+        // SAFETY: one glyph index and an owned COM reference stay alive throughout
+        // analysis. The raw run has no destructor, so release its clone exactly once.
+        unsafe {
+            if id >= face.0.GetGlyphCount() {
+                return None;
+            }
+            let mode = face
+                .0
+                .GetRecommendedRenderingMode(size, 1., DWRITE_MEASURING_MODE_NATURAL, &self.1)
+                .ok()?;
+            let mut run = DWRITE_GLYPH_RUN {
+                fontFace: ManuallyDrop::new(Some(face.0.clone())),
+                fontEmSize: size,
+                glyphCount: 1,
+                glyphIndices: &id,
+                ..Default::default()
+            };
+            let result = self.0.CreateGlyphRunAnalysis(
+                &run,
+                1.,
+                None,
+                mode,
+                DWRITE_MEASURING_MODE_NATURAL,
+                x,
+                0.,
+            );
+            ManuallyDrop::drop(&mut run.fontFace);
+            let analysis = result.ok()?;
+            let texture = DWRITE_TEXTURE_CLEARTYPE_3x1;
+            let r = analysis.GetAlphaTextureBounds(texture).ok()?;
+            let width = usize::try_from(r.right.checked_sub(r.left)?).ok()?;
+            let height = usize::try_from(r.bottom.checked_sub(r.top)?).ok()?;
+            let len = width.checked_mul(height)?.checked_mul(3)?;
+            if len > 16 * 1024 * 1024 {
+                return None;
+            }
+            let mut pixels = vec![0; len];
+            if len != 0 {
+                analysis.CreateAlphaTexture(texture, &r, &mut pixels).ok()?;
+            }
+            Some(Mask {
+                left: r.left,
+                top: r.top,
+                width,
+                height,
+                pixels,
+            })
+        }
+    }
+}

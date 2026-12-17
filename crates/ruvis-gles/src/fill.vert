@@ -13,7 +13,7 @@ flat out vec4 endColor;
 void main(){
     vec2 corner=vec2(float(gl_VertexID & 1),float(gl_VertexID >> 1));
     vec2 p=mix(clipBox.xy,clipBox.zw,corner);
-    gl_Position=vec4(p/viewport*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
+    gl_Position=vec4(p/viewport*vec2(2.,-2.)+vec2(-1.,sign(viewport.y)),0.,1.);
     vec2 size=bounds.zw-bounds.xy;
     vec2 axis=(gradient.zw-gradient.xy)*size;
     factor=dot(p-bounds.xy-gradient.xy*size,axis)/max(dot(axis,axis),1.e-20);

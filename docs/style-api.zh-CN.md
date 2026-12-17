@@ -47,7 +47,7 @@
 
 `ui` 启用 Taffy 的块级布局、浮动布局和平衡换行。创建和通过 `Change::Layout` 更新时使用同一个 `Style` 类型。可在 `CAPABILITIES` 中检查 `("block-flow", 1)` 和 `("flex-balance", 1)`。
 
-- 在 `Display::Block` 容器内，将子项的 `float` 设为 `Float::Left`、`Right` 或 `None`。后续块通过 `Clear::Left`、`Right` 或 `Both` 避让对应侧浮动，`Clear::None` 恢复默认。该能力定位盒子。文字仍按矩形区域排版，尚不支持逐行绕排浮动元素。
+- 在 `Display::Block` 容器内，将子项的 `float` 设为 `Float::Left`、`Right` 或 `None`。后续块通过 `Clear::Left`、`Right` 或 `Both` 避让对应侧浮动，`Clear::None` 恢复默认。要让文字绕排前面的浮动元素，请使用启用换行的块级标签。
 - 容器的 `taffy::TextAlign` 控制子块位置。`Auto` 跟随书写方向，`LegacyLeft`、`LegacyRight` 与 `LegacyCenter` 按物理方向对齐，在 RTL 下也保持一致。字形对齐由独立的文字样式控制。
 - 使用 `FlexWrap::Balance` 或 `BalanceReverse` 时，`flex_line_count` 指定期望的最少行数。四个宽 40 的子项在宽 120 的容器内会从普通换行的 3+1 变为 2+2。容器缩至宽 60 时，即使最少行数为 2，也会分成 4 行。反向换行翻转交叉轴。普通换行只在交叉轴测量时使用行数，`NoWrap` 保持单行。
 - 行数为正 `u16`，默认为 1。`append` 和 `apply` 遇到零值时在写入前返回 `Error::Invalid`，整批修改均不会生效。
@@ -61,4 +61,17 @@
 - `Visual::Text` 向布局提供排版后的首末行基线，包含顶部内边距与边框。`text_metrics` 仍相对文字内容计算。编辑器基线保持不变。能力标识为 `text-baselines` 第 1 版。基线一致时，不同字体栅格器的像素覆盖仍可能不同。
 - `scene.set_label_target(label, Some(target))?` 将已注册的 `Role::Label` 指针操作转给目标，不增加 Tab 停留点。传入 `None` 解除关联。能力标识为 `label-target` 第 1 版。应另行为目标设置无障碍名称。按键监听器未处理时，`button_key` 会消费复选框与单选框的 Enter 事件，在同一目标上按下并释放空格后激活。应用管理选中状态。
 
-[合成测试](../crates/ruvis/tests/composition.rs) 覆盖裁剪、边框混色与混合字号。[输入测试](../crates/ruvis/tests/application.rs) 覆盖键盘和指针操作。[浮动用例](../crates/ruvis/tests/block_flow.rs) 演示了当前限制。标签只收到一个矩形宽度。文字绕浮动元素逐行排版需要访问块格式化上下文，并让文字排版、定位和命中共享每行可用区间。现有布局树的叶节点回调未提供此上下文。
+[合成测试](../crates/ruvis/tests/composition.rs) 覆盖裁剪、边框混色与混合字号。[输入测试](../crates/ruvis/tests/application.rs) 覆盖键盘和指针操作。[浮动用例](../crates/ruvis/tests/block_flow.rs) 检查行起点、浮动换侧、全宽占用、替换文字和移除浮动元素。
+
+## 标签绕排与栅格化
+
+- 使用 `float-text` 第 1 版时，将容器和文档流中的 `Visual::Text` 子节点都设为 `Display::Block`，并启用 `TextStyle.wrap`。每行使用与其相交的左右浮动外边距盒之间的可用区间。整行被占满时，文字从最近的阻挡浮动底部继续。越过浮动区域后恢复全宽。布局、软件绘制和 GLES 共用逻辑断行与行起点。
+- 支持同一块内前置的同级浮动。标签仍是一个命中目标。暂不支持嵌套行内片段、跨格式化上下文继承浮动和编辑器绕排。渲染后调用 `text_metrics(h, None)` 可获取首行基线、最大行进宽度与段落高度。指定不同宽度时单独测量段落。
+- Windows 的 `directwrite-masks` 第 1 版按排版后字形所选字体文件及字面索引栅格化。CPU 保留前景覆盖率，GLES 将遮罩缓存到图集，都与实际背景合成。未变换的不透明水平标签在字号不超过 48 物理像素时使用 RGB 子像素遮罩，超过时使用灰度。不可用的原生遮罩、不支持的字面、彩色字体、变换文字和半透明文字保留通用路径。编辑器使用独立绘制路径。
+- 圆角面板先将覆盖率作用于预乘颜色和透明度，再进行混合。边框交界按局部边缘距离计算。不同 GPU 栅格器在共享边缘可能采用不同的覆盖率舍入方式。逐像素验收应明确后端、缩放比例和字体配置。
+
+## ANGLE 离屏渲染
+
+Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会创建无窗口的 D3D11 上下文，绘制完整一帧并同步读回 `scene.pixels()`。通过 `Stats::gpu_renderer` 查看实际适配器。两份 ANGLE DLL 需放在可执行文件旁。活动窗口和离屏截图共用同一事件线程。设备不可用、其他线程正在使用设备或场景不受支持时，接口返回错误。诊断调用后下一帧会完整重绘。`scene.render()` 仍使用软件渲染。
+
+直角面板具有独立四边颜色、各边完全不透明且宽度为正整数、内部空间非空时，GLES 使用三角网格。先画上下横条，再为左右梯形边框从面积重心到各边插值有符号距离，并用外侧条带覆盖抗锯齿区域。圆角、半透明和退化交界继续使用解析距离。保留式帧缓冲按逻辑坐标从上向下排列，呈现时翻转。直接绘制到窗口时保留原生方向。

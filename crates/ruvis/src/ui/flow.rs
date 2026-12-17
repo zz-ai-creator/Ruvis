@@ -1,0 +1,216 @@
+//! Inline line boxes in the free intervals left by floating siblings.
+use super::*;
+use taffy::{Display, Float, Position};
+
+#[derive(Clone, Copy, PartialEq)]
+struct Exclusion {
+    left: bool,
+    edge: f32,
+    top: f32,
+    bottom: f32,
+}
+#[derive(PartialEq)]
+pub(super) struct Flow {
+    pub width: f32,
+    exclusions: Vec<Exclusion>,
+    pub text: String,
+    offsets: Vec<[f32; 2]>,
+    pub height: f32,
+    pub advance: f32,
+    pub first: f32,
+    pub last: f32,
+}
+
+impl Node {
+    pub(super) fn text_origin(&self, line: usize, scale: f32, baseline: f32) -> (f32, f32) {
+        let [x, y] = self
+            .flow
+            .as_ref()
+            .and_then(|f| f.offsets.get(line))
+            .copied()
+            .unwrap_or_default();
+        (x * scale, baseline + (y * scale).round())
+    }
+    pub(super) fn label_buffer(
+        &self,
+        fonts: &mut paint::Fonts,
+        scale: f32,
+        width: Option<f32>,
+    ) -> std::rc::Rc<cosmic_text::Buffer> {
+        let Visual::Text(text, size, weight, _) = &self.visual else {
+            unreachable!()
+        };
+        let mut style = self.text_style.clone();
+        style.line_height = style.line_height.map(|v| v * scale);
+        if let Some(flow) = &self.flow {
+            style.wrap = false;
+            style.align = TextAlign::Left;
+            fonts.styled(&flow.text, *size * scale, *weight, &style, None)
+        } else {
+            fonts.styled(text, *size * scale, *weight, &style, width)
+        }
+    }
+}
+impl Flow {
+    fn interval(&self, y: f32, height: f32) -> (f32, f32, f32) {
+        let mut left = 0f32;
+        let mut right = self.width;
+        let mut next = f32::INFINITY;
+        for f in &self.exclusions {
+            if f.bottom <= y || f.top >= y + height {
+                continue;
+            }
+            if f.left {
+                left = left.max(f.edge)
+            } else {
+                right = right.min(f.edge)
+            }
+            next = next.min(f.bottom);
+        }
+        (left, right, next)
+    }
+    fn shape(&mut self, node: &Node, fonts: &mut paint::Fonts) {
+        let Visual::Text(text, size, weight, _) = &node.visual else {
+            return;
+        };
+        let style = &node.text_style;
+        let height = style.line_height.unwrap_or(*size * 1.4);
+        let mut y = 0.;
+        for paragraph in text.split('\n') {
+            let mut rest = paragraph;
+            loop {
+                let (left, right, next) = self.interval(y, height);
+                if right <= left && next.is_finite() {
+                    y = next;
+                    continue;
+                }
+                let width = (right - left).max(1.);
+                let buffer = fonts.styled(rest, *size, *weight, style, Some(width));
+                // Reuse all consecutive runs in this slot. A change of available
+                // width is the only reason to reshape the remaining paragraph.
+                let mut runs = paint::aligned_runs(&buffer, 1.).peekable();
+                let mut start = 0;
+                while let Some(run) = runs.next() {
+                    let end = runs
+                        .peek()
+                        .and_then(|r| r.glyphs.iter().map(|g| g.start).min())
+                        .filter(|&n| n > start)
+                        .unwrap_or(rest.len());
+                    let part = rest[start..end].trim_matches([' ', '\t']);
+                    if self.offsets.is_empty() {
+                        self.first = y + run.line_y;
+                    } else {
+                        self.text.push('\n');
+                    }
+                    self.text.push_str(part);
+                    let x = match style.align {
+                        TextAlign::Left => left,
+                        TextAlign::Right => right - run.line_w,
+                        TextAlign::Center => (left + right - run.line_w) * 0.5,
+                    };
+                    self.offsets
+                        .push([x, y - self.offsets.len() as f32 * height]);
+                    self.advance = self.advance.max(run.line_w);
+                    self.last = y + run.line_y;
+                    y += height;
+                    start = end;
+                    let (new_left, new_right, _) = self.interval(y, height);
+                    if end == rest.len() || (left, right) != (new_left, new_right) {
+                        break;
+                    }
+                }
+                if start == 0 {
+                    break;
+                }
+                rest = rest[start..].trim_start_matches([' ', '\t']);
+                if rest.is_empty() {
+                    break;
+                }
+            }
+        }
+        self.height = y;
+    }
+}
+impl Scene {
+    fn exclusions(&self, key: NodeId) -> Option<Flow> {
+        let parent = self.layout.parent(key)?;
+        let style = self.layout.style(key).ok()?;
+        if self.layout.style(parent).ok()?.display != Display::Block
+            || style.display != Display::Block
+            || style.position == Position::Absolute
+            || style.float != Float::None
+        {
+            return None;
+        }
+        let label = self.layout.layout(key).ok()?;
+        let inset = label.padding + label.border;
+        let width = label.size.width - inset.left - inset.right;
+        if width <= 0. {
+            return None;
+        }
+        let x = label.location.x + inset.left;
+        let y = label.location.y + inset.top;
+        let mut exclusions = Vec::new();
+        use taffy::TraversePartialTree;
+        for child in self.layout.child_ids(parent).take_while(|id| *id != key) {
+            let st = self.layout.style(child).ok()?;
+            if st.float == Float::None
+                || st.display == Display::None
+                || st.position == Position::Absolute
+            {
+                continue;
+            }
+            let f = self.layout.layout(child).ok()?;
+            let bottom = f.location.y + f.size.height + f.margin.bottom - y;
+            if bottom <= 0. {
+                continue;
+            }
+            let left = st.float == Float::Left;
+            let edge = if left {
+                f.location.x + f.size.width + f.margin.right
+            } else {
+                f.location.x - f.margin.left
+            } - x;
+            exclusions.push(Exclusion {
+                left,
+                edge,
+                top: f.location.y - f.margin.top - y,
+                bottom,
+            });
+        }
+        (!exclusions.is_empty()).then_some(Flow {
+            width,
+            exclusions,
+            text: String::new(),
+            offsets: Vec::new(),
+            height: 0.,
+            advance: 0.,
+            first: 0.,
+            last: 0.,
+        })
+    }
+    pub(super) fn sync_flow(&mut self) -> bool {
+        let mut changed = false;
+        for key in self.wrapped.clone() {
+            let n = &self.nodes[&key];
+            let mut next = if matches!(n.visual, Visual::Text(..)) && n.editor.is_none() {
+                self.exclusions(key)
+            } else {
+                None
+            };
+            if n.flow.as_ref().map(|f| (f.width, &f.exclusions))
+                == next.as_ref().map(|f| (f.width, &f.exclusions))
+            {
+                continue;
+            }
+            if let Some(flow) = &mut next {
+                flow.shape(n, &mut self.fonts);
+            }
+            self.invalidate_style(Handle(self.id, key));
+            self.nodes.get_mut(&key).unwrap().flow = next;
+            self.layout.mark_dirty(key).unwrap();
+            changed = true;
+        }
+        changed
+    }
+}

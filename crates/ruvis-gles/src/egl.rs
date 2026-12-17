@@ -5,7 +5,7 @@ use std::{
     ffi::{CString, c_void},
     ptr::null_mut,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use winit::{
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -22,9 +22,15 @@ struct Display {
     config: Handle,
     egl: Library,
     gles: Library,
+    _owner: Rc<EventThread>,
 }
 
+// EGL displays may be shared across threads by ANGLE. Keep their lifetimes
+// on a single event thread, including surfaceless captures and adapter changes.
+type EventThread = std::sync::MutexGuard<'static, ()>;
+static EVENT_THREAD: Mutex<()> = Mutex::new(());
 thread_local! {
+    static OWNER: RefCell<Weak<EventThread>>=const {RefCell::new(Weak::new())};
     static DISPLAY: RefCell<std::collections::BTreeMap<Option<u64>,Weak<Display>>> = const { RefCell::new(std::collections::BTreeMap::new()) };
 }
 
@@ -48,6 +54,21 @@ impl Display {
         if let Some(d) = DISPLAY.with(|v| v.borrow().get(&adapter).and_then(Weak::upgrade)) {
             return Ok(d);
         }
+        let owner = OWNER.with(|slot| -> Result<_, String> {
+            if let Some(existing) = slot.borrow().upgrade() {
+                return Ok(existing);
+            }
+            let guard = match EVENT_THREAD.try_lock() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return Err("ANGLE is active on another event thread".into());
+                }
+            };
+            let owner = Rc::new(guard);
+            *slot.borrow_mut() = Rc::downgrade(&owner);
+            Ok(owner)
+        })?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         // Only load the application-provided pair. Search dependencies in the
         // DLL directory and System32, never the process working directory.
@@ -110,6 +131,7 @@ impl Display {
                 config: null_mut(),
                 egl,
                 gles,
+                _owner: owner,
             };
             let mut n = 0;
             let attrs = [
@@ -149,14 +171,14 @@ impl Drop for Display {
 pub struct Context {
     pub partial: bool,
     d: Rc<Display>,
-    pub window: Arc<Window>,
+    pub window: Option<Arc<Window>>,
     context: Handle,
     surface: Handle,
     size: [i32; 2],
 }
 impl Context {
     pub fn open(
-        window: Arc<Window>,
+        window: Option<Arc<Window>>,
         adapter: Option<u64>,
     ) -> Result<(Self, glow::Context), String> {
         let d = Display::acquire(adapter)?;
@@ -178,8 +200,8 @@ impl Context {
                 surface: null_mut(),
                 size: [0; 2],
             };
-            let size = c.window.inner_size();
-            c.bind([size.width as i32, size.height as i32])?;
+            let size = c.window.as_ref().map(|w| w.inner_size());
+            c.bind(size.map_or([1, 1], |s| [s.width as i32, s.height as i32]))?;
             let gl = glow::Context::from_loader_function(|name| {
                 let name = CString::new(name).unwrap();
                 c.d.gles
@@ -211,13 +233,12 @@ impl Context {
     }
     pub fn bind(&mut self, size: [i32; 2]) -> Result<(), String> {
         unsafe {
-            if self.size != size || self.surface.is_null() {
+            if let Some(window) = &self.window.clone()
+                && (self.size != size || self.surface.is_null())
+            {
                 self.release();
-                let RawWindowHandle::Win32(h) = self
-                    .window
-                    .window_handle()
-                    .map_err(|e| e.to_string())?
-                    .as_raw()
+                let RawWindowHandle::Win32(h) =
+                    window.window_handle().map_err(|e| e.to_string())?.as_raw()
                 else {
                     return Err("Expected HWND".into());
                 };
@@ -255,7 +276,10 @@ impl Context {
         }
     }
     pub fn swap(&self, damage: Option<[i32; 4]>) -> Result<(), String> {
-        self.window.pre_present_notify();
+        let Some(window) = &self.window else {
+            return Err("No presentation surface".into());
+        };
+        window.pre_present_notify();
         unsafe {
             if self.partial
                 && let Some(post) = self.d.post

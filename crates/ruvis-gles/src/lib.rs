@@ -2,6 +2,7 @@
 //! EGL resources and all GLES calls stay on the creating thread.
 #![cfg(windows)]
 mod egl;
+mod mesh;
 use glow::{self as gl, HasContext, PixelUnpackData as Data};
 use std::sync::Arc;
 use winit::window::Window;
@@ -22,6 +23,7 @@ pub struct Driver {
     pub renderer: String,
     program: gl::NativeProgram,
     fill: gl::NativeProgram,
+    mesh: gl::NativeProgram,
     filling: bool,
     atlas: Texture,
     atlas_side: i32,
@@ -57,6 +59,13 @@ fn storage(g: &gl::Context, tex: Texture, [w, h]: Size) {
 }
 impl Driver {
     pub fn open(window: Arc<Window>, adapter: Option<u64>) -> Result<Self, String> {
+        Self::create(Some(window), adapter)
+    }
+    /// Create a surfaceless ANGLE context with a retained offscreen framebuffer.
+    pub fn offscreen(adapter: Option<u64>) -> Result<Self, String> {
+        Self::create(None, adapter)
+    }
+    fn create(window: Option<Arc<Window>>, adapter: Option<u64>) -> Result<Self, String> {
         let (egl, g) = egl::Context::open(window, adapter)?;
         // SAFETY: the new ES 3 context is current. Context destruction releases
         // all its GL objects, including partially initialized shader resources.
@@ -84,6 +93,7 @@ impl Driver {
                 Ok(program)
             };
             let program = link(include_str!("quad.vert"), include_str!("quad.frag"))?;
+            let mesh = link(include_str!("mesh.vert"), include_str!("mesh.frag"))?;
             let fill = link(include_str!("fill.vert"), include_str!("fill.frag"))?;
             g.use_program(Some(program));
             let vao = g.create_vertex_array()?;
@@ -115,6 +125,7 @@ impl Driver {
                 renderer,
                 program,
                 fill,
+                mesh,
                 filling: false,
                 atlas,
                 atlas_side: 1,
@@ -158,12 +169,16 @@ impl Driver {
             if self.size != size {
                 self.size = size;
                 g.viewport(0, 0, size[0], size[1]);
-                for program in [self.fill, self.program] {
+                for program in [self.mesh, self.fill, self.program] {
                     g.use_program(Some(program));
                     g.uniform_2_f32(
                         g.get_uniform_location(program, "viewport").as_ref(),
                         size[0] as f32,
-                        size[1] as f32,
+                        if self.egl.partial {
+                            size[1] as f32
+                        } else {
+                            -(size[1] as f32)
+                        },
                     );
                 }
                 self.filling = false;
@@ -179,13 +194,27 @@ impl Driver {
         self.flush();
         unsafe {
             self.gl.enable(gl::SCISSOR_TEST);
-            self.gl.scissor(l, self.size[1] - b, r - l, b - t);
+            self.gl.scissor(
+                l,
+                if self.egl.partial {
+                    self.size[1] - b
+                } else {
+                    t
+                },
+                r - l,
+                b - t,
+            );
             self.gl.clear_color(color[0], color[1], color[2], color[3]);
             self.gl.clear(gl::COLOR_BUFFER_BIT);
             self.gl.disable(gl::SCISSOR_TEST);
         }
     }
     pub fn add(&mut self, q: Instance) {
+        if q[7][0] == 0. && q[7][3] > 0. && mesh::eligible(&q) {
+            self.flush();
+            mesh::draw(self, q);
+            return;
+        }
         // Large rectangular fills use a separate pipeline. Small instances
         // stay together to avoid a shader change for each UI primitive.
         let [l, t, r, b] = q[0];
@@ -198,6 +227,12 @@ impl Driver {
                 self.gl
                     .use_program(Some(if fill { self.fill } else { self.program }));
             }
+        }
+        // LCD masks use one constant source color per batch.
+        if self.batch.first().is_some_and(|first| {
+            (first[7][0] == 4. || q[7][0] == 4.) && (first[7][0] != q[7][0] || first[2] != q[2])
+        }) {
+            self.flush();
         }
         self.batch.push(q);
         if self.batch.len() == 4096 {
@@ -221,7 +256,16 @@ impl Driver {
             );
             g.bind_texture(gl::TEXTURE_2D, Some(tex));
             g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytes, gl::STREAM_DRAW);
+            let lcd = self.batch[0][7][0] == 4.;
+            if lcd {
+                let [r, gc, b, _] = self.batch[0][2];
+                g.blend_color(r, gc, b, 1.);
+                g.blend_func(gl::CONSTANT_COLOR, gl::ONE_MINUS_SRC_COLOR);
+            }
             g.draw_arrays_instanced(gl::TRIANGLE_STRIP, 0, 4, self.batch.len() as i32);
+            if lcd {
+                g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+            }
         }
         self.batch.clear();
         self.calls += 1;
@@ -305,7 +349,11 @@ impl Driver {
                 0,
                 0,
                 l,
-                self.size[1] - b,
+                if self.egl.partial {
+                    self.size[1] - b
+                } else {
+                    t
+                },
                 size[0],
                 size[1],
             );
@@ -319,7 +367,7 @@ impl Driver {
         self.add(q);
         self.flush_with(self.pool[self.depth].0);
     }
-    /// Synchronous diagnostics only. The retained canvas is bottom-up RGBA8.
+    /// Synchronous diagnostics only. The retained canvas uses top-down rows, window surfaces bottom-up.
     pub fn read_rgb(&mut self, target: &mut [u32]) -> Result<(), String> {
         self.flush();
         let [w, h] = self.size;
@@ -341,10 +389,13 @@ impl Driver {
                 gl::PixelPackData::Slice(Some(&mut data)),
             );
         }
-        for (row, src) in target
-            .chunks_exact_mut(w)
-            .zip(data.chunks_exact(w * 4).rev())
-        {
+        for (index, row) in target.chunks_exact_mut(w).enumerate() {
+            let y = if self.egl.partial {
+                h - 1 - index
+            } else {
+                index
+            };
+            let src = &data[y * w * 4..(y + 1) * w * 4];
             for (pixel, p) in row.iter_mut().zip(src.as_chunks::<4>().0) {
                 *pixel = u32::from_be_bytes([0, p[0], p[1], p[2]]);
             }
@@ -360,7 +411,7 @@ impl Driver {
             let g = &self.gl;
             if !self.egl.partial {
                 g.bind_framebuffer(gl::DRAW_FRAMEBUFFER, None);
-                g.blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+                g.blit_framebuffer(0, 0, w, h, 0, h, w, 0, gl::COLOR_BUFFER_BIT, gl::NEAREST);
             }
             let err = g.get_error();
             if err != gl::NO_ERROR {
@@ -392,6 +443,13 @@ mod tests {
                     .unwrap(),
             );
             let mut driver = Driver::open(window, None).unwrap();
+            let error = std::thread::spawn(|| Driver::offscreen(None).err())
+                .join()
+                .unwrap();
+            assert_eq!(
+                error.as_deref(),
+                Some("ANGLE is active on another event thread")
+            );
             if force_blit {
                 driver.egl.partial = false;
             }
