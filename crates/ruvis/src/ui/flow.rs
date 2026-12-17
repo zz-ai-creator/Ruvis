@@ -43,7 +43,7 @@ impl Node {
         fonts: &mut paint::Fonts,
         scale: f32,
         width: Option<f32>,
-    ) -> std::rc::Rc<cosmic_text::Buffer> {
+    ) -> std::rc::Rc<super::text::Buffer> {
         let Visual::Text(text, size, weight, _) = &self.visual else {
             unreachable!()
         };
@@ -100,7 +100,7 @@ impl Flow {
                 while let Some(run) = runs.next() {
                     let end = runs
                         .peek()
-                        .and_then(|r| r.glyphs.iter().map(|g| g.start).min())
+                        .and_then(|r| r.clusters.iter().map(|g| g.start).min())
                         .filter(|&n| n > start)
                         .unwrap_or(rest.len());
                     let part = rest[start..end].trim_matches([' ', '\t']);

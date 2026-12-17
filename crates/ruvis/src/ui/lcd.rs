@@ -1,16 +1,13 @@
 //! File-backed glyph masks for horizontal RGB surfaces.
+use super::text::{CacheKey, FontSystem, PhysicalGlyph};
 use super::*;
-use cosmic_text::{
-    CacheKey, PhysicalGlyph,
-    fontdb::{ID, Source},
-};
 use ruvis_dwrite::{Face, Mask, Rasterizer};
 use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct Cache {
     rasterizer: Option<Rasterizer>,
-    faces: HashMap<ID, Option<Face>>,
+    faces: HashMap<usize, Option<Face>>,
     masks: HashMap<CacheKey, Rc<Mask>>,
     bytes: usize,
     tables: HashMap<u8, [u8; 256]>,
@@ -81,9 +78,9 @@ impl Cache {
             tables: [r, g, b].map(|c| *self.tables.entry(c).or_insert_with(|| table(c))),
         }
     }
-    pub fn glyph(&mut self, system: &cosmic_text::FontSystem, g: PhysicalGlyph) -> Option<Glyph> {
+    pub fn glyph(&mut self, system: &FontSystem, g: PhysicalGlyph) -> Option<Glyph> {
         let key = g.cache_key;
-        if !key.flags.is_empty() {
+        if !system.faces[key.font_id].static_face() {
             return None;
         }
         let mask = if let Some(mask) = self.masks.get(&key) {
@@ -97,19 +94,15 @@ impl Cache {
                 .faces
                 .entry(key.font_id)
                 .or_insert_with(|| {
-                    let info = system.db().face(key.font_id)?;
-                    let path = match &info.source {
-                        Source::File(p) | Source::SharedFile(p, _) => p,
-                        _ => return None,
-                    };
-                    r.face(path, info.index)
+                    let face = &system.faces[key.font_id];
+                    r.face(face.path.as_deref()?, face.data.index)
                 })
                 .as_ref()?;
             let mask = Rc::new(r.mask(
                 face,
                 key.glyph_id,
                 f32::from_bits(key.font_size_bits),
-                key.x_bin.as_float(),
+                key.phase as f32 * 0.25,
             )?);
             if self.bytes + mask.pixels.len() > 8 * 1024 * 1024 || self.masks.len() >= 4096 {
                 self.masks.clear();
@@ -151,8 +144,8 @@ impl Layer {
         let mut samples = Vec::new();
         for run in paint::aligned_runs(&buffer, scale) {
             let origin = n.text_origin(run.line_i, scale, run.line_y);
-            for glyph in run.glyphs {
-                let g = fonts.lcd.glyph(system, glyph.physical(origin, 1.))?;
+            for glyph in &run.glyphs {
+                let g = fonts.lcd.glyph(system, glyph.physical(origin))?;
                 let size = f32::from_bits(g.key.font_size_bits);
                 for (index, p) in g.mask.pixels.chunks_exact(3).enumerate() {
                     if p == [0; 3] {

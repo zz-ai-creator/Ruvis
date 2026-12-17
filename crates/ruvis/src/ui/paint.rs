@@ -1,5 +1,5 @@
+use super::text::{Buffer, Color, FontSystem, GlyphCache, Line};
 use super::*;
-use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
 use resvg::tiny_skia::{self as sk, Transform};
 use std::{collections::VecDeque, rc::Rc};
 fn filtered(p: &Pixmap, x: f32, y: f32) -> sk::ColorU8 {
@@ -293,50 +293,45 @@ fn distance_edges([l, t, r, d]: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f3
     let (a, b) = (x.abs() - w + radius, y.abs() - h + radius);
     a.max(b).min(0.) + (a.max(0.).powi(2) + b.max(0.).powi(2)).sqrt() - radius
 }
-// Buffers built by Fonts::styled have no scroll or height limit. Pair each
-// visible run with its shaped metrics, including every wrapped line.
-pub(super) fn aligned_runs(
-    buffer: &Buffer,
-    scale: f32,
-) -> impl Iterator<Item = cosmic_text::LayoutRun<'_>> {
-    let lines = buffer
-        .lines
-        .iter()
-        .filter_map(|line| line.layout_opt())
-        .flatten();
-    buffer.layout_runs().zip(lines).map(move |(mut run, line)| {
+pub(super) struct AlignedLine<'a> {
+    line: &'a Line,
+    pub line_y: f32,
+}
+impl std::ops::Deref for AlignedLine<'_> {
+    type Target = Line;
+    fn deref(&self) -> &Line {
+        self.line
+    }
+}
+pub(super) fn aligned_runs(buffer: &Buffer, scale: f32) -> impl Iterator<Item = AlignedLine<'_>> {
+    buffer.layout_runs().map(move |line| {
         let ascent = (line.max_ascent / scale).round();
         let descent = (line.max_descent / scale).round();
-        // Split odd (including negative) leading in logical pixels. Only
-        // snap the final position, so fractional line heights never drift.
-        let leading = (run.line_height / scale - ascent - descent) * 0.5;
-        run.line_y = (run.line_top + (ascent + leading.floor()) * scale).round();
-        run
+        let leading = (line.line_height / scale - ascent - descent) * 0.5;
+        AlignedLine {
+            line,
+            line_y: (line.line_top + (ascent + leading.floor()) * scale).round(),
+        }
     })
 }
-
 fn draw_aligned(
     buffer: &Buffer,
     origin: impl Fn(usize, f32) -> (f32, f32),
     scale: f32,
     font_system: &mut FontSystem,
-    cache: &mut SwashCache,
+    cache: &mut GlyphCache,
     color: impl Fn(usize, usize, usize) -> Color,
     callback: impl FnMut(i32, i32, u32, u32, Color),
 ) {
-    use cosmic_text::Renderer;
-    let mut renderer = cosmic_text::LegacyRenderer {
-        font_system,
-        cache,
-        callback,
-    };
+    let mut callback = callback;
     for run in aligned_runs(buffer, scale) {
-        for glyph in run.glyphs {
-            renderer.glyph(
-                glyph.physical(origin(run.line_i, run.line_y), 1.),
-                glyph
-                    .color_opt
-                    .unwrap_or_else(|| color(run.line_i, glyph.start, glyph.end)),
+        for glyph in &run.glyphs {
+            let g = glyph.physical(origin(run.line_i, run.line_y));
+            cache.with_pixels(
+                font_system,
+                g.cache_key,
+                color(run.line_i, glyph.start, glyph.end),
+                |x, y, c| callback(x + g.x, y + g.y, 1, 1, c),
             );
         }
     }
@@ -413,7 +408,7 @@ impl Default for Fonts {
             shapes: VecDeque::new(),
             metrics: Default::default(),
             metric_order: Default::default(),
-            cache: SwashCache::new(),
+            cache: GlyphCache::new(),
         }
     }
 }
@@ -450,7 +445,7 @@ pub(super) struct Fonts {
     metrics: std::collections::HashMap<u64, MetricEntry>,
     metric_order: VecDeque<u64>,
     pub(super) system: Option<FontSystem>,
-    pub(super) cache: SwashCache,
+    pub(super) cache: GlyphCache,
 }
 impl Fonts {
     #[cfg(test)]
@@ -479,57 +474,8 @@ impl Fonts {
             self.system = job.join().ok();
         }
         let system = self.system.get_or_insert_with(FontSystem::new);
-        use cosmic_text::{Align, Family};
         use unicode_segmentation::UnicodeSegmentation;
-        let family = style
-            .families
-            .iter()
-            .find_map(|name| {
-                Some(match name.as_str() {
-                    "sans-serif" => Family::SansSerif,
-                    "serif" => Family::Serif,
-                    "monospace" => Family::Monospace,
-                    _ => {
-                        system
-                            .db()
-                            .faces()
-                            .flat_map(|f| f.families.iter())
-                            .find(|(n, _)| n == name)?;
-                        return Some(Family::Name(name));
-                    }
-                })
-            })
-            .unwrap_or(Family::SansSerif);
-        let attrs = Attrs::new().weight(Weight(weight)).family(family);
-        let mut build = |value: &str| {
-            let mut b = Buffer::new(
-                system,
-                Metrics::new(size, style.line_height.unwrap_or(size * 1.4)),
-            );
-            b.set_wrap(
-                system,
-                if style.wrap {
-                    Wrap::WordOrGlyph
-                } else {
-                    Wrap::None
-                },
-            );
-            b.set_size(system, width, None);
-            let align = match style.align {
-                TextAlign::Left => Align::Left,
-                TextAlign::Center => Align::Center,
-                TextAlign::Right => Align::Right,
-            };
-            b.set_text(
-                system,
-                value,
-                &attrs,
-                Shaping::Advanced,
-                width.map(|_| align),
-            );
-            b.shape_until_scroll(system, false);
-            b
-        };
+        let mut build = |value: &str| system.shape(value, size, weight, style, width);
         let line = if style.ellipsis {
             text.lines().next().unwrap_or("")
         } else {
@@ -923,7 +869,7 @@ impl Scene {
             if self.fonts.cache.image_cache.len() > 1024
                 || matches!(n.visual,Visual::Text(_,size,_,_) if size*self.scale>128.)
             {
-                self.fonts.cache = SwashCache::new();
+                self.fonts.cache = GlyphCache::new();
             }
             stats.rasterized += 1;
         }
@@ -1565,7 +1511,7 @@ impl Fonts {
         for run in buf.layout_runs() {
             let base = starts[run.line_i];
             let y = run.line_top;
-            if run.glyphs.is_empty() {
+            if run.clusters.is_empty() {
                 e.stops.push((
                     base,
                     if e.multi {
@@ -1576,7 +1522,7 @@ impl Fonts {
                     y,
                 ));
             }
-            for g in run.glyphs {
+            for g in &run.clusters {
                 let start = base + g.start;
                 let end = base + g.end;
                 let cluster = &text[start..end];
@@ -1588,7 +1534,7 @@ impl Fonts {
                     .enumerate()
                 {
                     let f = i as f32 / count as f32;
-                    let x = g.x + g.w * if g.level.is_rtl() { 1. - f } else { f };
+                    let x = g.x + g.w * if g.rtl { 1. - f } else { f };
                     e.stops.push((start + k, x, y));
                 }
                 if selected(start, end) && g.w > 0. {
@@ -1679,8 +1625,6 @@ impl Fonts {
         } else {
             buf.lines
                 .first()
-                .and_then(|l| l.layout_opt())
-                .and_then(|lines| lines.first())
                 .zip(aligned_runs(&buf, scale).next())
                 .map_or(0., |(metrics, run)| {
                     let ascent = (metrics.max_ascent / scale).round();
@@ -1703,8 +1647,11 @@ impl Fonts {
         let mut rect = |x: f32, y: f32, w: f32, h: f32, c: Color| {
             let x0 = (left + x).max(pl);
             let y0 = (top + y).max(pt);
-            if let Some(r) =
-                sk::Rect::from_ltrb(x0, y0, (left + x + w).min(right), (top + y + h).min(bottom))
+            let x1 = (left + x + w).min(right);
+            let y1 = (top + y + h).min(bottom);
+            if x0 < x1
+                && y0 < y1
+                && let Some(r) = sk::Rect::from_ltrb(x0, y0, x1, y1)
             {
                 paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
                 layer.fill_rect(r, &paint, Transform::identity(), None);
@@ -1848,38 +1795,29 @@ mod tests {
             let b = fonts.styled("H", size, 400, &style, Some(100.));
             let run = aligned_runs(&b, 1.).next().unwrap();
             let glyph = &run.glyphs[0];
-            let face = fonts
-                .system
-                .as_ref()
-                .unwrap()
-                .db()
-                .face(glyph.font_id)
-                .unwrap();
-            eprintln!(
-                "Size {size} font {:?} PostScript {} glyph {} weight {:?} advance {} baseline {}",
-                glyph.font_id,
-                face.post_script_name,
-                glyph.glyph_id,
-                face.weight,
-                glyph.w,
-                run.line_y
-            );
-            if fonts
-                .system
-                .as_ref()
-                .unwrap()
-                .db()
-                .faces()
-                .any(|info| info.post_script_name == "SegoeUI")
+            let system = fonts.system.as_mut().unwrap();
+            if system
+                .context
+                .collection
+                .family_by_name("Segoe UI")
+                .is_some()
             {
-                assert_eq!(face.post_script_name, "SegoeUI");
-                assert_eq!(face.weight, Weight(400));
+                let face = &system.faces[glyph.font_id];
+                let font = face.font();
+                assert_eq!(
+                    font.localized_strings()
+                        .find_by_id(swash::StringId::PostScript, None)
+                        .unwrap()
+                        .to_string(),
+                    "SegoeUI"
+                );
+                assert_eq!(font.attributes().weight().0, 400);
                 assert!(
                     fonts
                         .lcd
                         .glyph(
                             fonts.system.as_ref().unwrap(),
-                            glyph.physical((0., run.line_y), 1.)
+                            glyph.physical((0., run.line_y))
                         )
                         .is_some()
                 );
@@ -1908,13 +1846,14 @@ mod tests {
             ("Segoe UI", 16., "ABC", [14., 15., 16., 16., 17.]),
         ] {
             fonts.shape("A", size, 400);
-            if !fonts
+            if fonts
                 .system
-                .as_ref()
+                .as_mut()
                 .unwrap()
-                .db()
-                .faces()
-                .any(|face| face.families.iter().any(|(name, _)| name == family))
+                .context
+                .collection
+                .family_by_name(family)
+                .is_none()
             {
                 continue;
             }
@@ -1942,16 +1881,17 @@ mod tests {
         let mut fonts = Fonts::default();
         for size in [16., 32.] {
             let buf = fonts.shape("Hg\u{4e2d}\u{6587}", size, 400);
-            let line = buf.layout_runs().next().unwrap();
+            let line = aligned_runs(&buf, 1.).next().unwrap();
             assert!(line.line_y > 0. && line.line_y < line.line_height);
             assert!(line.glyphs.len() >= 4);
             let has_cjk = fonts
                 .system
-                .as_ref()
+                .as_mut()
                 .unwrap()
-                .db()
-                .faces()
-                .any(|f| f.families.iter().any(|(name, _)| name == "Microsoft YaHei"));
+                .context
+                .collection
+                .family_by_name("Microsoft YaHei")
+                .is_some();
             if has_cjk {
                 assert!(line.glyphs.iter().all(|g| g.glyph_id != 0));
             }

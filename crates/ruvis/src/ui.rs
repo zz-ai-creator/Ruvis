@@ -39,6 +39,7 @@ pub(crate) mod gpu;
 #[cfg(windows)]
 mod lcd;
 mod paint;
+mod text;
 pub use input::{Input, Role};
 pub use paint::TextMetrics;
 /// Flex and grid style types, using logical pixels.

@@ -563,7 +563,23 @@ impl Scene {
         let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
         let x = x - left + e.scroll
             - Editor::offset(n.text_style.align, (r - l) as f32 - left - right, width);
-        let index = buf.hit(x, 1.).map_or(e.text().len(), |c| c.index);
+        let index = buf
+            .layout_runs()
+            .next()
+            .and_then(|line| {
+                line.clusters
+                    .iter()
+                    .flat_map(|c| {
+                        let (a, b) = if c.rtl {
+                            (c.end, c.start)
+                        } else {
+                            (c.start, c.end)
+                        };
+                        [(a, c.x), (b, c.x + c.w)]
+                    })
+                    .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+            })
+            .map_or(0, |v| v.0);
         e.place(index, extend);
         self.refresh_field(h);
     }

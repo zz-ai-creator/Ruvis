@@ -1,7 +1,7 @@
 //! Windows host adapter. The software path remains available on every frame.
+use super::text::{CacheKey, Color, GlyphCache};
 use super::*;
 use backend::{Backend, Frame};
-use cosmic_text::{CacheKey, Color, SwashCache};
 use ruvis_gles::{Driver, Instance, SIDE};
 use winit::window::Window;
 
@@ -317,7 +317,7 @@ impl Graphics {
                 data[i..i + 4].copy_from_slice(&[premul(c.r()), premul(c.g()), premul(c.b()), a]);
             });
         if fonts.cache.image_cache.len() > 1024 {
-            fonts.cache = SwashCache::new()
+            fonts.cache = GlyphCache::new()
         }
         stats.rasterized += 1;
         self.upload(id, [w, h], [p.left, -p.top], &data, stats)
@@ -393,12 +393,12 @@ impl Graphics {
                 let buffer = n.label_buffer(&mut s.fonts, s.scale, width);
                 let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
                 for run in paint::aligned_runs(&buffer, s.scale) {
-                    for glyph in run.glyphs {
-                        let g = glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y), 1.);
+                    for glyph in &run.glyphs {
+                        let g = glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y));
                         if paint::alpha(*ink) == 255
                             && let Some(glyph) = s.fonts.lcd.glyph(
                                 s.fonts.system.as_ref().unwrap(),
-                                glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y), 1.),
+                                glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y)),
                             )
                         {
                             let mask = &glyph.mask;

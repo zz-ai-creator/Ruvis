@@ -14,12 +14,16 @@ include = ["src/**/*.rs", "examples/**", "tests/**", "LICENSE", "Cargo.toml"]
 [features]
 default = []
 gles = ["desktop", "dep:ruvis-gles"]
-ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:cosmic-text", "dep:unicode-segmentation"]
+ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:parley", "dep:fontique", "dep:swash", "dep:unicode-segmentation"]
 desktop = ["ui", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:arboard"]
 
 [target.'cfg(windows)'.dependencies]
 ruvis-dwrite = { path = "../ruvis-dwrite", version = "=0.1.0-alpha.1", optional = true }
 ruvis-gles = { path = "../ruvis-gles", version = "=0.1.0-alpha.1", optional = true }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+# Resolve system Fontconfig at runtime for cross builds without a host sysroot.
+fontique = { version = "0.14", optional = true, features = ["fontconfig-dlopen"] }
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "webp"], optional = true }
@@ -29,7 +33,8 @@ accesskit = { version = "0.25.2", optional = true }
 accesskit_winit = { version = "0.34.3", optional = true }
 taffy = { version = "0.16.1", optional = true, features = ["block_layout", "float_layout", "flexbox_balance"] }
 resvg = { version = "0.49", optional = true, default-features = false }
-cosmic-text = { version = "0.18", optional = true }
+parley = { version = "0.14", optional = true }
+swash = { version = "0.2", optional = true }
 winit = { version = "0.30.13", optional = true }
 softbuffer = { version = "0.4.8", optional = true }
 

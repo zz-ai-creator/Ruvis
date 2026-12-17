@@ -1,0 +1,372 @@
+//! Parley layout and glyph placement shared by software and GLES.
+use super::{TextAlign, TextStyle};
+use parley::{FontContext, FontData, LayoutContext, StyleProperty};
+use std::{collections::HashMap, prelude::rust_2021::*};
+use swash::scale::{
+    Render, ScaleContext, Source, StrikeWith,
+    image::{Content, Image},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct CacheKey {
+    pub font_id: usize,
+    pub glyph_id: u16,
+    pub font_size_bits: u32,
+    pub phase: u8,
+}
+pub(super) struct PhysicalGlyph {
+    pub cache_key: CacheKey,
+    pub x: i32,
+    pub y: i32,
+}
+pub(super) struct Glyph {
+    pub start: usize,
+    pub end: usize,
+    pub font_id: usize,
+    pub glyph_id: u16,
+    size: f32,
+    x: f32,
+    y: f32,
+}
+impl Glyph {
+    pub fn physical(&self, origin: (f32, f32)) -> PhysicalGlyph {
+        let x = ((origin.0 + self.x) * 4.).round() as i32;
+        PhysicalGlyph {
+            x: x.div_euclid(4),
+            y: (origin.1 + self.y).round() as i32,
+            cache_key: CacheKey {
+                font_id: self.font_id,
+                glyph_id: self.glyph_id,
+                font_size_bits: self.size.to_bits(),
+                phase: x.rem_euclid(4) as u8,
+            },
+        }
+    }
+}
+pub(super) struct Cluster {
+    pub start: usize,
+    pub end: usize,
+    pub x: f32,
+    pub w: f32,
+    pub rtl: bool,
+}
+pub(super) struct Line {
+    pub max_ascent: f32,
+    pub max_descent: f32,
+    pub line_i: usize,
+    pub line_top: f32,
+    pub line_height: f32,
+    pub line_w: f32,
+    pub glyphs: Vec<Glyph>,
+    pub clusters: Vec<Cluster>,
+}
+pub(super) struct Buffer {
+    pub lines: Vec<Line>,
+}
+impl Buffer {
+    pub fn layout_runs(&self) -> impl Iterator<Item = &Line> {
+        self.lines.iter()
+    }
+}
+pub(super) struct Face {
+    pub data: FontData,
+    coords: Vec<i16>,
+    key: swash::CacheKey,
+    offset: u32,
+    #[cfg(windows)]
+    pub path: Option<std::sync::Arc<std::path::Path>>,
+}
+impl Face {
+    pub fn font(&self) -> swash::FontRef<'_> {
+        swash::FontRef {
+            data: self.data.data.data(),
+            offset: self.offset,
+            key: self.key,
+        }
+    }
+    #[cfg(windows)]
+    pub fn static_face(&self) -> bool {
+        self.coords.iter().all(|v| *v == 0)
+    }
+}
+#[derive(Default)]
+pub(super) struct FontSystem {
+    pub context: FontContext,
+    layout: LayoutContext<()>,
+    pub faces: Vec<Face>,
+}
+impl FontSystem {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    #[cfg(windows)]
+    fn path(
+        &mut self,
+        font: swash::FontRef<'_>,
+        data: &FontData,
+    ) -> Option<std::sync::Arc<std::path::Path>> {
+        use parley::fontique::SourceKind;
+        use swash::StringId;
+        // Reuse a file-backed face only when Fontique selected this exact blob.
+        for id in [StringId::Family, StringId::TypographicFamily] {
+            let Some(name) = font.localized_strings().find_by_id(id, None) else {
+                continue;
+            };
+            let Some(family) = self.context.collection.family_by_name(&name.to_string()) else {
+                continue;
+            };
+            for f in family.fonts() {
+                if f.index() == data.index
+                    && let SourceKind::Path(path) = &f.source().kind
+                    && f.load(Some(&mut self.context.source_cache))
+                        .is_some_and(|blob| blob.id() == data.data.id())
+                {
+                    return Some(path.clone());
+                }
+            }
+        }
+        None
+    }
+    fn face(&mut self, data: &FontData, coords: &[i16]) -> Option<usize> {
+        if let Some(i) = self.faces.iter().position(|f| {
+            f.data.index == data.index && f.data.data.id() == data.data.id() && f.coords == coords
+        }) {
+            return Some(i);
+        }
+        let font = swash::FontRef::from_index(data.data.data(), data.index as usize)?;
+        let i = self.faces.len();
+        #[cfg(windows)]
+        let path = self.path(font, data);
+        self.faces.push(Face {
+            key: font.key,
+            offset: font.offset,
+            data: data.clone(),
+            coords: coords.to_vec(),
+            #[cfg(windows)]
+            path,
+        });
+        Some(i)
+    }
+    pub fn shape(
+        &mut self,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+    ) -> Buffer {
+        let mut stack = style.families.join(", ");
+        if stack.is_empty() {
+            stack.push_str("sans-serif");
+        }
+        #[cfg(windows)]
+        stack.push_str(
+            ", Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI Emoji, Segoe UI Symbol",
+        );
+        let height = style.line_height.unwrap_or(size * 1.4);
+        let mut lines = Vec::new();
+        for (line_i, part) in text.split('\n').enumerate() {
+            let mut b = self
+                .layout
+                .ranged_builder(&mut self.context, part, 1., false);
+            b.push_default(parley::FontFamily::from(stack.as_str()));
+            b.push_default(StyleProperty::FontSize(size));
+            b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
+                weight as f32,
+            )));
+            b.push_default(StyleProperty::LineHeight(parley::LineHeight::Absolute(
+                height,
+            )));
+            b.push_default(StyleProperty::OverflowWrap(parley::OverflowWrap::Anywhere));
+            let mut layout = b.build(part);
+            layout.break_all_lines(width.filter(|_| style.wrap));
+            for line in layout.lines() {
+                let m = line.metrics();
+                let advance = if style.wrap {
+                    m.advance - m.hanging_advance
+                } else {
+                    m.advance
+                };
+                let spare = width.unwrap_or(advance) - advance;
+                let mut x = match style.align {
+                    TextAlign::Left => 0.,
+                    TextAlign::Center => spare * 0.5,
+                    TextAlign::Right => spare,
+                };
+                let mut out = Line {
+                    line_i,
+                    line_top: height * lines.len() as f32,
+                    line_height: height,
+                    line_w: advance,
+                    max_ascent: 0.,
+                    max_descent: 0.,
+                    glyphs: Vec::new(),
+                    clusters: Vec::new(),
+                };
+                for run in line.runs() {
+                    let metrics = run.font_metrics();
+                    out.max_ascent = out.max_ascent.max(metrics.ascent);
+                    out.max_descent = out.max_descent.max(metrics.descent);
+                    let coords: Vec<_> = run
+                        .normalized_coords()
+                        .iter()
+                        .map(|c| c.to_bits())
+                        .collect();
+                    let Some(font_id) = self.face(run.font(), &coords) else {
+                        continue;
+                    };
+                    let mut gx = x;
+                    for cluster in run.visual_clusters() {
+                        let range = cluster.text_range();
+                        let w = cluster.advance();
+                        out.clusters.push(Cluster {
+                            start: range.start,
+                            end: range.end,
+                            x,
+                            w,
+                            rtl: cluster.is_rtl(),
+                        });
+                        for g in cluster.glyphs() {
+                            out.glyphs.push(Glyph {
+                                font_id,
+                                glyph_id: g.id as u16,
+                                size: run.font_size(),
+                                x: gx + g.x,
+                                y: g.y,
+                                start: range.start,
+                                end: range.end,
+                            });
+                            gx += g.advance;
+                        }
+                        x += w;
+                    }
+                }
+                lines.push(out);
+            }
+        }
+        Buffer { lines }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Color([u8; 4]);
+impl Color {
+    pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self([r, g, b, a])
+    }
+    pub fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self::rgba(r, g, b, 255)
+    }
+    pub fn r(self) -> u8 {
+        self.0[0]
+    }
+    pub fn g(self) -> u8 {
+        self.0[1]
+    }
+    pub fn b(self) -> u8 {
+        self.0[2]
+    }
+    pub fn a(self) -> u8 {
+        self.0[3]
+    }
+}
+#[derive(Default)]
+pub(super) struct GlyphCache {
+    ctx: ScaleContext,
+    pub image_cache: HashMap<CacheKey, Option<Image>>,
+}
+impl GlyphCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn get_image(&mut self, system: &FontSystem, key: CacheKey) -> Option<&Image> {
+        self.image_cache
+            .entry(key)
+            .or_insert_with(|| {
+                let face = system.faces.get(key.font_id)?;
+                let mut scaler = self
+                    .ctx
+                    .builder(face.font())
+                    .size(f32::from_bits(key.font_size_bits))
+                    .hint(true)
+                    .normalized_coords(&face.coords)
+                    .build();
+                Render::new(&[
+                    Source::ColorOutline(0),
+                    Source::ColorBitmap(StrikeWith::BestFit),
+                    Source::Outline,
+                ])
+                .format(swash::zeno::Format::Alpha)
+                .offset(swash::zeno::Vector::new(key.phase as f32 * 0.25, 0.))
+                .render(&mut scaler, key.glyph_id)
+            })
+            .as_ref()
+    }
+    pub fn with_pixels(
+        &mut self,
+        system: &FontSystem,
+        key: CacheKey,
+        color: Color,
+        mut paint: impl FnMut(i32, i32, Color),
+    ) {
+        let Some(img) = self.get_image(system, key) else {
+            return;
+        };
+        let p = img.placement;
+        let stride = p.width as usize;
+        if stride == 0 {
+            return;
+        }
+        let channels = if img.content == Content::Mask { 1 } else { 4 };
+        for (i, px) in img.data.chunks_exact(channels).enumerate() {
+            let c = if channels == 1 {
+                Color::rgba(color.r(), color.g(), color.b(), px[0])
+            } else {
+                Color::rgba(px[0], px[1], px[2], px[3])
+            };
+            if c.a() != 0 {
+                paint(p.left + (i % stride) as i32, (i / stride) as i32 - p.top, c);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hard_breaks_keep_empty_lines_and_valid_cluster_offsets() {
+        let mut fonts = FontSystem::new();
+        let text = "e\u{301}\n\n\u{645}\u{631}\u{62d}\u{628}\u{627}\n";
+        let buffer = fonts.shape(text, 16., 400, &TextStyle::default(), None);
+        assert_eq!(buffer.lines.len(), 4);
+        for (i, (line, part)) in buffer.lines.iter().zip(text.split('\n')).enumerate() {
+            assert_eq!(line.line_i, i);
+            assert_eq!(line.line_w == 0., part.is_empty());
+            for c in &line.clusters {
+                assert!(part.get(c.start..c.end).is_some());
+                assert_eq!(c.rtl, i == 2);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mixed_scripts_resolve_fallback_faces() {
+        let mut fonts = FontSystem::new();
+        for name in ["Segoe UI", "Microsoft YaHei UI"] {
+            if fonts.context.collection.family_by_name(name).is_none() {
+                return;
+            }
+        }
+        let style = TextStyle {
+            families: std::vec!["Segoe UI".into()],
+            ..Default::default()
+        };
+        let buffer = fonts.shape("Settings \u{8bbe}\u{7f6e}", 14., 400, &style, None);
+        let glyphs = &buffer.lines[0].glyphs;
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0));
+        assert!(glyphs.iter().any(|g| g.font_id != glyphs[0].font_id));
+    }
+}
