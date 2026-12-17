@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/ruvis"]
+default-members = ["crates/ruvis"]
+members = ["crates/ruvis", "crates/ruvis-gles"]
 
 [workspace.package]
 version = "0.1.0-alpha.1"

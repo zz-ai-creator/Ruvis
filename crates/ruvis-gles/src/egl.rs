@@ -1,0 +1,251 @@
+//! All handles stay on the owning event thread. Libraries outlive their function pointers.
+use libloading::os::windows::Library;
+use std::{
+    cell::RefCell,
+    ffi::{CString, c_void},
+    ptr::null_mut,
+    rc::{Rc, Weak},
+    sync::Arc,
+};
+use winit::{
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    window::Window,
+};
+type Handle = *mut c_void;
+type Bool = u32;
+const END: i32 = 0x3038;
+
+struct Display {
+    raw: Handle,
+    config: Handle,
+    egl: Library,
+    gles: Library,
+}
+
+thread_local! {
+    static DISPLAY: RefCell<std::collections::BTreeMap<Option<u64>,Weak<Display>>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+// SAFETY: symbol names and system ABI signatures follow EGL 1.5 and ANGLE's
+// platform extension. All callers hold a live Display on this thread.
+macro_rules! proc {
+    ($lib:expr,$name:literal,($($arg:ty),*) -> $ret:ty) => {
+        *$lib.get::<unsafe extern "system" fn($($arg),*)->$ret>($name).map_err(|e|e.to_string())?
+    };
+}
+fn check(v: Bool, what: &str) -> Result<(), String> {
+    if v == 0 {
+        Err(format!("ANGLE: {what} failed"))
+    } else {
+        Ok(())
+    }
+}
+
+impl Display {
+    fn acquire(adapter: Option<u64>) -> Result<Rc<Self>, String> {
+        if let Some(d) = DISPLAY.with(|v| v.borrow().get(&adapter).and_then(Weak::upgrade)) {
+            return Ok(d);
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        // Only load the application-provided pair. Search dependencies in the
+        // DLL directory and System32, never the process working directory.
+        unsafe {
+            let load = |name: &str| {
+                Library::load_with_flags(exe.with_file_name(name), 0x100 | 0x800)
+                    .map_err(|e| format!("Cannot load {name} from the executable directory: {e}"))
+            };
+            let gles = load("libGLESv2.dll")?;
+            let egl = load("libEGL.dll")?;
+            let get = proc!(egl,b"eglGetProcAddress",(*const u8)->Handle);
+            let p = get(c"eglGetPlatformDisplayEXT".as_ptr().cast());
+            if p.is_null() {
+                return Err("Missing EGL platform extension".into());
+            }
+            let platform: unsafe extern "system" fn(u32, Handle, *const i32) -> Handle =
+                std::mem::transmute(p);
+            let mut attrs = vec![0x3203, 0x3208];
+            if let Some(luid) = adapter {
+                let extensions = proc!(egl,b"eglQueryString",(Handle,i32)->*const std::ffi::c_char)(
+                    null_mut(),
+                    0x3055,
+                );
+                if extensions.is_null()
+                    || !std::ffi::CStr::from_ptr(extensions)
+                        .to_bytes()
+                        .split(|b| *b == b' ')
+                        .any(|s| s == b"EGL_ANGLE_platform_angle_d3d_luid")
+                {
+                    return Err("ANGLE adapter selection unavailable".into());
+                }
+                attrs.extend([0x34a0, (luid >> 32) as i32, 0x34a1, luid as i32]);
+            }
+            attrs.push(END);
+            let raw = platform(0x3202, null_mut(), attrs.as_ptr());
+            check(
+                proc!(egl,b"eglInitialize",(Handle,*mut i32,*mut i32)->Bool)(
+                    raw,
+                    null_mut(),
+                    null_mut(),
+                ),
+                "initialize D3D11",
+            )?;
+            let mut d = Self {
+                raw,
+                config: null_mut(),
+                egl,
+                gles,
+            };
+            let mut n = 0;
+            let attrs = [
+                0x3033, 4, 0x3040, 64, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3031, 0, END,
+            ];
+            check(
+                proc!(d.egl,b"eglChooseConfig",(Handle,*const i32,*mut Handle,i32,*mut i32)->Bool)(
+                    raw,
+                    attrs.as_ptr(),
+                    &mut d.config,
+                    1,
+                    &mut n,
+                ),
+                "choose config",
+            )?;
+            if n == 0 {
+                return Err("No GLES 3 window config".into());
+            }
+            let d = Rc::new(d);
+            DISPLAY.with(|v| v.borrow_mut().insert(adapter, Rc::downgrade(&d)));
+            Ok(d)
+        }
+    }
+}
+impl Drop for Display {
+    fn drop(&mut self) {
+        unsafe {
+            if let Ok(f) = self
+                .egl
+                .get::<unsafe extern "system" fn(Handle) -> Bool>(b"eglTerminate")
+            {
+                f(self.raw);
+            }
+        }
+    }
+}
+pub struct Context {
+    d: Rc<Display>,
+    pub window: Arc<Window>,
+    context: Handle,
+    surface: Handle,
+    size: [i32; 2],
+}
+impl Context {
+    pub fn open(
+        window: Arc<Window>,
+        adapter: Option<u64>,
+    ) -> Result<(Self, glow::Context), String> {
+        let d = Display::acquire(adapter)?;
+        unsafe {
+            let context = proc!(d.egl,b"eglCreateContext",(Handle,Handle,Handle,*const i32)->Handle)(
+                d.raw,
+                d.config,
+                null_mut(),
+                [0x3098, 3, END].as_ptr(),
+            );
+            if context.is_null() {
+                return Err("Cannot create GLES 3 context".into());
+            }
+            let mut c = Self {
+                d,
+                window,
+                context,
+                surface: null_mut(),
+                size: [0; 2],
+            };
+            let size = c.window.inner_size();
+            c.bind([size.width as i32, size.height as i32])?;
+            let gl = glow::Context::from_loader_function(|name| {
+                let name = CString::new(name).unwrap();
+                c.d.gles
+                    .get::<*const c_void>(name.as_bytes_with_nul())
+                    .map_or(std::ptr::null(), |s| *s)
+            });
+            Ok((c, gl))
+        }
+    }
+    fn release(&mut self) {
+        // The surface and context belong exclusively to this instance.
+        unsafe {
+            let lib = &self.d.egl;
+            if let Ok(f) = lib
+                .get::<unsafe extern "system" fn(Handle, Handle, Handle, Handle) -> Bool>(
+                    b"eglMakeCurrent",
+                )
+            {
+                f(self.d.raw, null_mut(), null_mut(), null_mut());
+            }
+            if !self.surface.is_null()
+                && let Ok(f) = lib
+                    .get::<unsafe extern "system" fn(Handle, Handle) -> Bool>(b"eglDestroySurface")
+            {
+                f(self.d.raw, self.surface);
+                self.surface = null_mut();
+            }
+        }
+    }
+    pub fn bind(&mut self, size: [i32; 2]) -> Result<(), String> {
+        unsafe {
+            if self.size != size || self.surface.is_null() {
+                self.release();
+                let RawWindowHandle::Win32(h) = self
+                    .window
+                    .window_handle()
+                    .map_err(|e| e.to_string())?
+                    .as_raw()
+                else {
+                    return Err("Expected HWND".into());
+                };
+                self.surface = proc!(self.d.egl,b"eglCreateWindowSurface",(Handle,Handle,Handle,*const i32)->Handle)(
+                    self.d.raw,
+                    self.d.config,
+                    h.hwnd.get() as Handle,
+                    [END].as_ptr(),
+                );
+                if self.surface.is_null() {
+                    return Err("Cannot create EGL window surface".into());
+                }
+                self.size = size;
+            }
+            check(
+                proc!(self.d.egl,b"eglMakeCurrent",(Handle,Handle,Handle,Handle)->Bool)(
+                    self.d.raw,
+                    self.surface,
+                    self.surface,
+                    self.context,
+                ),
+                "make current",
+            )
+        }
+    }
+    pub fn swap(&self) -> Result<(), String> {
+        self.window.pre_present_notify();
+        unsafe {
+            check(
+                proc!(self.d.egl,b"eglSwapBuffers",(Handle,Handle)->Bool)(self.d.raw, self.surface),
+                "swap buffers",
+            )
+        }
+    }
+}
+impl Drop for Context {
+    fn drop(&mut self) {
+        self.release();
+        unsafe {
+            if let Ok(f) = self
+                .d
+                .egl
+                .get::<unsafe extern "system" fn(Handle, Handle) -> Bool>(b"eglDestroyContext")
+            {
+                f(self.d.raw, self.context);
+            }
+        }
+    }
+}

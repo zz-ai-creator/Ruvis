@@ -1,0 +1,579 @@
+//! Windows host adapter. The software path remains available on every frame.
+use super::*;
+use backend::{Backend, Frame};
+use cosmic_text::{CacheKey, Color, SwashCache};
+use ruvis_gles::{Driver, Instance, SIDE};
+use winit::window::Window;
+
+impl Scene {
+    /// Prefer an ANGLE D3D11 desktop surface for this scene. Headless render()
+    /// still produces software pixels. See Stats for the active path.
+    pub fn prefer_angle(&mut self, enabled: bool) {
+        self.angle = enabled
+    }
+    /// Select a DXGI adapter by its current 64-bit LUID. None uses the ANGLE default.
+    /// Re-query the identifier after reboot. This does not enable GPU rendering.
+    pub fn set_angle_adapter(&mut self, luid: Option<u64>) {
+        self.angle_adapter = luid
+    }
+    /// Copy each presented GLES frame into pixels() for diagnostics.
+    /// Disabled by default because this synchronizes CPU and GPU.
+    pub fn set_angle_readback(&mut self, enabled: bool) {
+        self.readback = enabled
+    }
+    fn redraw_all(&mut self) {
+        self.damage
+            .reset(Rect::new(0, 0, self.width as i32, self.height as i32).unwrap());
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Slot {
+    gpu: Option<Graphics>,
+    disabled: Option<String>,
+    software: bool,
+    adapter: Option<u64>,
+    #[cfg(test)]
+    fail_swaps: u8,
+}
+impl Slot {
+    pub(crate) fn draw(
+        &mut self,
+        scene: &mut Scene,
+        window: &Arc<Window>,
+        output: &mut Option<Stats>,
+    ) -> Option<String> {
+        if self.adapter != scene.angle_adapter {
+            *self = Self {
+                adapter: scene.angle_adapter,
+                ..Default::default()
+            };
+            scene.redraw_all();
+        }
+        if !scene.angle {
+            if self.gpu.take().is_some() {
+                scene.redraw_all()
+            }
+            self.disabled = None;
+            return None;
+        }
+        if self.disabled.is_some() {
+            return self.disabled.clone();
+        }
+        if self.software
+            && scene
+                .nodes
+                .values()
+                .any(|n| n.draw.is_some() && n.affine != Affine::default())
+        {
+            return Some("Transformed subtree".into());
+        }
+        if self.gpu.is_none() {
+            match Graphics::open(window.clone(), self.adapter) {
+                Ok(g) => {
+                    self.gpu = Some(g);
+                    scene.redraw_all()
+                }
+                Err(reason) => {
+                    self.disabled = Some(reason.clone());
+                    return Some(reason);
+                }
+            }
+        }
+        // An affine transform needs the software inverse sampler.
+        // Keep software presentation until the transformed subtree retires.
+        let mut unsupported = false;
+        for attempt in 0..2 {
+            let gpu = self.gpu.as_mut().unwrap();
+            if self.software {
+                scene.redraw_all()
+            }
+            let result = gpu
+                .driver
+                .begin([scene.width as i32, scene.height as i32])
+                .and_then(|_| {
+                    let mut stats = scene
+                        .render_to(|s, parts, stats| {
+                            unsupported = s.list.iter().any(|d| s.nodes[&d.node.1].transformed);
+                            if unsupported {
+                                return Err(Error::Surface);
+                            }
+                            s.dispatch_frame(gpu, parts, stats)
+                        })
+                        .map_err(|_| "Unsupported scene or GPU resource limit".to_string())?;
+                    if scene.readback {
+                        gpu.driver.read_rgb(&mut scene.pixels)?;
+                    }
+                    #[cfg(test)]
+                    if self.fail_swaps > 0 {
+                        self.fail_swaps -= 1;
+                        return Err("Injected swap failure".into());
+                    }
+                    gpu.driver.present()?;
+                    stats.gpu_renderer = Some(gpu.driver.renderer.clone());
+                    stats.gpu_batches = gpu.driver.calls;
+                    Ok(stats)
+                });
+            match result {
+                Ok(stats) => {
+                    *output = Some(stats);
+                    self.software = false;
+                    return None;
+                }
+                Err(reason) => {
+                    scene.redraw_all();
+                    self.software = true;
+                    if unsupported {
+                        self.gpu = None;
+                        return Some("Transformed subtree".into());
+                    }
+                    self.gpu = None;
+                    if attempt == 0
+                        && let Ok(g) = Graphics::open(window.clone(), self.adapter)
+                    {
+                        self.gpu = Some(g);
+                        continue;
+                    }
+                    self.disabled = Some(reason.clone());
+                    return Some(reason);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Resource {
+    Glyph(CacheKey, u32),
+    Layer(Handle),
+}
+#[derive(Clone, Copy)]
+struct Entry {
+    pos: [i32; 2],
+    size: [i32; 2],
+    offset: [i32; 2],
+}
+
+#[derive(Default)]
+struct Atlas {
+    slots: HashMap<Resource, Entry>,
+    x: i32,
+    y: i32,
+    row: i32,
+}
+impl Atlas {
+    fn place(&mut self, [w, h]: [i32; 2]) -> Option<[i32; 2]> {
+        if w > SIDE || h > SIDE || w <= 0 || h <= 0 {
+            return None;
+        }
+        if self.x + w > SIDE {
+            self.y += self.row;
+            self.x = 0;
+            self.row = 0
+        }
+        if self.y + h > SIDE {
+            return None;
+        }
+        let origin = [self.x, self.y];
+        self.x += w;
+        self.row = self.row.max(h);
+        Some(origin)
+    }
+}
+struct Graphics {
+    driver: Driver,
+    atlas: Atlas,
+}
+fn edges(r: Rect) -> [f32; 4] {
+    r.edges().map(|i| i as f32)
+}
+fn rgba(ink: Ink, accent: u32) -> [f32; 4] {
+    let c = paint::solid(ink, accent);
+    let a = paint::alpha(ink) as f32 / 255.;
+    let ch = |s: u32| ((c >> s) & 255) as f32 * a / 255.;
+    [ch(16), ch(8), ch(0), a]
+}
+fn quad(local: Rect, clip: Rect, kind: f32, opacity: f32) -> Instance {
+    let mut q = [[0.; 4]; 9];
+    q[0] = edges(clip);
+    q[1] = edges(local);
+    q[7] = [kind, opacity, 0., 0.];
+    q
+}
+impl Graphics {
+    fn open(window: Arc<Window>, adapter: Option<u64>) -> Result<Self, String> {
+        Ok(Self {
+            driver: Driver::open(window, adapter)?,
+            atlas: Atlas::default(),
+        })
+    }
+    fn upload(
+        &mut self,
+        key: Resource,
+        size: [i32; 2],
+        offset: [i32; 2],
+        data: &[u8],
+        stats: &mut Stats,
+    ) -> Result<Entry, Error> {
+        let pos = if let Some(pos) = self.atlas.place(size) {
+            pos
+        } else {
+            // A rewind cannot overwrite bytes referenced by queued instances.
+            self.driver.flush();
+            self.atlas = Atlas::default();
+            self.atlas.place(size).ok_or(Error::Surface)?
+        };
+        self.driver
+            .upload(pos, size, data)
+            .map_err(|_| Error::Surface)?;
+        let entry = Entry { pos, size, offset };
+        self.atlas.slots.insert(key, entry);
+        stats.gpu_uploads += 1;
+        Ok(entry)
+    }
+    fn sprite(&mut self, e: Entry, x: i32, y: i32, clip: Rect, opacity: f32) {
+        let l = x + e.offset[0];
+        let t = y + e.offset[1];
+        if let Some(bounds) = Rect::new(l, t, l + e.size[0], t + e.size[1])
+            && let Some(region) = bounds.intersection(clip)
+        {
+            let mut q = quad(bounds, region, 1., opacity);
+            q[8] = [e.pos[0] as f32, e.pos[1] as f32, 0., 0.];
+            self.driver.add(q)
+        }
+    }
+    fn glyph(
+        &mut self,
+        fonts: &mut paint::Fonts,
+        key: CacheKey,
+        ink: u32,
+        stats: &mut Stats,
+    ) -> Result<Option<Entry>, Error> {
+        let id = Resource::Glyph(key, ink);
+        if let Some(entry) = self.atlas.slots.get(&id) {
+            return Ok(Some(*entry));
+        }
+        let system = fonts.system.as_mut().unwrap();
+        let Some(img) = fonts.cache.get_image(system, key) else {
+            return Ok(None);
+        };
+        let p = img.placement;
+        let (w, h) = (p.width as i32, p.height as i32);
+        if w == 0 || h == 0 {
+            return Ok(None);
+        }
+        if w > SIDE || h > SIDE {
+            return Err(Error::Surface);
+        }
+        let mut data = std::vec![0u8;(w*h*4)as usize];
+        let [r, g, b, a] = ink.to_be_bytes();
+        fonts
+            .cache
+            .with_pixels(system, key, Color::rgb(r, g, b), |x, y, c| {
+                let i = (((y + p.top) * w + x - p.left) * 4) as usize;
+                let a = ((c.a() as u16 * a as u16 + 127) / 255) as u8;
+                let premul = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;
+                data[i..i + 4].copy_from_slice(&[premul(c.r()), premul(c.g()), premul(c.b()), a]);
+            });
+        if fonts.cache.image_cache.len() > 1024 {
+            fonts.cache = SwashCache::new()
+        }
+        stats.rasterized += 1;
+        self.upload(id, [w, h], [p.left, -p.top], &data, stats)
+            .map(Some)
+    }
+    fn visual(
+        &mut self,
+        s: &mut Scene,
+        cmd: Draw,
+        clip: Rect,
+        opacity: f32,
+        stats: &mut Stats,
+    ) -> Result<(), Error> {
+        let n = &s.nodes[&cmd.node.1];
+        let local = n.local.unwrap();
+        let [x, y, r, b] = local.edges();
+        let color = |i| rgba(i, s.accent);
+        match &n.visual {
+            Visual::Empty if n.editor.is_none() => return Ok(()),
+            Visual::Panel(ink, radius) if n.editor.is_none() => {
+                let mut q = quad(local, clip, 0., opacity);
+                if let Some(g) = n.gradient {
+                    q[2] = color(g.from);
+                    q[3] = color(g.to);
+                    q[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
+                } else {
+                    q[2] = color(*ink);
+                    q[3] = q[2]
+                }
+                q[5] = if n.decoration.radii == [0.; 4] {
+                    [*radius * s.scale; 4]
+                } else {
+                    n.decoration.radii.map(|v| v * s.scale)
+                };
+                if let Some(ink) = n.decoration.border {
+                    q[6] = color(ink);
+                    q[7][2] = s.layout.layout(cmd.node.1).unwrap().border.left * s.scale;
+                }
+                self.driver.add(q)
+            }
+            Visual::Text(text, size, weight, ink) if n.editor.is_none() => {
+                let mut style = n.text_style.clone();
+                style.line_height = style.line_height.map(|h| h * s.scale);
+                let width = (style != TextStyle::default()).then_some((r - x) as f32);
+                let buffer = s.fonts.styled(text, size * s.scale, *weight, &style, width);
+                let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
+                for run in buffer.layout_runs() {
+                    for glyph in run.glyphs {
+                        let g = glyph.physical((0., run.line_y), 1.);
+                        if let Some(e) = self.glyph(&mut s.fonts, g.cache_key, c, stats)? {
+                            self.sprite(e, x + g.x, y + g.y, clip, opacity)
+                        }
+                    }
+                }
+            }
+            _ => {
+                let key = Resource::Layer(cmd.node);
+                let before = stats.rasterized;
+                s.prepare_layer(cmd, local, false, s.focused(), stats)?;
+                let entry = if before == stats.rasterized
+                    && let Some(e) = self.atlas.slots.get(&key)
+                {
+                    *e
+                } else {
+                    let pixmap = s.nodes[&cmd.node.1].layer.as_ref().unwrap();
+                    self.upload(key, [r - x, b - y], [0, 0], pixmap.data(), stats)?
+                };
+                self.sprite(entry, x, y, clip, opacity)
+            }
+        }
+        stats.painted += 1;
+        Ok(())
+    }
+}
+struct Group {
+    end: usize,
+    restore: Option<Instance>,
+    bars: Vec<Rect>,
+    focus: Option<Instance>,
+    bytes: usize,
+}
+impl Backend for Graphics {
+    fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
+        for &area in frame.regions {
+            self.driver.clear(area.edges());
+            let mut groups: Vec<Group> = Vec::new();
+            let mut bytes = 0;
+            for index in 0..=frame.commands.len() {
+                while groups
+                    .last()
+                    .is_some_and(|g| index >= g.end || index == frame.commands.len())
+                {
+                    let group = groups.pop().unwrap();
+                    for bar in group.bars {
+                        let mut q = quad(bar, bar, 0., 1.);
+                        q[2] = rgba(Ink::Accent, s.accent);
+                        q[3] = q[2];
+                        self.driver.add(q);
+                    }
+                    if let Some(q) = group.focus {
+                        self.driver.add(q)
+                    }
+                    if let Some(q) = group.restore {
+                        self.driver.restore(q)
+                    }
+                    bytes -= group.bytes;
+                }
+                let Some(&cmd) = frame.commands.get(index) else {
+                    break;
+                };
+                let n = &s.nodes[&cmd.node.1];
+                let local = n.local.unwrap();
+                let region = n.shadow_clip.map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
+                let Some(region) = region.intersection(area) else {
+                    continue;
+                };
+                let clip = cmd.clip.intersection(area);
+                let [l, t, _, _] = local.edges();
+                let bars: Vec<_> = s
+                    .scrollbars(cmd.node)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|bar| {
+                        let [x, y, r, b] = bar.edges();
+                        Rect::new(x + l, y + t, r + l, b + t)?.intersection(clip?)
+                    })
+                    .collect();
+                let focus = clip.filter(|_| s.focused() == Some(cmd.node)).map(|c| {
+                    let mut q = quad(local, c, 0., 1.);
+                    q[6] = rgba(
+                        if s.captured() == Some(cmd.node) {
+                            Ink::Rgb(0x14152b)
+                        } else {
+                            Ink::Accent
+                        },
+                        s.accent,
+                    );
+                    q[7][2] = (2. * s.scale).round().max(1.);
+                    q
+                });
+                let leaf = n.end == index + 1
+                    && n.clip_radius == 0.
+                    && bars.is_empty()
+                    && focus.is_none()
+                    && n.decoration == Decoration::default()
+                    && matches!(n.visual, Visual::Panel(_, 0.))
+                    && n.editor.is_none();
+                let mut group = Group {
+                    end: n.end,
+                    bars,
+                    focus,
+                    restore: None,
+                    bytes: 0,
+                };
+                if !leaf && (n.opacity < 1. || n.clip_radius > 0.) {
+                    let [x, y, r, b] = region.edges();
+                    group.bytes = (r - x) as usize * (b - y) as usize * 4;
+                    bytes += group.bytes;
+                    if bytes > 128_000_000 {
+                        return Err(Error::Surface);
+                    }
+                    stats.composition_bytes = stats.composition_bytes.max(bytes);
+                    self.driver
+                        .save(region.edges())
+                        .map_err(|_| Error::Surface)?;
+                    let mut q = quad(local, region, 3., n.opacity);
+                    q[5] = [n.clip_radius * s.scale; 4];
+                    q[7][3] = n.clip_radius;
+                    q[8] = [x as f32, y as f32, (b - y) as f32, 0.];
+                    group.restore = Some(q);
+                }
+                if group.restore.is_some() || !group.bars.is_empty() || group.focus.is_some() {
+                    groups.push(group)
+                }
+                if let Some(sh) = n.decoration.shadow
+                    && let Some(c) = n.shadow_clip.and_then(|r| r.intersection(area))
+                {
+                    let mut q = quad(local, c, 2., 1.);
+                    q[2] = rgba(sh.color, s.accent);
+                    q[5] = n.decoration.radii.map(|v| v * s.scale);
+                    q[8] = [sh.x, sh.y, sh.blur, sh.spread].map(|v| v * s.scale);
+                    self.driver.add(q)
+                }
+                if let Some(clip) = clip {
+                    self.visual(s, cmd, clip, if leaf { n.opacity } else { 1. }, stats)?
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn atlas_shelves_reserve_the_tallest_item_and_reject_overflow() {
+        let mut atlas = Atlas::default();
+        assert_eq!(atlas.place([0, 1]), None);
+        assert_eq!(atlas.place([SIDE + 1, 1]), None);
+        assert_eq!(atlas.place([1, 10]), Some([0, 0]));
+        assert_eq!(atlas.place([SIDE - 1, 2]), Some([1, 0]));
+        assert_eq!(atlas.place([SIDE, SIDE - 10]), Some([0, 10]));
+        assert_eq!(atlas.place([1, 1]), None);
+    }
+
+    #[test]
+    fn translucent_color_is_premultiplied_and_accent_is_resolved() {
+        assert_eq!(rgba(Ink::Accent, 0x00ff00), [0., 1., 0., 1.]);
+        assert_eq!(
+            rgba(Ink::Rgba(0xff000080), 0),
+            [128. / 255., 0., 0., 128. / 255.]
+        );
+        assert_eq!(rgba(Ink::Rgba(0x12345600), 0), [0.; 4]);
+    }
+
+    #[test]
+    #[ignore = "Requires an interactive Windows desktop and ANGLE DLLs beside the test executable"]
+    #[allow(deprecated)]
+    fn swap_failure_replays_then_falls_back() {
+        use winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows};
+        let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let window = Arc::new(
+            events
+                .create_window(
+                    Window::default_attributes()
+                        .with_inner_size(winit::dpi::PhysicalSize::new(180, 90)),
+                )
+                .unwrap(),
+        );
+        let mut s = Scene::new(180, 90, 1.).unwrap();
+        s.prefer_angle(true);
+        s.set_angle_readback(true);
+        let mut host = Slot {
+            fail_swaps: 1,
+            ..Default::default()
+        };
+        let fill = |c| Change::Visual(s.root(), Visual::Panel(Ink::Rgb(c), 0.));
+        let red = fill(0xff0000);
+        let blue = fill(0x0000ff);
+        s.apply(std::vec![red]).unwrap();
+        let mut frame = None;
+        assert_eq!(host.draw(&mut s, &window, &mut frame), None);
+        assert!(frame.take().unwrap().gpu_renderer.is_some());
+        assert!(s.pixels().iter().all(|&v| v == 0xff0000));
+        host.fail_swaps = 2;
+        s.apply(std::vec![blue]).unwrap();
+        assert_eq!(
+            host.draw(&mut s, &window, &mut frame).as_deref(),
+            Some("Injected swap failure")
+        );
+        assert!(frame.is_none());
+        assert_eq!(s.render().unwrap().damage, Rect::new(0, 0, 180, 90));
+        assert!(s.pixels().iter().all(|&v| v == 0x0000ff));
+        s.prefer_angle(false);
+        assert!(host.draw(&mut s, &window, &mut frame).is_none());
+        s.prefer_angle(true);
+        assert!(host.draw(&mut s, &window, &mut frame).is_none());
+        assert!(frame.take().unwrap().gpu_renderer.is_some());
+
+        // A second window sharing the display must not destroy the first
+        // context or leave the wrong framebuffer bound after it retires.
+        let second = Arc::new(
+            events
+                .create_window(
+                    Window::default_attributes()
+                        .with_inner_size(winit::dpi::PhysicalSize::new(180, 90)),
+                )
+                .unwrap(),
+        );
+        let mut second_scene = Scene::new(180, 90, 1.).unwrap();
+        second_scene.prefer_angle(true);
+        let mut second_host = Slot::default();
+        assert!(
+            second_host
+                .draw(&mut second_scene, &second, &mut frame)
+                .is_none()
+        );
+        assert!(frame.take().unwrap().gpu_renderer.is_some());
+        drop(second_host);
+        s.redraw_all();
+        assert!(host.draw(&mut s, &window, &mut frame).is_none());
+        assert!(frame.take().unwrap().gpu_renderer.is_some());
+        assert!(s.pixels().iter().all(|&v| v == 0x0000ff));
+
+        let label = s
+            .append(
+                s.root(),
+                Style::default(),
+                Visual::Text("Atlas".into(), 16., 400, Ink::Rgb(0xffffff)),
+            )
+            .unwrap();
+        assert!(host.draw(&mut s, &window, &mut frame).is_none());
+        assert!(frame.take().unwrap().gpu_uploads > 0);
+        s.set_opacity(label, 0.5).unwrap();
+        assert!(host.draw(&mut s, &window, &mut frame).is_none());
+        assert_eq!(frame.take().unwrap().gpu_uploads, 0);
+    }
+}

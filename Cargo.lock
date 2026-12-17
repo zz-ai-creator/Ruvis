@@ -990,6 +990,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "glow"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "263218b0ba2b0715c3370fb04674f5f8aa331594b521c94ff0a8e4a8472d1386"
+dependencies = [
+ "js-sys",
+ "slotmap",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "harfrust"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2046,9 +2058,19 @@ dependencies = [
  "cosmic-text",
  "image",
  "resvg",
+ "ruvis-gles",
  "softbuffer",
  "taffy",
  "unicode-segmentation",
+ "winit",
+]
+
+[[package]]
+name = "ruvis-gles"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "glow",
+ "libloading",
  "winit",
 ]
 

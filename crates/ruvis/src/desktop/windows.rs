@@ -262,6 +262,8 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
                 ime_allowed: false,
                 title: s.title,
                 scene: s.scene,
+                #[cfg(all(feature = "gles", windows))]
+                gpu: Default::default(),
                 surface: None,
                 window: None,
                 wake: Wake(events.create_proxy(), Some(i)),

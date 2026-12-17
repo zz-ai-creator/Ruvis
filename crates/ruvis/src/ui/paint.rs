@@ -32,14 +32,14 @@ fn filtered(p: &Pixmap, x: f32, y: f32) -> sk::ColorU8 {
     .unwrap()
     .demultiply()
 }
-fn solid(ink: Ink, accent: u32) -> u32 {
+pub(super) fn solid(ink: Ink, accent: u32) -> u32 {
     (match ink {
         Ink::Rgb(c) => c,
         Ink::Rgba(c) => c >> 8,
         Ink::Accent => accent,
     }) & 0xffffff
 }
-fn alpha(ink: Ink) -> u8 {
+pub(super) fn alpha(ink: Ink) -> u8 {
     if let Ink::Rgba(v) = ink { v as u8 } else { 255 }
 }
 pub(super) fn mix_ink(a: Ink, b: Ink, t: f32, accent: u32) -> Ink {
@@ -192,14 +192,14 @@ pub(super) struct Fonts {
     #[cfg(feature = "desktop")]
     pending: Option<std::thread::JoinHandle<FontSystem>>,
     shapes: VecDeque<Shaped>,
-    system: Option<FontSystem>,
-    cache: SwashCache,
+    pub(super) system: Option<FontSystem>,
+    pub(super) cache: SwashCache,
 }
 impl Fonts {
     pub(super) fn shape(&mut self, text: &str, size: f32, weight: u16) -> Rc<Buffer> {
         self.styled(text, size, weight, &TextStyle::default(), None)
     }
-    fn styled(
+    pub(super) fn styled(
         &mut self,
         text: &str,
         size: f32,
@@ -481,6 +481,77 @@ impl Scene {
     /// Count of cached short text layouts and glyph images.
     pub fn text_cache_entries(&self) -> (usize, usize) {
         (self.fonts.shapes.len(), self.fonts.cache.image_cache.len())
+    }
+    pub(super) fn prepare_layer(
+        &mut self,
+        cmd: Draw,
+        local: Rect,
+        transformed: bool,
+        focused: Option<Handle>,
+        stats: &mut Stats,
+    ) -> Result<u32, Error> {
+        let n = self.nodes.get_mut(&cmd.node.1).unwrap();
+        let [x, y, right, bottom] = local.edges();
+        let w = right.abs_diff(x);
+        let h = bottom.abs_diff(y);
+        // Rasterize enlarged labels at their effective device density.
+        let density = if transformed && n.editor.is_none() && matches!(n.visual, Visual::Text(..)) {
+            let factor = n
+                .world
+                .sx
+                .hypot(n.world.ky)
+                .max(n.world.kx.hypot(n.world.sy))
+                .ceil()
+                .clamp(1., 4.) as u32;
+            if u64::from(w) * u64::from(h) <= 32_000_000 / u64::from(factor * factor) {
+                factor
+            } else {
+                1
+            }
+        } else {
+            1
+        };
+        if n.layer_density != density {
+            n.layer = None;
+            n.layer_density = density
+        }
+        let (w, h) = (w * density, h * density);
+        // A fractional translation can change outward-rounded dimensions
+        // by one pixel. Unwrapped text is independent of the clip extent.
+        let text = n.text_style == TextStyle::default()
+            && n.editor.is_none()
+            && matches!(n.visual, Visual::Text(..));
+        if n.layer.as_ref().is_none_or(|p| {
+            if text {
+                p.width() < w || p.height() < h || p.width() - w > 2 || p.height() - h > 2
+            } else {
+                p.width() != w || p.height() != h
+            }
+        }) {
+            let pad = u32::from(text && (u64::from(w) + 1) * (u64::from(h) + 1) <= 32_000_000);
+            n.layer = Some(self.fonts.raster(
+                n,
+                w + pad,
+                h + pad,
+                self.scale * density as f32,
+                self.accent,
+            )?);
+            if let Some(e) = &mut n.editor {
+                self.fonts.field(
+                    n.layer.as_mut().unwrap(),
+                    e,
+                    self.scale,
+                    focused == Some(cmd.node),
+                );
+            }
+            if self.fonts.cache.image_cache.len() > 1024
+                || matches!(n.visual,Visual::Text(_,size,_,_) if size*self.scale>128.)
+            {
+                self.fonts.cache = SwashCache::new();
+            }
+            stats.rasterized += 1;
+        }
+        Ok(density)
     }
     pub(super) fn paint(
         &mut self,
@@ -816,68 +887,8 @@ impl Scene {
                 stats.painted += 1;
                 continue;
             }
-            let n = self.nodes.get_mut(&cmd.node.1).unwrap();
-            let [x, y, right, bottom] = local.edges();
-            let w = right.abs_diff(x);
-            let h = bottom.abs_diff(y);
-            // Rasterize enlarged labels at their effective device density.
-            let density =
-                if transformed && n.editor.is_none() && matches!(n.visual, Visual::Text(..)) {
-                    let factor = n
-                        .world
-                        .sx
-                        .hypot(n.world.ky)
-                        .max(n.world.kx.hypot(n.world.sy))
-                        .ceil()
-                        .clamp(1., 4.) as u32;
-                    if u64::from(w) * u64::from(h) <= 32_000_000 / u64::from(factor * factor) {
-                        factor
-                    } else {
-                        1
-                    }
-                } else {
-                    1
-                };
-            if n.layer_density != density {
-                n.layer = None;
-                n.layer_density = density
-            }
-            let (w, h) = (w * density, h * density);
-            // A fractional translation can change outward-rounded dimensions
-            // by one pixel. Unwrapped text is independent of the clip extent.
-            let text = n.text_style == TextStyle::default()
-                && n.editor.is_none()
-                && matches!(n.visual, Visual::Text(..));
-            if n.layer.as_ref().is_none_or(|p| {
-                if text {
-                    p.width() < w || p.height() < h || p.width() - w > 2 || p.height() - h > 2
-                } else {
-                    p.width() != w || p.height() != h
-                }
-            }) {
-                let pad = u32::from(text && (u64::from(w) + 1) * (u64::from(h) + 1) <= 32_000_000);
-                n.layer = Some(self.fonts.raster(
-                    n,
-                    w + pad,
-                    h + pad,
-                    self.scale * density as f32,
-                    self.accent,
-                )?);
-                if let Some(e) = &mut n.editor {
-                    self.fonts.field(
-                        n.layer.as_mut().unwrap(),
-                        e,
-                        self.scale,
-                        focused == Some(cmd.node),
-                    );
-                }
-                if self.fonts.cache.image_cache.len() > 1024
-                    || matches!(n.visual,Visual::Text(_,size,_,_) if size*self.scale>128.)
-                {
-                    self.fonts.cache = SwashCache::new();
-                }
-                stats.rasterized += 1;
-            }
+            let [x, y, _, _] = local.edges();
+            let density = self.prepare_layer(cmd, local, transformed, focused, stats)?;
             stats.painted += 1;
             let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
             let w = pixmap.width();

@@ -115,6 +115,8 @@ struct Host<F, G> {
     ime_allowed: bool,
     title: String,
     scene: Scene,
+    #[cfg(all(feature = "gles", windows))]
+    gpu: crate::ui::gpu::Slot,
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
     window: Option<Arc<Window>>,
     wake: Wake,
@@ -188,47 +190,62 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             .resize(w.get(), h.get(), window.scale_factor() as f32)
             .map_err(|e| format!("{e:?}"))?;
         (self.before_render)(&mut self.scene);
-        let mut stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
-        surface.resize(w, h).map_err(|e| e.to_string())?;
-        let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
-        window.pre_present_notify();
-        let result = if !stats.regions.is_empty() && buffer.age() == 1 {
-            let mut rects = Vec::with_capacity(stats.regions.len());
-            for d in &stats.regions {
-                let [l, t, r, b] = d.edges();
-                let stride = w.get() as usize;
-                for j in t..b {
-                    let row = j as usize * stride;
-                    let span = row + l as usize..row + r as usize;
-                    buffer[span.clone()].copy_from_slice(&self.scene.pixels()[span]);
-                }
-                rects.push(softbuffer::Rect {
-                    x: l as u32,
-                    y: t as u32,
-                    width: r.abs_diff(l).try_into().unwrap(),
-                    height: b.abs_diff(t).try_into().unwrap(),
-                });
-            }
-            // Some window systems pay a separate blit cost per rectangle.
-            // The reused buffer already contains the unchanged gaps.
-            if rects.len() > 4
-                && let Some(area) = stats.damage
-            {
-                let [l, t, r, b] = area.edges();
-                rects.truncate(1);
-                rects[0] = softbuffer::Rect {
-                    x: l as u32,
-                    y: t as u32,
-                    width: r.abs_diff(l).try_into().unwrap(),
-                    height: b.abs_diff(t).try_into().unwrap(),
-                };
-            }
-            buffer.present_with_damage(&rects)
+        #[cfg(all(feature = "gles", windows))]
+        let mut hardware: Option<Stats> = None;
+        #[cfg(not(all(feature = "gles", windows)))]
+        let hardware: Option<Stats> = None;
+        #[cfg(all(feature = "gles", windows))]
+        let reason = self.gpu.draw(&mut self.scene, window, &mut hardware);
+        let mut stats = if let Some(stats) = hardware {
+            stats
         } else {
-            buffer.copy_from_slice(self.scene.pixels());
-            buffer.present()
+            let stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
+            surface.resize(w, h).map_err(|e| e.to_string())?;
+            let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
+            window.pre_present_notify();
+            let result = if !stats.regions.is_empty() && buffer.age() == 1 {
+                let mut rects = Vec::with_capacity(stats.regions.len());
+                for d in &stats.regions {
+                    let [l, t, r, b] = d.edges();
+                    let stride = w.get() as usize;
+                    for j in t..b {
+                        let row = j as usize * stride;
+                        let span = row + l as usize..row + r as usize;
+                        buffer[span.clone()].copy_from_slice(&self.scene.pixels()[span]);
+                    }
+                    rects.push(softbuffer::Rect {
+                        x: l as u32,
+                        y: t as u32,
+                        width: r.abs_diff(l).try_into().unwrap(),
+                        height: b.abs_diff(t).try_into().unwrap(),
+                    });
+                }
+                // Some window systems pay a separate blit cost per rectangle.
+                // The reused buffer already contains the unchanged gaps.
+                if rects.len() > 4
+                    && let Some(area) = stats.damage
+                {
+                    let [l, t, r, b] = area.edges();
+                    rects.truncate(1);
+                    rects[0] = softbuffer::Rect {
+                        x: l as u32,
+                        y: t as u32,
+                        width: r.abs_diff(l).try_into().unwrap(),
+                        height: b.abs_diff(t).try_into().unwrap(),
+                    };
+                }
+                buffer.present_with_damage(&rects)
+            } else {
+                buffer.copy_from_slice(self.scene.pixels());
+                buffer.present()
+            };
+            result.map_err(|e| e.to_string())?;
+            stats
         };
-        result.map_err(|e| e.to_string())?;
+        #[cfg(all(feature = "gles", windows))]
+        {
+            stats.gpu_fallback = reason;
+        }
         let end = Instant::now();
         self.gate.presented(end);
         stats.present_time = Some(end - started);
@@ -270,6 +287,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         self.adapter = None;
         self.ime_allowed = false;
         self.scene.dispatch(Input::Blur);
+        #[cfg(all(feature = "gles", windows))]
+        {
+            self.gpu = Default::default();
+        }
         self.surface = None;
         self.window = None;
     }
@@ -489,6 +510,8 @@ pub fn run_with_frame(
         ime_allowed: false,
         title: title.into(),
         scene,
+        #[cfg(all(feature = "gles", windows))]
+        gpu: Default::default(),
         surface: None,
         window: None,
         wake: Wake(events.create_proxy(), None),

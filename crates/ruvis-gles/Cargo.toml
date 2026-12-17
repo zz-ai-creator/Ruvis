@@ -1,0 +1,13 @@
+[package]
+name = "ruvis-gles"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+description = "Windows ANGLE driver for Ruvis"
+
+[target.'cfg(windows)'.dependencies]
+glow = "0.18"
+libloading = "0.8"
+winit = "0.30.13"

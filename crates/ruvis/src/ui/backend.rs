@@ -7,7 +7,7 @@ pub(super) struct Frame<'a> {
     pub regions: &'a [Rect],
 }
 
-trait Backend {
+pub(super) trait Backend {
     fn submit(
         &mut self,
         frame: Frame<'_>,
@@ -38,7 +38,7 @@ impl Scene {
         result
     }
 
-    fn dispatch_frame(
+    pub(super) fn dispatch_frame(
         &mut self,
         backend: &mut impl Backend,
         regions: &[Rect],

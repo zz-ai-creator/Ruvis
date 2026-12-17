@@ -11,11 +11,14 @@ rendering are outside the scope of this release.
 
 [M10 application and desktop plan](docs/m10.md) · [简体中文](docs/m10.zh-CN.md)
 
+[Optional Windows GLES 3 / ANGLE D3D11 backend](docs/gles.md) · [简体中文](docs/gles.zh-CN.md)
+
 ## Run the development version
 
 The default build retains the dependency-free geometry core. Enable `ui` for
 a retained scene with offscreen rendering or `desktop` for a native window.
-Both optional builds require Rust 1.89 or newer and system fonts for text.
+The `gles` feature includes desktop support and enables per-window ANGLE selection on Windows. Supply the matching ANGLE DLLs next to the executable. Software remains the default.
+Optional builds require Rust 1.89 or newer and system fonts for text.
 Run from the repository root.
 
 ```sh

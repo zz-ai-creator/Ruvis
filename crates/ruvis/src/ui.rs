@@ -33,6 +33,8 @@ mod edit;
 mod input;
 pub use edit::{Edit, Editor};
 mod backend;
+#[cfg(all(feature = "gles", windows))]
+pub(crate) mod gpu;
 mod paint;
 pub use input::{Input, Role};
 pub use paint::TextMetrics;
@@ -155,6 +157,18 @@ pub struct Draw {
 /// Work performed in the most recent frame.
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Active hardware renderer string for a successful GLES presentation.
+    #[cfg(feature = "gles")]
+    pub gpu_renderer: Option<String>,
+    /// Instanced draw calls issued by the GPU backend.
+    #[cfg(feature = "gles")]
+    pub gpu_batches: usize,
+    /// Number of atlas uploads in this frame.
+    #[cfg(feature = "gles")]
+    pub gpu_uploads: usize,
+    /// Reason for software fallback, if requested hardware presentation failed.
+    #[cfg(feature = "gles")]
+    pub gpu_fallback: Option<String>,
     /// Peak bytes of simultaneous opacity snapshots.
     pub composition_bytes: usize,
     /// Reused opaque gradient layers across damaged regions.
@@ -259,6 +273,12 @@ pub struct Scene {
     accent: u32,
     pixels: Vec<u32>,
     software: backend::Software,
+    #[cfg(all(feature = "gles", windows))]
+    angle: bool,
+    #[cfg(all(feature = "gles", windows))]
+    angle_adapter: Option<u64>,
+    #[cfg(all(feature = "gles", windows))]
+    readback: bool,
     fonts: paint::Fonts,
 }
 impl Scene {
@@ -290,6 +310,12 @@ impl Scene {
             accent: 0x16655d,
             pixels: vec![],
             software: Default::default(),
+            #[cfg(all(feature = "gles", windows))]
+            angle: false,
+            #[cfg(all(feature = "gles", windows))]
+            angle_adapter: None,
+            #[cfg(all(feature = "gles", windows))]
+            readback: false,
             fonts: Default::default(),
         };
         scene.resize(width, height, scale)?;
@@ -500,7 +526,7 @@ impl Scene {
     pub fn display_list(&self) -> &[Draw] {
         &self.list
     }
-    /// Last rendered pixels in row-major 0x00RRGGBB order.
+    /// Last software-rendered pixels or explicitly requested GPU readback in row-major 0x00RRGGBB order.
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
@@ -618,6 +644,12 @@ impl Scene {
     }
     /// Flush layout and paint once. Clean frames perform neither pass.
     pub fn render(&mut self) -> Result<Stats, Error> {
+        self.render_to(Self::submit)
+    }
+    fn render_to(
+        &mut self,
+        submit: impl FnOnce(&mut Self, &[Rect], &mut Stats) -> Result<(), Error>,
+    ) -> Result<Stats, Error> {
         let mut stats = Stats::default();
         if self.dirty {
             let size = Size {
@@ -706,7 +738,7 @@ impl Scene {
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);
             let parts = self.damage.take();
-            if let Err(e) = self.submit(&parts, &mut stats) {
+            if let Err(e) = submit(self, &parts, &mut stats) {
                 self.damage.invalidate(area);
                 return Err(e);
             }
