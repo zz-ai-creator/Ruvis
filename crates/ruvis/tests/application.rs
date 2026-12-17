@@ -803,6 +803,12 @@ fn single_line_font_box_is_centered_independently_of_leading() {
                     .unwrap();
                     s.render().unwrap();
                     let scale = k as usize;
+                    if height == 20. && weight == 600 && align == TextAlign::Right {
+                        let row = s.pixels().chunks(240 * scale).nth(32 * scale).unwrap();
+                        let mut ink = (12 * scale..212 * scale).filter(|&x| row[x] & 255 >= 128);
+                        assert_eq!(ink.next(), Some(163 * scale));
+                        assert_eq!(ink.next_back(), Some(202 * scale - 1));
+                    }
                     let rows: Vec<_> = s
                         .pixels()
                         .chunks(240 * scale)
@@ -954,4 +960,61 @@ fn anchored_list_follows_layout_and_routes_actions_without_stealing_focus() {
     s.dispatch(Input::Cancel);
     assert_eq!(s.active_popup(), None);
     assert_eq!(s.focused(), Some(owner));
+}
+
+#[test]
+fn pointer_boxes_are_independent_of_activation_capture_and_modal_scope() {
+    let mut s = Scene::new(200, 160, 1.).unwrap();
+    let trigger = s
+        .append(s.root(), at(10., 10., 100., 40.), panel())
+        .unwrap();
+    s.control(trigger, "Choice", Role::Select(false)).unwrap();
+    let surface = s
+        .append(trigger, at(0., 0., 100., 40.), Visual::Empty)
+        .unwrap();
+    let plain = s
+        .append(s.root(), at(120., 10., 60., 40.), panel())
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hovered_node(), None);
+    s.dispatch(Input::Down(20, 20));
+    assert_eq!(s.hovered_node(), Some(surface));
+    assert_eq!(s.pressed_node(), Some(surface));
+    assert_eq!(s.hovered(), Some(trigger));
+    assert_eq!(s.captured(), Some(trigger));
+    s.pointer_move(130, 20);
+    assert_eq!(s.hovered_node(), Some(plain));
+    assert_eq!(s.hovered(), None);
+    assert_eq!(s.pressed_node(), Some(surface));
+    s.pointer_leave();
+    assert_eq!(s.hovered_node(), None);
+    assert_eq!(s.pressed_node(), Some(surface));
+    assert_eq!(s.dispatch(Input::Up(20, 20)), Some(trigger));
+    assert_eq!(s.pressed_node(), None);
+    for event in [Input::Cancel, Input::Blur, Input::Up(130, 20)] {
+        s.dispatch(Input::Down(130, 20));
+        assert_eq!(s.pressed_node(), Some(plain));
+        assert_eq!(s.captured(), None);
+        assert_eq!(s.dispatch(event), None);
+        assert_eq!(s.pressed_node(), None);
+    }
+    s.dispatch(Input::Down(130, 20));
+    s.remove(plain).unwrap();
+    assert_eq!(s.pressed_node(), None);
+    s.dispatch(Input::Cancel);
+    let popup = s.popup(trigger, 100., 60., panel()).unwrap();
+    s.render().unwrap();
+    s.pointer_move(20, 20);
+    assert_eq!(s.hovered_node(), None);
+    s.pointer_move(20, 60);
+    assert_eq!(s.hovered_node(), Some(popup));
+    s.dismiss();
+    s.render().unwrap();
+    s.on_gesture(trigger, |_, g| matches!(g, Gesture::Drag(..)))
+        .unwrap();
+    s.dispatch(Input::Down(20, 20));
+    s.pointer_move(35, 20);
+    assert_eq!(s.pressed_node(), Some(surface));
+    assert_eq!(s.dispatch(Input::Up(35, 20)), None);
+    assert_eq!(s.pressed_node(), None);
 }

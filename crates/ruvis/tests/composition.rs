@@ -39,7 +39,8 @@ fn opacity_flattens_overlapping_children_once() {
     assert_eq!(s.pixels()[2035], s.pixels()[2055]);
     assert_eq!(s.render().unwrap().composition_bytes, 0);
     s.set_opacity(b, 0.5).unwrap();
-    assert_eq!(s.render().unwrap().composition_bytes, 2 * 40 * 40 * 4);
+    // Only the outer group needs a backdrop. The leaf blends directly.
+    assert_eq!(s.render().unwrap().composition_bytes, 40 * 40 * 4);
     assert_eq!(s.pixels()[2035], 0xbf7fbf);
     s.set_opacity(group, 0.).unwrap();
     s.render().unwrap();
@@ -99,6 +100,8 @@ fn nested_rotation_clips_and_hit_tests_agree() {
         for y in 0..100 * k {
             for x in 0..120 * k {
                 let hit = s.hit_test(x as i32, y as i32) == Some(h);
+                s.pointer_move(x as i32, y as i32);
+                assert_eq!(s.hovered_node() == Some(h), hit);
                 assert_eq!(
                     hit,
                     s.pixels()[(y * 120 * k + x) as usize] != 0xffffff,
@@ -426,6 +429,50 @@ fn disabled_group_composites_once_over_light_and_dark_surfaces() {
             s.set_opacity(field, 1.).unwrap();
             s.render().unwrap();
             assert_eq!(s.pixels()[10], stroke);
+        }
+    }
+}
+
+#[test]
+fn single_paint_quantizes_after_applying_opacity() {
+    for k in [1, 2] {
+        for (bg, fg, one, group) in [
+            (0, 0x3ff23f, 0x2ca92c, 0x2caa2c),
+            (0xffffff, 0xe0e0e0, 0xe9e9e9, 0xe9e9e9),
+            (0x292929, 0x424242, 0x3a3a3a, 0x3a3a3a),
+        ] {
+            for (fill, border) in [(true, false), (false, true), (true, true)] {
+                let mut s = Scene::new(120 * k, 24 * k, k as f32).unwrap();
+                s.apply(vec![Change::Visual(s.root(), panel(bg))]).unwrap();
+                let h = s
+                    .append(
+                        s.root(),
+                        Style {
+                            border: Rect::length(if border { 1. } else { 0. }),
+                            ..at(0., 0., 120., 24.)
+                        },
+                        Visual::Panel(if fill { Ink::Rgb(fg) } else { Ink::Rgba(0) }, 0.),
+                    )
+                    .unwrap();
+                if border {
+                    s.set_decoration(
+                        h,
+                        Decoration {
+                            border: Some(Ink::Rgb(fg)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                }
+                s.set_opacity(h, 0.7).unwrap();
+                s.render().unwrap();
+                let expected = if fill && border { group } else { one };
+                assert_eq!(s.pixels()[40], expected);
+                assert_eq!(
+                    s.pixels()[120 * k as usize * 8 + 40],
+                    if fill { expected } else { bg }
+                );
+            }
         }
     }
 }

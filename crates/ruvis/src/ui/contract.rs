@@ -25,6 +25,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("batch", 1),
     ("input", 1),
     ("editor", 1),
+    ("field-state", 1),
     ("scroll", 1),
     ("popup", 1),
     ("clock", 1),
@@ -87,6 +88,12 @@ pub struct View {
     pub control: Option<(String, Role)>,
     /// Accessible value or committed editor text, excluding composition.
     pub value: Option<String>,
+    /// Hint text, independent of the accessible value.
+    pub placeholder: Option<String>,
+    /// Text is selectable but user edits are blocked.
+    pub read_only: bool,
+    /// Host-supplied validation state.
+    pub invalid: bool,
     /// Logical scroll offset and maximum.
     pub scroll: Option<(f64, f64)>,
 }
@@ -165,6 +172,12 @@ impl Scene {
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
                     value: self.accessible_value(draw.node).map(str::to_owned),
+                    placeholder: self
+                        .editor(draw.node)
+                        .and_then(Editor::placeholder)
+                        .map(str::to_owned),
+                    read_only: self.editor(draw.node).is_some_and(Editor::is_read_only),
+                    invalid: self.is_invalid(draw.node),
                     scroll: self.scroll_range(draw.node),
                 })
                 .collect(),

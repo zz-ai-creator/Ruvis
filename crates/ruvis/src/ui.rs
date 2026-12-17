@@ -220,6 +220,7 @@ struct Node {
     shadow_clip: Option<Rect>,
     disabled: bool,
     focus_ring: bool,
+    invalid: bool,
     editor: Option<Editor>,
     visual: Visual,
     intrinsic: Option<Size<f32>>,
@@ -250,6 +251,7 @@ impl Node {
             shadow_clip: None,
             disabled: false,
             focus_ring: true,
+            invalid: false,
             visual,
             intrinsic: None,
             layer: None,
@@ -483,9 +485,10 @@ impl Scene {
                             n.gradient
                                 .is_some_and(|g| g.from == Ink::Accent || g.to == Ink::Accent)
                                 || n.visual.accent()
-                                || n.editor
-                                    .as_ref()
-                                    .is_some_and(|e| e.ink == Some(Ink::Accent))
+                                || n.editor.as_ref().is_some_and(|e| {
+                                    e.ink == Some(Ink::Accent)
+                                        || matches!(e.placeholder, Some((_, Ink::Accent)))
+                                })
                                 || n.decoration.border == Some(Ink::Accent)
                                 || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
                         }) {

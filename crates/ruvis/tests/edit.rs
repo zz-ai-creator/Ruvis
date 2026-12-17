@@ -96,3 +96,140 @@ fn field_render_scroll_focus_and_disposal() {
     assert!(!s.edit(Commit("late".into())));
     assert!(s.editor(h).is_none());
 }
+
+#[test]
+fn tab_entry_selects_single_line_text_without_changing_pointer_or_multiline_behavior() {
+    let mut s = Scene::new(480, 60, 1.).unwrap();
+    let [first, second, multi] = [0., 160., 320.].map(|x| {
+        s.append(
+            s.root(),
+            Style {
+                position: Position::Absolute,
+                inset: Rect {
+                    left: length(x),
+                    top: length(0.),
+                    right: auto(),
+                    bottom: auto(),
+                },
+                size: Size {
+                    width: length(150.),
+                    height: length(42.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap()
+    });
+    let value = "A\u{4e2d}e\u{301}";
+    s.text_field(first, "First", value).unwrap();
+    s.text_field(second, "Second", "Next").unwrap();
+    s.text_area(multi, "Notes", "Multiple").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(first));
+    assert_eq!(s.editor(first).unwrap().selected(), "");
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.editor(second).unwrap().selected(), "Next");
+    s.dispatch(Input::Tab(true));
+    assert_eq!(s.focused(), Some(first));
+    assert_eq!(s.editor(first).unwrap().selected(), value);
+    s.render().unwrap();
+    assert!(s.pixels().contains(&0xc1d2ff));
+    s.edit(Commit("X".into()));
+    assert_eq!(s.editor(first).unwrap().text(), "X");
+    s.edit(Undo);
+    assert_eq!(s.editor(first).unwrap().text(), value);
+    s.dispatch(Input::Tab(true));
+    assert_eq!(s.focused(), Some(multi));
+    assert_eq!(s.editor(multi).unwrap().selected(), "");
+    s.render().unwrap();
+    s.dispatch(Input::Down(11, 20));
+    s.dispatch(Input::Up(11, 20));
+    assert_eq!(s.focused(), Some(first));
+    assert_eq!(s.editor(first).unwrap().selected(), "");
+    s.dispatch(Input::Blur);
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.editor(first).unwrap().selected(), value);
+}
+
+#[test]
+fn hints_are_visual_only_and_read_only_preserves_selection_and_history() {
+    let mut s = Scene::new(240, 60, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(200.),
+                    height: length(40.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0), 0.),
+        )
+        .unwrap();
+    s.text_field(h, "Name", "").unwrap();
+    s.set_editor_placeholder(h, Some("HHHH".into()), Ink::Rgb(0xff0000))
+        .unwrap();
+    s.set_editor_color(h, Ink::Rgb(0xffffff)).unwrap();
+    s.set_invalid(h, true).unwrap();
+    s.render().unwrap();
+    let has_hint = |s: &Scene| s.pixels().iter().any(|p| *p > 0x800000 && *p & 0xffff == 0);
+    assert!(has_hint(&s));
+    assert_eq!(s.accessible_value(h), Some(""));
+    s.dispatch(Input::Down(42, 20));
+    s.dispatch(Input::Up(42, 20));
+    assert_eq!(s.editor(h).unwrap().position(), 0);
+    s.edit(All);
+    assert_eq!(s.editor(h).unwrap().selected(), "");
+    s.edit(Preedit("draft".into(), None));
+    s.render().unwrap();
+    assert!(!has_hint(&s));
+    s.set_editor_read_only(h, true).unwrap();
+    s.render().unwrap();
+    assert!(has_hint(&s));
+    assert!(!s.editor(h).unwrap().composing());
+    let snap = s.snapshot().unwrap();
+    let view = snap.views.iter().find(|v| v.draw.node == h).unwrap();
+    assert_eq!(view.value.as_deref(), Some(""));
+    assert_eq!(view.placeholder.as_deref(), Some("HHHH"));
+    assert!(view.read_only && view.invalid);
+    assert!(!s.control_state(h).unwrap().disabled);
+    s.set_editor_read_only(h, false).unwrap();
+    s.edit(Commit("A".into()));
+    s.edit(Commit("B".into()));
+    s.render().unwrap();
+    assert!(!has_hint(&s));
+    s.set_editor_read_only(h, true).unwrap();
+    s.dispatch(Input::Blur);
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(h));
+    assert_eq!(s.editor(h).unwrap().selected(), "AB");
+    for cmd in [
+        Preedit("x".into(), None),
+        Commit("x".into()),
+        Backspace,
+        Delete,
+        Undo,
+        Redo,
+    ] {
+        s.edit(cmd);
+        let e = s.editor(h).unwrap();
+        assert_eq!(e.text(), "AB");
+        assert_eq!(e.selected(), "AB");
+        assert!(!e.composing());
+    }
+    s.edit(Home(false));
+    s.edit(Right(true));
+    assert_eq!(s.editor(h).unwrap().selected(), "A");
+    s.set_editor_read_only(h, false).unwrap();
+    s.edit(Undo);
+    assert_eq!(s.editor(h).unwrap().text(), "A");
+    s.edit(Undo);
+    s.set_invalid(h, false).unwrap();
+    s.set_editor_placeholder(h, None, Ink::Accent).unwrap();
+    s.render().unwrap();
+    assert!(!s.is_invalid(h));
+    assert_eq!(s.editor(h).unwrap().placeholder(), None);
+    assert!(!has_hint(&s));
+}

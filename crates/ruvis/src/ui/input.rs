@@ -47,6 +47,7 @@ pub enum Input {
 #[derive(Default)]
 pub(super) struct Interaction {
     pointer: Option<(i32, i32)>,
+    pressed_node: Option<Handle>,
     keyboard: bool,
     space: Option<Handle>,
     values: HashMap<Handle, String>,
@@ -80,6 +81,16 @@ impl Scene {
         self.record(Event::Semantics(h));
         self.input.controls.insert(h, (label, role));
         Ok(())
+    }
+    /// Expose a validation error without disabling interaction or changing paint.
+    pub fn set_invalid(&mut self, h: Handle, invalid: bool) -> Result<(), Error> {
+        self.check(h)?;
+        self.nodes.get_mut(&h.1).unwrap().invalid = invalid;
+        Ok(())
+    }
+    /// Whether the host has marked this node invalid.
+    pub fn is_invalid(&self, h: Handle) -> bool {
+        self.check(h).is_ok() && self.nodes[&h.1].invalid
     }
     /// Set a semantic value independently of the accessible name. None clears it.
     /// A mounted editor always exposes its committed text.
@@ -142,6 +153,9 @@ impl Scene {
     }
     /// Topmost registered control under the pointer, respecting ancestor clips.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
+        self.hit_where(x, y, |h| self.eligible(h))
+    }
+    fn hit_where(&self, x: i32, y: i32, accept: impl Fn(Handle) -> bool) -> Option<Handle> {
         self.list
             .iter()
             .rev()
@@ -149,7 +163,7 @@ impl Scene {
                 let [l, t, r, b] = d.clip.edges();
                 (l..r).contains(&x)
                     && (t..b).contains(&y)
-                    && self.eligible(d.node)
+                    && accept(d.node)
                     && self.contains_pixel(d.node, x, y)
             })
             .map(|d| d.node)
@@ -180,6 +194,9 @@ impl Scene {
         }
     }
     pub(super) fn forget(&mut self, h: Handle) {
+        if self.input.pressed_node == Some(h) {
+            self.input.pressed_node = None;
+        }
         self.input.controls.remove(&h);
         self.input.values.remove(&h);
         if self.captured() == Some(h) {
@@ -199,6 +216,7 @@ impl Scene {
         }
     }
     pub(super) fn reconcile(&mut self) {
+        self.input.pressed_node = self.pressed_node();
         if self.captured().is_some_and(|h| !self.eligible(h)) {
             self.capture_control(None)
         }
@@ -230,6 +248,18 @@ impl Scene {
     pub fn hovered(&self) -> Option<Handle> {
         let (x, y) = self.input.pointer?;
         self.hit_test(x, y)
+    }
+    /// Topmost rendered box at the pointer, including non-interactive nodes.
+    /// Respects clipping, transforms and modal scope without changing action routing.
+    pub fn hovered_node(&self) -> Option<Handle> {
+        let (x, y) = self.input.pointer?;
+        self.hit_where(x, y, |h| self.in_scope(h) && !self.hidden(h))
+    }
+    /// Original box under the primary press, independent of hover and capture.
+    pub fn pressed_node(&self) -> Option<Handle> {
+        self.input
+            .pressed_node
+            .filter(|&h| self.in_scope(h) && !self.hidden(h) && self.nodes[&h.1].draw.is_some())
     }
     /// Clear hover without releasing capture.
     pub fn pointer_leave(&mut self) {
@@ -296,16 +326,26 @@ impl Scene {
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: std::time::Instant) -> Option<Handle> {
+        // Drag and scrollbar handlers may consume either edge before routing.
+        match event {
+            Input::Down(x, y) => {
+                self.input.pointer = Some((x, y));
+                self.input.pressed_node = self.hovered_node();
+            }
+            Input::Up(x, y) => {
+                self.input.pointer = Some((x, y));
+                self.input.pressed_node = None;
+            }
+            Input::Cancel | Input::Blur | Input::Tab(_) => self.input.pressed_node = None,
+            _ => {}
+        }
         if self.route_gesture(event, now) {
             return None;
         }
         let keyboard = self.input.keyboard;
         match event {
-            Input::Down(x, y) | Input::Up(x, y) => {
-                self.input.pointer = Some((x, y));
-                if matches!(event, Input::Down(..)) && self.focused() != self.hit_test(x, y) {
-                    self.input.keyboard = false;
-                }
+            Input::Down(x, y) if self.focused() != self.hit_test(x, y) => {
+                self.input.keyboard = false
             }
             Input::Tab(_) | Input::Focus(_) | Input::Activate => self.input.keyboard = true,
             Input::Blur | Input::Cancel => self.pointer_leave(),
@@ -386,7 +426,12 @@ impl Scene {
                     } else {
                         i.map_or(0, |j| (j + 1) % n)
                     };
-                    self.focus_control(Some(order[index]));
+                    let target = order[index];
+                    let entering = self.focused() != Some(target);
+                    self.focus_control(Some(target));
+                    if entering && self.editor(target).is_some_and(|e| !e.is_multiline()) {
+                        self.edit(Edit::All);
+                    }
                 }
             }
             Input::Activate => return self.focused().filter(|h| self.eligible(*h)),

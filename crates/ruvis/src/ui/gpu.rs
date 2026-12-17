@@ -300,16 +300,23 @@ impl Graphics {
         cmd: Draw,
         clip: Rect,
         opacity: f32,
+        single: bool,
         stats: &mut Stats,
     ) -> Result<(), Error> {
         let n = &s.nodes[&cmd.node.1];
         let local = n.local.unwrap();
         let [x, y, r, b] = local.edges();
-        let color = |i| rgba(i, s.accent);
+        let color = |i| {
+            if single {
+                paint::premultiplied(i, s.accent, opacity).map(|c| c as f32 / 255.)
+            } else {
+                rgba(i, s.accent)
+            }
+        };
         match &n.visual {
             Visual::Empty if n.editor.is_none() => return Ok(()),
             Visual::Panel(ink, radius) => {
-                let mut q = quad(local, clip, 0., opacity);
+                let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
                 if let Some(g) = n.gradient {
                     q[2] = color(g.from);
                     q[3] = color(g.to);
@@ -461,7 +468,13 @@ impl Backend for Graphics {
                     && matches!(n.visual, Visual::Panel(_, 0.))
                     && n.editor.is_none();
 
-                let mut leaf = simple && n.end == index + 1;
+                let single = n.opacity < 1.
+                    && n.end == index + 1
+                    && n.clip_radius == 0.
+                    && bars.is_empty()
+                    && focus.is_none()
+                    && paint::single_panel(n, s.layout.layout(cmd.node.1).unwrap().border.left);
+                let mut leaf = single || (simple && n.end == index + 1);
                 let mut region = region;
                 let mut clip = clip;
                 if simple
@@ -482,7 +495,7 @@ impl Backend for Graphics {
                         if inner != outer {
                             let opacity = n.opacity;
                             for strip in outside(outer, inner) {
-                                self.visual(s, cmd, strip, opacity, stats)?;
+                                self.visual(s, cmd, strip, opacity, false, stats)?;
                             }
                             region = inner;
                             clip = Some(inner);
@@ -531,7 +544,14 @@ impl Backend for Graphics {
                 if let Some(clip) = clip
                     && (base.is_none() || cmd.node.1 != s.root)
                 {
-                    self.visual(s, cmd, clip, if leaf { n.opacity } else { 1. }, stats)?
+                    self.visual(
+                        s,
+                        cmd,
+                        clip,
+                        if leaf { n.opacity } else { 1. },
+                        single,
+                        stats,
+                    )?
                 }
             }
         }
@@ -628,7 +648,7 @@ mod tests {
         let (mut gpu, parent, child) = opacity_scene();
         let (mut cpu, reference, other) = opacity_scene();
         let mut host = Slot::default();
-        for step in 0..15 {
+        for step in 0..17 {
             for (scene, a, b) in [(&mut gpu, parent, child), (&mut cpu, reference, other)] {
                 match step {
                     1 => scene
@@ -652,7 +672,7 @@ mod tests {
                     8 => {
                         scene.dispatch(Input::Down(54, 44));
                     }
-                    9..=14 => {
+                    9..=16 => {
                         let (bg, color) = if step >= 13 {
                             (0, 0x3ff23f)
                         } else if step % 2 == 1 {
@@ -673,6 +693,35 @@ mod tests {
                                 Change::Visual(b, Visual::Panel(Ink::Rgb(color), 0.)),
                             ])
                             .unwrap();
+                        if step >= 15 {
+                            let mut layout = scene.properties(b).unwrap().1.clone();
+                            layout.border = taffy::Rect::length(1.);
+                            scene
+                                .set_decoration(
+                                    b,
+                                    Decoration {
+                                        border: Some(Ink::Rgb(color)),
+                                        ..Default::default()
+                                    },
+                                )
+                                .unwrap();
+                            scene
+                                .apply(vec![
+                                    Change::Layout(b, Box::new(layout)),
+                                    Change::Visual(
+                                        b,
+                                        Visual::Panel(
+                                            if step == 15 {
+                                                Ink::Rgba(0)
+                                            } else {
+                                                Ink::Rgb(color)
+                                            },
+                                            0.,
+                                        ),
+                                    ),
+                                ])
+                                .unwrap();
+                        }
                     }
                     _ => {}
                 }
@@ -686,15 +735,23 @@ mod tests {
                 assert_eq!(stats.composition_bytes, 60 * 28 * 4);
             }
             if step >= 9 {
-                let color = if step >= 13 {
+                let color = if matches!(step, 13 | 15) {
+                    0x2ca92c
+                } else if step >= 14 {
                     0x2caa2c
                 } else if step % 2 == 1 {
                     0x3a3a3a
                 } else {
                     0xe9e9e9
                 };
-                assert_eq!(gpu.pixels()[50 * 840 + 60], color);
-                assert_eq!(cpu.pixels()[50 * 840 + 60], color);
+                for scene in [&gpu, &cpu] {
+                    assert_eq!(scene.pixels()[42 * 840 + 60], color, "step {step}");
+                    assert_eq!(
+                        scene.pixels()[50 * 840 + 60],
+                        if step == 15 { 0 } else { color },
+                        "step {step}"
+                    );
+                }
             }
             if step == 1 {
                 assert_eq!(stats.damage, Rect::new(52, 42, 112, 70))

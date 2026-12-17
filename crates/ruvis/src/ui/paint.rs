@@ -106,6 +106,34 @@ struct Group {
     focus: bool,
     backdrop: Option<(Rect, Vec<u32>, f32)>,
 }
+// Fold opacity into a single solid paint before quantizing the source.
+// Multiple paints must first flatten into a group at full precision.
+pub(super) fn single_panel(n: &Node, border_width: f32) -> bool {
+    let Visual::Panel(ink, _) = n.visual else {
+        return false;
+    };
+    let border = border_width > 0. && n.decoration.border.is_some_and(|c| alpha(c) > 0);
+    n.gradient.is_none()
+        && n.editor.is_none()
+        && n.decoration.shadow.is_none()
+        && (alpha(ink) > 0) != border
+}
+
+pub(super) fn premultiplied(ink: Ink, accent: u32, opacity: f32) -> [u8; 4] {
+    let [_, r, g, b] = solid(ink, accent).to_be_bytes();
+    let a = opacity * (alpha(ink) as f32 / 255.);
+    [r, g, b, 255].map(|v| (v as f32 * a).round() as u8)
+}
+
+fn blend_single(dst: &mut u32, src: [u8; 4], coverage: f32) {
+    let [r, g, b, a] = src;
+    let inv = 255 - (a as f32 * coverage).round() as u32;
+    let ch = |v: u8, shift: u32| {
+        (v as f32 * coverage).round() as u32 + (((*dst >> shift) & 255) * inv + 127) / 255
+    };
+    *dst = ch(r, 16) << 16 | ch(g, 8) << 8 | ch(b, 0);
+}
+
 fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
     if coverage == 1. && alpha(ink) == 255 {
         *dst = solid(ink, accent);
@@ -160,6 +188,7 @@ pub(super) fn aligned_runs(
 
 fn draw_aligned(
     buffer: &Buffer,
+    origin_x: f32,
     scale: f32,
     font_system: &mut FontSystem,
     cache: &mut SwashCache,
@@ -175,7 +204,7 @@ fn draw_aligned(
     for run in aligned_runs(buffer, scale) {
         for glyph in run.glyphs {
             renderer.glyph(
-                glyph.physical((0., run.line_y), 1.),
+                glyph.physical((origin_x, run.line_y), 1.),
                 glyph.color_opt.unwrap_or(color),
             );
         }
@@ -467,6 +496,7 @@ impl Fonts {
                 };
                 draw_aligned(
                     &buffer,
+                    0.,
                     scale,
                     self.system.as_mut().unwrap(),
                     &mut self.cache,
@@ -702,6 +732,9 @@ impl Scene {
             ));
             // A leaf has no children to flatten. Blend its cached fill directly.
             let direct = node.end == index + 1 && !focus && bars.is_none() && mask.is_none();
+            let single = direct
+                && node.opacity < 1.
+                && single_panel(node, self.layout.layout(cmd.node.1).unwrap().border.left);
             let accent = self.accent;
             let fill = |resources: &mut backend::Software,
                         stats: &mut Stats,
@@ -764,7 +797,7 @@ impl Scene {
                 stats.painted += 1;
                 continue;
             }
-            if focus || bars.is_some() || node.opacity < 1. || mask.is_some() {
+            if focus || bars.is_some() || (node.opacity < 1. && !single) || mask.is_some() {
                 let region = node
                     .shadow_clip
                     .map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
@@ -876,7 +909,8 @@ impl Scene {
                 continue;
             }
             if let Visual::Panel(ink, radius) = n.visual
-                && (n.editor.is_some()
+                && (single
+                    || n.editor.is_some()
                     || n.decoration != Decoration::default()
                     || alpha(ink) != 255
                     || transformed
@@ -889,11 +923,49 @@ impl Scene {
                     n.decoration.radii.map(|v| v * self.scale)
                 };
                 let stroke = self.layout.layout(cmd.node.1).unwrap().border.left * self.scale;
+                let source = single.then(|| {
+                    premultiplied(
+                        if alpha(ink) > 0 {
+                            ink
+                        } else {
+                            n.decoration.border.unwrap()
+                        },
+                        accent,
+                        n.opacity,
+                    )
+                });
+                if let Some(src) = source
+                    && alpha(ink) > 0
+                    && !transformed
+                    && radii == [0.; 4]
+                {
+                    for y in t..b {
+                        let row = y as usize * stride;
+                        for dst in &mut self.pixels[row + l as usize..row + r as usize] {
+                            blend_single(dst, src, 1.);
+                        }
+                    }
+                    stats.painted += 1;
+                    continue;
+                }
                 for y in t..b {
                     for x in l..r {
                         let Some(p) = sample(x, y, false) else {
                             continue;
                         };
+                        if let Some(src) = source {
+                            let d = distance(local, radii, p.x, p.y);
+                            let mut coverage = (0.5 - d).clamp(0., 1.);
+                            if alpha(ink) == 0 {
+                                coverage -= (0.5 - d - stroke).clamp(0., 1.);
+                            }
+                            blend_single(
+                                &mut self.pixels[y as usize * stride + x as usize],
+                                src,
+                                coverage,
+                            );
+                            continue;
+                        }
                         let ink = n
                             .gradient
                             .map_or(ink, |g| g.sample(local, p.x, p.y, self.accent));
@@ -1024,17 +1096,18 @@ impl Fonts {
         let avail = (right - pl).max(1.);
         let line = e.line_height(style) * scale;
         let (size, weight) = e.font();
+        let field_style = TextStyle {
+            align: style.align,
+            wrap: e.multi,
+            families: style.families.clone(),
+            line_height: Some(line),
+            ellipsis: false,
+        };
         let buf = self.styled(
             &text,
             size * scale,
             weight,
-            &TextStyle {
-                align: style.align,
-                wrap: e.multi,
-                families: style.families.clone(),
-                line_height: Some(line),
-                ellipsis: false,
-            },
+            &field_style,
             e.multi.then_some(avail),
         );
         let (cursor, selection, pre) = e.geometry();
@@ -1116,6 +1189,32 @@ impl Fonts {
                 (pt + (bottom - pt - line) * 0.5).round(),
             )
         };
+        // Shape hints separately after computing real caret stops, scroll and
+        // selection. A hint never becomes editable text or an IME anchor.
+        let (buf, paint_left, ink) = if text.is_empty()
+            && !e.composing()
+            && let Some((hint, color)) = &e.placeholder
+        {
+            let hint = self.styled(
+                hint,
+                size * scale,
+                weight,
+                &field_style,
+                e.multi.then_some(avail),
+            );
+            let x = if e.multi {
+                left
+            } else {
+                pl + Editor::offset(
+                    style.align,
+                    avail,
+                    hint.layout_runs().next().map_or(0., |r| r.line_w),
+                )
+            };
+            (hint, x, Some(*color))
+        } else {
+            (buf, left, e.ink)
+        };
         // A single-line field centers its font box directly. Centering a
         // CSS line box and then splitting odd leading rounds twice.
         let baseline_shift = if e.multi {
@@ -1154,28 +1253,43 @@ impl Fonts {
                 layer.fill_rect(r, &paint, Transform::identity(), None);
             }
         };
-        let foreground = e.ink.map(|ink| {
+        let color = |ink| {
             let c = solid(ink, accent);
             Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, alpha(ink))
-        });
+        };
         for (x, y, w, h, c) in marks {
             rect(x, y, w, h, c)
         }
+        // Include the fractional origin in the glyph cache key. Applying
+        // it after rasterization loses the subpixel phase of aligned text.
         draw_aligned(
             &buf,
+            paint_left,
             scale,
             self.system.as_mut().unwrap(),
             &mut self.cache,
-            foreground.unwrap_or(Color::rgb(32, 33, 57)),
-            |x, y, w, h, c| rect(x as f32, y as f32 + baseline_shift, w as f32, h as f32, c),
+            ink.map(color).unwrap_or(Color::rgb(32, 33, 57)),
+            |x, y, w, h, c| {
+                rect(
+                    x as f32 - left,
+                    y as f32 + baseline_shift,
+                    w as f32,
+                    h as f32,
+                    c,
+                )
+            },
         );
-        if focused && cursor.is_some() {
+        if focused
+            && !e.is_read_only()
+            && cursor.is_some()
+            && (selection.is_empty() || !pre.is_empty())
+        {
             rect(
                 caret_x - left,
                 cy,
                 scale.max(1.),
                 line,
-                foreground.unwrap_or(Color::rgb(74, 53, 185)),
+                e.ink.map(color).unwrap_or(Color::rgb(74, 53, 185)),
             )
         }
     }

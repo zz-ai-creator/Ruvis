@@ -9,7 +9,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             .is_some()
     }
     pub(super) fn sync_ime(&mut self) {
-        let enabled = self.editing();
+        let enabled = self
+            .scene
+            .focused()
+            .and_then(|h| self.scene.editor(h))
+            .is_some_and(|e| !e.is_read_only());
         if let Some(w) = &self.window {
             if enabled != self.ime_allowed {
                 w.set_ime_allowed(enabled);
@@ -141,6 +145,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             if let Key::Character(c) = key {
                 match c.to_ascii_lowercase().as_str() {
                     "a" => self.edit(Edit::All),
+                    "x" | "v" if editor.is_read_only() => {}
                     "z" if !shift => self.edit(Edit::Undo),
                     "z" | "y" => self.edit(Edit::Redo),
                     "c" | "x" if !editor.selected().is_empty() => {

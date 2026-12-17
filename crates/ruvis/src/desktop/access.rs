@@ -39,6 +39,17 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             n.set_toggled((*v).into())
         }
         n.set_label(label);
+        if let Some(e) = scene.editor(d.node) {
+            if let Some(hint) = e.placeholder() {
+                n.set_placeholder(hint);
+            }
+            if e.is_read_only() {
+                n.set_read_only();
+            }
+        }
+        if scene.is_invalid(d.node) {
+            n.set_invalid(accesskit::Invalid::True);
+        }
         if let Some(value) = scene.accessible_value(d.node) {
             n.set_value(value);
         }
@@ -117,6 +128,10 @@ mod tests {
         }
         s.render().unwrap();
         s.set_disabled(children[0], true).unwrap();
+        s.set_editor_placeholder(children[1], Some("Hint".into()), crate::ui::Ink::Accent)
+            .unwrap();
+        s.set_editor_read_only(children[1], true).unwrap();
+        s.set_invalid(children[1], true).unwrap();
         s.dispatch(Input::Tab(false));
         assert_eq!(s.focused(), Some(children[1]));
         let t = tree(&s, "Form");
@@ -132,6 +147,9 @@ mod tests {
         assert!(node(children[0]).is_disabled());
         assert!(!node(children[0]).supports_action(Action::Click));
         assert_eq!(node(children[1]).value(), Some("Example"));
+        assert_eq!(node(children[1]).placeholder(), Some("Hint"));
+        assert!(node(children[1]).is_read_only());
+        assert_eq!(node(children[1]).invalid(), Some(accesskit::Invalid::True));
         assert_eq!(node(children[2]).role(), accesskit::Role::ComboBox);
         assert_eq!(node(children[2]).is_expanded(), Some(false));
         assert_eq!(node(children[3]).is_selected(), Some(true));

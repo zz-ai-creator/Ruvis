@@ -69,6 +69,8 @@ impl State {
 pub struct Editor {
     pub(super) ink: Option<Ink>,
     font: Option<(f32, u16)>,
+    pub(super) placeholder: Option<(String, Ink)>,
+    read_only: bool,
     pub(super) layout_padding: bool,
     pub(super) insets: [f32; 4],
     pub(super) multi: bool,
@@ -95,6 +97,14 @@ fn lines(v: &str) -> String {
         .collect()
 }
 impl Editor {
+    /// Hint for an empty field, independent of committed text.
+    pub fn placeholder(&self) -> Option<&str> {
+        self.placeholder.as_ref().map(|(s, _)| s.as_str())
+    }
+    /// Read-only editors remain focusable and selectable.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
     pub(super) fn font(&self) -> (f32, u16) {
         self.font.unwrap_or((16., 400))
     }
@@ -264,6 +274,14 @@ impl Editor {
     /// Apply one command. Preedit updates do not consume undo entries.
     pub fn apply(&mut self, cmd: Edit) {
         use Edit::*;
+        if self.read_only
+            && matches!(
+                cmd,
+                Commit(..) | Preedit(..) | Backspace | Delete | Undo | Redo
+            )
+        {
+            return;
+        }
         if self.composition.take().is_some() {
             self.stops.clear()
         }
@@ -364,6 +382,47 @@ impl Scene {
         self.nodes.get_mut(&h.1).unwrap().editor = Some(Editor::new(value));
         self.record(Event::SetText(h));
         self.refresh_field(h);
+        Ok(())
+    }
+    /// Set a separately colored hint. None removes it without editing the value.
+    pub fn set_editor_placeholder(
+        &mut self,
+        h: Handle,
+        text: Option<String>,
+        ink: Ink,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        let hint = text.map(|text| (if e.multi { lines(&text) } else { clean(&text) }, ink));
+        if e.placeholder != hint {
+            e.placeholder = hint;
+            self.refresh_field(h);
+        }
+        Ok(())
+    }
+    /// Toggle read-only mode, retaining selection and history. Cancel stale preedit.
+    pub fn set_editor_read_only(&mut self, h: Handle, read_only: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if e.read_only != read_only {
+            if read_only {
+                e.apply(Edit::Cancel);
+            }
+            e.read_only = read_only;
+            self.refresh_field(h);
+        }
         Ok(())
     }
     /// Set the editor font size in logical pixels and weight without resetting history.
