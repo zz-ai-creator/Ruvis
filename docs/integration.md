@@ -8,6 +8,9 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 
 | Capability | Revision | Inputs and defaults | Readback and events |
 |---|---:|---|---|
+| composition | 1 | `ui` provides group opacity, two-stop linear gradients, affine transforms and frame-clock transitions. | `local_point` and `Stats::composition_bytes`. See [composition rules](style-api.md). |
+| stacking | 1 | `ui` provides `Scene::set_z_index(handle, i32)`, initially zero. | Painting, hit testing and Tab traversal follow the display list. |
+| frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `desktop`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |

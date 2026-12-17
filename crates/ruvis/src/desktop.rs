@@ -99,6 +99,7 @@ struct Host<F, G> {
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
     window: Option<Arc<Window>>,
     wake: Wake,
+    before_render: Box<dyn FnMut(&mut Scene)>,
     callback: F,
     error: Option<String>,
 }
@@ -108,6 +109,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.scene.focused(),
             self.scene.captured(),
             self.scene.active_popup(),
+            self.scene.interaction_flags(),
         );
         let action = self.scene.dispatch(input);
         if let Some(h) = action.filter(|h| self.scene.editor(*h).is_none()) {
@@ -121,6 +123,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     self.scene.focused(),
                     self.scene.captured(),
                     self.scene.active_popup(),
+                    self.scene.interaction_flags(),
                 )
         {
             if let Some(w) = &self.window {
@@ -162,6 +165,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         self.scene
             .resize(w.get(), h.get(), window.scale_factor() as f32)
             .map_err(|e| format!("{e:?}"))?;
+        (self.before_render)(&mut self.scene);
         let mut stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
         surface.resize(w, h).map_err(|e| e.to_string())?;
         let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
@@ -311,7 +315,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 self.route(Input::Blur);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let old = self.cursor.and_then(|(x, y)| self.scene.hit_test(x, y));
+                let old = self.scene.interaction_flags().0;
                 self.scene
                     .pointer_move(position.x.floor() as i32, position.y.floor() as i32);
                 if old
@@ -323,7 +327,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 }
                 self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
                 if self.scene.captured().is_some() && self.editing() {
-                    self.scene.place_caret(position.x.floor() as i32, true);
+                    self.scene.place_caret_at(
+                        position.x.floor() as i32,
+                        position.y.floor() as i32,
+                        true,
+                    );
                     self.window.as_ref().unwrap().request_redraw();
                 }
             }
@@ -399,6 +407,19 @@ pub fn run_interactive(
     activate: impl FnMut(&mut Scene, Handle),
     on_present: impl FnMut(&Scene, &Stats, &Wake),
 ) -> Result<(), String> {
+    run_with_frame(title, scene, activate, |_| {}, on_present)
+}
+
+/// Run a native window with a UI-thread callback after resizing and before
+/// rendering each requested frame. The callback may inspect committed input
+/// and update the scene. It does not schedule further frames on its own.
+pub fn run_with_frame(
+    title: &str,
+    scene: Scene,
+    activate: impl FnMut(&mut Scene, Handle),
+    before_render: impl FnMut(&mut Scene) + 'static,
+    on_present: impl FnMut(&Scene, &Stats, &Wake),
+) -> Result<(), String> {
     let mut scene = scene;
     scene.warm_fonts();
     let events = EventLoop::<Message>::with_user_event()
@@ -420,6 +441,7 @@ pub fn run_interactive(
         surface: None,
         window: None,
         wake: Wake(events.create_proxy()),
+        before_render: Box::new(before_render),
         callback: on_present,
         error: None,
     };

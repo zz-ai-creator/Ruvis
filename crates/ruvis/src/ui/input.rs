@@ -98,7 +98,10 @@ impl Scene {
             .rev()
             .find(|d| {
                 let [l, t, r, b] = d.clip.edges();
-                (l..r).contains(&x) && (t..b).contains(&y) && self.eligible(d.node)
+                (l..r).contains(&x)
+                    && (t..b).contains(&y)
+                    && self.eligible(d.node)
+                    && self.contains_pixel(d.node, x, y)
             })
             .map(|d| d.node)
     }
@@ -158,6 +161,13 @@ impl Scene {
                 .map(|d| d.node);
             self.focus_control(first);
         }
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn interaction_flags(&self) -> (Option<Handle>, bool) {
+        (
+            self.input.pointer.and_then(|(x, y)| self.hit_test(x, y)),
+            self.input.keyboard,
+        )
     }
     /// Update the physical pointer position.
     pub fn pointer_move(&mut self, x: i32, y: i32) {
@@ -219,7 +229,7 @@ impl Scene {
             Input::Down(x, y) => {
                 let h = self.hit_test(x, y);
                 self.focus_control(h);
-                self.place_caret(x, false);
+                self.place_caret_at(x, y, false);
                 self.capture_control(h);
             }
             Input::Up(x, y) => {
@@ -273,12 +283,17 @@ impl Scene {
         let Some(rect) = d.clip.intersection(area) else {
             return;
         };
-        let [l, t, r, b] = d.clip.edges();
+        let [l, t, r, b] = self.nodes[&h.1].local.unwrap().edges();
         let [x, y, end, bottom] = rect.edges();
         let stroke = (self.scale * 2.).round().max(1.) as i32;
         for j in y..bottom {
             for i in x..end {
-                let dist = (i - l).min(r - i - 1).min(j - t).min(b - j - 1);
+                if !self.contains_pixel(h, i, j) {
+                    continue;
+                }
+                let p = self.unmap_pixel(h, i, j);
+                let (u, v) = (p.x.floor() as i32, p.y.floor() as i32);
+                let dist = (u - l).min(r - u - 1).min(v - t).min(b - v - 1);
                 if dist < stroke {
                     self.pixels[j as usize * self.width as usize + i as usize] =
                         if self.captured() == Some(h) {

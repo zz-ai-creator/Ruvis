@@ -8,6 +8,9 @@
 
 | 能力 | 版本 | 输入与默认值 | 读取与事件 |
 |---|---:|---|---|
+| composition | 1 | `ui` 支持分组透明度、双端点线性渐变、仿射变换和时钟过渡。 | `local_point`、`Stats::composition_bytes`，详见[合成规则](style-api.zh-CN.md)。 |
+| stacking | 1 | `ui` 提供 `Scene::set_z_index(handle, i32)`，默认值为零。 | 绘制顺序、命中与 Tab 顺序按显示列表更新。 |
+| frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` 需要 `desktop`。 | 参见[同帧更新示例](../crates/ruvis/examples/frame.rs)。 |
 | native-style | 1 | `ui` 提供隐藏、裁剪、自动滚动、面板、文本、状态和外观。系统外观跟踪需要 `desktop`。 | [调用方式和限制](style-api.zh-CN.md) |
 | scene | 1 | `Scene::new` 接受物理宽高和缩放，初始白底、空根节点 | 句柄、挂载与销毁 |
 | layout | 1 | 替换 Taffy `Style`，默认 Flex，逻辑像素 | `properties`、物理边界与裁剪区域 |

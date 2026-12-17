@@ -2,7 +2,7 @@
 
 English · [Chinese (Simplified)](style-capabilities.zh-CN.md)
 
-The `ui` feature provides P0 and P1 as `native-style` revision 1. See the [API](style-api.md) and [behavior tests](../crates/ruvis/tests/style.rs). Clients own CSS syntax, selectors, variables, cascade and scripts. P2 remains planned.
+The `ui` feature provides P0 and P1 as `native-style` revision 1. See the [API](style-api.md) and [behavior tests](../crates/ruvis/tests/style.rs). Clients own CSS syntax, selectors, variables, cascade and scripts. P2 uses `stacking` and `composition` revision 1.
 
 ## P0 · Verify existing primitives first
 
@@ -18,4 +18,6 @@ The `ui` feature provides P0 and P1 as `native-style` revision 1. See the [API](
 
 ## P2 · Composition
 
-Evaluate group opacity, linear gradients, sibling stacking, affine transforms and clock-driven interpolation. Test overlapping children, inverse hit coordinates, singular transforms, clipping and damage. Report extra surfaces and frame cost. Clients derive breakpoints from logical size.
+[Composition tests](../crates/ruvis/tests/composition.rs) cover overlapping subtrees, reflection and rotation, inverse hits, singular matrices, clipping, damage and transition retirement. Clients derive breakpoints from logical width. See [calls and limits](style-api.md).
+
+Run `cargo test --release --features desktop --test composition frame_cost -- --ignored --nocapture` for a 320 × 180 panel with one child on a 640 × 360 surface. Each case warms up for 10 frames and samples 100 updates. It reports P50 and P95 update and software drawing times and peak backdrop bytes. Window submission and monitor refresh are excluded.

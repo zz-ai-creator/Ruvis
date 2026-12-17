@@ -319,3 +319,56 @@ fn text_alignment_and_grapheme_ellipsis() {
     }
     assert!(found);
 }
+
+#[test]
+fn stacking_tracks_subtrees_damage_and_modal_priority() {
+    assert!(CAPABILITIES.contains(&("stacking", 1)));
+    for k in [1, 2] {
+        let mut s = Scene::new(100 * k, 100 * k, k as f32).unwrap();
+        let parent = s
+            .append(s.root(), at(5., 5., 40., 40.), Visual::Empty)
+            .unwrap();
+        let a = s.append(parent, at(0., 0., 40., 40.), panel()).unwrap();
+        let b = s
+            .append(
+                s.root(),
+                at(15., 15., 40., 40.),
+                Visual::Panel(Ink::Rgb(0xff0000), 0.),
+            )
+            .unwrap();
+        for h in [a, b] {
+            s.control(h, "Target", Role::Button).unwrap();
+        }
+        let check = |s: &Scene, h, color| {
+            let x = 20 * k;
+            assert_eq!(s.hit_test(x as i32, x as i32), Some(h));
+            assert_eq!(s.pixels()[(x * 100 * k + x) as usize], color);
+        };
+        s.set_z_index(a, i32::MAX).unwrap();
+        s.render().unwrap();
+        check(&s, b, 0xff0000);
+        let original = s.bounds(b).unwrap();
+        s.set_z_index(parent, 1).unwrap();
+        assert!(s.render().unwrap().damage.is_some());
+        check(&s, a, 0);
+        assert_eq!(original, s.bounds(b).unwrap());
+        s.set_z_index(parent, 1).unwrap();
+        assert!(s.render().unwrap().damage.is_none());
+        s.set_z_index(b, 1).unwrap();
+        s.render().unwrap();
+        check(&s, b, 0xff0000);
+        s.set_z_index(b, -1).unwrap();
+        s.render().unwrap();
+        check(&s, a, 0);
+        let popup = s.popup(a, 20., 20., panel()).unwrap();
+        s.set_z_index(popup, i32::MIN).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.display_list().last().unwrap().node, popup);
+        s.dismiss();
+        s.remove(parent).unwrap();
+        s.render().unwrap();
+        check(&s, b, 0xff0000);
+        assert_eq!(s.set_z_index(a, 0), Err(Error::Stale));
+        assert_eq!(s.set_z_index(s.root(), 1), Err(Error::Invalid));
+    }
+}

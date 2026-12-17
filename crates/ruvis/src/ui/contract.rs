@@ -6,6 +6,10 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     ("native-style", 1),
+    ("stacking", 1),
+    ("composition", 1),
+    #[cfg(feature = "desktop")]
+    ("frame-hook", 1),
     ("layout", 1),
     ("paint", 1),
     ("batch", 1),

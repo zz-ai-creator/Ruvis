@@ -2,7 +2,7 @@
 
 [English](style-capabilities.md) · 简体中文
 
-启用 `ui` 后，`native-style` 第 1 版提供 P0、P1。参见[接入方法](style-api.zh-CN.md)与[行为测试](../crates/ruvis/tests/style.rs)。客户端负责 CSS 语法、选择器、变量、层叠与脚本。P2 仍在规划中。
+启用 `ui` 后，`native-style` 第 1 版提供 P0、P1。参见[接入方法](style-api.zh-CN.md)与[行为测试](../crates/ruvis/tests/style.rs)。客户端负责 CSS 语法、选择器、变量、层叠与脚本。P2 使用 `stacking` 和 `composition` 第 1 版。
 
 ## P0 · 优先验证已有能力
 
@@ -18,4 +18,6 @@
 
 ## P2 · 合成
 
-评估分组透明度、线性渐变、同级层叠、仿射变换及帧时钟插值。测试子节点重叠、逆变换命中坐标、奇异变换、裁剪和损伤区域。记录额外绘制表面和帧开销。客户端根据逻辑尺寸计算断点。
+[合成测试](../crates/ruvis/tests/composition.rs)验证子树重叠、反射与旋转、逆变换命中、不可逆矩阵、裁剪、损伤与动画停止。客户端通过逻辑宽度确定断点。参见[调用方法与限制](style-api.zh-CN.md)。
+
+用 `cargo test --release --features desktop --test composition frame_cost -- --ignored --nocapture` 测量 640 × 360 画布中带子节点的 320 × 180 面板。每组预热 10 帧、采样 100 帧，报告更新和软件绘制的 P50、P95 与背景快照峰值字节数。窗口提交与显示器刷新不计入。

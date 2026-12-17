@@ -117,6 +117,28 @@ impl Scene {
         }
         self.dirty = true;
     }
+    /// Set the local stacking level. Equal levels retain insertion order.
+    /// Each subtree stays together. The active popup stays above its siblings.
+    pub fn set_z_index(&mut self, h: Handle, value: i32) -> Result<(), Error> {
+        self.check(h)?;
+        let parent = self.layout.parent(h.1).ok_or(Error::Invalid)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        let old = n.z_index;
+        if old == value {
+            return Ok(());
+        }
+        n.z_index = value;
+        for area in [n.draw.map(|d| d.clip), n.shadow_clip]
+            .into_iter()
+            .flatten()
+        {
+            self.damage.invalidate(area);
+        }
+        let p = self.nodes.get_mut(&parent).unwrap();
+        p.ordered_children = p.ordered_children - usize::from(old != 0) + usize::from(value != 0);
+        self.dirty = true;
+        Ok(())
+    }
     /// Change panel decoration without changing layout.
     pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {
         self.check(h)?;

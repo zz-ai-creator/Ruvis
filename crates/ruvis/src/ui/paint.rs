@@ -12,7 +12,54 @@ fn solid(ink: Ink, accent: u32) -> u32 {
 fn alpha(ink: Ink) -> u8 {
     if let Ink::Rgba(v) = ink { v as u8 } else { 255 }
 }
+pub(super) fn mix_ink(a: Ink, b: Ink, t: f32, accent: u32) -> Ink {
+    let t = t.clamp(0., 1.);
+    let x = alpha(a) as f32 * (1. - t);
+    let y = alpha(b) as f32 * t;
+    let total = x + y;
+    if total == 0. {
+        return Ink::Rgba(0);
+    }
+    let (a, b) = (solid(a, accent), solid(b, accent));
+    let c = |shift: u32| {
+        ((((a >> shift) & 255) as f32 * x + ((b >> shift) & 255) as f32 * y) / total).round() as u32
+    };
+    Ink::Rgba(c(16) << 24 | c(8) << 16 | c(0) << 8 | total.round() as u32)
+}
+impl LinearGradient {
+    fn sample(self, rect: Rect, x: f32, y: f32, accent: u32) -> Ink {
+        let [l, t, r, b] = rect.edges().map(|v| v as f32);
+        let (w, h) = (r - l, b - t);
+        let (dx, dy) = (
+            (self.end[0] - self.start[0]) * w,
+            (self.end[1] - self.start[1]) * h,
+        );
+        let u = ((x - l - self.start[0] * w) * dx + (y - t - self.start[1] * h) * dy)
+            / (dx * dx + dy * dy);
+        if alpha(self.from) == 255 && alpha(self.to) == 255 {
+            let a = solid(self.from, accent);
+            let b = solid(self.to, accent);
+            let t = u.clamp(0., 1.);
+            let channel = |shift: u32| {
+                let from = ((a >> shift) & 255) as f32;
+                let to = ((b >> shift) & 255) as f32;
+                (from + (to - from) * t + 0.5) as u32
+            };
+            return Ink::Rgb(channel(16) << 16 | channel(8) << 8 | channel(0));
+        }
+        mix_ink(self.from, self.to, u, accent)
+    }
+}
+struct Group {
+    end: usize,
+    focus: bool,
+    backdrop: Option<(Rect, Vec<u32>, f32)>,
+}
 fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
+    if coverage == 1. && alpha(ink) == 255 {
+        *dst = solid(ink, accent);
+        return;
+    }
     let a = (alpha(ink) as f32 * coverage).round() as u32;
     if a == 0 {
         return;
@@ -355,6 +402,9 @@ impl Scene {
         let base = match self.nodes[&self.root].visual {
             Visual::Panel(ink, 0.)
                 if alpha(ink) == 255
+                    && self.nodes[&self.root].gradient.is_none()
+                    && self.nodes[&self.root].opacity == 1.
+                    && !self.nodes[&self.root].transformed
                     && self.nodes[&self.root].decoration == Decoration::default()
                     && self.nodes[&self.root].editor.is_none()
                     && self.nodes[&self.root]
@@ -369,8 +419,101 @@ impl Scene {
             let row = y as usize * stride;
             self.pixels[row + left as usize..row + right as usize].fill(base.unwrap_or(0xffffff));
         }
-        for cmd in &self.list {
+        let mut ancestors = Vec::new();
+        let mut groups: Vec<Group> = Vec::new();
+        let mut bytes = 0;
+        for index in 0..=self.list.len() {
+            while groups
+                .last()
+                .is_some_and(|g| g.end <= index || index == self.list.len())
+            {
+                let g = groups.pop().unwrap();
+                if g.focus {
+                    self.paint_focus(area)
+                }
+                if let Some((rect, back, opacity)) = g.backdrop {
+                    let [l, t, r, b] = rect.edges();
+                    bytes -= back.len() * 4;
+                    let mut old = back.into_iter();
+                    for j in t..b {
+                        let row = j as usize * stride;
+                        for dst in &mut self.pixels[row + l as usize..row + r as usize] {
+                            let foreground = *dst;
+                            *dst = old.next().unwrap();
+                            blend(dst, Ink::Rgb(foreground), self.accent, opacity);
+                        }
+                    }
+                }
+            }
+            let Some(&cmd) = self.list.get(index) else {
+                break;
+            };
             let node = &self.nodes[&cmd.node.1];
+            let local = node.local.unwrap();
+            let transformed = node.transformed;
+            let focus = focused == Some(cmd.node);
+            if focus || node.opacity < 1. {
+                let region = node
+                    .shadow_clip
+                    .map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
+                let backdrop = if node.opacity < 1.
+                    && let Some(rect) = region.intersection(area)
+                {
+                    let [l, t, r, b] = rect.edges();
+                    let count = (r - l) as usize * (b - t) as usize;
+                    bytes += count * 4;
+                    if bytes > 128_000_000 {
+                        return Err(Error::Surface);
+                    }
+                    stats.composition_bytes = stats.composition_bytes.max(bytes);
+                    let mut back = Vec::with_capacity(count);
+                    for j in t..b {
+                        let row = j as usize * stride;
+                        back.extend_from_slice(&self.pixels[row + l as usize..row + r as usize]);
+                    }
+                    Some((rect, back, node.opacity))
+                } else {
+                    None
+                };
+                groups.push(Group {
+                    end: node.end,
+                    focus,
+                    backdrop,
+                });
+            }
+            ancestors.clear();
+            if transformed {
+                let mut parent = self.layout.parent(cmd.node.1);
+                while let Some(id) = parent {
+                    let a = &self.nodes[&id];
+                    if !a.transformed {
+                        break;
+                    }
+                    ancestors.push((a.inverse, a.local.unwrap().edges().map(|x| x as f32)));
+                    parent = self.layout.parent(id)
+                }
+            }
+            let inverse = node.inverse;
+            let [ll, tt, rr, bb] = local.edges().map(|x| x as f32);
+            let sample = |x: i32, y: i32, shadow: bool| {
+                let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
+                if !transformed {
+                    return Some(world);
+                }
+                let mut p = world;
+                inverse.map_point(&mut p);
+                if !shadow && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y)) {
+                    return None;
+                }
+                for &(matrix, [l, t, r, b]) in &ancestors {
+                    let mut q = world;
+                    matrix.map_point(&mut q);
+                    if !(l..r).contains(&q.x) || !(t..b).contains(&q.y) {
+                        return None;
+                    }
+                }
+                Some(p)
+            };
             if let Some(sh) = node.decoration.shadow
                 && let Some(region) = node.shadow_clip.and_then(|r| r.intersection(area))
             {
@@ -378,17 +521,16 @@ impl Scene {
                 let [l, t, r, b] = region.edges();
                 for y in t..b {
                     for x in l..r {
-                        let px = x as f32 + 0.5;
-                        let py = y as f32 + 0.5;
-                        if distance(cmd.bounds, radii, px, py) < 0. {
+                        let Some(p) = sample(x, y, true) else {
+                            continue;
+                        };
+                        let (px, py) = (p.x, p.y);
+                        if distance(local, radii, px, py) < 0. {
                             continue;
                         }
-                        let d = distance(
-                            cmd.bounds,
-                            radii,
-                            px - sh.x * self.scale,
-                            py - sh.y * self.scale,
-                        ) - sh.spread * self.scale;
+                        let d =
+                            distance(local, radii, px - sh.x * self.scale, py - sh.y * self.scale)
+                                - sh.spread * self.scale;
                         let a = (0.5 - d / (2. * sh.blur * self.scale).max(1.)).clamp(0., 1.);
                         blend(
                             &mut self.pixels[y as usize * stride + x as usize],
@@ -402,13 +544,16 @@ impl Scene {
             let Some(clip) = cmd.clip.intersection(area) else {
                 continue;
             };
-            let n = self.nodes.get_mut(&cmd.node.1).unwrap();
+            let n = node;
             if matches!(n.visual, Visual::Empty) && n.editor.is_none() {
                 continue;
             }
             if let Visual::Panel(ink, radius) = n.visual
                 && n.editor.is_none()
-                && (n.decoration != Decoration::default() || alpha(ink) != 255)
+                && (n.decoration != Decoration::default()
+                    || alpha(ink) != 255
+                    || transformed
+                    || n.gradient.is_some())
             {
                 let [l, t, r, b] = clip.edges();
                 let radii = if n.decoration.radii == [0.; 4] {
@@ -419,7 +564,22 @@ impl Scene {
                 let stroke = self.layout.layout(cmd.node.1).unwrap().border.left * self.scale;
                 for y in t..b {
                     for x in l..r {
-                        let d = distance(cmd.bounds, radii, x as f32 + 0.5, y as f32 + 0.5);
+                        let Some(p) = sample(x, y, false) else {
+                            continue;
+                        };
+                        let ink = n
+                            .gradient
+                            .map_or(ink, |g| g.sample(local, p.x, p.y, self.accent));
+                        if radii == [0.; 4] && n.decoration.border.is_none() {
+                            blend(
+                                &mut self.pixels[y as usize * stride + x as usize],
+                                ink,
+                                self.accent,
+                                1.,
+                            );
+                            continue;
+                        }
+                        let d = distance(local, radii, p.x, p.y);
                         let dst = &mut self.pixels[y as usize * stride + x as usize];
                         blend(dst, ink, self.accent, (0.5 - d).clamp(0., 1.));
                         if let Some(color) = n.decoration.border
@@ -451,7 +611,8 @@ impl Scene {
                 stats.painted += 1;
                 continue;
             }
-            let [x, y, right, bottom] = cmd.bounds.edges();
+            let n = self.nodes.get_mut(&cmd.node.1).unwrap();
+            let [x, y, right, bottom] = local.edges();
             let w = right.abs_diff(x);
             let h = bottom.abs_diff(y);
             // A fractional translation can change outward-rounded dimensions
@@ -487,10 +648,35 @@ impl Scene {
                 stats.rasterized += 1;
             }
             stats.painted += 1;
-            let pixmap = n.layer.as_ref().unwrap();
+            let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
             let w = pixmap.width();
             let layer = pixmap.pixels();
             let [left, top, right, bottom] = clip.edges();
+            if transformed {
+                for j in top..bottom {
+                    for i in left..right {
+                        let Some(p) = sample(i, j, false) else {
+                            continue;
+                        };
+                        let offset = (p.y.floor() as i32).abs_diff(y) as usize * w as usize
+                            + (p.x.floor() as i32).abs_diff(x) as usize;
+                        let c = layer[offset].demultiply();
+                        let ink = Ink::Rgba(u32::from_be_bytes([
+                            c.red(),
+                            c.green(),
+                            c.blue(),
+                            c.alpha(),
+                        ]));
+                        blend(
+                            &mut self.pixels[j as usize * stride + i as usize],
+                            ink,
+                            self.accent,
+                            1.,
+                        );
+                    }
+                }
+                continue;
+            }
             for j in top..bottom {
                 let start = j.abs_diff(y) as usize * w as usize + left.abs_diff(x) as usize;
                 let offset = j as usize * stride;

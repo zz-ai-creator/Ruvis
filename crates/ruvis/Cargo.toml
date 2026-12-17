@@ -33,3 +33,7 @@ required-features = ["desktop"]
 [[example]]
 name = "trace"
 required-features = ["ui"]
+
+[[example]]
+name = "frame"
+required-features = ["desktop"]

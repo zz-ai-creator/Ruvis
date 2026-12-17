@@ -17,3 +17,17 @@
 ## 状态与外观
 
 用 `control` 注册控件，`pointer_move`、`pointer_leave` 和 `dispatch` 注入输入。`control_state` 返回悬停、按下、键盘焦点指示和禁用状态。`set_disabled` 保留语义并阻止激活。无窗口时外观默认为浅色，使用 `set_appearance` 注入。启用 `desktop` 后自动读取并跟踪窗口主题。客户端在帧回调读取 `appearance()`，自行应用配色和局部覆盖。
+
+## 帧回调与同级堆叠
+
+`desktop::run_with_frame` 在窗口尺寸同步之后、布局和绘制之前执行 `before_render: impl FnMut(&mut Scene) + 'static`。回调可以读取输入和外观并更新当前帧。此时几何来自上次布局。回调本身不请求下一帧。成功提交后才调用 `on_present`。运行 `cargo run --features desktop --example frame` 验证鼠标与键盘之间的焦点指示切换。
+
+`scene.set_z_index(h, level)?` 接受有符号 32 位整数。仅比较同一父级的子节点，较大值靠前显示，同值按插入顺序绘制。整个子树一起移动，父节点背景始终在子节点下方。活动弹窗始终置顶，根节点拒绝设置。堆叠不改变布局。命中逆序查询显示列表，Tab 沿显示列表遍历。默认路径无需排序，有非零层级时为对应父节点临时排序子节点列表，无需新增像素表面。
+
+## 合成与动画
+
+- `scene.set_gradient(h, Some(LinearGradient { start: [0., 0.], end: [1., 0.], from: Ink::Accent, to: Ink::Rgb(0) }))?` 用两个端点定义面板渐变。坐标相对本地边框盒，方向不可为零。采用预乘透明度插值，端点外延用最近颜色。传入 `None` 恢复原有纯色。
+- `scene.set_opacity(h, 0.5)?` 对整棵子树及其阴影只混合一次。取值为 0 至 1，透明节点仍可命中。仅保存受损区域的背景，每像素 4 字节。嵌套快照总量上限为 128,000,000 字节，超限返回 `Error::Surface`。`Stats::composition_bytes` 报告峰值快照数据量。
+- `scene.set_transform(h, Affine { scale: [1., 1.], degrees: 15., translate: [8., 0.] })?` 绕节点中心先缩放再顺时针旋转，最后平移逻辑像素。子树继承变换，布局不变。负缩放可镜像。不可逆变换使子树退出绘制与命中。`bounds` 返回物理轴对齐包围盒，精确命中使用 `local_point(h, x, y)`，返回局部物理坐标。文本和图片按原始像素层最近邻采样。旋转边缘按像素中心裁剪。
+- `scene.transition(h, Transition::Opacity(0.), duration)?` 返回可用 `stop` 中断的时钟句柄。支持 `Opacity`、`Transform` 和纯色面板的 `Color`。同一属性重新定向前先停止旧时钟。线性插值，角度按给定数值变化，最后一帧使用精确目标。桌面宿主负责调度，无窗口时调用 `tick` 后渲染。删除节点自动注销时钟。
+- 客户端使用 `scene.logical_size()` 处理宽度断点。调整尺寸时，历史损伤先与当前画布求交，再合并与提交。

@@ -1,4 +1,7 @@
 use crate::Rect;
+mod composition;
+pub use composition::*;
+use resvg::tiny_skia::Transform;
 mod style;
 pub use style::*;
 mod regions;
@@ -133,6 +136,8 @@ pub struct Draw {
 /// Work performed in the most recent frame.
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Peak bytes of simultaneous opacity snapshots.
+    pub composition_bytes: usize,
     /// Time from desktop draw entry through software presentation.
     #[cfg(feature = "desktop")]
     pub present_time: Option<std::time::Duration>,
@@ -151,6 +156,16 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
+    gradient: Option<LinearGradient>,
+    opacity: f32,
+    affine: Affine,
+    world: Transform,
+    inverse: Transform,
+    transformed: bool,
+    local: Option<Rect>,
+    end: usize,
+    z_index: i32,
+    ordered_children: usize,
     decoration: Decoration,
     text_style: TextStyle,
     shadow_clip: Option<Rect>,
@@ -165,6 +180,16 @@ struct Node {
 impl Node {
     fn new(visual: Visual) -> Self {
         Self {
+            gradient: None,
+            opacity: 1.,
+            affine: Default::default(),
+            world: Transform::identity(),
+            inverse: Transform::identity(),
+            transformed: false,
+            local: None,
+            end: 0,
+            z_index: 0,
+            ordered_children: 0,
             editor: None,
             decoration: Default::default(),
             text_style: Default::default(),
@@ -267,9 +292,8 @@ impl Scene {
         if self.pixels.capacity() > len * 2 {
             self.pixels.shrink_to_fit();
         }
-        self.damage = Regions::default();
         self.damage
-            .invalidate(Rect::new(0, 0, w as i32, h as i32).unwrap());
+            .reset(Rect::new(0, 0, w as i32, h as i32).unwrap());
         self.dirty = true;
         Ok(())
     }
@@ -308,6 +332,7 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
+        self.set_z_index(h, 0)?;
         self.close_scope(h);
         self.clocks.retire(h);
         self.scrolls.remove(&h);
@@ -381,7 +406,9 @@ impl Scene {
                         self.record(Event::Accent(rgb));
                         self.accent = rgb;
                         for n in self.nodes.values_mut().filter(|n| {
-                            n.visual.accent()
+                            n.gradient
+                                .is_some_and(|g| g.from == Ink::Accent || g.to == Ink::Accent)
+                                || n.visual.accent()
                                 || n.decoration.border == Some(Ink::Accent)
                                 || n.decoration.shadow.is_some_and(|s| s.color == Ink::Accent)
                         }) {
@@ -456,7 +483,16 @@ impl Scene {
             ((x + l.size.width) * s).ceil() as i32,
             ((y + l.size.height) * s).ceil() as i32,
         );
+        let p = self.layout.parent(key).map(|id| &self.nodes[&id]);
+        let affine = self.nodes[&key].affine;
+        let transformed = p.is_some_and(|v| v.transformed) || affine != Affine::default();
+        let world = p
+            .map_or(Transform::identity(), |p| p.world)
+            .pre_concat(bounds.map_or(Transform::identity(), |b| affine.matrix(b, s)));
+        let inverse = world.invert();
         let draw = bounds
+            .filter(|_| inverse.is_some())
+            .and_then(|b| composition::mapped(world, b))
             .filter(|_| l.size.width > 0. && l.size.height > 0.)
             .and_then(|bounds| {
                 Some(Draw {
@@ -467,13 +503,23 @@ impl Scene {
             });
         let focused = self.focused() == Some(Handle(self.id, key));
         let n = self.nodes.get_mut(&key).unwrap();
-        let shadow_clip = draw.and_then(|d| {
-            n.decoration
-                .shadow?
-                .bounds(d.bounds, s)?
+        let moved = n.world != world || n.local != bounds;
+        if moved {
+            for r in [n.draw, draw].into_iter().flatten() {
+                if transformed || n.transformed {
+                    self.damage.invalidate(r.clip)
+                }
+            }
+        }
+        n.world = world;
+        n.inverse = inverse.unwrap_or_default();
+        n.local = bounds;
+        n.transformed = transformed;
+        let shadow_clip = draw.and_then(|_| {
+            composition::mapped(world, n.decoration.shadow?.bounds(bounds?, s)?)?
                 .intersection(parent?)
         });
-        if shadow_clip != n.shadow_clip || n.draw != draw {
+        if moved || shadow_clip != n.shadow_clip || n.draw != draw {
             for r in [n.shadow_clip, shadow_clip].into_iter().flatten() {
                 self.damage.invalidate(r)
             }
@@ -502,8 +548,16 @@ impl Scene {
             .active_popup()
             .filter(|_| key == self.root)
             .map(|p| p.1);
+        // Preserve allocation-free traversal for the default stacking order.
+        let sorted = (self.nodes[&key].ordered_children != 0).then(|| {
+            let mut children = self.layout.children(key).unwrap();
+            children.sort_by_key(|id| self.nodes[id].z_index);
+            children
+        });
         for i in 0..self.layout.child_count(key) {
-            let child = self.layout.child_at_index(key, i).unwrap();
+            let child = sorted
+                .as_ref()
+                .map_or_else(|| self.layout.child_at_index(key, i).unwrap(), |v| v[i]);
             if Some(child) != popup {
                 self.collect(child, x, y, draw.map(|d| d.clip));
             }
@@ -511,6 +565,7 @@ impl Scene {
         if let Some(child) = popup {
             self.collect(child, x, y, draw.map(|d| d.clip));
         }
+        self.nodes.get_mut(&key).unwrap().end = self.list.len();
     }
     /// Flush layout and paint once. Clean frames perform neither pass.
     pub fn render(&mut self) -> Result<Stats, Error> {
@@ -606,7 +661,6 @@ impl Scene {
                     self.damage.invalidate(area);
                     return Err(e);
                 }
-                self.paint_focus(part);
             }
             stats.regions = parts;
             self.record(Event::Frame(area));

@@ -1,0 +1,296 @@
+#![cfg(feature = "ui")]
+use ruvis::ui::{taffy::prelude::*, *};
+use std::time::{Duration, Instant};
+fn at(x: f32, y: f32, w: f32, h: f32) -> Style {
+    Style {
+        position: Position::Absolute,
+        inset: Rect {
+            left: length(x),
+            top: length(y),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: Size {
+            width: length(w),
+            height: length(h),
+        },
+        ..Default::default()
+    }
+}
+fn panel(color: u32) -> Visual {
+    Visual::Panel(Ink::Rgb(color), 0.)
+}
+#[test]
+fn opacity_flattens_overlapping_children_once() {
+    let mut s = Scene::new(100, 80, 1.).unwrap();
+    let group = s
+        .append(s.root(), at(10., 10., 60., 40.), Visual::Empty)
+        .unwrap();
+    s.append(group, at(0., 0., 40., 40.), panel(0xff0000))
+        .unwrap();
+    let b = s
+        .append(group, at(20., 0., 40., 40.), panel(0x0000ff))
+        .unwrap();
+    s.set_opacity(group, 0.5).unwrap();
+    let stats = s.render().unwrap();
+    assert_eq!(stats.composition_bytes, 60 * 40 * 4);
+    assert_eq!(s.pixels()[2015], 0xff7f7f);
+    assert_eq!(s.pixels()[2035], 0x7f7fff);
+    assert_eq!(s.pixels()[2035], s.pixels()[2055]);
+    assert_eq!(s.render().unwrap().composition_bytes, 0);
+    s.set_opacity(b, 0.5).unwrap();
+    assert_eq!(s.render().unwrap().composition_bytes, 2 * 40 * 40 * 4);
+    assert_eq!(s.pixels()[2035], 0xbf7fbf);
+    s.set_opacity(group, 0.).unwrap();
+    s.render().unwrap();
+    assert!(s.pixels().iter().all(|c| *c == 0xffffff));
+    assert_eq!(s.set_opacity(group, f32::NAN), Err(Error::Invalid));
+}
+#[test]
+fn gradient_tracks_accent_and_transparency() {
+    let mut s = Scene::new(101, 20, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 101., 20.), panel(0)).unwrap();
+    let mut g = LinearGradient {
+        start: [0., 0.],
+        end: [1., 0.],
+        from: Ink::Rgba(0xff000000),
+        to: Ink::Accent,
+    };
+    s.apply(vec![Change::Accent(0x0000ff)]).unwrap();
+    s.set_gradient(h, Some(g)).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[50], 0x7f7fff);
+    s.apply(vec![Change::Accent(0xff0000)]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[50], 0xff7f7f);
+    g.end = g.start;
+    assert_eq!(s.set_gradient(h, Some(g)), Err(Error::Invalid));
+    s.set_gradient(h, None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[50], 0);
+}
+#[test]
+fn nested_rotation_clips_and_hit_tests_agree() {
+    for k in [1, 2] {
+        let mut s = Scene::new(120 * k, 100 * k, k as f32).unwrap();
+        let p = s
+            .append(s.root(), at(20., 20., 40., 40.), Visual::Empty)
+            .unwrap();
+        let h = s.append(p, at(-10., 0., 60., 40.), panel(0)).unwrap();
+        s.control(h, "Target", Role::Button).unwrap();
+        s.set_transform(
+            p,
+            Affine {
+                degrees: 45.,
+                translate: [20., 0.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_transform(
+            h,
+            Affine {
+                scale: [1.5, 1.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        for y in 0..100 * k {
+            for x in 0..120 * k {
+                let hit = s.hit_test(x as i32, y as i32) == Some(h);
+                assert_eq!(
+                    hit,
+                    s.pixels()[(y * 120 * k + x) as usize] != 0xffffff,
+                    "{x} {y}"
+                );
+            }
+        }
+        let pos = s.local_point(h, 60 * k as i32, 40 * k as i32).unwrap();
+        assert!((pos[0] - 30. * k as f32).abs() < 1.);
+        assert_eq!(s.hit_test(36 * k as i32, 16 * k as i32), None);
+        s.dispatch(Input::Down(60 * k as i32, 40 * k as i32));
+        s.set_transform(
+            p,
+            Affine {
+                scale: [0., 1.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(s.render().unwrap().damage.is_some());
+        assert_eq!(s.captured(), None);
+        assert_eq!(s.focused(), None);
+        assert_eq!(s.bounds(h).unwrap(), None);
+        assert!(s.pixels().iter().all(|c| *c == 0xffffff));
+    }
+}
+#[test]
+fn translation_reveals_offscreen_text_and_erases_old_pixels() {
+    let mut s = Scene::new(200, 80, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            at(-100., 5., 90., 40.),
+            Visual::Text("Hello".into(), 18., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    s.render().unwrap();
+    assert!(s.bounds(h).unwrap().is_none());
+    for offset in [110., 200.] {
+        s.set_transform(
+            h,
+            Affine {
+                translate: [offset, 0.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert!(s.pixels().iter().any(|c| *c != 0xffffff));
+    }
+    assert!(
+        s.pixels()
+            .chunks_exact(200)
+            .all(|row| row[..100].iter().all(|c| *c == 0xffffff))
+    );
+}
+#[test]
+fn transitions_interpolate_stop_and_retire() {
+    let mut s = Scene::new(100, 80, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 20., 20.), panel(0)).unwrap();
+    let duration = Duration::from_secs(10);
+    let start = Instant::now();
+    for target in [
+        Transition::Opacity(0.5),
+        Transition::Color(Ink::Rgb(0xff0000)),
+        Transition::Transform(Affine {
+            translate: [60., 0.],
+            ..Default::default()
+        }),
+    ] {
+        s.transition(h, target, duration).unwrap();
+    }
+    assert_eq!(s.tick(start + duration / 2), 3);
+    s.render().unwrap();
+    assert!((29..=30).contains(&s.bounds(h).unwrap().unwrap().edges()[0]));
+    let c = s.pixels()[1035];
+    assert!((62..=65).contains(&(c & 255)));
+    assert!((156..=163).contains(&(c >> 16)));
+    assert_eq!(s.tick(start + duration * 2), 3);
+    s.render().unwrap();
+    assert_eq!(s.pixels()[1065], 0xff7f7f);
+    assert_eq!(s.deadline(), None);
+    assert!(s.render().unwrap().damage.is_none());
+    let id = s.transition(h, Transition::Opacity(1.), duration).unwrap();
+    assert!(s.stop(id));
+    s.transition(h, Transition::Opacity(0.), duration).unwrap();
+    s.remove(h).unwrap();
+    assert_eq!(s.deadline(), None);
+}
+
+#[test]
+#[ignore = "Release timing probe"]
+fn frame_cost() {
+    for mode in ["solid", "opacity", "gradient", "rotation", "combined"] {
+        let mut scene = Scene::new(640, 360, 1.).unwrap();
+        let group = scene
+            .append(scene.root(), at(160., 90., 320., 180.), panel(0))
+            .unwrap();
+        scene
+            .append(group, at(60., 40., 120., 70.), panel(0x0088ff))
+            .unwrap();
+        if matches!(mode, "opacity" | "combined") {
+            scene.set_opacity(group, 0.6).unwrap();
+        }
+        if matches!(mode, "gradient" | "combined") {
+            scene
+                .set_gradient(
+                    group,
+                    Some(LinearGradient {
+                        start: [0., 0.],
+                        end: [1., 1.],
+                        from: Ink::Accent,
+                        to: Ink::Rgb(0),
+                    }),
+                )
+                .unwrap();
+        }
+        if matches!(mode, "rotation" | "combined") {
+            scene
+                .set_transform(
+                    group,
+                    Affine {
+                        degrees: 15.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let mut times = Vec::new();
+        let mut peak = 0;
+        for i in 0..110 {
+            let start = Instant::now();
+            scene
+                .apply(vec![Change::Accent(i), Change::Visual(group, panel(i))])
+                .unwrap();
+            let stats = scene.render().unwrap();
+            if i >= 10 {
+                times.push(start.elapsed());
+                peak = peak.max(stats.composition_bytes);
+            }
+        }
+        times.sort();
+        println!("{mode} p50={:?} p95={:?} peak={peak}", times[49], times[94]);
+    }
+}
+
+#[test]
+fn viewport_breakpoints_use_logical_width_and_reflections_reverse_hits() {
+    assert!(CAPABILITIES.contains(&("composition", 1)));
+    let mut s = Scene::new(640, 240, 1.).unwrap();
+    let parent = s
+        .append(s.root(), at(0., 0., 100., 50.), Visual::Empty)
+        .unwrap();
+    let h = s.append(parent, at(0., 0., 20., 50.), panel(0)).unwrap();
+    s.control(h, "Row", Role::Button).unwrap();
+    s.set_transform(
+        parent,
+        Affine {
+            scale: [-1., 1.],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for width in [640, 840] {
+        for scale in [1, 2] {
+            s.resize(width * scale, 240 * scale, scale as f32).unwrap();
+            let [logical, _] = s.logical_size();
+            assert_eq!(logical, width as f32);
+            let offset = if logical >= 800. { 40. } else { 0. };
+            s.set_transform(
+                h,
+                Affine {
+                    translate: [offset, 0.],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            let x = (90 - offset as i32) * scale as i32;
+            assert_eq!(s.hit_test(x, 5), Some(h));
+            assert_eq!(s.pixels()[5 * (width * scale) as usize + x as usize], 0);
+            assert_eq!(s.hit_test(5, 5), None);
+        }
+    }
+    assert_eq!(
+        s.set_transform(
+            h,
+            Affine {
+                degrees: f32::INFINITY,
+                ..Default::default()
+            }
+        ),
+        Err(Error::Invalid)
+    );
+}

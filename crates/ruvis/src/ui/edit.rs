@@ -248,6 +248,19 @@ impl Scene {
         self.refresh_field(h);
         true
     }
+    /// Place the caret from a physical point, including transformed fields.
+    pub fn place_caret_at(&mut self, x: i32, y: i32, extend: bool) {
+        let Some(h) = self.focused() else { return };
+        let Some(d) = self.nodes[&h.1].draw else {
+            return;
+        };
+        let p = self.unmap_pixel(h, x, y);
+        let l = self.nodes[&h.1].local.unwrap().edges()[0];
+        self.place_caret(
+            (p.x - l as f32 + d.bounds.edges()[0] as f32).floor() as i32,
+            extend,
+        )
+    }
     /// Place or extend the selection from a physical client x coordinate.
     pub fn place_caret(&mut self, x: i32, extend: bool) {
         let Some(h) = self.focused() else { return };
@@ -266,11 +279,13 @@ impl Scene {
         let h = self.focused()?;
         let [x, y, height] = self.editor(h)?.caret;
         let [l, t, r, b] = self.nodes[&h.1].draw?.clip.edges();
-        let [left, top, _, _] = self.nodes[&h.1].draw?.bounds.edges();
-        Some([
-            (left + x).clamp(l, r - 1),
-            (top + y).clamp(t, b - 1),
-            height,
-        ])
+        let n = &self.nodes[&h.1];
+        let [left, top, _, _] = n.local?.edges();
+        let [x, y, _, bottom] = composition::mapped(
+            n.world,
+            Rect::new(left + x, top + y, left + x + 1, top + y + height)?,
+        )?
+        .edges();
+        Some([x.clamp(l, r - 1), y.clamp(t, b - 1), bottom - y])
     }
 }

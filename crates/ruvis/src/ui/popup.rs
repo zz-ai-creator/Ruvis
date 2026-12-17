@@ -112,9 +112,6 @@ impl Scene {
         let Some(h) = self.active_popup() else {
             return false;
         };
-        self.nodes[&h.1].draw.is_none_or(|d| {
-            let [l, t, r, b] = d.clip.edges();
-            !(l..r).contains(&x) || !(t..b).contains(&y)
-        })
+        !self.contains_pixel(h, x, y)
     }
 }

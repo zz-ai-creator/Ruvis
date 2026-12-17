@@ -132,3 +132,32 @@ fn fractional_text_translation_reuses_raster_and_keeps_clip() {
     other.render().unwrap();
     assert_eq!(s.pixels(), other.pixels());
 }
+
+#[test]
+fn shrinking_after_scale_change_clips_retired_damage() {
+    let mut s = Scene::new(640, 460, 1.).unwrap();
+    let mut style = tile(196.);
+    style.size = Size {
+        width: length(624.),
+        height: length(420.),
+    };
+    style.inset.top = length(20.);
+    s.append(s.root(), style, Visual::Panel(Ink::Rgb(0x234567), 5.))
+        .unwrap();
+    for (w, k) in [(640, 1), (640, 2), (840, 1), (840, 2), (320, 1), (160, 1)] {
+        let (width, height) = (w * k, 460 * k);
+        s.resize(width, height, k as f32).unwrap();
+        let stats = s.render().unwrap();
+        assert_eq!(s.pixels().len(), (width * height) as usize);
+        assert_eq!(
+            stats.damage.unwrap().edges(),
+            [0, 0, width as i32, height as i32]
+        );
+        assert_eq!(stats.regions, vec![stats.damage.unwrap()]);
+        assert_eq!(s.pixels()[0], 0xffffff);
+        if w > 196 {
+            assert_eq!(s.pixels()[((40 * k) * width + 210 * k) as usize], 0x234567)
+        }
+        assert!(s.render().unwrap().damage.is_none());
+    }
+}

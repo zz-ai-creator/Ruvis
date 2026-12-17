@@ -3,6 +3,7 @@ use super::*;
 /// Preserve disjoint changes until fragmentation outweighs the saved drawing.
 #[derive(Default)]
 pub(super) struct Regions {
+    surface: Option<Rect>,
     parts: Vec<Rect>,
     bounds: Option<Rect>,
 }
@@ -10,8 +11,17 @@ impl Regions {
     pub(super) fn pending(&self) -> Option<Rect> {
         self.bounds
     }
-    // All inputs are clipped by the display list or the viewport on resize.
-    pub(super) fn invalidate(&mut self, mut r: Rect) {
+    pub(super) fn reset(&mut self, surface: Rect) {
+        self.surface = Some(surface);
+        self.bounds = Some(surface);
+        self.parts.clear();
+        self.parts.push(surface);
+    }
+    // Retired draws and shadows may belong to a larger previous surface.
+    pub(super) fn invalidate(&mut self, r: Rect) {
+        let Some(mut r) = self.surface.and_then(|s| s.intersection(r)) else {
+            return;
+        };
         self.bounds = Some(self.bounds.map_or(r, |b| b.bounding_box(r)));
         let mut i = 0;
         while i < self.parts.len() {
