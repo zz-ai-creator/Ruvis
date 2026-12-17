@@ -80,6 +80,21 @@ impl LinearGradient {
         mix_ink(self.from, self.to, u, accent)
     }
 }
+// The foreground and background must have the same row length.
+fn composite(foreground: &mut [u32], background: &[u32], alpha: u32) {
+    for (dst, &old) in foreground.iter_mut().zip(background) {
+        *dst = over(*dst, old, alpha);
+    }
+}
+
+#[inline]
+fn over(rgb: u32, old: u32, alpha: u32) -> u32 {
+    let channel = |shift: u32| {
+        (((rgb >> shift) & 255) * alpha + ((old >> shift) & 255) * (255 - alpha) + 127) / 255
+    };
+    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
 struct Group {
     mask: Option<(Transform, Rect, f32)>,
     bars: Option<Handle>,
@@ -467,7 +482,13 @@ impl Scene {
     pub fn text_cache_entries(&self) -> (usize, usize) {
         (self.fonts.shapes.len(), self.fonts.cache.image_cache.len())
     }
-    pub(super) fn paint(&mut self, area: Rect, stats: &mut Stats) -> Result<(), Error> {
+    pub(super) fn paint(
+        &mut self,
+        commands: &[Draw],
+        area: Rect,
+        stats: &mut Stats,
+        resources: &mut backend::Software,
+    ) -> Result<(), Error> {
         let focused = self.focused();
         let stride = self.width as usize;
         let [left, top, right, bottom] = area.edges();
@@ -494,10 +515,10 @@ impl Scene {
         let mut ancestors = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
         let mut bytes = 0;
-        for index in 0..=self.list.len() {
+        for index in 0..=commands.len() {
             while groups
                 .last()
-                .is_some_and(|g| g.end <= index || index == self.list.len())
+                .is_some_and(|g| g.end <= index || index == commands.len())
             {
                 let g = groups.pop().unwrap();
                 if let Some(h) = g.bars {
@@ -527,20 +548,13 @@ impl Scene {
                                 blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
                             }
                         } else {
-                            for (dst, &old) in foreground.iter_mut().zip(background) {
-                                let channel = |shift: u32| {
-                                    (((*dst >> shift) & 255) * alpha
-                                        + ((old >> shift) & 255) * (255 - alpha)
-                                        + 127)
-                                        / 255
-                                };
-                                *dst = (channel(16) << 16) | (channel(8) << 8) | channel(0);
-                            }
+                            composite(foreground, background, alpha);
                         }
                     }
+                    resources.recycle(back);
                 }
             }
-            let Some(&cmd) = self.list.get(index) else {
+            let Some(&cmd) = commands.get(index) else {
                 break;
             };
             let node = &self.nodes[&cmd.node.1];
@@ -557,6 +571,70 @@ impl Scene {
                 local,
                 node.clip_radius * self.scale,
             ));
+            // A leaf has no children to flatten. Blend its cached fill directly.
+            let direct = node.end == index + 1 && !focus && bars.is_none() && mask.is_none();
+            let accent = self.accent;
+            let fill = |resources: &mut backend::Software,
+                        stats: &mut Stats,
+                        target: &mut [u32],
+                        opacity: f32| {
+                let cached = if matches!(node.visual, Visual::Panel(_, 0.))
+                    && !transformed
+                    && node.editor.is_none()
+                    && node.decoration == Decoration::default()
+                    && let Some(g) = node.gradient
+                    && alpha(g.from) == 255
+                    && alpha(g.to) == 255
+                    && let Some(clip) = cmd.clip.intersection(area)
+                    && local.intersection(clip) == Some(clip)
+                {
+                    let [x, y, r, b] = local.edges();
+                    let w = r.abs_diff(x) as usize;
+                    let h = b.abs_diff(y) as usize;
+
+                    resources
+                        .layer(backend::Key(g, accent, w, h), stats, || {
+                            let mut pixels = Vec::with_capacity(w * h);
+                            for j in y..b {
+                                for i in x..r {
+                                    pixels.push(solid(
+                                        g.sample(local, i as f32 + 0.5, j as f32 + 0.5, accent),
+                                        accent,
+                                    ));
+                                }
+                            }
+                            pixels.into_boxed_slice()
+                        })
+                        .map(|pixels| (pixels, clip, x, y, w))
+                } else {
+                    None
+                };
+                if let Some((pixels, clip, x, y, w)) = cached {
+                    let [l, t, r, b] = clip.edges();
+                    let a = (opacity * 255.).round() as u32;
+                    {
+                        for j in t..b {
+                            let offset = j.abs_diff(y) as usize * w + l.abs_diff(x) as usize;
+                            let row = j as usize * stride;
+                            let dst = &mut target[row + l as usize..row + r as usize];
+                            let src = &pixels[offset..offset + dst.len()];
+                            if a == 255 {
+                                dst.copy_from_slice(src);
+                            } else {
+                                for (d, &c) in dst.iter_mut().zip(src) {
+                                    *d = over(c, *d, a);
+                                }
+                            }
+                        }
+                        return true;
+                    }
+                }
+                false
+            };
+            if direct && fill(resources, stats, &mut self.pixels, node.opacity) {
+                stats.painted += 1;
+                continue;
+            }
             if focus || bars.is_some() || node.opacity < 1. || mask.is_some() {
                 let region = node
                     .shadow_clip
@@ -571,7 +649,7 @@ impl Scene {
                         return Err(Error::Surface);
                     }
                     stats.composition_bytes = stats.composition_bytes.max(bytes);
-                    let mut back = Vec::with_capacity(count);
+                    let mut back = resources.snapshot(count, stats);
                     for j in t..b {
                         let row = j as usize * stride;
                         back.extend_from_slice(&self.pixels[row + l as usize..row + r as usize]);
@@ -587,6 +665,10 @@ impl Scene {
                     focus,
                     backdrop,
                 });
+            }
+            if !direct && fill(resources, stats, &mut self.pixels, 1.) {
+                stats.painted += 1;
+                continue;
             }
             ancestors.clear();
             if transformed {

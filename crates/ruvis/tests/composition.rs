@@ -294,3 +294,90 @@ fn viewport_breakpoints_use_logical_width_and_reflections_reverse_hits() {
         Err(Error::Invalid)
     );
 }
+
+#[test]
+fn cached_gradients_match_reference_across_damage_dpi_and_nested_groups() {
+    fn exercise(budget: usize, nested: bool) -> Vec<Vec<u32>> {
+        let mut scene = Scene::new(87, 58, 1.).unwrap();
+        scene.set_render_cache_budget(budget);
+        let layer = scene
+            .append(scene.root(), at(-3., 4., 70., 35.), panel(0))
+            .unwrap();
+        let mut gradient = LinearGradient {
+            start: [0.1, 0.2],
+            end: [0.8, 1.],
+            from: Ink::Accent,
+            to: Ink::Rgb(0x1872cd),
+        };
+        scene.set_gradient(layer, Some(gradient)).unwrap();
+        if nested {
+            scene
+                .append(layer, at(8., 8., 20., 12.), panel(0x257541))
+                .unwrap();
+        }
+        let mut frames = Vec::new();
+        for step in 0..8 {
+            match step {
+                0 => scene.set_opacity(layer, 0.35).unwrap(),
+                1 => scene.set_opacity(layer, 0.71).unwrap(),
+                2 => scene.apply(vec![Change::Accent(0xff1188)]).unwrap(),
+                3 => scene.resize(74, 51, 2.).unwrap(),
+                4 => scene.resize(42, 37, 1.).unwrap(),
+                5 => {
+                    gradient.end = [1., 0.];
+                    scene.set_gradient(layer, Some(gradient)).unwrap();
+                }
+                6 => scene
+                    .apply(vec![Change::Layout(layer, Box::new(at(4., -2., 70., 35.)))])
+                    .unwrap(),
+                _ => scene.set_render_cache_budget(0),
+            }
+            let stats = scene.render().unwrap();
+            assert!(scene.render_cache_bytes() <= budget);
+            if budget >= 1_000_000 && step == 1 {
+                assert_eq!(stats.gradient_hits, 1);
+                assert_eq!(stats.backdrop_hits, usize::from(nested));
+                assert_eq!(stats.composition_bytes > 0, nested);
+            }
+            if step == 7 {
+                assert_eq!(scene.render_cache_bytes(), 0);
+            }
+            frames.push(scene.pixels().to_vec());
+        }
+        frames
+    }
+    for nested in [false, true] {
+        let reference = exercise(0, nested);
+        for budget in [100, 1_000_000] {
+            for (i, (old, new)) in reference.iter().zip(exercise(budget, nested)).enumerate() {
+                assert!(*old == new, "frame {i}, budget {budget}, nested {nested}");
+            }
+        }
+    }
+}
+
+#[test]
+fn gradient_lru_evicts_to_the_pixel_budget() {
+    let mut scene = Scene::new(50, 50, 1.).unwrap();
+    let panel = scene
+        .append(scene.root(), at(0., 0., 50., 50.), panel(0))
+        .unwrap();
+    scene.set_render_cache_budget(2 * 50 * 50 * 4);
+    for (color, hit) in [(1, 0), (2, 0), (1, 1), (3, 0), (2, 0)] {
+        scene
+            .set_gradient(
+                panel,
+                Some(LinearGradient {
+                    from: Ink::Rgb(color),
+                    to: Ink::Accent,
+                    start: [0., 0.],
+                    end: [1., 1.],
+                }),
+            )
+            .unwrap();
+        let stats = scene.render().unwrap();
+        assert_eq!(stats.gradient_hits, hit);
+        assert_eq!(stats.gradient_builds, 1 - hit);
+        assert!(scene.render_cache_bytes() <= 20_000);
+    }
+}

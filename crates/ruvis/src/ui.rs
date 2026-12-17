@@ -32,6 +32,7 @@ pub use scroll::ScrollKey;
 mod edit;
 mod input;
 pub use edit::{Edit, Editor};
+mod backend;
 mod paint;
 pub use input::{Input, Role};
 pub use paint::TextMetrics;
@@ -156,6 +157,12 @@ pub struct Draw {
 pub struct Stats {
     /// Peak bytes of simultaneous opacity snapshots.
     pub composition_bytes: usize,
+    /// Reused opaque gradient layers across damaged regions.
+    pub gradient_hits: usize,
+    /// Newly generated gradient layers.
+    pub gradient_builds: usize,
+    /// Backdrop buffers reused without growing their allocation.
+    pub backdrop_hits: usize,
     /// Time from desktop draw entry through software presentation.
     #[cfg(feature = "desktop")]
     pub present_time: Option<std::time::Duration>,
@@ -251,6 +258,7 @@ pub struct Scene {
     damage: Regions,
     accent: u32,
     pixels: Vec<u32>,
+    software: backend::Software,
     fonts: paint::Fonts,
 }
 impl Scene {
@@ -281,6 +289,7 @@ impl Scene {
             damage: Regions::default(),
             accent: 0x16655d,
             pixels: vec![],
+            software: Default::default(),
             fonts: Default::default(),
         };
         scene.resize(width, height, scale)?;
@@ -479,6 +488,7 @@ impl Scene {
     /// Number of bytes in the backing store and retained pixel layers, excluding resources.
     pub fn pixel_bytes(&self) -> usize {
         self.pixels.capacity() * 4
+            + self.software.bytes()
             + self
                 .nodes
                 .values()
@@ -696,11 +706,9 @@ impl Scene {
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);
             let parts = self.damage.take();
-            for &part in &parts {
-                if let Err(e) = self.paint(part, &mut stats) {
-                    self.damage.invalidate(area);
-                    return Err(e);
-                }
+            if let Err(e) = self.submit(&parts, &mut stats) {
+                self.damage.invalidate(area);
+                return Err(e);
             }
             stats.regions = parts;
             self.record(Event::Frame(area));
