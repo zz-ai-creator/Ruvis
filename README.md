@@ -7,7 +7,7 @@ rendering are outside the scope of this release.
 
 [M9 engine architecture and delivery plan](docs/m9.md) · [简体中文](docs/m9.zh-CN.md)
 
-[Integration contract v1](docs/integration.md) · [Release measurements](docs/measurements.md)
+[Integration contract v1](docs/integration.md) · [Initial Release measurements](docs/measurements.md) · [Performance pass](docs/performance.md)
 
 ## Run the development version
 

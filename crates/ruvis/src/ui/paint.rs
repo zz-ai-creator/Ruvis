@@ -1,20 +1,51 @@
 use super::*;
 use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
 use resvg::tiny_skia::{self as sk, Transform};
+use std::{collections::VecDeque, rc::Rc};
+fn solid(ink: Ink, accent: u32) -> u32 {
+    (match ink {
+        Ink::Rgb(c) => c,
+        Ink::Accent => accent,
+    }) & 0xffffff
+}
 impl Default for Fonts {
     fn default() -> Self {
         Self {
             system: None,
+            #[cfg(feature = "desktop")]
+            pending: None,
+            shapes: VecDeque::new(),
             cache: SwashCache::new(),
         }
     }
 }
+struct Shaped {
+    text: String,
+    size: f32,
+    weight: u16,
+    buffer: Rc<Buffer>,
+}
 pub(super) struct Fonts {
+    #[cfg(feature = "desktop")]
+    pending: Option<std::thread::JoinHandle<FontSystem>>,
+    shapes: VecDeque<Shaped>,
     system: Option<FontSystem>,
     cache: SwashCache,
 }
 impl Fonts {
-    pub(super) fn shape(&mut self, text: &str, size: f32, weight: u16) -> Buffer {
+    pub(super) fn shape(&mut self, text: &str, size: f32, weight: u16) -> Rc<Buffer> {
+        if let Some(hit) = self
+            .shapes
+            .iter()
+            .rev()
+            .find(|s| s.size == size && s.weight == weight && s.text == text)
+        {
+            return Rc::clone(&hit.buffer);
+        }
+        #[cfg(feature = "desktop")]
+        if let Some(job) = self.pending.take() {
+            self.system = job.join().ok();
+        }
         let system = self.system.get_or_insert_with(FontSystem::new);
         let mut buffer = Buffer::new(system, Metrics::new(size, size * 1.4));
         buffer.set_wrap(system, Wrap::None);
@@ -26,6 +57,18 @@ impl Fonts {
             None,
         );
         buffer.shape_until_scroll(system, false);
+        let buffer = Rc::new(buffer);
+        if text.len() <= 256 {
+            if self.shapes.len() == 32 {
+                self.shapes.pop_front();
+            }
+            self.shapes.push_back(Shaped {
+                text: text.to_owned(),
+                size,
+                weight,
+                buffer: Rc::clone(&buffer),
+            });
+        }
         buffer
     }
     pub(super) fn measure(&mut self, v: &Visual) -> Size<f32> {
@@ -116,6 +159,17 @@ impl Fonts {
                     &mut self.cache,
                     Color::rgb(r, g, b),
                     |x, y, w, h, c| {
+                        // Swash usually emits one coverage pixel at a time. Avoid
+                        // constructing a fill pipeline unless glyphs overlap.
+                        if w == 1 && h == 1 && (x as u32) < width && (y as u32) < height {
+                            let dst =
+                                &mut layer.pixels_mut()[y as usize * width as usize + x as usize];
+                            if dst.alpha() == 0 || c.a() == 255 {
+                                *dst = sk::ColorU8::from_rgba(c.r(), c.g(), c.b(), c.a())
+                                    .premultiply();
+                                return;
+                            }
+                        }
                         p.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
                         if let Some(rect) =
                             sk::Rect::from_xywh(x as f32, y as f32, w as f32, h as f32)
@@ -145,13 +199,44 @@ impl Fonts {
     }
 }
 impl Scene {
+    /// Start discovery while the native host is opening. Empty windows stay lazy.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn warm_fonts(&mut self) {
+        if self.fonts.system.is_none()
+            && self.fonts.pending.is_none()
+            && self
+                .nodes
+                .values()
+                .any(|n| matches!(n.visual, Visual::Text(..)) || n.editor.is_some())
+        {
+            self.fonts.pending = std::thread::Builder::new()
+                .name("ruvis-fonts".into())
+                .spawn(FontSystem::new)
+                .ok();
+        }
+    }
+    /// Count of cached short text layouts and glyph images.
+    pub fn text_cache_entries(&self) -> (usize, usize) {
+        (self.fonts.shapes.len(), self.fonts.cache.image_cache.len())
+    }
     pub(super) fn paint(&mut self, area: Rect, stats: &mut Stats) -> Result<(), Error> {
         let focused = self.focused();
         let stride = self.width as usize;
         let [left, top, right, bottom] = area.edges();
+        let base = match self.nodes[&self.root].visual {
+            Visual::Panel(ink, 0.)
+                if self.nodes[&self.root].editor.is_none()
+                    && self.nodes[&self.root]
+                        .draw
+                        .is_some_and(|d| d.clip.intersection(area) == Some(area)) =>
+            {
+                Some(solid(ink, self.accent))
+            }
+            _ => None,
+        };
         for y in top..bottom {
             let row = y as usize * stride;
-            self.pixels[row + left as usize..row + right as usize].fill(0xffffff);
+            self.pixels[row + left as usize..row + right as usize].fill(base.unwrap_or(0xffffff));
         }
         for cmd in &self.list {
             let Some(clip) = cmd.clip.intersection(area) else {
@@ -161,17 +246,41 @@ impl Scene {
             if matches!(n.visual, Visual::Empty) && n.editor.is_none() {
                 continue;
             }
+            if let Visual::Panel(ink, 0.) = n.visual
+                && n.editor.is_none()
+            {
+                if cmd.node.1 != self.root || base.is_none() {
+                    let rgb = solid(ink, self.accent);
+                    let [l, t, r, b] = clip.edges();
+                    for j in t..b {
+                        let row = j as usize * stride;
+                        self.pixels[row + l as usize..row + r as usize].fill(rgb);
+                    }
+                }
+                stats.painted += 1;
+                continue;
+            }
             let [x, y, right, bottom] = cmd.bounds.edges();
             let w = right.abs_diff(x);
             let h = bottom.abs_diff(y);
-            if n.layer
-                .as_ref()
-                .is_none_or(|p| p.width() != w || p.height() != h)
-            {
-                n.layer = Some(
-                    self.fonts
-                        .raster(&n.visual, w, h, self.scale, self.accent)?,
-                );
+            // A fractional translation can change outward-rounded dimensions
+            // by one pixel. Unwrapped text is independent of the clip extent.
+            let text = n.editor.is_none() && matches!(n.visual, Visual::Text(..));
+            if n.layer.as_ref().is_none_or(|p| {
+                if text {
+                    p.width() < w || p.height() < h || p.width() - w > 2 || p.height() - h > 2
+                } else {
+                    p.width() != w || p.height() != h
+                }
+            }) {
+                let pad = u32::from(text && (u64::from(w) + 1) * (u64::from(h) + 1) <= 32_000_000);
+                n.layer = Some(self.fonts.raster(
+                    &n.visual,
+                    w + pad,
+                    h + pad,
+                    self.scale,
+                    self.accent,
+                )?);
                 if let Some(e) = &mut n.editor {
                     self.fonts.field(
                         n.layer.as_mut().unwrap(),
@@ -180,16 +289,32 @@ impl Scene {
                         focused == Some(cmd.node),
                     );
                 }
+                if self.fonts.cache.image_cache.len() > 1024
+                    || matches!(n.visual,Visual::Text(_,size,_,_) if size*self.scale>128.)
+                {
+                    self.fonts.cache = SwashCache::new();
+                }
                 stats.rasterized += 1;
             }
             stats.painted += 1;
-            let layer = n.layer.as_ref().unwrap().pixels();
+            let pixmap = n.layer.as_ref().unwrap();
+            let w = pixmap.width();
+            let layer = pixmap.pixels();
             let [left, top, right, bottom] = clip.edges();
             for j in top..bottom {
                 let start = j.abs_diff(y) as usize * w as usize + left.abs_diff(x) as usize;
                 let offset = j as usize * stride;
                 let dst = &mut self.pixels[offset + left as usize..offset + right as usize];
                 for (to, p) in dst.iter_mut().zip(&layer[start..]) {
+                    if p.alpha() == 0 {
+                        continue;
+                    }
+                    if p.alpha() == 255 {
+                        *to = (u32::from(p.red()) << 16)
+                            | (u32::from(p.green()) << 8)
+                            | u32::from(p.blue());
+                        continue;
+                    }
                     let a = 255 - u32::from(p.alpha());
                     let mix =
                         |c: u8, shift: u32| u32::from(c) + (((*to >> shift) & 255) * a + 127) / 255;

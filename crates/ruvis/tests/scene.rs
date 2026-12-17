@@ -97,7 +97,8 @@ fn move_dispose_and_validate() {
     s.apply(vec![Change::Accent(0x55), Change::Accent(0x77)])
         .unwrap();
     let theme = s.render().unwrap();
-    assert_eq!(theme.rasterized, 1);
+    assert_eq!(theme.rasterized, 0); // Solid panels are filled directly.
+    assert_eq!(theme.painted, 2);
     assert_eq!(theme.measurements, 0);
     assert_eq!(s.pixels()[1610], 0x77);
     s.remove(b).unwrap();

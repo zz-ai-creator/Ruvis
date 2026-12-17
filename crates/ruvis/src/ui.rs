@@ -1,4 +1,6 @@
-use crate::{Damage, Rect};
+use crate::Rect;
+mod regions;
+use regions::Regions;
 use resvg::{tiny_skia::Pixmap, usvg};
 use std::{
     collections::HashMap,
@@ -39,6 +41,11 @@ pub enum Ink {
 /// Decoded image data shared by any number of views.
 #[derive(Clone)]
 pub struct Image(Arc<Source>);
+impl PartialEq for Image {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 enum Source {
     Bitmap(Pixmap),
     Vector(Box<usvg::Tree>),
@@ -60,7 +67,7 @@ impl Image {
     }
 }
 /// A retained drawing primitive. All children clip to the parent bounds.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum Visual {
     /// Layout-only container.
     Empty,
@@ -136,6 +143,8 @@ pub struct Stats {
     pub painted: usize,
     /// Repaint bounds, absent on an idle frame.
     pub damage: Option<Rect>,
+    /// Disjoint presentation regions, in physical pixels.
+    pub regions: Vec<Rect>,
 }
 struct Node {
     editor: Option<Editor>,
@@ -173,7 +182,7 @@ pub struct Scene {
     height: u32,
     scale: f32,
     dirty: bool,
-    damage: Damage,
+    damage: Regions,
     accent: u32,
     pixels: Vec<u32>,
     fonts: paint::Fonts,
@@ -200,7 +209,7 @@ impl Scene {
             height: 0,
             scale: 1.,
             dirty: true,
-            damage: Damage::new(0, 0),
+            damage: Regions::default(),
             accent: 0x16655d,
             pixels: vec![],
             fonts: Default::default(),
@@ -237,9 +246,16 @@ impl Scene {
         self.width = w;
         self.height = h;
         self.scale = scale;
-        self.pixels.resize((w * h) as usize, 0xffffff);
-        self.damage = Damage::new(w as i32, h as i32);
-        self.damage.invalidate_all();
+        let len = (w * h) as usize;
+        self.pixels
+            .reserve_exact(len.saturating_sub(self.pixels.len()));
+        self.pixels.resize(len, 0xffffff);
+        if self.pixels.capacity() > len * 2 {
+            self.pixels.shrink_to_fit();
+        }
+        self.damage = Regions::default();
+        self.damage
+            .invalidate(Rect::new(0, 0, w as i32, h as i32).unwrap());
         self.dirty = true;
         Ok(())
     }
@@ -311,17 +327,25 @@ impl Scene {
             match op {
                 Change::Layout(h, style) => {
                     self.record(Event::Layout(h));
+                    if self.layout.style(h.1).unwrap() == &*style {
+                        continue;
+                    }
                     self.layout.set_style(h.1, *style).unwrap();
                     self.dirty = true;
                 }
                 Change::Visual(h, v) => {
                     self.record(Event::Visual(h));
                     let n = self.nodes.get_mut(&h.1).unwrap();
+                    if n.visual == v {
+                        continue;
+                    }
+                    let same_metrics = matches!((&n.visual,&v),(Visual::Text(a,s,w,_),Visual::Text(b,t,q,_)) if a==b&&s==t&&w==q);
                     if let Some(old) = n.draw {
                         self.damage.invalidate(old.clip)
                     }
-                    if matches!(n.visual, Visual::Text(..) | Visual::Picture(_))
-                        || matches!(v, Visual::Text(..) | Visual::Picture(_))
+                    if !same_metrics
+                        && (matches!(n.visual, Visual::Text(..) | Visual::Picture(_))
+                            || matches!(v, Visual::Text(..) | Visual::Picture(_)))
                     {
                         n.intrinsic = None;
                         self.layout.mark_dirty(h.1).unwrap();
@@ -366,6 +390,16 @@ impl Scene {
         self.check(h)?;
         Ok(self.nodes[&h.1].measures)
     }
+    /// Number of bytes in the backing store and retained pixel layers, excluding resources.
+    pub fn pixel_bytes(&self) -> usize {
+        self.pixels.capacity() * 4
+            + self
+                .nodes
+                .values()
+                .filter_map(|n| n.layer.as_ref())
+                .map(|p| p.data().len())
+                .sum::<usize>()
+    }
     /// Last display list, including transparent containers.
     pub fn display_list(&self) -> &[Draw] {
         &self.list
@@ -403,10 +437,16 @@ impl Scene {
                     clip: parent?.intersection(bounds)?,
                 })
             });
+        let focused = self.focused() == Some(Handle(self.id, key));
         let n = self.nodes.get_mut(&key).unwrap();
         if n.draw != draw {
-            for d in [n.draw, draw].into_iter().flatten() {
-                self.damage.invalidate(d.clip)
+            if focused || n.editor.is_some() || !matches!(n.visual, Visual::Empty) {
+                for d in [n.draw, draw].into_iter().flatten() {
+                    self.damage.invalidate(d.clip)
+                }
+            }
+            if draw.is_none() {
+                n.layer = None;
             }
             n.draw = draw;
         }
@@ -417,13 +457,18 @@ impl Scene {
             .scrolls
             .get(&Handle(self.id, key))
             .map_or(0., scroll::Scroll::translation);
-        let mut children = self.layout.children(key).unwrap();
-        if key == self.root
-            && let Some(p) = self.active_popup()
-        {
-            children.sort_by_key(|k| *k == p.1);
+        use taffy::TraversePartialTree;
+        let popup = self
+            .active_popup()
+            .filter(|_| key == self.root)
+            .map(|p| p.1);
+        for i in 0..self.layout.child_count(key) {
+            let child = self.layout.child_at_index(key, i).unwrap();
+            if Some(child) != popup {
+                self.collect(child, x, y, draw.map(|d| d.clip));
+            }
         }
-        for child in children {
+        if let Some(child) = popup {
             self.collect(child, x, y, draw.map(|d| d.clip));
         }
     }
@@ -489,13 +534,17 @@ impl Scene {
             self.reconcile();
             self.dirty = false;
         }
-        if let Some(area) = self.damage.take() {
+        if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);
-            if let Err(e) = self.paint(area, &mut stats) {
-                self.damage.invalidate(area);
-                return Err(e);
+            let parts = self.damage.take();
+            for &part in &parts {
+                if let Err(e) = self.paint(part, &mut stats) {
+                    self.damage.invalidate(area);
+                    return Err(e);
+                }
+                self.paint_focus(part);
             }
-            self.paint_focus(area);
+            stats.regions = parts;
             self.record(Event::Frame(area));
         }
         Ok(stats)

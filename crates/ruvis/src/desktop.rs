@@ -3,7 +3,7 @@ mod access;
 mod edit;
 use crate::ui::{Change, Handle, Input, Scene, Stats};
 use softbuffer::{Context, Surface};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{format, num::NonZeroU32, prelude::rust_2021::*, sync::Arc};
 use winit::{
     application::ApplicationHandler,
@@ -27,6 +27,7 @@ enum Message {
     Access(accesskit_winit::Event),
     Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
     Resize(u32, u32),
+    Pace(Duration),
     Close,
 }
 /// Sendable event-loop proxy. No native window handles cross threads.
@@ -47,12 +48,44 @@ impl Wake {
     pub fn resize(&self, width: u32, height: u32) -> bool {
         width > 0 && height > 0 && self.0.send_event(Message::Resize(width, height)).is_ok()
     }
+    /// Limit background update presentations to one per interval. The default
+    /// is zero. Input, resize and exposure can present pending work sooner.
+    pub fn set_update_interval(&self, interval: Duration) -> bool {
+        self.0.send_event(Message::Pace(interval)).is_ok()
+    }
     /// Request clean shutdown.
     pub fn close(&self) -> bool {
         self.0.send_event(Message::Close).is_ok()
     }
 }
+#[derive(Default)]
+struct FrameGate {
+    interval: Duration,
+    last: Option<Instant>,
+    pending: bool,
+    requested: bool,
+}
+impl FrameGate {
+    fn poll(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        if !self.pending || self.requested {
+            return (false, None);
+        }
+        if let Some(deadline) = self.last.and_then(|t| t.checked_add(self.interval))
+            && deadline > now
+        {
+            return (false, Some(deadline));
+        }
+        self.requested = true;
+        (true, None)
+    }
+    fn presented(&mut self, now: Instant) {
+        self.pending = false;
+        self.requested = false;
+        self.last = Some(now);
+    }
+}
 struct Host<F, G> {
+    gate: FrameGate,
     queued: Option<Instant>,
     adapter: Option<accesskit_winit::Adapter>,
     activate: G,
@@ -130,26 +163,45 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         surface.resize(w, h).map_err(|e| e.to_string())?;
         let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
         window.pre_present_notify();
-        let result = if let Some(d) = stats.damage.filter(|_| buffer.age() == 1) {
-            let [l, t, r, b] = d.edges();
-            let stride = w.get() as usize;
-            for j in t..b {
-                let row = j as usize * stride;
-                let span = row + l as usize..row + r as usize;
-                buffer[span.clone()].copy_from_slice(&self.scene.pixels()[span]);
+        let result = if !stats.regions.is_empty() && buffer.age() == 1 {
+            let mut rects = Vec::with_capacity(stats.regions.len());
+            for d in &stats.regions {
+                let [l, t, r, b] = d.edges();
+                let stride = w.get() as usize;
+                for j in t..b {
+                    let row = j as usize * stride;
+                    let span = row + l as usize..row + r as usize;
+                    buffer[span.clone()].copy_from_slice(&self.scene.pixels()[span]);
+                }
+                rects.push(softbuffer::Rect {
+                    x: l as u32,
+                    y: t as u32,
+                    width: r.abs_diff(l).try_into().unwrap(),
+                    height: b.abs_diff(t).try_into().unwrap(),
+                });
             }
-            buffer.present_with_damage(&[softbuffer::Rect {
-                x: l as u32,
-                y: t as u32,
-                width: r.abs_diff(l).try_into().unwrap(),
-                height: b.abs_diff(t).try_into().unwrap(),
-            }])
+            // Some window systems pay a separate blit cost per rectangle.
+            // The reused buffer already contains the unchanged gaps.
+            if rects.len() > 4
+                && let Some(area) = stats.damage
+            {
+                let [l, t, r, b] = area.edges();
+                rects.truncate(1);
+                rects[0] = softbuffer::Rect {
+                    x: l as u32,
+                    y: t as u32,
+                    width: r.abs_diff(l).try_into().unwrap(),
+                    height: b.abs_diff(t).try_into().unwrap(),
+                };
+            }
+            buffer.present_with_damage(&rects)
         } else {
             buffer.copy_from_slice(self.scene.pixels());
             buffer.present()
         };
         result.map_err(|e| e.to_string())?;
         let end = Instant::now();
+        self.gate.presented(end);
         stats.present_time = Some(end - started);
         stats.queued_latency = self.queued.take().map(|t| end.saturating_duration_since(t));
         if let Some(a) = &mut self.adapter {
@@ -165,14 +217,14 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
 {
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
         if let Some(w) = &self.window {
-            if self.scene.tick(Instant::now()) > 0 {
+            let now = Instant::now();
+            let ticked = self.scene.tick(now) > 0;
+            let (request, next) = self.gate.poll(now);
+            if ticked || request {
                 w.request_redraw();
             }
-            e.set_control_flow(
-                self.scene
-                    .deadline()
-                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-            );
+            let deadline = self.scene.deadline().into_iter().chain(next).min();
+            e.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         } else {
             e.set_control_flow(ControlFlow::Wait)
         }
@@ -224,9 +276,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     window.request_redraw();
                 }
             }
+            Message::Pace(interval) => self.gate.interval = interval,
             Message::Update(batch) => match self.scene.apply(batch()) {
                 Ok(()) => {
-                    if let Some(w) = &self.window {
+                    self.gate.pending = true;
+                    if let Some(w) = &self.window
+                        && self.gate.poll(Instant::now()).0
+                    {
                         w.request_redraw()
                     }
                 }
@@ -322,12 +378,15 @@ pub fn run_interactive(
     activate: impl FnMut(&mut Scene, Handle),
     on_present: impl FnMut(&Scene, &Stats, &Wake),
 ) -> Result<(), String> {
+    let mut scene = scene;
+    scene.warm_fonts();
     let events = EventLoop::<Message>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         queued: None,
+        gate: Default::default(),
         adapter: None,
         activate,
         cursor: None,
@@ -345,4 +404,30 @@ pub fn run_interactive(
     };
     events.run_app(&mut host).map_err(|e| e.to_string())?;
     host.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn burst_updates_share_a_request_and_stop_waking_when_idle() {
+        let mut gate = FrameGate::default();
+        let start = Instant::now();
+        assert_eq!(gate.poll(start), (false, None));
+        gate.pending = true;
+        assert_eq!(gate.poll(start), (true, None));
+        gate.pending = true;
+        assert_eq!(gate.poll(start), (false, None));
+        gate.presented(start);
+        gate.interval = Duration::from_millis(20);
+        gate.pending = true;
+        let deadline = start + gate.interval;
+        assert_eq!(gate.poll(start), (false, Some(deadline)));
+        assert_eq!(gate.poll(deadline), (true, None));
+        gate.presented(deadline);
+        assert_eq!(gate.poll(deadline), (false, None));
+        gate.pending = true;
+        gate.presented(deadline);
+        assert_eq!(gate.poll(deadline), (false, None));
+    }
 }
