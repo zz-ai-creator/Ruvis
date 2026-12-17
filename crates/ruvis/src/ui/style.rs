@@ -50,7 +50,7 @@ pub struct ControlState {
 pub struct Decoration {
     /// Clockwise radii starting at top left.
     pub radii: [f32; 4],
-    /// Uniform stroke inside the border box.
+    /// Shared ink for the four layout border widths.
     pub border: Option<Ink>,
     /// Outer shadow.
     pub shadow: Option<Shadow>,

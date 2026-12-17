@@ -332,7 +332,12 @@ impl Graphics {
                 };
                 if let Some(ink) = n.decoration.border {
                     q[6] = color(ink);
-                    q[7][2] = s.layout.layout(cmd.node.1).unwrap().border.left * s.scale;
+                    let widths =
+                        paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);
+                    q[7][2] = widths.into_iter().fold(0., f32::max);
+                    if widths != [q[7][2]; 4] {
+                        q[8] = widths;
+                    }
                 }
                 self.driver.add(q)
             }
@@ -473,7 +478,7 @@ impl Backend for Graphics {
                     && n.clip_radius == 0.
                     && bars.is_empty()
                     && focus.is_none()
-                    && paint::single_panel(n, s.layout.layout(cmd.node.1).unwrap().border.left);
+                    && paint::single_panel(n, s.layout.layout(cmd.node.1).unwrap().border);
                 let mut leaf = single || (simple && n.end == index + 1);
                 let mut region = region;
                 let mut clip = clip;
@@ -648,7 +653,7 @@ mod tests {
         let (mut gpu, parent, child) = opacity_scene();
         let (mut cpu, reference, other) = opacity_scene();
         let mut host = Slot::default();
-        for step in 0..17 {
+        for step in 0..18 {
             for (scene, a, b) in [(&mut gpu, parent, child), (&mut cpu, reference, other)] {
                 match step {
                     1 => scene
@@ -672,7 +677,7 @@ mod tests {
                     8 => {
                         scene.dispatch(Input::Down(54, 44));
                     }
-                    9..=16 => {
+                    9..=17 => {
                         let (bg, color) = if step >= 13 {
                             (0, 0x3ff23f)
                         } else if step % 2 == 1 {
@@ -695,7 +700,16 @@ mod tests {
                             .unwrap();
                         if step >= 15 {
                             let mut layout = scene.properties(b).unwrap().1.clone();
-                            layout.border = taffy::Rect::length(1.);
+                            layout.border = if step == 17 {
+                                taffy::Rect {
+                                    left: taffy::prelude::length(0.),
+                                    top: taffy::prelude::length(2.),
+                                    right: taffy::prelude::length(3.),
+                                    bottom: taffy::prelude::length(4.),
+                                }
+                            } else {
+                                taffy::Rect::length(1.)
+                            };
                             scene
                                 .set_decoration(
                                     b,
@@ -711,7 +725,7 @@ mod tests {
                                     Change::Visual(
                                         b,
                                         Visual::Panel(
-                                            if step == 15 {
+                                            if matches!(step, 15 | 17) {
                                                 Ink::Rgba(0)
                                             } else {
                                                 Ink::Rgb(color)
@@ -735,7 +749,7 @@ mod tests {
                 assert_eq!(stats.composition_bytes, 60 * 28 * 4);
             }
             if step >= 9 {
-                let color = if matches!(step, 13 | 15) {
+                let color = if matches!(step, 13 | 15 | 17) {
                     0x2ca92c
                 } else if step >= 14 {
                     0x2caa2c
@@ -745,10 +759,15 @@ mod tests {
                     0xe9e9e9
                 };
                 for scene in [&gpu, &cpu] {
+                    if step == 17 {
+                        assert_eq!(scene.pixels()[43 * 840 + 60], color);
+                        assert_eq!(scene.pixels()[44 * 840 + 60], 0);
+                        assert_eq!(scene.pixels()[50 * 840 + 52], 0);
+                    }
                     assert_eq!(scene.pixels()[42 * 840 + 60], color, "step {step}");
                     assert_eq!(
                         scene.pixels()[50 * 840 + 60],
-                        if step == 15 { 0 } else { color },
+                        if matches!(step, 15 | 17) { 0 } else { color },
                         "step {step}"
                     );
                 }

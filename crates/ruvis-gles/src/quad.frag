@@ -13,14 +13,15 @@ flat in vec4 data;
 uniform sampler2D source;
 out vec4 color;
 
-float distanceToBox(vec2 p) {
-    vec2 halfSize = (box.zw-box.xy)*.5;
-    vec2 q = p-box.xy-halfSize;
-    float r = q.y<0. ? (q.x<0.?radii.x:radii.y) : (q.x<0.?radii.w:radii.z);
+float distanceToEdges(vec2 p,vec4 edges,vec4 corners) {
+    vec2 halfSize = (edges.zw-edges.xy)*.5;
+    vec2 q = p-edges.xy-halfSize;
+    float r = q.y<0. ? (q.x<0.?corners.x:corners.y) : (q.x<0.?corners.w:corners.z);
     r = min(r,min(halfSize.x,halfSize.y));
     vec2 v=abs(q)-halfSize+r;
     return min(max(v.x,v.y),0.)+length(max(v,vec2(0.)))-r;
 }
+float distanceToBox(vec2 p){return distanceToEdges(p,box,radii);}
 void main(){
     float opacity=mode.y;
     if(mode.x==1.) {
@@ -45,6 +46,13 @@ void main(){
     vec2 v=(axis.zw-axis.xy)*size;
     float t=clamp(dot(pixel-box.xy-axis.xy*size,v)/max(dot(v,v),1.e-20),0.,1.);
     vec4 fill=mix(c0,c1,t)*coverage;
-    vec4 edge=border*(coverage-clamp(.5-d-mode.z,0.,1.));
+    float insideCoverage=clamp(.5-d-mode.z,0.,1.);
+    if(any(greaterThan(data,vec4(0.)))) {
+        vec4 innerBox=vec4(box.xy+data.xy,box.zw-data.zw);
+        vec4 corners=max(vec4(0.),radii-max(data.xzzx,data.yyww));
+        insideCoverage=any(greaterThanEqual(innerBox.xy,innerBox.zw)) ? 0. :
+            clamp(.5-max(d,distanceToEdges(pixel,innerBox,corners)),0.,1.);
+    }
+    vec4 edge=border*(coverage-insideCoverage);
     color=(edge+fill*(1.-edge.a))*opacity;
 }

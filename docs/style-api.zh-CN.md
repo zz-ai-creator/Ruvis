@@ -7,11 +7,11 @@
 ## 布局和输入
 
 - 显式选择 `Position::Relative` 或 `Absolute` 以启用有符号偏移。静态项忽略偏移。通过 `Change::Layout` 设置 `Display::None` 隐藏子树，恢复原样式即可重新显示。句柄保持有效。渲染后读取几何、焦点和语义。
-- 子节点始终受祖先矩形裁剪。自动垂直滚动使用 `Style.overflow.y = taffy::Overflow::Scroll` 和 `scene.set_scroll_y(h, true)?`，滚动条宽度设为零。允许内容超出时要防止弹性收缩。仅支持向下溢出，与手动滚动区、虚拟列表互斥。用 `scroll_range` 查询，`wheel` 在边界向父级传递，传入 `false` 关闭自动滚动。
+- 子节点始终受祖先矩形裁剪。自动垂直滚动使用 `Style.overflow.y = taffy::Overflow::Scroll` 和 `scene.set_scroll_y(h, true)?`，滚动条宽度设为零。允许内容超出时要防止弹性收缩。该便捷接口只开启纵向滚动，与手动滚动区、虚拟列表互斥。用 `scroll_range` 查询，`wheel` 在边界向父级传递，传入 `false` 关闭自动滚动。
 
 ## 绘制
 
-- `Ink::Rgba` 使用 `0xRRGGBBAA`。面板用 `Visual::Panel(ink, 0.)` 和 `set_decoration`。四角从左上顺时针排列，最大为短边一半。统一实线宽度只在 `Style.border` 设置一次。单个外阴影采用平滑距离衰减，面板完全裁掉后不绘制阴影。透明度只作用于自身绘制。
+- `Ink::Rgba` 使用 `0xRRGGBBAA`。面板用 `Visual::Panel(ink, 0.)` 和 `set_decoration`。四角从左上顺时针排列，最大为短边一半。四边共用颜色，各边实线宽度只在 `Style.border` 设置一次。单个外阴影采用平滑距离衰减，面板完全裁掉后不绘制阴影。透明度只作用于自身绘制。
 - 组合内容使用独立的文本子节点。对 `Visual::Text` 调用 `set_text_style`，选择首个可用的精确字体名或通用族 `sans-serif`、`serif`、`monospace`，缺失字形由系统回退。默认行高为字号的 1.4 倍。支持左、中、右对齐。折行时长词按字形断开。单行省略按字素簇切分，容不下省略号时留空。折行和省略同时启用会返回 `Error::Invalid`。编辑器有独立的度量规则。
 
 ## 状态与外观
@@ -31,3 +31,14 @@
 - `scene.set_transform(h, Affine { scale: [1., 1.], degrees: 15., translate: [8., 0.] })?` 绕节点中心先缩放再顺时针旋转，最后平移逻辑像素。子树继承变换，布局不变。负缩放可镜像。不可逆变换使子树退出绘制与命中。`bounds` 返回物理轴对齐包围盒，精确命中使用 `local_point(h, x, y)`，返回局部物理坐标。变换图层使用双线性采样。放大标签在表面预算内最多按 4 倍密度栅格化。旋转面板边缘采用覆盖率抗锯齿。
 - `scene.transition(h, Transition::Opacity(0.), duration)?` 返回可用 `stop` 中断的时钟句柄。支持 `Opacity`、`Transform` 和纯色面板的 `Color`。重新定向会替换同一属性的旧时钟。默认线性插值，使用 `transition_eased` 可指定缓动曲线。角度按给定数值变化，最后一帧使用精确目标。桌面宿主负责调度，无窗口时调用 `tick` 后渲染。删除节点自动注销时钟。
 - 客户端使用 `scene.logical_size()` 处理宽度断点。调整尺寸时，历史损伤先与当前画布求交，再合并与提交。
+
+## 布局轴与网格定位
+
+通过 `CAPABILITIES` 检查 `("layout-axes", 1)`。将 Taffy 0.16.1 样式直接传给 `Scene::append` 或 `Change::Layout`。
+
+- `box_sizing` 支持内容盒与边框盒。用 `border` 分别设置左、上、右、下宽度。软件与 GLES 共用内缩规则。宽度不等时，内圆角半径减去相邻两边较大的宽度。
+- `grid_auto_rows`、`grid_auto_columns` 定义隐式轨道，两种密集排列均由 Taffy 定位。`grid_template_areas` 的起止线从 1 开始，终点为排他边界。`grid_template_column_names`、`grid_template_row_names` 按线排列。裸区域名或线名使用 `GridPlacement::NamedLine(name, 0)`，正序号显式指定第几条同名线。
+- `Display::Block`、`contain` 和基线对齐遵循 Taffy 布局语义。叶节点测量只返回尺寸，由 Taffy 合成基线，混合字体时可能与字形基线不同。绘制包含不会额外创建合成层。
+- 按轴设置 `overflow`。`Overflow::Scroll` 按 `scrollbar_width` 预留逻辑宽度，子节点裁剪排除预留区。可见溢出仍受祖先裁剪。使用 `scene.set_scroll_axes(h, horizontal, vertical, bars)?` 自动计算范围，双轴关闭会移除自动滚动区。覆盖式指示条与预留空间相互独立。手动滚动区和虚拟列表保留各自的滚动策略。
+
+可运行示例见[布局回归测试](../crates/ruvis/tests/style.rs)。

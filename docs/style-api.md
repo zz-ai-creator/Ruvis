@@ -5,7 +5,7 @@
 Enable `ui`, import `ruvis::ui` and check `CAPABILITIES.contains(&("native-style", 1))`. Existing constructors and Change variants remain usable. Apply layout and visual changes as usual, then setters before render.
 
 - Hide with Style.display = taffy::Display::None via Change::Layout. Restore original Style. All descendants always clip to ancestor boxes. For overflow hidden use default clipping. For automatic vertical scrolling use scene.set_scroll_y(h, true)? and set Style.overflow.y to taffy::Overflow::Scroll with zero scrollbar width. Pass false to remove auto scrolling. Existing scroll_range, scroll_to and wheel.
-- Ink::Rgba(u32) packs 0xRRGGBBAA. Use Visual::Panel(ink, 0.) for a decorated panel. Set Style.border to uniform logical lengths for layout AND painting. No second width.
+- Ink::Rgba(u32) packs 0xRRGGBBAA. Use Visual::Panel(ink, 0.) for a decorated panel. Set each width once in Style.border for both layout and painting.
 - Exact signatures (all structs Clone + Debug + Default + PartialEq, Shadow and ControlState also Copy). All lengths logical px.
 
 ```rust
@@ -43,7 +43,7 @@ Use Visual::Text with set_text_style. Register eligible nodes with control. Read
 ## Scope and defaults
 
 - Use `Position::Relative` or `Absolute` for signed insets. Static items ignore offsets. Render before reading geometry or routing input. Hidden nodes retain handles and leave focus traversal. Descendants clip to rectangular ancestor bounds. Automatic scrolling supports downward overflow and excludes manual and virtual viewports. Prevent flex shrink on content intended to overflow.
-- Use a panel parent and a separate text child for combined content. The four radii clamp at half the shorter side. Only uniform borders and one outer shadow are supported. Blur uses smooth distance falloff. A fully clipped panel has no shadow. Panel alpha affects its paint only.
+- Use a panel parent and a separate text child for combined content. The four radii clamp at half the shorter side. The four sides share one ink. Each panel supports one outer shadow. Blur uses smooth distance falloff. A fully clipped panel has no shadow. Panel alpha affects its paint only.
 - Text uses the first available exact family or generic `sans-serif`, `serif`, `monospace`, then system glyph fallback. Default line height is 1.4 em. Wrapping breaks long words at glyph boundaries. Single-line ellipsis preserves grapheme boundaries and draws nothing if the mark cannot fit. Combining wrap and ellipsis returns `Error::Invalid`. Text options target labels. Editors have separate metrics.
 - Interaction flags are read on demand. Disabled controls retain semantics and reject activation. Headless appearance starts light. Desktop reads the window theme at creation and on theme changes. Apply colors in the client. Style setters operate individually outside `apply`.
 
@@ -60,3 +60,14 @@ Use Visual::Text with set_text_style. Register eligible nodes with control. Read
 - `scene.set_transform(h, Affine { scale: [1., 1.], degrees: 15., translate: [8., 0.] })?` scales and rotates clockwise around the node center, then translates in logical pixels. Descendants inherit the transform. Layout stays unchanged. Negative scale reflects. Singular transforms suppress drawing and hits. `bounds` gives a physical axis-aligned envelope. Use `local_point(h, x, y)` for precise clipped hits in local physical pixels. Transformed layers use bilinear sampling. Enlarged labels use up to 4× raster density within the surface budget. Rotated panels use filtered edge coverage.
 - `scene.transition(h, Transition::Opacity(0.), duration)?` returns a clock ID for `stop`. Targets include `Opacity`, `Transform` and solid panel `Color`. Retargeting replaces the previous clock for the same property. Interpolation defaults to linear. Use `transition_eased` for other curves. The final sample uses the exact target. Desktop schedules ticks automatically. Headless callers render after `tick`. Disposal retires owned clocks.
 - Use `scene.logical_size()` for client breakpoints. After resize, retired damage intersects the new surface before merging and presentation.
+
+## Layout axes and grid placement
+
+Check `("layout-axes", 1)` in `CAPABILITIES`. Pass Taffy 0.16.1 styles directly to `Scene::append` or `Change::Layout`.
+
+- Set `box_sizing` to content or border box. Use `border` for independent left, top, right and bottom widths. Both software and GLES use the same inset geometry. Unequal rounded edges use circular inner corners reduced by the larger adjacent width.
+- Set `grid_auto_rows` and `grid_auto_columns` for implicit tracks. Both dense flows use Taffy placement. Supply `grid_template_areas` with one-based start and exclusive end lines, plus `grid_template_column_names` and `grid_template_row_names` indexed by line. Use `GridPlacement::NamedLine(name, 0)` for a bare area or line name. A positive occurrence explicitly selects a line.
+- Use `Display::Block`, `contain` and baseline alignment for their Taffy layout semantics. Leaf measurements supply dimensions only. Taffy synthesizes leaf baselines, so mixed-font alignment can differ from glyph baselines. Paint containment does not create a new compositor layer.
+- Set each `overflow` axis independently. `Overflow::Scroll` reserves `scrollbar_width` in logical units. Child clipping excludes the reserved space. Ancestor clipping still applies to visible overflow. Set `scene.set_scroll_axes(h, horizontal, vertical, bars)?` for automatic ranges. Both axes off removes the automatic viewport. Overlay indicators are optional and independent of the reservation. Manual ranges and virtual lists retain their own scrolling policy.
+
+See [layout regressions](../crates/ruvis/tests/style.rs) for executable examples.

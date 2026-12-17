@@ -372,3 +372,211 @@ fn stacking_tracks_subtrees_damage_and_modal_priority() {
         assert_eq!(s.set_z_index(s.root(), 1), Err(Error::Invalid));
     }
 }
+
+#[test]
+fn independent_axes_and_reserved_scrollbar_space() {
+    use taffy::{Overflow, Point};
+    let mut s = Scene::new(200, 200, 1.).unwrap();
+    let mut v = at(0., 0., 100., 80.);
+    v.display = Display::Block;
+    v.overflow = Point {
+        x: Overflow::Scroll,
+        y: Overflow::Scroll,
+    };
+    v.scrollbar_width = 8.;
+    let h = s.append(s.root(), v, panel()).unwrap();
+    let child = s.append(h, at(0., 0., 150., 130.), panel()).unwrap();
+    for (x, y) in [(true, false), (false, true), (true, true)] {
+        s.set_scroll_axes(h, x, y, false).unwrap();
+        s.render().unwrap();
+        let clip = s
+            .display_list()
+            .iter()
+            .find(|d| d.node == child)
+            .unwrap()
+            .clip;
+        assert_eq!(clip.edges(), [0, 0, 92, 72]);
+        assert_eq!(s.horizontal_range(h).unwrap().1, if x { 58. } else { 0. });
+        assert_eq!(s.scroll_range(h).unwrap().1, if y { 58. } else { 0. });
+        s.scroll_xy(h, 100., 100.).unwrap();
+        s.render().unwrap();
+        let edges = s.bounds(child).unwrap().unwrap().edges();
+        assert_eq!(
+            &edges[..2],
+            &[if x { -58 } else { 0 }, if y { -58 } else { 0 }]
+        );
+    }
+    s.set_scroll_axes(h, false, false, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_range(h), None);
+    assert_eq!(s.bounds(child).unwrap().unwrap().edges(), [0, 0, 150, 130]);
+}
+
+#[test]
+fn asymmetric_border_and_content_box() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(120 * scale, 90 * scale, scale as f32).unwrap();
+        let mut v = at(0., 0., 60., 40.);
+        v.box_sizing = taffy::BoxSizing::ContentBox;
+        v.contain = taffy::Contain::LAYOUT;
+        v.border = Rect {
+            left: length(0.),
+            top: length(2.),
+            right: length(4.),
+            bottom: length(6.),
+        };
+        let h = s.append(s.root(), v, panel()).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0xff0000)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(
+            s.bounds(h).unwrap().unwrap().edges(),
+            [0, 0, 64 * scale as i32, 48 * scale as i32]
+        );
+        for (x, y, color) in [
+            (0, 10, 0),
+            (30, 1, 0xff0000),
+            (30, 2, 0),
+            (59, 10, 0),
+            (60, 10, 0xff0000),
+            (30, 41, 0),
+            (30, 42, 0xff0000),
+        ] {
+            assert_eq!(
+                s.pixels()[((y * 120 * scale + x) * scale) as usize] & 0xffffff,
+                color
+            );
+        }
+    }
+}
+
+#[test]
+fn named_grid_placement_and_implicit_tracks() {
+    use taffy::{GridTemplateArea, GridTemplateAreas};
+    let mut s = Scene::new(200, 160, 1.).unwrap();
+    let mut grid = at(0., 0., 160., 130.);
+    grid.display = Display::Grid;
+    grid.grid_auto_flow = GridAutoFlow::RowDense;
+    grid.grid_template_columns = vec![length(40.), length(50.)];
+    grid.grid_template_rows = vec![length(20.), length(30.)];
+    grid.grid_auto_columns = vec![length(24.)];
+    grid.grid_auto_rows = vec![length(12.)];
+    grid.grid_template_column_names = vec![vec![], vec!["mid".into()], vec![]];
+    grid.grid_template_row_names = vec![vec![], vec!["below".into()], vec![]];
+    grid.grid_template_areas = Some(GridTemplateAreas {
+        row_count: 2,
+        column_count: 2,
+        areas: vec![GridTemplateArea {
+            name: "bar".into(),
+            row_start: 1,
+            row_end: 2,
+            column_start: 1,
+            column_end: 3,
+        }],
+    });
+    let g = s.append(s.root(), grid, Visual::Empty).unwrap();
+    let named = |name: &str| GridPlacement::NamedLine(name.into(), 0);
+    let area = Line {
+        start: named("bar"),
+        end: named("bar"),
+    };
+    let a = s
+        .append(
+            g,
+            Style {
+                grid_column: area.clone(),
+                grid_row: area,
+                ..Default::default()
+            },
+            panel(),
+        )
+        .unwrap();
+    let b = s
+        .append(
+            g,
+            Style {
+                grid_column: Line {
+                    start: named("mid"),
+                    end: auto(),
+                },
+                grid_row: Line {
+                    start: named("below"),
+                    end: auto(),
+                },
+                ..Default::default()
+            },
+            panel(),
+        )
+        .unwrap();
+    let c = s
+        .append(
+            g,
+            Style {
+                grid_column: line(3),
+                grid_row: line(3),
+                ..Default::default()
+            },
+            panel(),
+        )
+        .unwrap();
+    s.render().unwrap();
+    for (h, edges) in [
+        (a, [0, 0, 90, 20]),
+        (b, [40, 20, 90, 50]),
+        (c, [90, 50, 114, 62]),
+    ] {
+        assert_eq!(s.bounds(h).unwrap().unwrap().edges(), edges);
+    }
+}
+
+#[test]
+fn dense_grid_backfills_and_flex_uses_synthesized_baselines() {
+    let mut s = Scene::new(200, 200, 1.).unwrap();
+    let mut grid = at(0., 0., 120., 80.);
+    grid.display = Display::Grid;
+    grid.grid_template_columns = vec![length(40.); 3];
+    grid.grid_auto_rows = vec![length(20.)];
+    grid.grid_auto_flow = GridAutoFlow::RowDense;
+    let g = s.append(s.root(), grid, Visual::Empty).unwrap();
+    for _ in 0..2 {
+        s.append(
+            g,
+            Style {
+                grid_column: span(2),
+                ..Default::default()
+            },
+            panel(),
+        )
+        .unwrap();
+    }
+    let last = s.append(g, Style::default(), panel()).unwrap();
+    let mut flex = at(0., 100., 120., 80.);
+    flex.align_items = AlignItems::BASELINE;
+    let f = s.append(s.root(), flex, Visual::Empty).unwrap();
+    let mut append = |h| {
+        s.append(
+            f,
+            Style {
+                size: Size {
+                    width: length(30.),
+                    height: length(h),
+                },
+                ..Default::default()
+            },
+            panel(),
+        )
+        .unwrap()
+    };
+    let a = append(20.);
+    let b = append(40.);
+    s.render().unwrap();
+    assert_eq!(s.bounds(last).unwrap().unwrap().edges(), [80, 0, 120, 20]);
+    assert_eq!(s.bounds(a).unwrap().unwrap().edges(), [0, 120, 30, 140]);
+    assert_eq!(s.bounds(b).unwrap().unwrap().edges(), [30, 100, 60, 140]);
+}

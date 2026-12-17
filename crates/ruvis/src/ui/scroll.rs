@@ -27,6 +27,7 @@ pub(super) struct Scroll {
     x: f64,
     max_x: f64,
     horizontal: bool,
+    vertical: bool,
     bars: bool,
     pub(super) extent: f64,
     pub(super) offset: f64,
@@ -41,13 +42,37 @@ impl Scroll {
 impl Scene {
     /// Configure horizontal overflow and optional draggable overlay indicators.
     pub fn scroll_axes(&mut self, h: Handle, horizontal: bool, bars: bool) -> Result<(), Error> {
-        self.check(h)?;
-        if !self.scrolls.contains_key(&h) {
-            self.set_scroll_y(h, true)?
+        if let Some(s) = self.scrolls.get_mut(&h).filter(|s| !s.auto) {
+            s.horizontal = horizontal;
+            s.bars = bars;
+            self.invalidate_style(h);
+            return Ok(());
         }
-        let s = self.scrolls.get_mut(&h).unwrap();
-        s.horizontal = horizontal;
-        s.bars = bars;
+        self.set_scroll_axes(h, horizontal, true, bars)
+    }
+    /// Derive scroll ranges independently from layout. Disabling both axes
+    /// removes automatic scrolling. Manual and virtual ranges remain exclusive.
+    pub fn set_scroll_axes(
+        &mut self,
+        h: Handle,
+        horizontal: bool,
+        vertical: bool,
+        bars: bool,
+    ) -> Result<(), Error> {
+        self.set_scroll_y(h, horizontal || vertical)?;
+        if let Some(s) = self.scrolls.get_mut(&h) {
+            s.horizontal = horizontal;
+            s.vertical = vertical;
+            s.bars = bars;
+            if !horizontal {
+                s.x = 0.;
+                s.max_x = 0.;
+            }
+            if !vertical {
+                s.offset = 0.;
+                s.extent = s.view;
+            }
+        }
         self.invalidate_style(h);
         Ok(())
     }
@@ -181,6 +206,7 @@ impl Scene {
                 x: 0.,
                 max_x: 0.,
                 horizontal: false,
+                vertical: true,
                 bars: false,
                 extent,
                 offset: 0.,
@@ -198,7 +224,10 @@ impl Scene {
             if !s.auto {
                 return Err(Error::Invalid);
             }
-            if !enabled {
+            if enabled && !s.vertical {
+                self.scrolls.get_mut(&h).unwrap().vertical = true;
+                self.invalidate_style(h);
+            } else if !enabled {
                 self.scrolls.remove(&h);
                 self.invalidate_style(h);
             }
@@ -337,7 +366,11 @@ impl Scene {
             let old = (s.extent, s.max_x, s.view);
             if s.auto {
                 let l = self.layout.layout(h.1).unwrap();
-                s.extent = view + f64::from(l.scroll_height());
+                s.extent = if s.vertical {
+                    view + f64::from(l.scroll_height())
+                } else {
+                    view
+                };
             }
             s.max_x = if s.horizontal {
                 f64::from(self.layout.layout(h.1).unwrap().scroll_width()).max(0.)

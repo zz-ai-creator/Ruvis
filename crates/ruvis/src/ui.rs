@@ -648,6 +648,22 @@ impl Scene {
         if let Some(d) = draw {
             self.list.push(d);
         }
+        // Reserve the same gutter for child paint and hit testing as for layout.
+        let child_clip = draw.and_then(|d| {
+            let gutter = l.scrollbar_size;
+            if gutter.width == 0. && gutter.height == 0. && !self.scrolls.contains_key(&d.node) {
+                return Some(d.clip);
+            }
+            let b = l.border;
+            let w = l.size.width - b.left - b.right - gutter.width;
+            let h = l.size.height - b.top - b.bottom - gutter.height;
+            if w <= 0. || h <= 0. {
+                return None;
+            }
+            let (left, right) = edges(x + b.left, w);
+            let (top, bottom) = edges(y + b.top, h);
+            composition::mapped(world, Rect::new(left, top, right, bottom)?)?.intersection(d.clip)
+        });
         let x = x - self
             .horizontal_range(Handle(self.id, key))
             .map_or(0., |r| r.0 as f32);
@@ -676,11 +692,11 @@ impl Scene {
                 .as_ref()
                 .map_or_else(|| self.layout.child_at_index(key, i).unwrap(), |v| v[i]);
             if !overlays.contains(&child) {
-                self.collect(child, x, y, draw.map(|d| d.clip));
+                self.collect(child, x, y, child_clip);
             }
         }
         for child in overlays {
-            self.collect(child, x, y, draw.map(|d| d.clip));
+            self.collect(child, x, y, child_clip);
         }
         self.nodes.get_mut(&key).unwrap().end = self.list.len();
     }

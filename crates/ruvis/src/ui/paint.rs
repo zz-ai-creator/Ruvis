@@ -106,13 +106,18 @@ struct Group {
     focus: bool,
     backdrop: Option<(Rect, Vec<u32>, f32)>,
 }
+pub(super) fn widths(b: taffy::Rect<f32>, scale: f32) -> [f32; 4] {
+    [b.left, b.top, b.right, b.bottom].map(|w| w * scale)
+}
+
 // Fold opacity into a single solid paint before quantizing the source.
 // Multiple paints must first flatten into a group at full precision.
-pub(super) fn single_panel(n: &Node, border_width: f32) -> bool {
+pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
     let Visual::Panel(ink, _) = n.visual else {
         return false;
     };
-    let border = border_width > 0. && n.decoration.border.is_some_and(|c| alpha(c) > 0);
+    let border = widths(border_width, 1.).iter().any(|w| *w > 0.)
+        && n.decoration.border.is_some_and(|c| alpha(c) > 0);
     n.gradient.is_none()
         && n.editor.is_none()
         && n.decoration.shadow.is_none()
@@ -150,7 +155,9 @@ fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
 }
 // Signed distance to a rounded box, evaluated at pixel centers.
 pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
-    let [l, t, r, d] = b.edges().map(|v| v as f32);
+    distance_edges(b.edges().map(|v| v as f32), radii, x, y)
+}
+fn distance_edges([l, t, r, d]: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
     let (w, h) = ((r - l) * 0.5, (d - t) * 0.5);
     let (x, y) = (x - l - w, y - t - h);
     let radius = radii[match (x < 0., y < 0.) {
@@ -734,7 +741,7 @@ impl Scene {
             let direct = node.end == index + 1 && !focus && bars.is_none() && mask.is_none();
             let single = direct
                 && node.opacity < 1.
-                && single_panel(node, self.layout.layout(cmd.node.1).unwrap().border.left);
+                && single_panel(node, self.layout.layout(cmd.node.1).unwrap().border);
             let accent = self.accent;
             let fill = |resources: &mut backend::Software,
                         stats: &mut Stats,
@@ -922,7 +929,22 @@ impl Scene {
                 } else {
                     n.decoration.radii.map(|v| v * self.scale)
                 };
-                let stroke = self.layout.layout(cmd.node.1).unwrap().border.left * self.scale;
+                let widths = widths(self.layout.layout(cmd.node.1).unwrap().border, self.scale);
+                let stroke = widths.into_iter().fold(0., f32::max);
+                let inner = |x: f32, y: f32, d: f32| {
+                    if widths == [stroke; 4] {
+                        return (0.5 - d - stroke).clamp(0., 1.);
+                    }
+                    let [l, t, r, b] = local.edges().map(|v| v as f32);
+                    let [a, c, e, f] = widths;
+                    let bounds = [l + a, t + c, r - e, b - f];
+                    if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+                        return 0.;
+                    }
+                    let corners = [a.max(c), e.max(c), e.max(f), a.max(f)];
+                    let rs = std::array::from_fn(|i| (radii[i] - corners[i]).max(0.));
+                    (0.5 - distance_edges(bounds, rs, x, y).max(d)).clamp(0., 1.)
+                };
                 let source = single.then(|| {
                     premultiplied(
                         if alpha(ink) > 0 {
@@ -957,7 +979,7 @@ impl Scene {
                             let d = distance(local, radii, p.x, p.y);
                             let mut coverage = (0.5 - d).clamp(0., 1.);
                             if alpha(ink) == 0 {
-                                coverage -= (0.5 - d - stroke).clamp(0., 1.);
+                                coverage -= inner(p.x, p.y, d);
                             }
                             blend_single(
                                 &mut self.pixels[y as usize * stride + x as usize],
@@ -995,7 +1017,7 @@ impl Scene {
                                 dst,
                                 color,
                                 self.accent,
-                                (0.5 - d).clamp(0., 1.) - (0.5 - d - stroke).clamp(0., 1.),
+                                (0.5 - d).clamp(0., 1.) - inner(p.x, p.y, d),
                             );
                         }
                     }

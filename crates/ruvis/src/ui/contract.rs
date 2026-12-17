@@ -8,6 +8,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("text-metrics", 1),
     ("multiline", 1),
     ("scroll-xy", 1),
+    ("layout-axes", 1),
     ("keyed-list", 1),
     ("overlay-stack", 1),
     ("gestures", 1),
