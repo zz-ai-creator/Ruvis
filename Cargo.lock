@@ -2214,6 +2214,7 @@ dependencies = [
  "image",
  "parley",
  "resvg",
+ "ruvis-accesskit-windows",
  "ruvis-dwrite",
  "ruvis-gles",
  "softbuffer",
@@ -2221,6 +2222,18 @@ dependencies = [
  "taffy",
  "unicode-segmentation",
  "winit",
+]
+
+[[package]]
+name = "ruvis-accesskit-windows"
+version = "0.35.3"
+dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+ "hashbrown",
+ "static_assertions",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

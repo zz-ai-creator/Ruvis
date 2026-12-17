@@ -1,5 +1,11 @@
 //! Wait-driven desktop host. Only owned updates cross the event queue.
 mod access;
+#[cfg(windows)]
+mod win_access;
+#[cfg(not(windows))]
+use accesskit_winit as platform_access;
+#[cfg(windows)]
+use win_access as platform_access;
 mod windows;
 pub use windows::{WindowCommand, WindowSpec, run_windows};
 mod edit;
@@ -19,8 +25,8 @@ use winit::{
     keyboard::{Key, NamedKey},
 };
 
-impl From<accesskit_winit::Event> for Message {
-    fn from(e: accesskit_winit::Event) -> Self {
+impl From<platform_access::Event> for Message {
+    fn from(e: platform_access::Event) -> Self {
         Self::Access(e)
     }
 }
@@ -28,7 +34,7 @@ enum Message {
     Target(usize, Box<Message>),
     Command(WindowCommand),
     Input(Instant, Input),
-    Access(accesskit_winit::Event),
+    Access(platform_access::Event),
     Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
     Resize(u32, u32),
     Pace(Duration),
@@ -114,7 +120,7 @@ struct Host<F, G> {
     modal: bool,
     gate: FrameGate,
     queued: Option<Instant>,
-    adapter: Option<accesskit_winit::Adapter>,
+    adapter: Option<platform_access::Adapter>,
     activate: G,
     cursor: Option<(i32, i32)>,
     modifiers: winit::keyboard::ModifiersState,
@@ -169,7 +175,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             .with_inner_size(client_size(w, h, self.fixed_scale));
         let attrs = windows::owned(attrs, parent);
         let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
-        self.adapter = Some(accesskit_winit::Adapter::with_event_loop_proxy(
+        self.adapter = Some(platform_access::Adapter::with_event_loop_proxy(
             events,
             &window,
             self.wake.0.clone(),
@@ -313,14 +319,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     return;
                 }
                 match event.window_event {
-                    accesskit_winit::WindowEvent::InitialTreeRequested => {
+                    platform_access::WindowEvent::InitialTreeRequested => {
                         self.window.as_ref().unwrap().request_redraw()
                     }
-                    accesskit_winit::WindowEvent::ActionRequested(req) => {
+                    platform_access::WindowEvent::ActionRequested(req) => {
                         if let Some(ev) = access::input(&self.scene, req) {
                             self.route(ev)
                         }
                     }
+                    #[cfg(not(windows))]
                     _ => {}
                 }
             }
@@ -366,6 +373,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         if self.window.as_ref().map(|w| w.id()) != Some(id) {
             return;
         }
+        #[cfg(not(windows))]
         if let Some(a) = &mut self.adapter {
             a.process_event(self.window.as_ref().unwrap(), &event);
         }

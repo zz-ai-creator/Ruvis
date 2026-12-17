@@ -15,9 +15,13 @@ include = ["src/**/*.rs", "examples/**", "tests/**", "LICENSE", "Cargo.toml"]
 default = []
 gles = ["desktop", "dep:ruvis-gles"]
 ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:parley", "dep:fontique", "dep:swash", "dep:unicode-segmentation"]
-desktop = ["ui", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:arboard"]
+desktop = ["ui", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows", "dep:arboard"]
+
+[target.'cfg(not(windows))'.dependencies]
+accesskit_winit = { version = "0.34.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/accesskit_windows", version = "=0.35.3", optional = true }
 ruvis-dwrite = { path = "../ruvis-dwrite", version = "=0.1.0-alpha.1", optional = true }
 ruvis-gles = { path = "../ruvis-gles", version = "=0.1.0-alpha.1", optional = true }
 
@@ -30,7 +34,6 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "webp"
 arboard = { version = "3.7", optional = true, default-features = false }
 unicode-segmentation = { version = "1.14", optional = true }
 accesskit = { version = "0.25.2", optional = true }
-accesskit_winit = { version = "0.34.3", optional = true }
 taffy = { version = "0.16.1", optional = true, features = ["block_layout", "float_layout", "flexbox_balance"] }
 resvg = { version = "0.49", optional = true, default-features = false }
 parley = { version = "0.14", optional = true }

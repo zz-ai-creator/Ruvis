@@ -175,8 +175,8 @@ impl ApplicationHandler<Message> for Windows {
             && matches!(
                 msg,
                 Message::Input(..)
-                    | Message::Access(accesskit_winit::Event {
-                        window_event: accesskit_winit::WindowEvent::ActionRequested(_),
+                    | Message::Access(platform_access::Event {
+                        window_event: platform_access::WindowEvent::ActionRequested(_),
                         ..
                     })
             )
