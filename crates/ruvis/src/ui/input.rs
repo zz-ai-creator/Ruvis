@@ -258,6 +258,22 @@ impl Scene {
             _ => None,
         }
     }
+    /// Enable the default keyboard focus indicator. Disable only when the
+    /// host paints its own indicator. This does not change focus visibility.
+    pub fn set_focus_ring(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let node = self.nodes.get_mut(&h.1).unwrap();
+        if node.focus_ring != enabled {
+            node.focus_ring = enabled;
+            if self.focused() == Some(h) {
+                self.invalidate_control(Some(h));
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn draws_focus_ring(&self, h: Handle) -> bool {
+        self.input.keyboard && self.focused() == Some(h) && self.nodes[&h.1].focus_ring
+    }
     /// Inspect a live control's interaction flags.
     pub fn control_state(&self, h: Handle) -> Result<ControlState, Error> {
         self.check(h)?;
@@ -280,6 +296,7 @@ impl Scene {
         if self.route_gesture(event, now) {
             return None;
         }
+        let keyboard = self.input.keyboard;
         match event {
             Input::Down(x, y) | Input::Up(x, y) => {
                 self.input.pointer = Some((x, y));
@@ -288,6 +305,9 @@ impl Scene {
             Input::Tab(_) | Input::Focus(_) | Input::Activate => self.input.keyboard = true,
             Input::Blur | Input::Cancel => self.pointer_leave(),
             _ => {}
+        }
+        if keyboard != self.input.keyboard {
+            self.invalidate_control(self.focused());
         }
         self.record(Event::Input(event));
         let action = self.route_input(event);

@@ -415,7 +415,17 @@ impl Scene {
             return;
         };
         let x = x as f32 - d.bounds.edges()[0] as f32 - 10. * self.scale + e.scroll;
-        let buf = self.fonts.shape(e.text(), 16. * self.scale, 400);
+        let buf = self.fonts.styled(
+            e.text(),
+            16. * self.scale,
+            400,
+            &TextStyle {
+                families: n.text_style.families.clone(),
+                line_height: n.text_style.line_height.map(|v| v * self.scale),
+                ..Default::default()
+            },
+            None,
+        );
         let index = buf.hit(x, 1.).map_or(e.text().len(), |c| c.index);
         e.place(index, extend);
         self.refresh_field(h);

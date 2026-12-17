@@ -132,6 +132,52 @@ pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
     let (a, b) = (x.abs() - w + radius, y.abs() - h + radius);
     a.max(b).min(0.) + (a.max(0.).powi(2) + b.max(0.).powi(2)).sqrt() - radius
 }
+// Buffers built by Fonts::styled have no scroll or height limit. Pair each
+// visible run with its shaped metrics, including every wrapped line.
+pub(super) fn aligned_runs(
+    buffer: &Buffer,
+    scale: f32,
+) -> impl Iterator<Item = cosmic_text::LayoutRun<'_>> {
+    let lines = buffer
+        .lines
+        .iter()
+        .filter_map(|line| line.layout_opt())
+        .flatten();
+    buffer.layout_runs().zip(lines).map(move |(mut run, line)| {
+        let ascent = (line.max_ascent / scale).round();
+        let descent = (line.max_descent / scale).round();
+        // Split odd (including negative) leading in logical pixels. Only
+        // snap the final position, so fractional line heights never drift.
+        let leading = (run.line_height / scale - ascent - descent) * 0.5;
+        run.line_y = (run.line_top + (ascent + leading.floor()) * scale).round();
+        run
+    })
+}
+
+fn draw_aligned(
+    buffer: &Buffer,
+    scale: f32,
+    font_system: &mut FontSystem,
+    cache: &mut SwashCache,
+    color: Color,
+    callback: impl FnMut(i32, i32, u32, u32, Color),
+) {
+    use cosmic_text::Renderer;
+    let mut renderer = cosmic_text::LegacyRenderer {
+        font_system,
+        cache,
+        callback,
+    };
+    for run in aligned_runs(buffer, scale) {
+        for glyph in run.glyphs {
+            renderer.glyph(
+                glyph.physical((0., run.line_y), 1.),
+                glyph.color_opt.unwrap_or(color),
+            );
+        }
+    }
+}
+
 /// Logical metrics for the first baseline and the entire shaped label.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMetrics {
@@ -159,7 +205,7 @@ impl Scene {
             width: 0.,
             height: 0.,
         };
-        for run in b.layout_runs() {
+        for run in aligned_runs(&b, 1.) {
             if m.height == 0. {
                 m.baseline = run.line_y
             }
@@ -415,7 +461,9 @@ impl Fonts {
                     anti_alias: false,
                     ..Default::default()
                 };
-                buffer.draw(
+                draw_aligned(
+                    &buffer,
+                    scale,
                     self.system.as_mut().unwrap(),
                     &mut self.cache,
                     Color::rgb(r, g, b),
@@ -547,6 +595,7 @@ impl Scene {
                     self.scale,
                     focused == Some(cmd.node),
                     self.accent,
+                    &n.text_style,
                 );
             }
             if self.fonts.cache.image_cache.len() > 1024
@@ -636,7 +685,7 @@ impl Scene {
             let node = &self.nodes[&cmd.node.1];
             let local = node.local.unwrap();
             let transformed = node.transformed;
-            let focus = focused == Some(cmd.node);
+            let focus = self.draws_focus_ring(cmd.node);
             let bars = self
                 .scrollbars(cmd.node)
                 .iter()
@@ -961,18 +1010,21 @@ impl Fonts {
         scale: f32,
         focused: bool,
         accent: u32,
+        style: &TextStyle,
     ) {
         use unicode_segmentation::UnicodeSegmentation;
         let text = e.display();
         let pad = 10. * scale;
         let avail = (layer.width() as f32 - 2. * pad).max(1.);
-        let line = 22.4 * scale;
+        let line = style.line_height.unwrap_or(22.4) * scale;
         let buf = self.styled(
             &text,
             16. * scale,
             400,
             &TextStyle {
                 wrap: e.multi,
+                families: style.families.clone(),
+                line_height: Some(line),
                 ..Default::default()
             },
             e.multi.then_some(avail),
@@ -1070,7 +1122,9 @@ impl Fonts {
         for (x, y, w, h, c) in marks {
             rect(x, y, w, h, c)
         }
-        buf.draw(
+        draw_aligned(
+            &buf,
+            scale,
             self.system.as_mut().unwrap(),
             &mut self.cache,
             foreground.unwrap_or(Color::rgb(32, 33, 57)),
@@ -1090,6 +1144,57 @@ impl Fonts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn browser_line_boxes_at_multiple_scales() {
+        let mut fonts = Fonts::default();
+        for (family, size, text, expected) in [
+            ("Segoe UI", 14., "Action", [13., 14., 15., 15., 16.]),
+            (
+                "Segoe UI",
+                14.,
+                "Action\u{4e2d}\u{6587}",
+                [13., 14., 15., 15., 16.],
+            ),
+            ("Arial", 14., "Action", [13., 13., 15., 15., 16.]),
+            (
+                "Microsoft YaHei",
+                14.,
+                "\u{4e2d}\u{6587}",
+                [13., 14., 15., 15., 16.],
+            ),
+            ("Segoe UI", 16., "ABC", [14., 15., 16., 16., 17.]),
+        ] {
+            fonts.shape("A", size, 400);
+            if !fonts
+                .system
+                .as_ref()
+                .unwrap()
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == family))
+            {
+                continue;
+            }
+            for (height, baseline) in [16., 17., 20., 20.5, 22.4].into_iter().zip(expected) {
+                for scale in [1., 1.25, 2.] {
+                    let style = TextStyle {
+                        families: vec![family.into()],
+                        line_height: Some(height * scale),
+                        ..Default::default()
+                    };
+                    let buf = fonts.styled(text, size * scale, 400, &style, None);
+                    let run = aligned_runs(&buf, scale).next().unwrap();
+                    assert_eq!(
+                        run.line_y,
+                        (baseline * scale).round(),
+                        "{family} {text} {size}/{height} {scale}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn baseline_and_system_fallback() {
         let mut fonts = Fonts::default();

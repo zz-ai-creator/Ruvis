@@ -334,7 +334,7 @@ impl Graphics {
                 let width = (style != TextStyle::default()).then_some((r - x) as f32);
                 let buffer = s.fonts.styled(text, size * s.scale, *weight, &style, width);
                 let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
-                for run in buffer.layout_runs() {
+                for run in paint::aligned_runs(&buffer, s.scale) {
                     for glyph in run.glyphs {
                         let g = glyph.physical((0., run.line_y), 1.);
                         if let Some(e) = self.glyph(&mut s.fonts, g.cache_key, c, stats)? {
@@ -447,7 +447,7 @@ impl Backend for Graphics {
                         Rect::new(x + l, y + t, r + l, b + t)?.intersection(clip?)
                     })
                     .collect();
-                let focus = clip.filter(|_| s.focused() == Some(cmd.node)).map(|c| {
+                let focus = clip.filter(|_| s.draws_focus_ring(cmd.node)).map(|c| {
                     let mut q = quad(local, c, 0., 1.);
                     q[6] = rgba(
                         if s.captured() == Some(cmd.node) {
@@ -634,7 +634,7 @@ mod tests {
         let (mut gpu, parent, child) = opacity_scene();
         let (mut cpu, reference, other) = opacity_scene();
         let mut host = Slot::default();
-        for step in 0..4 {
+        for step in 0..8 {
             for (scene, a, b) in [(&mut gpu, parent, child), (&mut cpu, reference, other)] {
                 match step {
                     1 => scene
@@ -645,6 +645,16 @@ mod tests {
                         .unwrap(),
                     2 => scene.set_opacity(a, 0.35).unwrap(),
                     3 => scene.set_opacity(b, 0.4).unwrap(),
+                    4 => {
+                        scene.control(b, "Action", Role::Button).unwrap();
+                        scene.dispatch(Input::Down(54, 44));
+                    }
+                    5 => {
+                        scene.dispatch(Input::Up(54, 44));
+                        scene.dispatch(Input::Focus(b));
+                    }
+                    6 => scene.set_focus_ring(b, false).unwrap(),
+                    7 => scene.set_focus_ring(b, true).unwrap(),
                     _ => {}
                 }
             }
@@ -653,7 +663,9 @@ mod tests {
             assert_eq!(host.draw(&mut gpu, &window, &mut frame), None);
             let stats = frame.unwrap();
             assert_eq!(stats.gpu_atlas_bytes, 4);
-            assert_eq!(stats.composition_bytes, 60 * 28 * 4);
+            if step < 4 {
+                assert_eq!(stats.composition_bytes, 60 * 28 * 4);
+            }
             if step == 1 {
                 assert_eq!(stats.damage, Rect::new(52, 42, 112, 70))
             }

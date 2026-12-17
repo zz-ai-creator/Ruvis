@@ -541,3 +541,99 @@ fn fractional_flex_edges_preserve_the_gap() {
         );
     }
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn logical_and_painted_baselines_match_at_device_scale() {
+    for (scale, top, bottom) in [(1., 5, 15), (1.25, 6, 19), (2., 10, 30)] {
+        let mut s = Scene::new(200, 100, scale).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                at(0., 0., 100., 20.),
+                Visual::Text("H".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                families: vec!["Segoe UI".into()],
+                line_height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let m = s.text_metrics(h, None).unwrap();
+        assert_eq!(m.baseline, 15.);
+        let rows: Vec<_> = s
+            .pixels()
+            .chunks(200)
+            .enumerate()
+            .filter_map(|(y, row)| row.iter().any(|p| (*p & 255) < 200).then_some(y))
+            .collect();
+        assert_eq!(rows, (top..bottom).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn editor_caret_and_selection_use_the_configured_line_box() {
+    let mut s = Scene::new(240, 160, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 200., 100.), panel()).unwrap();
+    s.text_area(h, "Message", "One\nTwo").unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            line_height: Some(30.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    s.render().unwrap();
+    let [_, y, height] = s.caret_area().unwrap();
+    assert_eq!((y, height), (40, 30));
+    s.edit(Edit::All);
+    s.render().unwrap();
+    assert_eq!(s.caret_area().unwrap()[2], 30);
+}
+
+#[test]
+fn custom_focus_ring_preserves_visibility_and_border() {
+    let mut s = Scene::new(120, 60, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                border: Rect::length(1.),
+                ..at(0., 0., 100., 32.)
+            },
+            panel(),
+        )
+        .unwrap();
+    s.control(h, "Action", Role::Button).unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            border: Some(Ink::Rgb(0x884422)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    for event in [Input::Down(10, 10), Input::Up(10, 10)] {
+        s.dispatch(event);
+        s.render().unwrap();
+        assert_eq!(s.focused(), Some(h));
+        assert!(!s.control_state(h).unwrap().focus_visible);
+        assert_eq!(s.pixels()[20], 0x884422);
+    }
+    s.dispatch(Input::Focus(h));
+    for enabled in [true, false, true] {
+        s.set_focus_ring(h, enabled).unwrap();
+        s.render().unwrap();
+        assert!(s.control_state(h).unwrap().focus_visible);
+        assert_eq!(s.pixels()[20], if enabled { s.accent() } else { 0x884422 });
+    }
+}
