@@ -15,12 +15,13 @@ include = ["src/**/*.rs", "examples/**", "tests/**", "LICENSE", "Cargo.toml"]
 default = []
 gles = ["desktop", "dep:ruvis-gles"]
 ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:parley", "dep:fontique", "dep:swash", "dep:unicode-segmentation"]
-desktop = ["ui", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows", "dep:arboard"]
+desktop = ["ui", "dep:ruvis-surface-win", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows", "dep:arboard"]
 
 [target.'cfg(not(windows))'.dependencies]
 accesskit_winit = { version = "0.34.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.0-alpha.1", optional = true }
 accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/accesskit_windows", version = "=0.35.3", optional = true }
 ruvis-dwrite = { path = "../ruvis-dwrite", version = "=0.1.0-alpha.1", optional = true }
 ruvis-gles = { path = "../ruvis-gles", version = "=0.1.0-alpha.1", optional = true }

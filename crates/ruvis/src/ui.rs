@@ -24,7 +24,9 @@ mod popup;
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
+pub(crate) mod surface;
 pub use resize::ResizeMode;
+pub use surface::{Surface, SurfaceLayout, SurfaceTarget};
 mod route;
 mod rows;
 pub use resources::{Canvas, ImageCache, ImageFit};
@@ -258,6 +260,7 @@ struct Node {
     editor: Option<Editor>,
     visual: Visual,
     intrinsic: Option<Size<f32>>,
+    surface_size: Option<[f32; 2]>,
     layer: Option<Pixmap>,
     #[cfg(windows)]
     lcd_layer: Option<lcd::Layer>,
@@ -318,6 +321,7 @@ impl Node {
             invalid: false,
             visual,
             intrinsic: None,
+            surface_size: None,
             layer: None,
             #[cfg(windows)]
             lcd_layer: None,
@@ -335,6 +339,7 @@ pub struct Scene {
     trace: contract::Trace,
     clocks: clock::Clocks,
     popup: Vec<popup::Popup>,
+    pub(crate) surfaces: HashMap<Handle, Surface>,
     rows: HashMap<Handle, rows::Rows>,
     scrolls: HashMap<Handle, scroll::Scroll>,
     input: input::Interaction,
@@ -371,6 +376,7 @@ impl Scene {
         let root = layout.new_leaf(Style::default()).unwrap();
         let mut scene = Self {
             wrapped: Default::default(),
+            surfaces: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             trace: Default::default(),
             appearance: Default::default(),
@@ -484,6 +490,7 @@ impl Scene {
         self.set_z_index(h, 0)?;
         self.close_scope(h);
         self.clocks.retire(h);
+        self.surfaces.remove(&h);
         self.rows.remove(&h);
         self.scrolls.remove(&h);
         for child in self.layout.children(h.1).unwrap() {
@@ -1004,8 +1011,12 @@ impl Scene {
                                             height: known.height.unwrap_or(m.size.height),
                                         };
                                     }
-                                    if let Visual::Picture(image) = &n.visual {
-                                        let [w, h] = image.intrinsic_size();
+                                    if let Some([w, h]) =
+                                        n.surface_size.or_else(|| match &n.visual {
+                                            Visual::Picture(image) => Some(image.intrinsic_size()),
+                                            _ => None,
+                                        })
+                                    {
                                         return Size {
                                             width: known.width.unwrap_or_else(|| {
                                                 known.height.map_or(w, |y| y * w / h)

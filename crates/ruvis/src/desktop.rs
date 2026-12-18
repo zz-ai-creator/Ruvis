@@ -6,6 +6,8 @@ mod win_access;
 use accesskit_winit as platform_access;
 #[cfg(windows)]
 use win_access as platform_access;
+#[cfg(windows)]
+mod targets;
 mod windows;
 pub use windows::{WindowCommand, WindowSpec, run_windows};
 mod edit;
@@ -38,6 +40,8 @@ enum Message {
     Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
     Resize(u32, u32),
     Pace(Duration),
+    #[cfg(windows)]
+    SurfaceReleased,
     Close,
 }
 /// Sendable event-loop proxy. No native window handles cross threads.
@@ -130,6 +134,8 @@ struct Host<F, G> {
     scene: Scene,
     #[cfg(all(feature = "gles", windows))]
     gpu: crate::ui::gpu::Slot,
+    #[cfg(windows)]
+    targets: targets::Targets,
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
     window: Option<Arc<Window>>,
     wake: Wake,
@@ -190,13 +196,29 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         self.window = Some(window);
         Ok(())
     }
+    fn request_close(&mut self, e: &ActiveEventLoop) {
+        #[cfg(windows)]
+        {
+            self.targets.close();
+            if !self.targets.ready() {
+                return;
+            }
+        }
+        e.exit();
+    }
     fn draw(&mut self) -> Result<(), String> {
+        #[cfg(windows)]
+        if self.targets.closing {
+            return Ok(());
+        }
         let started = Instant::now();
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
             return Ok(());
         };
         let size = window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            #[cfg(windows)]
+            self.targets.hide();
             return Ok(());
         };
         self.scene
@@ -271,6 +293,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         if let Some(a) = &mut self.adapter {
             a.update_if_active(|| access::tree(&self.scene, &self.title));
         }
+        #[cfg(windows)]
+        self.targets.sync(&self.scene, window, &self.wake)?;
         self.sync_ime();
         (self.callback)(&self.scene, &stats, &self.wake);
         Ok(())
@@ -281,13 +305,33 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
 {
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
         if let Some(w) = &self.window {
+            #[cfg(windows)]
+            let pending = self.targets.poll(w);
+            #[cfg(not(windows))]
+            let pending: Option<Instant> = None;
+            #[cfg(windows)]
+            if self.targets.closing {
+                if self.targets.ready() && self.wake.1.is_none() {
+                    e.exit();
+                }
+                if let Some(t) = pending {
+                    e.set_control_flow(ControlFlow::WaitUntil(t));
+                }
+                return;
+            }
             let now = Instant::now();
             let ticked = self.scene.tick(now) > 0;
             let (request, next) = self.gate.poll(now);
             if ticked || request {
                 w.request_redraw();
             }
-            let deadline = self.scene.deadline().into_iter().chain(next).min();
+            let deadline = self
+                .scene
+                .deadline()
+                .into_iter()
+                .chain(next)
+                .chain(pending)
+                .min();
             e.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
         } else {
             e.set_control_flow(ControlFlow::Wait)
@@ -341,10 +385,30 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             Message::Target(..) => {}
             Message::Command(op) => {
                 if let Some(w) = &self.window {
-                    op.apply(w)
+                    #[cfg(windows)]
+                    let visibility =
+                        matches!(op, WindowCommand::Visible(_) | WindowCommand::Minimize(_));
+                    op.apply(w);
+                    #[cfg(windows)]
+                    if visibility {
+                        if w.is_visible() == Some(false) || w.is_minimized() == Some(true) {
+                            self.targets.hide();
+                        } else {
+                            w.request_redraw();
+                        }
+                    }
                 }
             }
-            Message::Close => e.exit(),
+            #[cfg(windows)]
+            Message::SurfaceReleased => {
+                if let Some(w) = &self.window {
+                    self.targets.poll(w);
+                    if self.targets.closing && self.targets.ready() && self.wake.1.is_none() {
+                        e.exit();
+                    }
+                }
+            }
+            Message::Close => self.request_close(e),
             Message::Resize(w, h) => {
                 if let Some(window) = &self.window {
                     let _ = window.request_inner_size(client_size(
@@ -467,14 +531,26 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 is_synthetic: false,
                 ..
             } => self.key(event),
-            WindowEvent::CloseRequested => e.exit(),
+            WindowEvent::CloseRequested => self.request_close(e),
+            #[cfg(windows)]
+            WindowEvent::Occluded(hidden) => {
+                if hidden {
+                    self.targets.hide();
+                } else {
+                    self.window.as_ref().unwrap().request_redraw();
+                }
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                #[cfg(windows)]
+                if self.window.as_ref().unwrap().is_minimized() == Some(true) {
+                    self.targets.hide();
+                }
                 self.window.as_ref().unwrap().request_redraw()
             }
             WindowEvent::RedrawRequested => {
                 if let Err(err) = self.draw() {
                     self.error = Some(err);
-                    e.exit()
+                    self.request_close(e)
                 }
             }
             _ => {}
@@ -544,9 +620,10 @@ fn run_frame_loop(
 ) -> Result<(), String> {
     let mut scene = scene;
     scene.warm_fonts();
-    let events = EventLoop::<Message>::with_user_event()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let mut builder = EventLoop::<Message>::with_user_event();
+    #[cfg(all(windows, test))]
+    winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(&mut builder, true);
+    let events = builder.build().map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         fixed_scale,
@@ -566,6 +643,8 @@ fn run_frame_loop(
         scene,
         #[cfg(all(feature = "gles", windows))]
         gpu: Default::default(),
+        #[cfg(windows)]
+        targets: Default::default(),
         surface: None,
         window: None,
         wake: Wake(events.create_proxy(), None),

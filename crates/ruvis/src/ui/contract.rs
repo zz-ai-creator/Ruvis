@@ -5,6 +5,9 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
+    ("surface-layout", 1),
+    #[cfg(all(windows, feature = "desktop"))]
+    ("surface-hwnd", 1),
     ("anchored-overlay", 1),
     ("nested-overlays", 1),
     ("field-description", 1),

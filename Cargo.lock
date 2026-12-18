@@ -2217,6 +2217,7 @@ dependencies = [
  "ruvis-accesskit-windows",
  "ruvis-dwrite",
  "ruvis-gles",
+ "ruvis-surface-win",
  "softbuffer",
  "swash",
  "taffy",
@@ -2250,6 +2251,14 @@ dependencies = [
  "glow",
  "libloading",
  "winit",
+]
+
+[[package]]
+name = "ruvis-surface-win"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "raw-window-handle",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

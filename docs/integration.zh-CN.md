@@ -69,3 +69,31 @@
 拖拽柄位于右下角，拖动时保留焦点。当前不切换系统光标，也不随书写方向镜像。固定尺寸使用 `ResizeMode::None`。Windows 上使用布局内边距的不透明 RGB 面板可通过 `set_editor_subpixel` 请求 LCD 渲染。密码遮罩自动请求，其他不适用的表面保留灰度渲染。展示内容使用 `Editor::display_text`。应用访问器和撤销历史仍保留明文，应避免导出编辑器原始状态或把内容写入日志。
 
 运行 `cargo test -p ruvis --all-features --locked` 验证控件。依赖 ANGLE 的用例需要将运行库放在测试程序旁边，并使用 `--test-threads=1` 单独串行执行。
+
+## 外部呈现
+
+启用 `ui` 后可通过 `surface-layout` 第 1 版查询几何能力。Windows 上启用 `desktop` 后还提供 `surface-hwnd` 第 1 版。离屏渲染只计算布局，不创建系统窗口，也不触发呈现回调。
+
+使用尺寸确定的叶节点，或提供有限且为正的固有尺寸。每个注册对象只能移交给一个节点。呈现线程可以保留目标的克隆。
+
+```rust
+use ruvis::ui::{Error, Handle, ImageFit, Scene, Surface, SurfaceTarget};
+
+fn bind(scene: &mut Scene, node: Handle,
+        present: impl FnMut(Option<SurfaceTarget>) + Send + 'static) -> Result<(), Error> {
+    scene.set_surface_intrinsic(node, Some([640., 360.]))?;
+    scene.set_image_fit(node, ImageFit::Contain)?;
+    scene.set_image_position(node, [0.5, 0.5])?;
+    scene.set_surface(node, Some(Surface::new(present)))
+}
+```
+
+桌面端首次可见时，UI 线程在实际宿主下创建子窗口。专用工作线程调用回调并传入 `Some(target)`。启动呈现器后应立即返回。在后续帧中读取 `target.layout()` 获取滚动、缩放和尺寸变化。隐藏节点保留窗口身份。子窗口不接收指针操作，由场景处理输入。
+
+替换、显式调用 `set_surface(node, None)`、移除节点或正常关闭宿主时，子窗口先隐藏，目标变为失效状态。同一工作线程收到 `None`。回调返回前应停止呈现并释放所有依赖该窗口的资源。释放期间宿主继续处理消息。若回调始终不返回，窗口无法正常结束。不得销毁借用的窗口或更改其父级。保留目标的克隆不会延长窗口寿命。解绑后若不再需要固有尺寸，请另行清空。
+
+矩形依次表示左、上、宽、高。逻辑内容区扣除内边距、边框和预留滚动条。适配区域包含裁剪掉的像素。可见区域为适配区域、内容区与祖先裁剪区域的交集。`pixels()` 返回完整目标在宿主客户区中的物理矩形。`local_clip()` 返回相对子窗口的物理裁剪矩形。将客户区物理坐标除以 `scale` 后再传给 `host_to_source`。双向转换在可见范围外均返回 `None`。支持 Stretch、Contain、Cover、Natural 和 ScaleDown，定位比例作用于剩余空间，包括负值。
+
+子窗口使用独立原生平面。应使用矩形、不透明且无变换的宿主。部分透明或变换会隐藏子窗口。暂不支持圆角遮罩、场景浮层覆盖子窗口或把外部呈现像素纳入场景截图。
+
+运行 `cargo test -p ruvis --features ui --test surfaces` 验证几何。在 Windows 上运行 `cargo test -p ruvis-surface-win` 验证窗口归属和裁剪。在交互桌面运行 `cargo test -p ruvis --features desktop --lib window_mount_resize_visibility_and_release -- --ignored` 验证挂载、调整尺寸、替换和释放。

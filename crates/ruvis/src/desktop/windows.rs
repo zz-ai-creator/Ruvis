@@ -114,6 +114,13 @@ impl Windows {
                 self.close(k)
             }
         }
+        #[cfg(windows)]
+        if let Some(c) = self.clients[i].as_mut() {
+            c.targets.close();
+            if !c.targets.ready() || self.clients.iter().flatten().any(|p| p.owner == Some(i)) {
+                return;
+            }
+        }
         if let Some(c) = self.clients[i].take() {
             let parent = c.owner;
             drop(c);
@@ -214,6 +221,12 @@ impl ApplicationHandler<Message> for Windows {
         }
     }
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
+        #[cfg(windows)]
+        for i in (0..self.clients.len()).rev() {
+            if self.clients[i].as_ref().is_some_and(|c| c.targets.closing) {
+                self.close(i)
+            }
+        }
         if self.clients.iter().all(Option::is_none) {
             e.exit();
             return;
@@ -221,6 +234,10 @@ impl ApplicationHandler<Message> for Windows {
         let mut deadline = None;
         for c in self.clients.iter_mut().flatten() {
             c.about_to_wait(e);
+            #[cfg(windows)]
+            if c.targets.closing && c.targets.ready() {
+                deadline = Some(Instant::now());
+            }
             if let ControlFlow::WaitUntil(t) = e.control_flow() {
                 deadline = deadline.into_iter().chain([t]).min()
             }
@@ -264,6 +281,8 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
                 scene: s.scene,
                 #[cfg(all(feature = "gles", windows))]
                 gpu: Default::default(),
+                #[cfg(windows)]
+                targets: Default::default(),
                 surface: None,
                 window: None,
                 wake: Wake(events.create_proxy(), Some(i)),

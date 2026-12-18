@@ -72,3 +72,31 @@ For key events, call `route_key` first. If unhandled, pass the edge to `button_k
 The resize grip uses the lower right corner and preserves focus during a drag. Cursor changes and mirrored placement are outside this contract. Set `ResizeMode::None` on fixed fields. For opaque RGB panels with layout padding, `set_editor_subpixel` requests LCD rendering on Windows. Password masks request it automatically. Other surfaces retain grayscale rendering. Use `Editor::display_text` for presentation. Application accessors and undo history retain cleartext. Avoid exporting raw editor state or logging its contents.
 
 Run `cargo test -p ruvis --all-features --locked` for the control regressions. Tests that require ANGLE run separately with the libraries beside the test executable and `--test-threads=1`.
+
+## External presentation
+
+Check `surface-layout` revision 1 for geometry with the `ui` feature. A Windows build with `desktop` also advertises `surface-hwnd` revision 1. Offscreen rendering never creates an operating system window or invokes presentation callbacks.
+
+Use a leaf with a definite size or provide a finite positive natural size. The registration is moved to one node. A host can retain copies of the target on a rendering thread.
+
+```rust
+use ruvis::ui::{Error, Handle, ImageFit, Scene, Surface, SurfaceTarget};
+
+fn bind(scene: &mut Scene, node: Handle,
+        present: impl FnMut(Option<SurfaceTarget>) + Send + 'static) -> Result<(), Error> {
+    scene.set_surface_intrinsic(node, Some([640., 360.]))?;
+    scene.set_image_fit(node, ImageFit::Contain)?;
+    scene.set_image_position(node, [0.5, 0.5])?;
+    scene.set_surface(node, Some(Surface::new(present)))
+}
+```
+
+On the first visible desktop frame the UI thread creates a child of the actual host. A dedicated worker calls the registration with `Some(target)`. Return after starting the presenter. Read `target.layout()` on subsequent frames, including after scrolling, resizing, or changing display scale. Hiding the element preserves its identity. The child is disabled for pointer interaction so the scene can own input.
+
+On replacement, explicit detachment with `set_surface(node, None)`, node removal, or ordinary host close, the child is hidden and the target becomes inactive. The same worker receives `None`. Stop presenting and release all resources using the window before this call returns. The host keeps processing messages during release. A callback that never returns prevents normal teardown. Never destroy or reparent the borrowed child. Retaining a target does not keep the window alive. Clear intrinsic size separately when a detached node should lose its natural dimensions.
+
+All rectangles use left, top, width and height. The logical content box excludes padding, borders and reserved scrollbars. The fitted box includes cropped pixels. The clip intersects the fitted box, content and ancestor clips. `pixels()` gives physical host coordinates for the whole destination. `local_clip()` gives the child-local physical clip. Convert client input from physical to logical units with `scale` before calling `host_to_source`. Both conversion directions return `None` outside the visible area. The fit options are Stretch, Contain, Cover, Natural and ScaleDown. Position fractions apply to the remaining space even when it is negative.
+
+The child occupies a separate native plane. Use rectangular, opaque, untransformed hosts. Fractional opacity or transforms hide the child. Rounded masks, scene overlays above the child, and capture of external pixels in scene screenshots are outside this contract.
+
+Run `cargo test -p ruvis --features ui --test surfaces` for geometry and `cargo test -p ruvis-surface-win` on Windows for HWND ownership and clipping. On an interactive Windows desktop, run `cargo test -p ruvis --features desktop --lib window_mount_resize_visibility_and_release -- --ignored` for mount, resize, replacement and teardown.
