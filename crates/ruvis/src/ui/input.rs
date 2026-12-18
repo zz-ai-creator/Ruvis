@@ -277,6 +277,43 @@ impl Scene {
         }
         self.input.controls.get(&h).map(|(n, r)| (n.as_str(), r))
     }
+    // Only the desktop accessibility adapter synthesizes static text. The
+    // caller already checked visibility, modal scope and explicit semantics.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn static_text_leaf(&self, h: Handle) -> Option<&str> {
+        use taffy::TraversePartialTree;
+        let node = self.nodes.get(&h.1)?;
+        let Visual::Text(text, ..) = &node.visual else {
+            return None;
+        };
+        if text.trim().is_empty() || node.editor.is_some() || self.layout.child_count(h.1) != 0 {
+            return None;
+        }
+        // A structural wrapper must not obscure an owning control farther up.
+        let mut id = self.layout.parent(h.1);
+        while let Some(key) = id {
+            let parent = Handle(self.id, key);
+            if !self.in_scope(parent) {
+                break;
+            }
+            if let Some((name, role)) = self.input.controls.get(&parent)
+                && (!matches!(
+                    role,
+                    Role::Group
+                        | Role::Form
+                        | Role::ScrollArea
+                        | Role::RadioGroup
+                        | Role::TabList
+                        | Role::Menu
+                ) || name.trim() == text.trim())
+            {
+                return None;
+            }
+            id = self.layout.parent(key);
+        }
+        Some(text)
+    }
+
     /// Nearest visible semantic ancestor in the active modal scope.
     pub fn semantic_parent(&self, h: Handle) -> Option<Handle> {
         if self.accessibility_hidden(h) {

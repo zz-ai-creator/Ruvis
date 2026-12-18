@@ -11,7 +11,24 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if d.node == scene.root() || !scene.in_scope(d.node) || scene.accessibility_hidden(d.node) {
             continue;
         }
+        let mut push = |mut n: Node| {
+            let [x0, y0, x1, y1] = d.clip.edges().map(f64::from);
+            n.set_bounds(Rect { x0, y0, x1, y1 });
+            let key = d.node.access_id();
+            if let Some(i) = scene.semantic_parent(d.node).and_then(|p| indices.get(&p)) {
+                nodes[*i].1.push_child(key)
+            } else {
+                root.push_child(key)
+            }
+            indices.insert(d.node, nodes.len());
+            nodes.push((key, n));
+        };
         let Some((label, role)) = scene.semantics(d.node) else {
+            if let Some(text) = scene.static_text_leaf(d.node) {
+                let mut n = Node::new(accesskit::Role::Label);
+                n.set_value(text);
+                push(n);
+            }
             continue;
         };
         let mut n = Node::new(match role {
@@ -108,8 +125,6 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Some(value) = scene.accessible_value(d.node) {
             n.set_value(value);
         }
-        let [x0, y0, x1, y1] = d.clip.edges().map(f64::from);
-        n.set_bounds(Rect { x0, y0, x1, y1 });
         if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
             n.set_disabled();
             if role.interactive() && scene.focusable_disabled(d.node) {
@@ -119,14 +134,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             n.add_action(Action::Focus);
             n.add_action(Action::Click);
         }
-        let key = d.node.access_id();
-        if let Some(i) = scene.semantic_parent(d.node).and_then(|p| indices.get(&p)) {
-            nodes[*i].1.push_child(key)
-        } else {
-            root.push_child(key)
-        }
-        indices.insert(d.node, nodes.len());
-        nodes.push((key, n));
+        push(n);
     }
     nodes.push((id, root));
     TreeUpdate {
@@ -168,6 +176,112 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
 mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
+    fn box_style() -> Style {
+        Style {
+            position: Position::Absolute,
+            size: Size {
+                width: length(90.),
+                height: length(32.),
+            },
+            ..Default::default()
+        }
+    }
+    fn text(value: &str) -> Visual {
+        Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
+    }
+
+    #[test]
+    fn static_text_is_readable_but_not_a_control() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let button = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(button, "Next", Role::Button).unwrap();
+        let group = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(group, "Details", Role::Group).unwrap();
+        let leaf = s.append(group, box_style(), text("Pending")).unwrap();
+        let explicit = s.append(s.root(), box_style(), text("Caption")).unwrap();
+        s.control(explicit, "Title", Role::Label).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(button));
+        s.render().unwrap();
+        let t = tree(&s, "Test");
+        let find = |h: crate::ui::Handle| {
+            &t.nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1
+        };
+        let label = find(leaf);
+        assert_eq!(label.role(), accesskit::Role::Label);
+        assert_eq!(label.value(), Some("Pending"));
+        assert_eq!(label.label(), None);
+        assert!(label.bounds().is_some());
+        assert_eq!(find(group).children(), &[leaf.access_id()]);
+        assert_eq!(find(explicit).label(), Some("Title"));
+        assert_eq!(find(explicit).value(), None);
+        assert!(s.semantics(leaf).is_none());
+        assert_eq!(t.focus, button.access_id());
+        for action in [Action::Focus, Action::Click] {
+            assert!(!label.supports_action(action));
+            assert!(
+                input(
+                    &s,
+                    ActionRequest {
+                        action,
+                        target_tree: TreeId::ROOT,
+                        target_node: leaf.access_id(),
+                        data: None
+                    }
+                )
+                .is_none()
+            );
+        }
+        s.set_accessibility_hidden(group, true).unwrap();
+        assert!(
+            tree(&s, "Test")
+                .nodes
+                .iter()
+                .all(|(id, _)| *id != leaf.access_id())
+        );
+        s.set_accessibility_hidden(group, false).unwrap();
+        s.apply(vec![crate::ui::Change::Visual(leaf, text("Done"))])
+            .unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Test");
+        assert!(
+            t.nodes
+                .iter()
+                .any(|(id, n)| *id == leaf.access_id() && n.value() == Some("Done"))
+        );
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(button));
+    }
+
+    #[test]
+    fn static_text_does_not_duplicate_semantic_ancestors() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let mut omitted = vec![s.append(s.root(), box_style(), text("  ")).unwrap()];
+        for role in [
+            Role::Button,
+            Role::Label,
+            Role::Heading(2),
+            Role::Image,
+            Role::Link,
+            Role::Group,
+            Role::Form,
+        ] {
+            let parent = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            s.control(parent, "Named", role).unwrap();
+            let wrapper = s.append(parent, box_style(), Visual::Empty).unwrap();
+            s.control(wrapper, "Container", Role::Group).unwrap();
+            omitted.push(s.append(wrapper, box_style(), text("Named")).unwrap());
+        }
+        s.render().unwrap();
+        let t = tree(&s, "Test");
+        for h in omitted {
+            assert!(t.nodes.iter().all(|(id, _)| *id != h.access_id()));
+        }
+    }
     #[test]
     fn hidden_subtrees_keep_scene_state_without_exposing_actions_or_references() {
         let mut s = Scene::new(240, 100, 1.).unwrap();
