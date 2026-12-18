@@ -13,6 +13,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("anchored-overlay", 1),
     ("nested-overlays", 1),
     ("field-description", 1),
+    ("accessibility-hidden", 1),
     ("menu-roles", 1),
     ("disclosure", 1),
     ("height-transition", 1),

@@ -8,7 +8,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     let mut nodes: Vec<(accesskit::NodeId, Node)> = Vec::new();
     let mut indices = std::collections::HashMap::<_, usize>::new();
     for d in scene.display_list() {
-        if !scene.in_scope(d.node) {
+        if d.node == scene.root() || !scene.in_scope(d.node) || scene.accessibility_hidden(d.node) {
             continue;
         }
         let Some((label, role)) = scene.semantics(d.node) else {
@@ -78,6 +78,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             n.set_has_popup(accesskit::HasPopup::Menu);
         }
         if let Some(target) = scene.controls(d.node)
+            && !scene.accessibility_hidden(target)
             && scene.in_scope(target)
             && scene.semantics(target).is_some()
             && scene.bounds(target).ok().flatten().is_some()
@@ -132,7 +133,11 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         nodes,
         tree: Some(TreeInfo::new(id)),
         tree_id: TreeId::ROOT,
-        focus: scene.focused().unwrap_or(scene.root()).access_id(),
+        focus: scene
+            .focused()
+            .filter(|h| indices.contains_key(h))
+            .unwrap_or(scene.root())
+            .access_id(),
     }
 }
 pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
@@ -144,6 +149,14 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
         .iter()
         .find(|d| d.node.access_id() == req.target_node)?
         .node;
+    if scene.accessibility_hidden(h) || !scene.in_scope(h) || !scene.semantics(h)?.1.interactive() {
+        return None;
+    }
+    if scene.control_state(h).ok()?.disabled
+        && !(req.action == Action::Focus && scene.focusable_disabled(h))
+    {
+        return None;
+    }
     match req.action {
         Action::Click => Some(Input::Click(h)),
         Action::Focus => Some(Input::Focus(h)),
@@ -155,6 +168,84 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
 mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
+    #[test]
+    fn hidden_subtrees_keep_scene_state_without_exposing_actions_or_references() {
+        let mut s = Scene::new(240, 100, 1.).unwrap();
+        let style = Style {
+            size: Size {
+                width: length(80.),
+                height: length(40.),
+            },
+            ..Default::default()
+        };
+        let trigger = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+        let group = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+        let child = s
+            .append(
+                group,
+                style,
+                Visual::Panel(crate::ui::Ink::Rgb(0x204060), 0.),
+            )
+            .unwrap();
+        s.control(trigger, "Toggle", Role::Button).unwrap();
+        s.control(group, "Group", Role::Group).unwrap();
+        s.control(child, "Action", Role::Button).unwrap();
+        s.set_controls(trigger, Some(child)).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(child));
+        s.render().unwrap();
+        let before = s.snapshot().unwrap();
+        let pixels = s.pixels().to_vec();
+        let request = |action| ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: child.access_id(),
+            data: None,
+        };
+        assert!(input(&s, request(Action::Click)).is_some());
+        s.set_accessibility_hidden(group, true).unwrap();
+        s.set_accessibility_hidden(child, false).unwrap();
+        assert!(s.accessibility_hidden(child));
+        assert_eq!(s.semantic_parent(child), None);
+        assert_eq!(s.snapshot().unwrap(), before);
+        assert_eq!(s.focused(), Some(child));
+        let t = tree(&s, "Test");
+        assert_eq!(t.nodes.len(), 2);
+        assert_eq!(t.focus, s.root().access_id());
+        assert!(
+            t.nodes
+                .iter()
+                .find(|e| e.0 == trigger.access_id())
+                .unwrap()
+                .1
+                .controls()
+                .is_empty()
+        );
+        for a in [Action::Click, Action::Focus] {
+            assert!(input(&s, request(a)).is_none());
+        }
+        s.render().unwrap();
+        assert_eq!(s.pixels(), pixels);
+        s.set_accessibility_hidden(child, true).unwrap();
+        s.set_accessibility_hidden(group, false).unwrap();
+        assert!(s.accessibility_hidden(child));
+        s.set_accessibility_hidden(child, false).unwrap();
+        let t = tree(&s, "Test");
+        assert_eq!(t.focus, child.access_id());
+        assert_eq!(
+            t.nodes
+                .iter()
+                .find(|e| e.0 == trigger.access_id())
+                .unwrap()
+                .1
+                .controls(),
+            &[child.access_id()]
+        );
+        assert!(input(&s, request(Action::Focus)).is_some());
+        s.remove(group).unwrap();
+        assert!(s.set_accessibility_hidden(child, false).is_err());
+        assert!(input(&s, request(Action::Click)).is_none());
+    }
     #[test]
     fn password_accessibility_has_protected_role_without_value() {
         let mut s = Scene::new(200, 32, 1.).unwrap();

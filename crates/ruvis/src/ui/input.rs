@@ -195,6 +195,31 @@ impl Scene {
     pub fn is_invalid(&self, h: Handle) -> bool {
         self.check(h).is_ok() && self.nodes[&h.1].invalid
     }
+    /// Exclude a subtree from assistive technology without changing paint,
+    /// keyboard navigation, pointer routing or the retained scene snapshot.
+    pub fn set_accessibility_hidden(&mut self, h: Handle, hidden: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let node = self.nodes.get_mut(&h.1).unwrap();
+        if node.accessibility_hidden != hidden {
+            node.accessibility_hidden = hidden;
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// True for invalid handles and nodes hidden by their own or an ancestor's flag.
+    pub fn accessibility_hidden(&self, h: Handle) -> bool {
+        if self.check(h).is_err() {
+            return true;
+        }
+        let mut id = Some(h.1);
+        while let Some(k) = id {
+            if self.nodes[&k].accessibility_hidden {
+                return true;
+            }
+            id = self.layout.parent(k);
+        }
+        false
+    }
     /// Set a semantic value independently of the accessible name. None clears it.
     /// Editors use their own values. Protected fields discard overrides.
     pub fn set_accessible_value(&mut self, h: Handle, value: Option<String>) -> Result<(), Error> {
@@ -254,7 +279,9 @@ impl Scene {
     }
     /// Nearest visible semantic ancestor in the active modal scope.
     pub fn semantic_parent(&self, h: Handle) -> Option<Handle> {
-        self.check(h).ok()?;
+        if self.accessibility_hidden(h) {
+            return None;
+        }
         let mut id = self.layout.parent(h.1);
         while let Some(k) = id {
             let parent = Handle(self.id, k);
