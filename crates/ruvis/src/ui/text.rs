@@ -256,10 +256,15 @@ impl FontSystem {
                 } else {
                     m.advance
                 };
-                let spare = width.unwrap_or(advance) - advance;
+                // Align the line on the intrinsic layout grid before positioning
+                // individual glyphs. Preserve fractional advances within the line.
+                let unit = scale / 64.;
+                let quantize = |v: f32| (v / unit).ceil() * unit;
+                let aligned = quantize(advance);
+                let spare = width.map_or(0., |w| w - aligned);
                 let mut x = match style.align {
                     TextAlign::Left => 0.,
-                    TextAlign::Center => spare * 0.5,
+                    TextAlign::Center => (spare * 0.5 / unit).floor() * unit,
                     TextAlign::Right => spare,
                 };
                 let mut out = Line {
@@ -279,7 +284,6 @@ impl FontSystem {
                 let mut previous = None;
                 let mut fragment = x;
                 let mut delta = 0.;
-                let quantize = |v: f32| (v * 64. / scale).ceil() * scale / 64.;
                 for run in line.runs() {
                     let metrics = run.font_metrics();
                     if !runs.is_empty() && style.line_height.is_none() {
@@ -465,6 +469,36 @@ impl GlyphCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alignment_uses_logical_line_width_before_glyph_phase_selection() {
+        let mut fonts = FontSystem::new();
+        for scale in [1., 1.25, 2.] {
+            for align in [TextAlign::Center, TextAlign::Right] {
+                let style = TextStyle {
+                    align,
+                    ..Default::default()
+                };
+                let buffer = fonts.shape_runs(
+                    "Alpha",
+                    14. * scale,
+                    400,
+                    &style,
+                    Some(240. * scale),
+                    &[],
+                    scale,
+                );
+                let line = &buffer.lines[0];
+                let width = (line.line_w * 64. / scale).ceil();
+                let free = 240. * 64. - width;
+                let expected = match align {
+                    TextAlign::Center => (free / 2.).floor(),
+                    _ => free,
+                };
+                assert_eq!(line.clusters[0].x, expected * scale / 64.);
+            }
+        }
+    }
 
     #[test]
     fn hard_breaks_keep_empty_lines_and_valid_cluster_offsets() {
