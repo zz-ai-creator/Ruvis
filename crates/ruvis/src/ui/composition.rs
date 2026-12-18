@@ -194,6 +194,7 @@ impl Scene {
     pub(super) fn unmap_pixel(&self, h: Handle, x: i32, y: i32) -> Point {
         let mut p = Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
         self.nodes[&h.1].inverse.map_point(&mut p);
+        p.x -= self.nodes[&h.1].shift_phase();
         p
     }
     /// Clip descendants and their pointer hits to the rounded padding box.
@@ -214,8 +215,8 @@ impl Scene {
         if !n.clip_children {
             return None;
         }
-        let local = n.local?;
-        let [l, t, r, b] = local.edges().map(|v| v as f32);
+        n.local?;
+        let [l, t, r, b] = n.paint_edges();
         let [left, top, right, bottom] =
             paint::widths(self.layout.layout(h.1).ok()?.border, self.scale);
         let edges = [l + left, t + top, r - right, b - bottom];
@@ -265,7 +266,7 @@ impl Scene {
             if k != h.1
                 && n.clip_children
                 && let Some(mask) = self.child_mask(d.node)
-                && paint::distance_edges(mask.edges, mask.radii, p.x, p.y) > 0.
+                && paint::distance_edges(mask.edges, mask.radii, p.x + n.shift_phase(), p.y) > 0.
             {
                 return false;
             }

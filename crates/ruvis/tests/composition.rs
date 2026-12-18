@@ -948,3 +948,55 @@ fn motion_cycles_use_absolute_time_and_live_width() {
     );
     let _ = prefers_reduced_motion();
 }
+
+fn check_fraction_shift(mut draw: impl FnMut(&mut Scene)) {
+    for z in [1, 2] {
+        let mut s = Scene::new(240 * z, 32 * z, z as f32).unwrap();
+        let h = s.append(s.root(), at(0., 0., 79.2, 16.), panel(0)).unwrap();
+        let child = s.append(h, at(0., 0., 79.2, 8.), panel(0)).unwrap();
+        s.control(child, "Slide", Role::Button).unwrap();
+        s.set_background_gradient(
+            child,
+            Some(BackgroundGradient {
+                start: [0., 0.],
+                end: [1., 0.],
+                stops: [
+                    (0., Ink::Rgb(0)),
+                    (0.5, Ink::Rgb(0xffffff)),
+                    (1., Ink::Rgb(0)),
+                ],
+            }),
+        )
+        .unwrap();
+        for factor in [0., 1., 2., 0.] {
+            s.set_translate_x_fraction(h, factor).unwrap();
+            draw(&mut s);
+            let [l, _, r, _] = s.bounds(child).unwrap().unwrap().edges();
+            let dx = factor * 79.2 * z as f32;
+            assert_eq!(r - l, 79 * z as i32);
+            assert_eq!(s.layout_bounds(child).unwrap().unwrap(), [0., 0., 79.2, 8.]);
+            assert_eq!(s.hit_test(l, 1), Some(child));
+            assert_eq!(s.hit_test(r, 1), None);
+            let x = s.local_point(child, l + 8, 1).unwrap()[0];
+            assert!((x - (l as f32 + 8.5 - dx)).abs() < 0.0001);
+            let v = (255. * 2. * x / (r - l) as f32).round() as u32;
+            assert_eq!(s.pixels()[(l + 8) as usize], v * 0x010101);
+        }
+    }
+}
+#[test]
+fn fraction_shift_software() {
+    check_fraction_shift(|s| {
+        s.render().unwrap();
+    });
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn fraction_shift_angle() {
+    check_fraction_shift(|s| {
+        let stats = s.render_angle().unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        println!("{}", stats.gpu_renderer.unwrap());
+    });
+}

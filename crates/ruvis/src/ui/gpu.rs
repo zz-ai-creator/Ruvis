@@ -371,6 +371,7 @@ impl Graphics {
             Visual::Empty if !n.native && n.editor.is_none() => return Ok(()),
             Visual::Panel(ink, radius) if !n.native => {
                 let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
+                q[1] = n.paint_edges();
                 if let Some(GradientFill::Linear(g)) = n.gradient {
                     q[2] = color(g.from);
                     q[3] = color(g.to);
@@ -607,6 +608,7 @@ impl Backend for Graphics {
                         if let Some(region) = cmd.clip.intersection(rect) {
                             let mut q = quad(s.nodes[&cmd.node.1].local.unwrap(), region, 6., 1.);
                             q[2] = rgba(ink, s.accent);
+                            q[1] = s.nodes[&cmd.node.1].paint_edges();
                             q[3] = mask.edges;
                             q[4] = mask.radii;
                             q[5] = radii;
@@ -749,11 +751,12 @@ impl Backend for Graphics {
                         .save(region.edges())
                         .map_err(|_| Error::Surface)?;
                     let mut q = quad(local, region, 3., n.opacity);
+                    q[1] = n.paint_edges();
                     q[5] = [n.clip_radius * s.scale; 4];
                     q[7][3] = n.clip_radius;
                     q[8] = [x as f32, y as f32, (b - y) as f32, 0.];
                     if let Some(mask) = n.radial_mask {
-                        let m = mask.resolve(local, s.scale);
+                        let m = mask.resolve(n.paint_edges(), s.scale);
                         q[2] = [m.center[0], m.center[1], m.radii[0], m.radii[1]];
                         q[3] = [m.alpha[0], m.alpha[1], 0., 0.];
                         q[7][2] = 1.;

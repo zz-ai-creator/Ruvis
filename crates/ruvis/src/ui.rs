@@ -296,6 +296,19 @@ struct Node {
     measures: usize,
 }
 impl Node {
+    // Pixel centers on the left edge are inside a half-open box.
+    fn shift_pixels(physical: f32) -> f32 {
+        (physical - 0.5).ceil()
+    }
+    fn shift_phase(&self) -> f32 {
+        self.paint_shift - Self::shift_pixels(self.paint_shift)
+    }
+    fn paint_edges(&self) -> [f32; 4] {
+        let [l, t, r, b] = self.local.unwrap().edges().map(|v| v as f32);
+        let phase = self.shift_phase();
+        [l + phase, t, r + phase, b]
+    }
+
     fn refresh_picture_layout(&mut self, style: &mut Style) {
         if let Some((replaced, ratio)) = self.picture_style.take() {
             style.item_is_replaced = replaced;
@@ -764,9 +777,9 @@ impl Scene {
         let affine = self.nodes[&key].affine;
         // Translate paint and hit geometry together, without feeding the shift
         // into the next layout pass or forcing a transformed GPU subtree.
-        let shift = self.nodes[&key].translate_fraction * l.size.width;
+        let shift = self.nodes[&key].translate_fraction * l.size.width * s;
         let paint_shift = p.map_or(0., |node| node.paint_shift) + shift;
-        let x = x + shift;
+        let dx = Node::shift_pixels(paint_shift) as i32;
         let transformed = p.is_some_and(|v| v.transformed) || affine != Affine::default();
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
@@ -781,7 +794,12 @@ impl Scene {
             }
             ((start * s).floor() as i32, (end * s).ceil() as i32)
         };
-        let (left, right) = edges(x, l.size.width);
+        // Snap the unshifted box once, then move both edges by the same amount.
+        let horizontal_edges = |x, w| {
+            let (left, right) = edges(x, w);
+            (left.saturating_add(dx), right.saturating_add(dx))
+        };
+        let (left, right) = horizontal_edges(x, l.size.width);
         let (top, bottom) = edges(y, l.size.height);
         let bounds = Rect::new(left, top, right, bottom);
         let world = p
@@ -807,9 +825,9 @@ impl Scene {
                     let [a,b,c,d] = parent?.edges();
                     let [horizontal,vertical] = self.nodes[&key].visible_axes;
                     let ink = Rect::new(
-                        if horizontal { a } else { left.min((x * s).floor() as i32) },
+                        if horizontal { a } else { left.min(((x * s).floor() as i32).saturating_add(dx)) },
                         if vertical { b } else { top },
-                        if horizontal { c } else { right.max(((x + l.size.width) * s).ceil() as i32) },
+                        if horizontal { c } else { right.max((((x + l.size.width) * s).ceil() as i32).saturating_add(dx)) },
                         if vertical { d } else { bottom },
                     )?;
                     parent?.intersection(ink)?
@@ -856,10 +874,11 @@ impl Scene {
                 }
             }
         }
-        let moved = n.world != world || n.local != bounds;
+        let shifted = n.paint_shift != paint_shift;
+        let moved = n.world != world || n.local != bounds || shifted;
         if moved {
             for r in [n.draw, draw].into_iter().flatten() {
-                if transformed || n.transformed {
+                if transformed || n.transformed || shifted {
                     self.damage.invalidate(r.clip)
                 }
             }
@@ -884,7 +903,7 @@ impl Scene {
             n.clip_radius = ratio * l.size.width.min(l.size.height);
         }
         n.paint_shift = paint_shift;
-        n.layout_bounds = [x - paint_shift, y, l.size.width, l.size.height];
+        n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
         let shadow_clip = draw.and_then(|_| {
             n.shadows()
@@ -936,7 +955,7 @@ impl Scene {
                 let gutter = l.scrollbar_size;
                 let border = l.border;
                 let (left, right) =
-                    edges(x + border.left, l.size.width - border.left - border.right);
+                    horizontal_edges(x + border.left, l.size.width - border.left - border.right);
                 let (top, bottom) =
                     edges(y + border.top, l.size.height - border.top - border.bottom);
                 let [l, t, r, bottom] =
@@ -969,7 +988,7 @@ impl Scene {
                 if w <= 0. || h <= 0. {
                     return None;
                 }
-                let (left, right) = edges(x + b.left, w);
+                let (left, right) = horizontal_edges(x + b.left, w);
                 let (top, bottom) = edges(y + b.top, h);
                 composition::mapped(world, Rect::new(left, top, right, bottom)?)?
                     .intersection(d.clip)

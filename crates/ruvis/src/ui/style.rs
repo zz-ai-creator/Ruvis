@@ -24,8 +24,7 @@ impl RadialMask {
             && self.radii[1] > self.radii[0]
             && self.alpha.into_iter().all(|a| (0. ..=1.).contains(&a))
     }
-    pub(super) fn resolve(self, rect: Rect, scale: f32) -> Self {
-        let [x, y, r, b] = rect.edges().map(|v| v as f32);
+    pub(super) fn resolve(self, [x, y, r, b]: [f32; 4], scale: f32) -> Self {
         Self {
             center: [
                 x + (r - x) * self.center[0] + scale * self.offset[0],

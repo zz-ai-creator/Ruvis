@@ -1317,14 +1317,15 @@ impl Scene {
                 {
                     if let Some(region) = cmd.clip.intersection(rect) {
                         let [l, t, r, b] = region.edges();
-                        let bounds = self.nodes[&cmd.node.1].local.unwrap();
+                        let bounds = self.nodes[&cmd.node.1].paint_edges();
                         let color = premultiplied(ink, self.accent, 1.);
                         for y in t..b {
                             for x in l..r {
                                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                                 let clip = (0.5 - distance_edges(mask.edges, mask.radii, px, py))
                                     .clamp(0., 1.);
-                                let fill = (0.5 - distance(bounds, radii, px, py)).clamp(0., 1.);
+                                let fill =
+                                    (0.5 - distance_edges(bounds, radii, px, py)).clamp(0., 1.);
                                 blend_single(
                                     &mut self.pixels[y as usize * stride + x as usize],
                                     color,
@@ -1365,9 +1366,11 @@ impl Scene {
                 .then_some(cmd.node);
             let mask = (node.clip_radius > 0. || node.radial_mask.is_some()).then_some(GroupMask {
                 inverse: node.inverse,
-                edges: local.edges().map(|v| v as f32),
+                edges: node.paint_edges(),
                 radii: [node.clip_radius * self.scale; 4],
-                radial: node.radial_mask.map(|m| m.resolve(local, self.scale)),
+                radial: node
+                    .radial_mask
+                    .map(|m| m.resolve(node.paint_edges(), self.scale)),
             });
             // A leaf has no children to flatten. Blend its cached fill directly.
             let direct = node.end == index + 1 && !focus && bars.is_none() && mask.is_none();
@@ -1385,6 +1388,7 @@ impl Scene {
                     && node.border_colors.is_none()
                     && node.shadows().is_empty()
                     && node.decoration == Decoration::default()
+                    && node.shift_phase() == 0.
                     && let Some(GradientFill::Linear(g)) = node.gradient
                     && alpha(g.from) == 255
                     && alpha(g.to) == 255
@@ -1492,13 +1496,15 @@ impl Scene {
                 [1., 1.]
             };
             let [ll, tt, rr, bb] = local.edges().map(|x| x as f32);
+            let phase = node.shift_phase();
             let sample = |x: i32, y: i32, shadow: bool| {
                 let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
                 if !transformed {
-                    return Some(world);
+                    return Some(sk::Point::from_xy(world.x - phase, world.y));
                 }
                 let mut p = world;
                 inverse.map_point(&mut p);
+                p.x -= phase;
                 if !shadow && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y)) {
                     return None;
                 }
