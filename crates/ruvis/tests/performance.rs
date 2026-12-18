@@ -163,6 +163,39 @@ fn shrinking_after_scale_change_clips_retired_damage() {
 }
 
 #[test]
+fn layout_breakdown_is_observational() {
+    let run = |timing| {
+        let mut s = Scene::new(300, 150, 1.).unwrap();
+        s.trace(128);
+        s.set_render_timing(timing);
+        for _ in 0..2 {
+            s.append(
+                s.root(),
+                Style::default(),
+                Visual::Text("Repeated".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        }
+        let f = s.render().unwrap();
+        if timing {
+            assert_eq!(f.layout_passes, 1);
+            assert_eq!(f.collected, 3);
+            assert!(f.metric_hits > 0);
+            assert_eq!(f.metric_misses, 1);
+            assert_eq!(f.shape_calls, 1);
+            assert!(f.compute_time >= f.text_layout_time);
+        } else {
+            assert_eq!(f.layout_passes, 0);
+        }
+        assert_eq!(s.render().unwrap().collected, 0);
+        let seq = s.records().map(|r| r.sequence).collect::<Vec<_>>();
+        assert!(seq.windows(2).all(|p| p[0] + 1 == p[1]));
+        (s.pixels().to_vec(), seq, s.hit_test(1, 1).is_some())
+    };
+    assert_eq!(run(false), run(true));
+}
+
+#[test]
 fn timing_is_optional_and_nested_without_changing_pixels() {
     let mut s = Scene::new(220, 80, 1.).unwrap();
     let h = s
