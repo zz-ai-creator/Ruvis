@@ -561,6 +561,7 @@ impl Default for Fonts {
             shapes: VecDeque::new(),
             metrics: Default::default(),
             metric_order: Default::default(),
+            measure_work: None,
             cache: GlyphCache::new(),
         }
     }
@@ -589,7 +590,16 @@ struct Shaped {
     style: TextStyle,
     width: Option<f32>,
 }
+#[derive(Default)]
+pub(super) struct MeasureWork {
+    pub hits: usize,
+    pub misses: usize,
+    pub bypasses: usize,
+    pub evictions: usize,
+    pub shapes: usize,
+}
 pub(super) struct Fonts {
+    pub(super) measure_work: Option<MeasureWork>,
     #[cfg(windows)]
     pub(super) lcd: lcd::Cache,
     #[cfg(feature = "desktop")]
@@ -657,8 +667,12 @@ impl Fonts {
         } else {
             runs
         };
-        let mut build =
-            |value: &str| system.shape_runs(value, size, weight, style, width, runs, scale);
+        let mut build = |value: &str| {
+            if let Some(w) = &mut self.measure_work {
+                w.shapes += 1;
+            }
+            system.shape_runs(value, size, weight, style, width, runs, scale)
+        };
         let line = if style.ellipsis {
             text.lines().next().unwrap_or("")
         } else {
@@ -744,12 +758,22 @@ impl Fonts {
                 && hit.width == width
                 && hit.style == *style
             {
+                if let Some(w) = &mut self.measure_work {
+                    w.hits += 1;
+                }
                 return hit.result;
             }
             Some(key)
         } else {
             None
         };
+        if let Some(w) = &mut self.measure_work {
+            if cacheable {
+                w.misses += 1;
+            } else {
+                w.bypasses += 1;
+            }
+        }
         let buffer = self.styled_runs(text, size, weight, style, width, runs, 1.);
         let mut m = Size::<f32>::ZERO;
         for line in buffer.layout_runs() {
@@ -771,6 +795,9 @@ impl Fonts {
         };
         if let Some(key) = key {
             if self.metrics.len() == CAPACITY {
+                if let Some(w) = &mut self.measure_work {
+                    w.evictions += 1;
+                }
                 self.metrics.remove(&self.metric_order.pop_front().unwrap());
             }
             if self

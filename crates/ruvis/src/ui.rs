@@ -187,6 +187,34 @@ pub struct Draw {
 /// Work performed in the most recent frame.
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Time inside layout computation, including text leaf callbacks. Only recorded with render timing enabled.
+    pub compute_time: std::time::Duration,
+    /// Time resolving float exclusions and text flow. Only recorded with render timing enabled.
+    pub flow_time: std::time::Duration,
+    /// Time synchronizing scroll ranges and managed rows. Only recorded with render timing enabled.
+    pub scroll_time: std::time::Duration,
+    /// Time collecting the display list. Only recorded with render timing enabled.
+    pub collect_time: std::time::Duration,
+    /// Time updating and retiring anchored overlays. Only recorded with render timing enabled.
+    pub popup_time: std::time::Duration,
+    /// Time reconciling pointer and focus state. Only recorded with render timing enabled.
+    pub reconcile_time: std::time::Duration,
+    /// Layout computation passes. Only recorded with render timing enabled.
+    pub layout_passes: usize,
+    /// Nodes visited during display list collection, including clipped nodes. Only recorded with render timing enabled.
+    pub collected: usize,
+    /// Fully clipped roots whose descendants were skipped. Only recorded with render timing enabled.
+    pub culled_roots: usize,
+    /// Shared text measurement cache hits. Only recorded with render timing enabled.
+    pub metric_hits: usize,
+    /// Cacheable text measurement misses. Only recorded with render timing enabled.
+    pub metric_misses: usize,
+    /// Measurements ineligible for the shared cache. Only recorded with render timing enabled.
+    pub metric_bypasses: usize,
+    /// Text measurement entries evicted for capacity. Only recorded with render timing enabled.
+    pub metric_evictions: usize,
+    /// Text shaping calls during layout, including ellipsis candidates. Only recorded with render timing enabled.
+    pub shape_calls: usize,
     /// Inclusive time resolving layout and collecting visible nodes when timing is enabled.
     pub layout_time: std::time::Duration,
     /// Inclusive time submitting damaged regions, excluding window presentation.
@@ -437,6 +465,8 @@ pub struct Scene {
     height: u32,
     scale: f32,
     render_timing: bool,
+    lifecycle: [u64; 2],
+    visited: usize,
     pub(crate) dirty: bool,
     damage: Regions,
     accent: u32,
@@ -485,6 +515,8 @@ impl Scene {
             height: 0,
             scale: 1.,
             render_timing: false,
+            lifecycle: [0; 2],
+            visited: 0,
             dirty: true,
             damage: Regions::default(),
             accent: 0x16655d,
@@ -566,6 +598,7 @@ impl Scene {
         self.nodes.insert(key, node);
         self.dirty = true;
         let h = Handle(self.id, key);
+        self.lifecycle[0] = self.lifecycle[0].wrapping_add(1);
         self.record(Event::Mount(h));
         Ok(h)
     }
@@ -603,6 +636,7 @@ impl Scene {
             self.damage.invalidate(old.clip)
         }
         self.layout.remove(h.1).unwrap();
+        self.lifecycle[1] = self.lifecycle[1].wrapping_add(1);
         self.record(Event::Dispose(h));
         if self.active_hint() == Some(h) {
             self.hint = None;
@@ -790,6 +824,9 @@ impl Scene {
         map.save_png(path).map_err(|_| Error::Image)
     }
     fn collect(&mut self, key: NodeId, x: f32, y: f32, parent: Option<Rect>) {
+        if self.render_timing {
+            self.visited += 1;
+        }
         let l = self.layout.layout(key).unwrap();
         let (x, y) = self
             .popup_position(key, l.size.width, l.size.height)
@@ -1107,6 +1144,12 @@ impl Scene {
         }
         self.nodes.get_mut(&key).unwrap().end = self.list.len();
     }
+    /// Cumulative handle mounts and disposals, excluding the scene root.
+    /// A handle that only changes position does not increment either count.
+    pub fn lifecycle_counts(&self) -> [u64; 2] {
+        self.lifecycle
+    }
+
     /// Enable optional per-render wall times. Disabled by default.
     pub fn set_render_timing(&mut self, enabled: bool) {
         self.render_timing = enabled;
@@ -1197,6 +1240,10 @@ impl Scene {
             let mut pass = 0;
             let mut flow_passes = 0;
             while pass <= 1 + (self.popup.len() + usize::from(self.hint.is_some())) {
+                let phase = self.render_timing.then(std::time::Instant::now);
+                if phase.is_some() {
+                    stats.layout_passes += 1;
+                }
                 self.layout
                     .compute_layout_with_measure(
                         self.root,
@@ -1311,14 +1358,28 @@ impl Scene {
                         },
                     )
                     .unwrap();
-                if flow_passes < self.wrapped.len() && self.sync_flow() {
+                if let Some(t) = phase {
+                    stats.compute_time += t.elapsed();
+                }
+                let phase = self.render_timing.then(std::time::Instant::now);
+                let again = flow_passes < self.wrapped.len() && self.sync_flow();
+                if let Some(t) = phase {
+                    stats.flow_time += t.elapsed();
+                }
+                if again {
                     flow_passes += 1;
                     continue;
                 }
-                if pass == 0 && self.sync_scrolls()? {
+                let phase = self.render_timing.then(std::time::Instant::now);
+                let again = pass == 0 && self.sync_scrolls()?;
+                if let Some(t) = phase {
+                    stats.scroll_time += t.elapsed();
+                }
+                if again {
                     pass += 1;
                     continue;
                 }
+                let phase = self.render_timing.then(std::time::Instant::now);
                 self.list.clear();
                 self.collect(
                     self.root,
@@ -1326,13 +1387,21 @@ impl Scene {
                     0.,
                     Rect::new(0, 0, self.width as i32, self.height as i32),
                 );
-                if pass > (self.popup.len() + usize::from(self.hint.is_some()))
-                    || !self.sync_anchored_popups()
-                {
+                if let Some(t) = phase {
+                    stats.collect_time += t.elapsed();
+                }
+                let phase = self.render_timing.then(std::time::Instant::now);
+                let finished = pass > (self.popup.len() + usize::from(self.hint.is_some()))
+                    || !self.sync_anchored_popups();
+                if let Some(t) = phase {
+                    stats.popup_time += t.elapsed();
+                }
+                if finished {
                     break;
                 }
                 pass += 1;
             }
+            let phase = self.render_timing.then(std::time::Instant::now);
             while let Some(i) = self
                 .popup
                 .iter()
@@ -1349,7 +1418,14 @@ impl Scene {
             {
                 self.dismiss_hint();
             }
+            if let Some(t) = phase {
+                stats.popup_time += t.elapsed();
+            }
+            let phase = self.render_timing.then(std::time::Instant::now);
             self.reconcile();
+            if let Some(t) = phase {
+                stats.reconcile_time += t.elapsed();
+            }
             self.dirty = false;
         }
         Ok(())
@@ -1364,7 +1440,20 @@ impl Scene {
         }
         let mut stats = Stats::default();
         let start = self.render_timing.then(std::time::Instant::now);
-        self.resolve_layout(&mut stats)?;
+        if self.render_timing {
+            self.visited = 0;
+            self.fonts.measure_work = Some(Default::default());
+        }
+        let layout = self.resolve_layout(&mut stats);
+        if let Some(work) = self.fonts.measure_work.take() {
+            stats.collected = self.visited;
+            stats.metric_hits = work.hits;
+            stats.metric_misses = work.misses;
+            stats.metric_bypasses = work.bypasses;
+            stats.metric_evictions = work.evictions;
+            stats.shape_calls = work.shapes;
+        }
+        layout?;
         if let Some(t) = start {
             stats.layout_time = t.elapsed();
         }
