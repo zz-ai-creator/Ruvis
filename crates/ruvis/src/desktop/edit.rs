@@ -80,8 +80,12 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 alt: m.alt_key(),
                 meta: m.super_key(),
             };
-            if self.scene.route_key(&edge) {
+            let before = self.scene.last_input_modality();
+            let handled = self.scene.route_key(&edge);
+            if handled || before != self.scene.last_input_modality() {
                 self.window.as_ref().unwrap().request_redraw();
+            }
+            if handled {
                 return;
             }
             if let Some(activate) = self.scene.button_key(&edge) {

@@ -64,7 +64,7 @@ mod lcd;
 mod paint;
 mod runs;
 mod text;
-pub use input::{Input, Role};
+pub use input::{Input, InputModality, Role};
 pub use paint::TextMetrics;
 pub use runs::TextRun;
 /// Flex and grid style types, using logical pixels.

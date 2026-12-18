@@ -1686,3 +1686,62 @@ fn width_track_cancellation_preserves_new_layout() {
     s.tick(start + ms(100));
     assert_eq!(s.resolved_width(h).unwrap(), 77.);
 }
+
+#[test]
+fn navigation_source_and_focus_visibility_are_independent() {
+    use InputModality::{Keyboard, Pointer};
+    let mut s = Scene::new(160, 60, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 64., 32.), panel()).unwrap();
+    s.control(h, "Action", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.last_input_modality(), None);
+    s.pointer_move(10, 10);
+    assert_eq!(s.last_input_modality(), None);
+    s.dispatch(Input::Focus(h));
+    assert_eq!(s.last_input_modality(), None);
+    assert!(s.control_state(h).unwrap().focus_visible);
+    s.focus_preserving_modality(h).unwrap();
+    assert!(!s.control_state(h).unwrap().focus_visible);
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.last_input_modality(), Some(Keyboard));
+    s.pointer_leave();
+    s.pointer_move(10, 10);
+    assert_eq!(s.last_input_modality(), Some(Keyboard));
+    assert!(s.control_state(h).unwrap().focus_visible);
+    s.dispatch(Input::Down(10, 10));
+    assert_eq!(s.last_input_modality(), Some(Pointer));
+    let state = s.control_state(h).unwrap();
+    assert!(state.pressed && state.focus_visible);
+    assert_eq!(s.dispatch(Input::Up(10, 10)), Some(h));
+    assert_eq!(s.last_input_modality(), Some(Pointer));
+    let state = s.control_state(h).unwrap();
+    assert!(!state.pressed && state.focus_visible);
+    s.dispatch(Input::Focus(h));
+    assert_eq!(s.last_input_modality(), Some(Pointer));
+    for (key, pressed, ctrl) in [
+        ("ArrowRight", false, false),
+        ("Shift", true, false),
+        ("a", true, true),
+    ] {
+        s.route_key(&KeyInput {
+            key: key.into(),
+            pressed,
+            ctrl,
+            ..Default::default()
+        });
+        assert_eq!(s.last_input_modality(), Some(Pointer));
+    }
+    assert!(!s.route_key(&KeyInput {
+        key: "ArrowRight".into(),
+        pressed: true,
+        ..Default::default()
+    }));
+    assert_eq!(s.last_input_modality(), Some(Keyboard));
+    assert!(s.control_state(h).unwrap().focus_visible);
+    s.dispatch(Input::Down(10, 10));
+    s.dispatch(Input::Up(10, 10));
+    s.focus_preserving_modality(h).unwrap();
+    assert!(!s.control_state(h).unwrap().focus_visible);
+    s.dispatch(Input::Activate);
+    assert_eq!(s.last_input_modality(), Some(Keyboard));
+}

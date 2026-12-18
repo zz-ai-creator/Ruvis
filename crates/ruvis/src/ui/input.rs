@@ -69,6 +69,15 @@ impl Role {
         )
     }
 }
+/// Most recent navigation source, independent of focus visibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputModality {
+    /// A primary pointer press.
+    Pointer,
+    /// Keyboard navigation or activation.
+    Keyboard,
+}
+
 /// Input in physical client coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
@@ -96,7 +105,7 @@ pub(super) struct Interaction {
     pub(super) native_controls: std::collections::HashSet<Handle>,
     pressed_node: Option<Handle>,
     keyboard: bool,
-    last_keyboard: bool,
+    modality: Option<InputModality>,
     space: Option<Handle>,
     required: std::collections::HashSet<Handle>,
     descriptions: HashMap<Handle, String>,
@@ -530,6 +539,12 @@ impl Scene {
             self.damage.invalidate(d.clip)
         }
     }
+    /// Last navigation source, or None before the first qualifying input.
+    /// Hover and explicit focus do not change the source.
+    pub fn last_input_modality(&self) -> Option<InputModality> {
+        self.input.modality
+    }
+
     /// Focus a newly mounted control while keeping pointer or keyboard modality.
     pub fn focus_preserving_modality(&mut self, h: Handle) -> Result<(), Error> {
         self.check(h)?;
@@ -537,15 +552,16 @@ impl Scene {
         if !self.eligible(h) {
             return Err(Error::Invalid);
         }
-        if self.input.keyboard != self.input.last_keyboard {
+        let keyboard = self.input.modality == Some(InputModality::Keyboard);
+        if self.input.keyboard != keyboard {
             self.invalidate_control(self.focused());
-            self.input.keyboard = self.input.last_keyboard;
+            self.input.keyboard = keyboard;
         }
         self.focus_control(Some(h));
         Ok(())
     }
     pub(super) fn use_keyboard(&mut self) {
-        self.input.last_keyboard = true;
+        self.input.modality = Some(InputModality::Keyboard);
         if !self.input.keyboard {
             self.input.keyboard = true;
             self.invalidate_control(self.focused());
@@ -624,10 +640,11 @@ impl Scene {
         }
     }
     #[cfg(feature = "desktop")]
-    pub(crate) fn interaction_flags(&self) -> (Option<Handle>, bool) {
+    pub(crate) fn interaction_flags(&self) -> (Option<Handle>, bool, Option<InputModality>) {
         (
             self.input.pointer.and_then(|(x, y)| self.hit_test(x, y)),
             self.input.keyboard,
+            self.input.modality,
         )
     }
     fn update_pointer(&mut self, position: Option<(i32, i32)>) {
@@ -760,7 +777,7 @@ impl Scene {
         // Drag and scrollbar handlers may consume either edge before routing.
         match event {
             Input::Down(x, y) => {
-                self.input.last_keyboard = false;
+                self.input.modality = Some(InputModality::Pointer);
                 self.update_pointer(Some((x, y)));
                 self.input.pressed_node = self.hovered_node();
             }
@@ -780,7 +797,7 @@ impl Scene {
                 self.input.keyboard = false
             }
             Input::Tab(_) | Input::Activate => {
-                self.input.last_keyboard = true;
+                self.input.modality = Some(InputModality::Keyboard);
                 self.input.keyboard = true;
             }
             Input::Focus(_) => self.input.keyboard = true,
