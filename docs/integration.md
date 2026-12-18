@@ -100,3 +100,13 @@ All rectangles use left, top, width and height. The logical content box excludes
 The child occupies a separate native plane. Use rectangular, opaque, untransformed hosts. Fractional opacity or transforms hide the child. Rounded masks, scene overlays above the child, and capture of external pixels in scene screenshots are outside this contract.
 
 Run `cargo test -p ruvis --features ui --test surfaces` for geometry and `cargo test -p ruvis-surface-win` on Windows for HWND ownership and clipping. On an interactive Windows desktop, run `cargo test -p ruvis --features desktop --lib window_mount_resize_visibility_and_release -- --ignored` for mount, resize, replacement and teardown.
+
+## Composited bitmap surfaces
+
+Create a shared frame on a worker with `SurfaceBitmap::rgba8(width, height, bytes)` (owned buffer) or `SurfaceBitmap::from_rgba8(width, height, &bytes)` (copy). The input is tightly packed straight RGBA8, top row first, up to 32 million pixels. Clones share the premultiplied data. Keep one pending frame per producer, call `Wake::request_redraw()` when the slot changes from empty to occupied, and take it in the frame callback before rendering. Offline callers can install a frame directly and render without a window.
+
+Use `scene.set_surface_bitmap(node, Some(frame))` on an empty or panel node. The frame replaces a window binding and participates in scene clipping, opacity and stacking. Use `set_clip_radius` or `set_clip_radius_ratio` for rounded clipping. A new window binding clears the frame. Passing `None` to the bitmap setter restores the underlying visual. Explicit intrinsic dimensions override the frame size for layout, fitting and source coordinates. Clear that override separately to resume frame sizing. Same-size updates invalidate paint without remeasuring.
+
+Read `surface_layout` and `surface_diagnostics` after layout. Transformed rectangles are host-space bounding boxes. Keep the layout snapshot intact for inverse mapping. Coordinate conversion tests rectangular clips and the local fitted and content boxes, without testing individual alpha samples or rounded masks. Visibility precedes occlusion. Overlap is a potential intersection. Occlusion requires a single later opaque rectangular panel covering the whole visible region. These hints cannot establish visibility through unrelated operating system windows.
+
+Run `cargo test -p ruvis --features ui --test surface_bitmap`. On Windows with ANGLE available, enable `gles` and append `-- --ignored` for hardware validation. Run `cargo test -p ruvis --features desktop --lib bitmap_worker_redraw -- --ignored` on an interactive Windows desktop.

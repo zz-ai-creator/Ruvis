@@ -770,17 +770,22 @@ impl Fonts {
                 let [left, top, right, bottom] = insets.map(|x| (x * scale).round());
                 let (cw, ch) = (w - left - right, h - top - bottom);
                 let draw = |surface: &mut Pixmap| {
-                    let transform = node.fit.mapping(
-                        cw,
-                        ch,
-                        image.intrinsic_size(),
-                        scale,
-                        node.image_position,
-                    );
+                    let natural = if node.surface_base.is_some() {
+                        node.surface_size.unwrap_or_else(|| image.intrinsic_size())
+                    } else {
+                        image.intrinsic_size()
+                    };
+                    let transform = node
+                        .fit
+                        .mapping(cw, ch, natural, scale, node.image_position);
                     // Snap fitted bitmap edges in logical space before raster scaling.
                     // Preserve the constrained axis and subpixel strips that would collapse.
                     let mut transform = transform;
-                    if matches!(node.fit, ImageFit::Contain | ImageFit::ScaleDown)
+                    if node.surface_base.is_some() {
+                        let [iw, ih] = image.intrinsic_size();
+                        transform.sx *= natural[0] / iw;
+                        transform.sy *= natural[1] / ih;
+                    } else if matches!(node.fit, ImageFit::Contain | ImageFit::ScaleDown)
                         && let Source::Bitmap(bitmap) = image.0.as_ref()
                     {
                         let snap =
@@ -816,12 +821,18 @@ impl Fonts {
                 let colors = node
                     .border_colors
                     .or(node.decoration.border.map(|ink| [ink; 4]));
-                if let Some(ink) = node.image_background {
+                let background = node
+                    .image_background
+                    .or(match node.surface_base.as_deref() {
+                        Some(Visual::Panel(ink, _)) => Some(*ink),
+                        _ => None,
+                    });
+                if let Some(ink) = background {
                     let [r, g, b] = rgb(&ink);
                     layer.fill(sk::Color::from_rgba8(r, g, b, alpha(ink)));
                 }
                 if cw > 0. && ch > 0. {
-                    if cw == w && ch == h && node.image_background.is_none() {
+                    if cw == w && ch == h && background.is_none() {
                         draw(&mut layer);
                     } else {
                         let mut content =

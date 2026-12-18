@@ -17,23 +17,50 @@ pub struct SurfaceLayout {
     pub visible: bool,
     /// Source units, defaulting to the logical content extent.
     pub intrinsic: [f32; 2],
+    /// Original geometry for inverse mapping of transformed frames.
+    pub mapping: Option<SurfaceMapping>,
+}
+/// Local frame geometry and its physical scene transform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceMapping {
+    world: Transform,
+    fitted: [f32; 4],
+    content: [f32; 4],
+}
+fn project(m: Transform, scale: f32, [x, y]: [f32; 2]) -> [f32; 2] {
+    let mut p = resvg::tiny_skia::Point::from_xy(x * scale, y * scale);
+    m.map_point(&mut p);
+    [p.x / scale, p.y / scale]
+}
+fn contains([x, y, w, h]: [f32; 4], [a, b]: [f32; 2]) -> bool {
+    (x..x + w).contains(&a) && (y..y + h).contains(&b)
 }
 impl SurfaceLayout {
     /// Map a visible host point to the source. Excludes letterboxing and clipped areas.
     pub fn host_to_source(self, [x, y]: [f32; 2]) -> Option<[f32; 2]> {
-        let [l, t, w, h] = self.clip;
-        let [a, b, u, v] = self.fitted;
-        (self.visible && (l..l + w).contains(&x) && (t..t + h).contains(&y)).then(|| {
-            [
-                (x - a) / u * self.intrinsic[0],
-                (y - b) / v * self.intrinsic[1],
-            ]
-        })
+        if !self.visible || !contains(self.clip, [x, y]) {
+            return None;
+        }
+        let (fit, [x, y]) = if let Some(m) = self.mapping {
+            let p = project(m.world.invert()?, self.scale, [x, y]);
+            if !contains(m.content, p) || !contains(m.fitted, p) {
+                return None;
+            }
+            (m.fitted, p)
+        } else {
+            (self.fitted, [x, y])
+        };
+        let [a, b, u, v] = fit;
+        Some([
+            (x - a) / u * self.intrinsic[0],
+            (y - b) / v * self.intrinsic[1],
+        ])
     }
     /// Map a source point to the host if the resulting point is visible.
     pub fn source_to_host(self, [x, y]: [f32; 2]) -> Option<[f32; 2]> {
-        let [a, b, u, v] = self.fitted;
+        let [a, b, u, v] = self.mapping.map_or(self.fitted, |m| m.fitted);
         let p = [a + x / self.intrinsic[0] * u, b + y / self.intrinsic[1] * v];
+        let p = self.mapping.map_or(p, |m| project(m.world, self.scale, p));
         self.host_to_source(p).map(|_| p)
     }
     /// Physical destination in host client pixels, rounded at both edges.
@@ -117,6 +144,7 @@ impl Scene {
     pub fn set_surface(&mut self, h: Handle, surface: Option<Surface>) -> Result<(), Error> {
         self.check(h)?;
         if let Some(surface) = surface {
+            self.set_surface_bitmap(h, None)?;
             self.surfaces.insert(h, surface);
         } else {
             self.surfaces.remove(&h);
@@ -146,12 +174,15 @@ impl Scene {
     pub fn surface_layout(&self, h: Handle) -> Option<SurfaceLayout> {
         self.check(h).ok()?;
         let node = &self.nodes[&h.1];
-        if !self.surfaces.contains_key(&h) && node.surface_size.is_none() {
+        let size = node
+            .surface_size
+            .or_else(|| node.frame().map(Image::intrinsic_size));
+        if !self.surfaces.contains_key(&h) && size.is_none() {
             return None;
         }
         let mut output = SurfaceLayout {
             scale: self.scale,
-            intrinsic: node.surface_size.unwrap_or_default(),
+            intrinsic: size.unwrap_or_default(),
             ..Default::default()
         };
         if self.hidden(h) {
@@ -164,13 +195,39 @@ impl Scene {
         let hgt = (hgt - inset.top - inset.bottom - l.scrollbar_size.height).max(0.);
         let (x, y) = (x + inset.left, y + inset.top);
         output.content = [x, y, w, hgt];
-        output.intrinsic = node.surface_size.unwrap_or([w, hgt]);
+        output.intrinsic = size.unwrap_or([w, hgt]);
         let [a, b] = output.intrinsic;
         if w <= 0. || hgt <= 0. || a <= 0. || b <= 0. {
             return Some(output);
         }
         let m = node.fit.mapping(w, hgt, [a, b], 1., node.image_position);
         output.fitted = [x + m.tx, y + m.ty, a * m.sx, b * m.sy];
+        if node.surface_base.is_some() && node.transformed {
+            // SurfaceLayout describes rectangular extents. Preserve the host-space
+            // bounding boxes even when the scene rotates a composited layer.
+            let bounds = |[x, y, w, h]: [f32; 4]| {
+                let mut l = f32::INFINITY;
+                let mut t = l;
+                let mut r = f32::NEG_INFINITY;
+                let mut b = r;
+                for (u, v) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
+                    let mut p = resvg::tiny_skia::Point::from_xy(u * self.scale, v * self.scale);
+                    node.world.map_point(&mut p);
+                    l = l.min(p.x);
+                    t = t.min(p.y);
+                    r = r.max(p.x);
+                    b = b.max(p.y);
+                }
+                [l, t, r - l, b - t].map(|v| v / self.scale)
+            };
+            output.mapping = Some(SurfaceMapping {
+                world: node.world,
+                fitted: output.fitted,
+                content: output.content,
+            });
+            output.content = bounds(output.content);
+            output.fitted = bounds(output.fitted);
+        }
         if !output.fitted.iter().all(|x| x.is_finite()) {
             return Some(output);
         }
@@ -185,7 +242,8 @@ impl Scene {
         let mut id = Some(h.1);
         while let Some(key) = id {
             let n = &self.nodes[&key];
-            if n.opacity < 1. || n.transformed {
+            if n.opacity == 0. || (node.surface_base.is_none() && (n.opacity < 1. || n.transformed))
+            {
                 return Some(output);
             }
             id = self.layout.parent(key);
@@ -193,5 +251,176 @@ impl Scene {
         let [_, _, cw, ch] = output.local_clip();
         output.visible = cw > 0 && ch > 0;
         Some(output)
+    }
+}
+
+/// Immutable, shared scene frame. Construction may run on a worker.
+#[derive(Clone, PartialEq)]
+pub struct SurfaceBitmap(Image);
+impl SurfaceBitmap {
+    fn validate(w: u32, h: u32, len: usize) -> Result<(), Error> {
+        if w.checked_mul(h)
+            .is_some_and(|n| (1..=32_000_000).contains(&n) && n as usize * 4 == len)
+        {
+            Ok(())
+        } else {
+            Err(Error::Image)
+        }
+    }
+    /// Copy tightly packed straight RGBA8 rows after validating dimensions.
+    pub fn from_rgba8(width: u32, height: u32, bytes: &[u8]) -> Result<Self, Error> {
+        Self::validate(width, height, bytes.len())?;
+        Self::rgba8(width, height, bytes.to_vec())
+    }
+    /// Premultiply an owned buffer in place. Maximum 32 million pixels.
+    pub fn rgba8(width: u32, height: u32, mut bytes: Vec<u8>) -> Result<Self, Error> {
+        Self::validate(width, height, bytes.len())?;
+        for pixel in bytes.chunks_exact_mut(4) {
+            let alpha = u16::from(pixel[3]);
+            if alpha != 255 {
+                for c in &mut pixel[..3] {
+                    *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
+                }
+            }
+        }
+        let size = resvg::tiny_skia::IntSize::from_wh(width, height).ok_or(Error::Image)?;
+        Ok(Self(Image(Arc::new(Source::Bitmap(
+            Pixmap::from_vec(bytes, size).ok_or(Error::Image)?,
+        )))))
+    }
+    /// Physical source dimensions.
+    pub fn size(&self) -> [u32; 2] {
+        self.0.intrinsic_size().map(|v| v as u32)
+    }
+}
+impl Node {
+    fn frame(&self) -> Option<&Image> {
+        self.surface_base.as_ref()?;
+        match &self.visual {
+            Visual::Picture(image) => Some(image),
+            _ => None,
+        }
+    }
+}
+/// Last collected presentation conditions. Coverage is conservative.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceDiagnostics {
+    /// Nonempty presentable region before testing later siblings.
+    pub visible: bool,
+    /// Part of the fitted image is clipped.
+    pub clipped: bool,
+    /// One opaque rectangular panel covers the visible region.
+    pub occluded: bool,
+    /// Potential intersection with later content.
+    pub overlap: bool,
+    /// A local or ancestor transform is active.
+    pub transformed: bool,
+    /// Local or ancestor opacity is below one.
+    pub translucent: bool,
+    /// Rounded clipping may affect presentation.
+    pub rounded: bool,
+}
+impl Scene {
+    /// Install a shared frame in place of a window binding. None restores the underlying visual.
+    pub fn set_surface_bitmap(
+        &mut self,
+        h: Handle,
+        frame: Option<SurfaceBitmap>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.frame() == frame.as_ref().map(|v| &v.0) {
+            return Ok(());
+        }
+        let old = n.frame().map(Image::intrinsic_size);
+        if let Some(frame) = frame {
+            if n.editor.is_some() || n.native {
+                return Err(Error::Invalid);
+            }
+            self.surfaces.remove(&h);
+            let previous = std::mem::replace(&mut n.visual, Visual::Picture(frame.0));
+            if n.surface_base.is_none() {
+                n.surface_base = Some(Box::new(previous));
+            }
+        } else if let Some(base) = n.surface_base.take() {
+            n.visual = *base;
+        }
+        let new = n.frame().map(Image::intrinsic_size);
+        if old.is_none() || new.is_none() || (n.surface_size.is_none() && old != new) {
+            n.intrinsic = None;
+            self.layout.mark_dirty(h.1).unwrap();
+            self.invalidate_style(h);
+        } else {
+            n.clear_layer();
+            if let Some(d) = n.draw {
+                self.damage.invalidate(d.clip);
+            }
+        }
+        Ok(())
+    }
+    fn presentation_flags(&self, h: Handle) -> SurfaceDiagnostics {
+        let mut d = SurfaceDiagnostics::default();
+        let mut id = Some(h.1);
+        while let Some(key) = id {
+            let n = &self.nodes[&key];
+            d.transformed |= n.transformed;
+            d.translucent |= n.opacity < 1.;
+            d.rounded |= n.clip_radius > 0.
+                || n.decoration.radii.iter().any(|r| *r > 0.)
+                || matches!(n.visual,Visual::Panel(_,r) if r>0.);
+            id = self.layout.parent(key);
+        }
+        d
+    }
+    /// Report geometric visibility and conservative paint order information after layout.
+    pub fn surface_diagnostics(&self, h: Handle) -> Option<SurfaceDiagnostics> {
+        let layout = self.surface_layout(h)?;
+        let mut d = self.presentation_flags(h);
+        d.visible = layout.visible;
+        d.clipped = layout.clip != layout.fitted;
+        if !layout.visible {
+            return Some(d);
+        }
+        let [x, y, w, height] = layout.clip;
+        let mut later = false;
+        for draw in &self.list {
+            if draw.node == h {
+                later = true;
+                continue;
+            }
+            let native = self.surfaces.contains_key(&draw.node);
+            if !later && !native {
+                continue;
+            }
+            let n = &self.nodes[&draw.node.1];
+            if n.opacity == 0.
+                || (!native && matches!(n.visual, Visual::Empty) && n.editor.is_none() && !n.native)
+            {
+                continue;
+            }
+            let [l, t, r, b] = draw.clip.edges().map(|v| v as f32 / self.scale);
+            if l >= x + w || t >= y + height || r <= x || b <= y {
+                continue;
+            }
+            d.overlap = true;
+            if !d.transformed
+                && l <= x
+                && t <= y
+                && r >= x + w
+                && b >= y + height
+                && matches!(n.visual,Visual::Panel(ink,0.) if paint::alpha(ink)==255)
+                && n.gradient.is_none()
+                && n.border_colors.is_none()
+                && n.decoration.border.is_none()
+                && !n.native
+            {
+                let flags = self.presentation_flags(draw.node);
+                if !flags.rounded && !flags.translucent && !flags.transformed {
+                    d.occluded = true;
+                    break;
+                }
+            }
+        }
+        Some(d)
     }
 }

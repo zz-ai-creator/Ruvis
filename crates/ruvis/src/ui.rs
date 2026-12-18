@@ -26,7 +26,9 @@ mod resize;
 pub mod resources;
 pub(crate) mod surface;
 pub use resize::ResizeMode;
-pub use surface::{Surface, SurfaceLayout, SurfaceTarget};
+pub use surface::{
+    Surface, SurfaceBitmap, SurfaceDiagnostics, SurfaceLayout, SurfaceMapping, SurfaceTarget,
+};
 mod route;
 mod rows;
 pub use resources::{Canvas, ImageCache, ImageFit};
@@ -260,6 +262,7 @@ struct Node {
     editor: Option<Editor>,
     visual: Visual,
     intrinsic: Option<Size<f32>>,
+    surface_base: Option<Box<Visual>>,
     surface_size: Option<[f32; 2]>,
     layer: Option<Pixmap>,
     #[cfg(windows)]
@@ -321,6 +324,7 @@ impl Node {
             invalid: false,
             visual,
             intrinsic: None,
+            surface_base: None,
             surface_size: None,
             layer: None,
             #[cfg(windows)]
@@ -552,6 +556,13 @@ impl Scene {
                     }
                     self.record(Event::Visual(h));
                     let n = self.nodes.get_mut(&h.1).unwrap();
+                    if let Some(base) = &mut n.surface_base {
+                        if **base != v {
+                            **base = v;
+                            self.invalidate_style(h);
+                        }
+                        continue;
+                    }
                     if n.visual == v {
                         continue;
                     }
@@ -624,7 +635,11 @@ impl Scene {
     /// Read the current visual and layout slots, including pending writes.
     pub fn properties(&self, h: Handle) -> Result<(&Visual, &Style), Error> {
         self.check(h)?;
-        Ok((&self.nodes[&h.1].visual, self.layout.style(h.1).unwrap()))
+        let n = &self.nodes[&h.1];
+        Ok((
+            n.surface_base.as_deref().unwrap_or(&n.visual),
+            self.layout.style(h.1).unwrap(),
+        ))
     }
     /// Current scene accent in RGB.
     pub fn accent(&self) -> u32 {

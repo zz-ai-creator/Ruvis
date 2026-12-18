@@ -97,3 +97,13 @@ fn bind(scene: &mut Scene, node: Handle,
 子窗口使用独立原生平面。应使用矩形、不透明且无变换的宿主。部分透明或变换会隐藏子窗口。暂不支持圆角遮罩、场景浮层覆盖子窗口或把外部呈现像素纳入场景截图。
 
 运行 `cargo test -p ruvis --features ui --test surfaces` 验证几何。在 Windows 上运行 `cargo test -p ruvis-surface-win` 验证窗口归属和裁剪。在交互桌面运行 `cargo test -p ruvis --features desktop --lib window_mount_resize_visibility_and_release -- --ignored` 验证挂载、调整尺寸、替换和释放。
+
+## 场景内位图合成
+
+工作线程可使用 `SurfaceBitmap::rgba8(width, height, bytes)` 接管缓冲区，或用 `SurfaceBitmap::from_rgba8(width, height, &bytes)` 复制切片。输入为从上到下紧排的非预乘 RGBA8，最多 3,200 万像素。克隆共享预乘后的数据。每个生产者只保留一帧待呈现数据，槽位从空变为有帧时调用 `Wake::request_redraw()`，在绘制前的帧回调中取帧。离线场景可直接设置帧并渲染。
+
+在空节点或面板节点调用 `scene.set_surface_bitmap(node, Some(frame))` 会替换窗口绑定，帧参与场景裁剪、透明合成和层叠。圆角裁剪使用 `set_clip_radius` 或 `set_clip_radius_ratio`。绑定新窗口会清除位图。位图接口传入 `None` 恢复底层视觉。显式固有尺寸优先用于布局、适配与源坐标，单独清除后恢复使用帧尺寸。同尺寸更新只触发重绘。
+
+布局后读取 `surface_layout` 和 `surface_diagnostics`。变换后的矩形为宿主坐标中的外接框，逆向映射需保留完整布局快照。坐标转换检查矩形裁剪、局部适配框与内容框，不逐像素检查透明度和圆角遮罩。可见性在遮挡判断前计算。重叠表示可能相交，仅当一个后绘制的不透明矩形面板完全覆盖可见区域时才报告完全遮挡。诊断不判断其他系统窗口的遮挡。
+
+运行 `cargo test -p ruvis --features ui --test surface_bitmap`。Windows 上具备 ANGLE 时启用 `gles` 并追加 `-- --ignored` 验证硬件路径。交互桌面使用 `cargo test -p ruvis --features desktop --lib bitmap_worker_redraw -- --ignored` 验证工作线程唤醒。

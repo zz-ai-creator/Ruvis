@@ -196,6 +196,57 @@ mod tests {
     use crate::ui::{Surface as Presentation, Visual, taffy::prelude::*};
     #[test]
     #[ignore = "Requires an interactive Windows desktop"]
+    fn bitmap_worker_redraw() {
+        use crate::ui::SurfaceBitmap;
+        let mut scene = Scene::new(120, 80, 1.).unwrap();
+        let h = scene
+            .append(
+                scene.root(),
+                Style {
+                    size: Size {
+                        width: length(120.),
+                        height: length(80.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut sender = Some(tx);
+        let mut received = false;
+        run_with_frame_at_scale(
+            "Bitmap presentation",
+            scene,
+            1.,
+            |_, _| {},
+            move |s| {
+                if let Ok(frame) = rx.try_recv() {
+                    s.set_surface_bitmap(h, Some(frame)).unwrap();
+                }
+            },
+            |s, _, wake| {
+                if let Some(tx) = sender.take() {
+                    let proxy = wake.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(150));
+                        tx.send(SurfaceBitmap::rgba8(1, 1, vec![255, 0, 0, 255]).unwrap())
+                            .unwrap();
+                        assert!(proxy.request_redraw());
+                        thread::sleep(Duration::from_secs(3));
+                        proxy.close();
+                    });
+                } else if s.surface_layout(h).is_some_and(|l| l.visible) {
+                    received = true;
+                    wake.close();
+                }
+            },
+        )
+        .unwrap();
+        assert!(received);
+    }
+    #[test]
+    #[ignore = "Requires an interactive Windows desktop"]
     fn window_mount_resize_visibility_and_release() {
         let mut scene = Scene::new(320, 200, 1.).unwrap();
         let style = |w: f32| Style {

@@ -33,6 +33,7 @@ impl From<platform_access::Event> for Message {
     }
 }
 enum Message {
+    RequestRedraw,
     Target(usize, Box<Message>),
     Command(WindowCommand),
     Input(Instant, Input),
@@ -48,6 +49,10 @@ enum Message {
 #[derive(Clone)]
 pub struct Wake(EventLoopProxy<Message>, Option<usize>);
 impl Wake {
+    /// Schedule a redraw so the frame callback can drain external updates.
+    pub fn request_redraw(&self) -> bool {
+        self.send(Message::RequestRedraw)
+    }
     fn send(&self, m: Message) -> bool {
         self.0
             .send_event(if let Some(id) = self.1 {
@@ -406,6 +411,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     if self.targets.closing && self.targets.ready() && self.wake.1.is_none() {
                         e.exit();
                     }
+                }
+            }
+            Message::RequestRedraw => {
+                if let Some(window) = &self.window {
+                    window.request_redraw()
                 }
             }
             Message::Close => self.request_close(e),

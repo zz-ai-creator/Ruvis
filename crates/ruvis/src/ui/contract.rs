@@ -6,6 +6,8 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     ("surface-layout", 1),
+    ("surface-bitmap", 1),
+    ("surface-diagnostics", 1),
     #[cfg(all(windows, feature = "desktop"))]
     ("surface-hwnd", 1),
     ("anchored-overlay", 1),
