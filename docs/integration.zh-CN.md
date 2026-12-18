@@ -49,3 +49,23 @@
 `Visual::Picture` 按逻辑像素测量。只确定一个内容尺寸时等比推导另一轴，同时指定两轴时按给定尺寸布局。图像适配范围为扣除边框和内边距后的内容区。Stretch、Contain、Cover、Natural、ScaleDown 分别对应 fill、contain、cover、none、scale-down。定位按剩余空间比例计算，裁剪时剩余空间可为负值，默认居中 [0.5, 0.5]。自然尺寸跟随显示缩放。
 
 同一节点可通过 `set_image_background`、布局边框宽度及 `set_decoration` 设置背景和边框。使用 `set_clip_radius` 指定固定半径，或通过 `set_clip_radius_ratio` 指定相对短边的比例。正方形设为 0.5 时呈圆形。透明度应用到整组。`set_image_alt` 提供不参与 Tab 顺序的 Role::Image，空白或缺省文本会移除图像角色。软件与 GLES 共用栅格图层。
+
+## 文字与表单控件
+
+下列能力的版本均为 1。宿主负责导航目标、表单提交、校验、分组和绑定值。渲染器直接接收角色与样式。
+
+| 能力 | Scene 接口 | 行为 |
+| --- | --- | --- |
+| `document-roles` | `control`、`button_key` | `Heading(1..=6)` 和 `Form` 描述文档结构，不进入 Tab 顺序。`Link` 在 Enter 按下时激活，空格两沿均消费且不激活。 |
+| `text-runs` | `set_text_runs` | 设置文字叶节点的视觉对象后传入 `TextRun` 列表。各段依次拼接。传空列表恢复统一样式并保留当前文字。 |
+| `editor-resize` | `text_area`、`set_resize`、`resized_size` | 多行编辑器默认 `ResizeMode::Both`，另可选 `None`、`Horizontal`、`Vertical`。布局后可读逻辑边框盒尺寸，后续布局变更保留用户调整过的轴。 |
+| `password` | `text_field`、`set_password` | 首帧前启用。按字素遮罩，覆盖输入法预编辑。受保护字段禁止剪贴板导出，不在快照与无障碍值中提供原文。 |
+| `form-indicators` | `set_native_appearance`、`set_select_indicator`、`set_progress` | 先注册角色。复选、混合复选、单选和进度指示可在空视觉或面板上显式启用。选择器箭头可指定颜色或移除。 |
+
+段落共享字体族、对齐、换行和行高。每段文字可指定内容、字号、字重、颜色、斜体和下划线。各段共享塑形、断行、浮动绕排、命中目标与焦点。独立交互区域应使用单独的节点。斜体效果受字体可用性影响。Windows RGB 文字保留字形的小数起点。下划线避墨和可见字形溢出已在 Windows LCD 与 ANGLE 路径验证。
+
+按键先交给 `route_key`，未处理时交给 `button_key`。仅在返回 `Some(true)` 时派发 `Input::Activate`。复选和单选控件在空格释放时激活，通过 `control` 回写选中状态。宿主可组合 `Select(expanded)`、`Option(selected)`、`set_controls` 和锚定弹层，负责活动选项和跳过禁用项。选择器向无障碍树公开列表弹层。进度最大值必须是有限正数，有限进度值限制在有效范围内，传入 `None` 启用不确定进度动画。
+
+拖拽柄位于右下角，拖动时保留焦点。当前不切换系统光标，也不随书写方向镜像。固定尺寸使用 `ResizeMode::None`。Windows 上使用布局内边距的不透明 RGB 面板可通过 `set_editor_subpixel` 请求 LCD 渲染。密码遮罩自动请求，其他不适用的表面保留灰度渲染。展示内容使用 `Editor::display_text`。应用访问器和撤销历史仍保留明文，应避免导出编辑器原始状态或把内容写入日志。
+
+运行 `cargo test -p ruvis --all-features --locked` 验证控件。依赖 ANGLE 的用例需要将运行库放在测试程序旁边，并使用 `--test-threads=1` 单独串行执行。

@@ -39,6 +39,7 @@ type KeyListener = Box<dyn FnMut(Handle, &KeyInput) -> bool>;
 type Listener = Box<dyn FnMut(Handle, &Gesture) -> bool>;
 #[derive(Default)]
 pub(super) struct Router {
+    resizing: Option<resize::Drag>,
     listeners: HashMap<Handle, Listener>,
     keys: HashMap<Handle, KeyListener>,
     last: Option<(Handle, Instant, i32, i32)>,
@@ -127,6 +128,9 @@ impl Scene {
         false
     }
     pub(super) fn clear_route(&mut self, h: Handle) {
+        if self.router.resizing.is_some_and(|drag| drag.node == h) {
+            self.router.resizing = None;
+        }
         self.router.listeners.remove(&h);
         self.router.keys.remove(&h);
         if self.router.last.is_some_and(|v| v.0 == h) {
@@ -140,6 +144,10 @@ impl Scene {
         }
     }
     pub(super) fn motion(&mut self, x: i32, y: i32) -> bool {
+        if let Some(drag) = self.router.resizing {
+            self.drag_resize(drag, x, y);
+            return true;
+        }
         if let Some((h, axis, start, offset)) = self.router.bar {
             let Some(rect) = self.scrollbars(h)[axis] else {
                 return false;
@@ -183,6 +191,12 @@ impl Scene {
     pub(super) fn route_gesture(&mut self, event: Input, now: Instant) -> bool {
         match event {
             Input::Down(x, y) => {
+                self.router.resizing = self.start_resize(x, y);
+                if self.router.resizing.is_some() {
+                    self.router.last = None;
+                    self.router.press = None;
+                    return true;
+                }
                 for d in self.list.iter().rev().filter(|d| self.in_scope(d.node)) {
                     for (axis, bar) in self.scrollbars(d.node).into_iter().enumerate() {
                         if let Some(bar) = bar
@@ -221,6 +235,10 @@ impl Scene {
                 }
             }
             Input::Up(x, y) => {
+                if let Some(drag) = self.router.resizing.take() {
+                    self.drag_resize(drag, x, y);
+                    return true;
+                }
                 if self.router.bar.take().is_some() {
                     return true;
                 }
@@ -233,6 +251,7 @@ impl Scene {
                 }
             }
             Input::Cancel | Input::Blur | Input::Tab(_) => {
+                self.router.resizing = None;
                 self.router.bar = None;
                 self.router.last = None;
                 if let Some((h, _, _, true)) = self.router.press.take() {

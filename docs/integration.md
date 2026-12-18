@@ -52,3 +52,23 @@ Run `cargo run --locked --features ui --example trace`. The [fixture](../crates/
 `Visual::Picture` measures in logical pixels. One definite content dimension sets the other proportionally. Two definite dimensions define the box. The image fits inside padding and border. Stretch, Contain, Cover, Natural and ScaleDown correspond to fill, contain, cover, none and scale-down. Position uses fractions of remaining space, including negative space when cropped. The default is [0.5, 0.5]. Natural dimensions follow display scale.
 
 Apply `set_image_background`, layout border widths and `set_decoration` to the same node. Use `set_clip_radius` for a fixed radius or `set_clip_radius_ratio` for a fraction of the shorter side. A ratio of 0.5 makes a square circular. Opacity applies to the group. `set_image_alt` exposes Role::Image outside the tab order. Blank or absent text removes that role. Software and GLES share the raster layer.
+
+## Text and form controls
+
+The following capabilities use revision 1. The host owns navigation destinations, form submission, validation, group membership, and the bound value. The renderer accepts roles and styles directly.
+
+| Capability | Scene operations | Contract |
+| --- | --- | --- |
+| `document-roles` | `control`, `button_key` | `Heading(1..=6)` and `Form` are passive landmarks or document structure. `Link` activates on Enter down. Both Space edges are consumed without activation. |
+| `text-runs` | `set_text_runs` | Apply a list of `TextRun` values to a text leaf after setting its visual. The text is concatenated in order. An empty list restores uniform styling and retains the current text. |
+| `editor-resize` | `text_area`, `set_resize`, `resized_size` | Multiline fields default to `ResizeMode::Both`. Alternatives are `None`, `Horizontal` and `Vertical`. Read the resolved logical border box after layout. Dragged axes survive layout updates. |
+| `password` | `text_field`, `set_password` | Enable before first paint. The display masks graphemes, including preedit. Protected fields suppress clipboard export, snapshot values and accessible values. |
+| `form-indicators` | `set_native_appearance`, `set_select_indicator`, `set_progress` | Register the role first. Checkbox, mixed checkbox, radio and progress indicators opt in on empty or panel visuals. A select chevron accepts an optional ink. |
+
+A paragraph shares font families, alignment, wrapping and line height. Each run sets text, size, weight, ink, italic and underline. Runs share shaping and line breaking, including float exclusions. They share a hit target and a focus stop. Use separate nodes for independently actionable regions. Font availability affects italic faces. Windows RGB text uses fractional glyph placement. Underline ink avoidance and visible glyph overflow have been checked on the Windows LCD and ANGLE paths.
+
+For key events, call `route_key` first. If unhandled, pass the edge to `button_key`. Dispatch `Input::Activate` only on `Some(true)`. Checkbox and radio controls activate on Space release. Apply updated state through `control`. A host can combine `Select(expanded)`, `Option(selected)`, `set_controls` and an anchored popup. The host chooses the active option and skips disabled entries. Select semantics expose a listbox popup. Progress takes a finite positive maximum, clamps finite values to the range and uses `None` for an animated indeterminate indicator.
+
+The resize grip uses the lower right corner and preserves focus during a drag. Cursor changes and mirrored placement are outside this contract. Set `ResizeMode::None` on fixed fields. For opaque RGB panels with layout padding, `set_editor_subpixel` requests LCD rendering on Windows. Password masks request it automatically. Other surfaces retain grayscale rendering. Use `Editor::display_text` for presentation. Application accessors and undo history retain cleartext. Avoid exporting raw editor state or logging its contents.
+
+Run `cargo test -p ruvis --all-features --locked` for the control regressions. Tests that require ANGLE run separately with the libraries beside the test executable and `--test-threads=1`.

@@ -17,11 +17,14 @@ use std::{
 };
 use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
 mod contract;
+mod forms;
 pub use contract::*;
 mod clock;
 mod popup;
+mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
+pub use resize::ResizeMode;
 mod route;
 mod rows;
 pub use resources::{Canvas, ImageCache, ImageFit};
@@ -39,9 +42,11 @@ pub(crate) mod gpu;
 #[cfg(windows)]
 mod lcd;
 mod paint;
+mod runs;
 mod text;
 pub use input::{Input, Role};
 pub use paint::TextMetrics;
+pub use runs::TextRun;
 /// Flex and grid style types, using logical pixels.
 pub use taffy;
 pub use taffy::Style;
@@ -236,10 +241,14 @@ struct Node {
     ordered_children: usize,
     decoration: Decoration,
     text_style: TextStyle,
+    runs: Vec<TextRun>,
     flow: Option<flow::Flow>,
     shadows: Vec<Shadow>,
     shadow_clip: Option<Rect>,
     disabled: bool,
+    native: bool,
+    indicator: Option<Ink>,
+    progress: Option<Box<forms::Progress>>,
     focus_ring: bool,
     inset_outline: Option<(f32, Ink)>,
     visible_axes: [bool; 2],
@@ -293,10 +302,14 @@ impl Node {
             editor: None,
             decoration: Default::default(),
             text_style: Default::default(),
+            runs: Vec::new(),
             flow: None,
             shadows: Vec::new(),
             shadow_clip: None,
             disabled: false,
+            native: false,
+            indicator: None,
+            progress: None,
             focus_ring: true,
             inset_outline: None,
             visible_axes: [false; 2],
@@ -512,7 +525,10 @@ impl Scene {
         }
         for op in changes {
             match op {
-                Change::Layout(h, style) => {
+                Change::Layout(h, mut style) => {
+                    if let Some(editor) = &self.nodes[&h.1].editor {
+                        editor.user_size.apply(&mut style);
+                    }
                     self.record(Event::Layout(h));
                     if self.layout.style(h.1).unwrap() == &*style {
                         continue;
@@ -524,6 +540,9 @@ impl Scene {
                     self.dirty = true;
                 }
                 Change::Visual(h, v) => {
+                    if self.nodes[&h.1].native && !matches!(v, Visual::Panel(..) | Visual::Empty) {
+                        self.set_native_appearance(h, false)?;
+                    }
                     self.record(Event::Visual(h));
                     let n = self.nodes.get_mut(&h.1).unwrap();
                     if n.visual == v {
@@ -542,6 +561,10 @@ impl Scene {
                         self.layout.mark_dirty(h.1).unwrap();
                         self.dirty = true;
                     }
+                    if !matches!((&n.visual, &v), (Visual::Text(a,..), Visual::Text(b,..)) if a == b)
+                    {
+                        n.runs.clear();
+                    }
                     n.visual = v;
                     n.clear_layer();
                 }
@@ -554,6 +577,7 @@ impl Scene {
                             n.gradient
                                 .is_some_and(|g| g.from == Ink::Accent || g.to == Ink::Accent)
                                 || n.visual.accent()
+                                || n.runs.iter().any(|r| r.ink == Ink::Accent)
                                 || n.image_background == Some(Ink::Accent)
                                 || n.editor.as_ref().is_some_and(|e| {
                                     e.ink == Some(Ink::Accent)
@@ -660,10 +684,33 @@ impl Scene {
             .and_then(|b| composition::mapped(world, b))
             .filter(|_| l.size.width > 0. && l.size.height > 0.)
             .and_then(|bounds| {
+                let clip = parent?.intersection(bounds)?;
+                // Fractional text can cover both adjacent pixels at a snapped edge.
+                // Keep hit geometry unchanged and respect the ancestor clip.
+                #[cfg(windows)]
+                let clip = if !transformed
+                    && self.nodes[&key].editor.is_none()
+                    && matches!(self.nodes[&key].visual, Visual::Text(_, _, _, ink) if paint::alpha(ink) == 255)
+                {
+                    let [left, top, right, bottom] = bounds.edges();
+                    // Visible overflow allows glyph side bearings and descenders
+                    // beyond the line box. Only the ancestor can then clip ink.
+                    let [a,b,c,d] = parent?.edges();
+                    let [horizontal,vertical] = self.nodes[&key].visible_axes;
+                    let ink = Rect::new(
+                        if horizontal { a } else { left.min((x * s).floor() as i32) },
+                        if vertical { b } else { top },
+                        if horizontal { c } else { right.max(((x + l.size.width) * s).ceil() as i32) },
+                        if vertical { d } else { bottom },
+                    )?;
+                    parent?.intersection(ink)?
+                } else {
+                    clip
+                };
                 Some(Draw {
                     node: Handle(self.id, key),
                     bounds,
-                    clip: parent?.intersection(bounds)?,
+                    clip,
                 })
             });
         let focused = self.focused() == Some(Handle(self.id, key));
@@ -690,6 +737,7 @@ impl Scene {
             let insets = l.padding + l.border;
             let next = [insets.left, insets.top, insets.right];
             if n.text_insets != next
+                || (cfg!(windows) && n.layout_bounds[0] != x && n.local == bounds)
                 || (n.text_style != TextStyle::default() && n.layout_bounds[2] != l.size.width)
             {
                 n.text_insets = next;
@@ -746,6 +794,8 @@ impl Scene {
             if focused
                 || n.inset_outline.is_some()
                 || n.editor.is_some()
+                || n.indicator.is_some()
+                || n.native
                 || !matches!(n.visual, Visual::Empty)
             {
                 for d in [n.draw, draw].into_iter().flatten() {
@@ -923,7 +973,8 @@ impl Scene {
                                     n.measures += 1;
                                     stats.measurements += 1;
                                     if let Visual::Text(text, size, weight, _) = &n.visual
-                                        && n.text_style != TextStyle::default()
+                                        && (n.text_style != TextStyle::default()
+                                            || !n.runs.is_empty())
                                     {
                                         let width = known.width.or(match available.width {
                                             AvailableSpace::Definite(w) => Some(w),
@@ -946,6 +997,7 @@ impl Scene {
                                             *weight,
                                             &n.text_style,
                                             width,
+                                            &n.runs,
                                         );
                                         return Size {
                                             width: known.width.unwrap_or(m.size.width),
@@ -1002,6 +1054,7 @@ impl Scene {
                                     *weight,
                                     &n.text_style,
                                     width,
+                                    &n.runs,
                                 );
                                 output.baselines.first = m.first.map(|v| inset.top + v);
                                 output.baselines.last = m.last.map(|v| inset.top + v);

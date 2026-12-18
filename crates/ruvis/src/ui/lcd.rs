@@ -75,7 +75,16 @@ impl Cache {
     pub fn coverage(&mut self, color: u32) -> Coverage {
         let [_, r, g, b] = color.to_be_bytes();
         Coverage {
-            tables: [r, g, b].map(|c| *self.tables.entry(c).or_insert_with(|| table(c))),
+            tables: [r, g, b].map(|c| {
+                // Use three luminance bits per channel for the LCD transfer tables.
+                // The final blend still uses the full foreground color.
+                let level = c >> 5;
+                let canonical = (level << 5) | (level << 2) | (level >> 1);
+                *self
+                    .tables
+                    .entry(canonical)
+                    .or_insert_with(|| table(canonical))
+            }),
         }
     }
     pub fn glyph(&mut self, system: &FontSystem, g: PhysicalGlyph) -> Option<Glyph> {
@@ -125,11 +134,91 @@ impl Cache {
 // require another shape pass, and the background never enters the glyph cache.
 pub(super) struct Layer {
     pub width: Option<f32>,
+    pub offset: f32,
     samples: Vec<(i32, i32, [u8; 3])>,
+    colors: Vec<(usize, u32)>,
+    rules: Vec<([i32; 4], [u8; 4])>,
 }
+/// Emit solid rectangles and fractional horizontal edge coverage for a rule.
+/// The middle subpixel represents the pixel center. Exclude glyphs crossing
+/// the rule, with one stroke width of clearance on either side.
+pub(super) fn underline(
+    rule: &text::Underline,
+    line: &text::Line,
+    origin: (f32, f32),
+    cache: &mut Cache,
+    system: &FontSystem,
+) -> Vec<([i32; 4], f32)> {
+    let [_, t, _, b] = rule.bounds(origin);
+    let (start, end) = (origin.0 + rule.x, origin.0 + rule.end);
+    let mut gaps = Vec::new();
+    for glyph in &line.glyphs {
+        let Some(g) = cache.glyph(system, glyph.physical(origin)) else {
+            continue;
+        };
+        let mut left = i32::MAX;
+        let mut right = i32::MIN;
+        let width = g.mask.width;
+        for y in (t - g.y).max(0)..(b - g.y).min(g.mask.height as i32) {
+            let row = &g.mask.pixels[y as usize * width * 3..(y as usize + 1) * width * 3];
+            for (i, sample) in row.chunks_exact(3).enumerate() {
+                if sample[1] != 0 {
+                    left = left.min(g.x + i as i32);
+                    right = right.max(g.x + i as i32 + 1);
+                }
+            }
+        }
+        if left < right {
+            gaps.push((left - (b - t), right + (b - t)));
+        }
+    }
+    gaps.sort_unstable();
+    let mut spans = Vec::new();
+    let mut cursor = start;
+    for (l, r) in gaps
+        .into_iter()
+        .chain([(end.ceil() as i32, end.ceil() as i32)])
+    {
+        let right = end.min(l as f32);
+        if cursor < right {
+            let first = cursor.ceil().min(right);
+            if cursor < first {
+                spans.push((
+                    [cursor.floor() as i32, t, first.ceil() as i32, b],
+                    first - cursor,
+                ));
+            }
+            if first < right.floor() {
+                spans.push(([first as i32, t, right.floor() as i32, b], 1.));
+            }
+            if first < right && right.fract() != 0. {
+                spans.push((
+                    [right.floor() as i32, t, right.ceil() as i32, b],
+                    right - right.floor(),
+                ));
+            }
+        }
+        cursor = cursor.max(r as f32);
+        if cursor >= end {
+            break;
+        }
+    }
+    spans
+}
+
+// Preserve geometric coverage until each premultiplied channel is packed.
+// A half-step between adjacent codes belongs to the lower code.
+pub(super) fn rule_color(ink: Ink, accent: u32, coverage: f32) -> [u8; 4] {
+    let [_, r, g, b] = paint::solid(ink, accent).to_be_bytes();
+    let alpha = f32::from(paint::alpha(ink)) * coverage / 255.;
+    [r, g, b, 255].map(|v| (f32::from(v) * alpha - 0.5).ceil() as u8)
+}
+
 impl Layer {
     pub fn bytes(&self) -> usize {
         self.samples.capacity() * std::mem::size_of::<(i32, i32, [u8; 3])>()
+            + self.rules.capacity() * std::mem::size_of::<([i32; 4], [u8; 4])>()
+            + self.colors.capacity() * std::mem::size_of::<(usize, u32)>()
     }
     pub fn build(
         n: &Node,
@@ -137,14 +226,66 @@ impl Layer {
         scale: f32,
         width: Option<f32>,
         color: u32,
+        offset: f32,
+        accent: u32,
     ) -> Option<Self> {
+        if n.runs.iter().any(|r| paint::alpha(r.ink) != 255) {
+            return None;
+        }
         let buffer = n.label_buffer(fonts, scale, width);
-        let coverage = fonts.lcd.coverage(color);
+        Self::shape(
+            fonts,
+            &buffer,
+            scale,
+            accent,
+            |row, y| {
+                let (x, y) = n.text_origin(row, scale, y);
+                (x + offset, y)
+            },
+            |_, glyph| glyph.ink.map_or(color, |i| paint::solid(i, accent)),
+        )
+        .map(|mut layer| {
+            layer.width = width;
+            layer.offset = offset;
+            layer
+        })
+    }
+
+    pub fn shape(
+        fonts: &mut paint::Fonts,
+        buffer: &text::Buffer,
+        scale: f32,
+        accent: u32,
+        origin: impl Fn(usize, f32) -> (f32, f32),
+        foreground: impl Fn(usize, &text::Glyph) -> u32,
+    ) -> Option<Self> {
+        let mut previous = 0;
+        let mut coverage = fonts.lcd.coverage(previous);
         let system = fonts.system.as_ref()?;
         let mut samples = Vec::new();
-        for run in paint::aligned_runs(&buffer, scale) {
-            let origin = n.text_origin(run.line_i, scale, run.line_y);
+        let mut rules = Vec::new();
+        // Record each change of foreground once, keeping ordinary labels at
+        // their original per-pixel footprint.
+        let mut colors = Vec::new();
+        let mut switch = |index, ink| {
+            if colors.last().is_none_or(|&(_, c)| c != ink) {
+                colors.push((index, ink));
+            }
+        };
+        for run in paint::aligned_runs(buffer, scale) {
+            let origin = origin(run.line_i, run.line_y);
+            for rule in &run.underlines {
+                for (bounds, a) in underline(rule, &run, origin, &mut fonts.lcd, system) {
+                    rules.push((bounds, rule_color(rule.ink, accent, a)));
+                }
+            }
             for glyph in &run.glyphs {
+                let color = foreground(run.line_i, glyph);
+                switch(samples.len(), color);
+                if previous != color {
+                    coverage = fonts.lcd.coverage(color);
+                    previous = color;
+                }
                 let g = fonts.lcd.glyph(system, glyph.physical(origin))?;
                 let size = f32::from_bits(g.key.font_size_bits);
                 for (index, p) in g.mask.pixels.chunks_exact(3).enumerate() {
@@ -160,32 +301,93 @@ impl Layer {
                 }
             }
         }
-        Some(Self { width, samples })
+        Some(Self {
+            width: None,
+            samples,
+            colors,
+            rules,
+            offset: 0.,
+        })
     }
-    pub fn paint(
+    pub fn paint(&self, pixels: &mut [u32], stride: usize, clip: Rect, origin: [i32; 2]) {
+        let [left, top, right, bottom] = clip.edges();
+        for &([l, t, r, b], [red, green, blue, a]) in &self.rules {
+            for y in top.max(origin[1] + t)..bottom.min(origin[1] + b) {
+                for x in left.max(origin[0] + l)..right.min(origin[0] + r) {
+                    let dst = &mut pixels[y as usize * stride + x as usize];
+                    let mut out = 0;
+                    for (src, shift) in [(red, 16), (green, 8), (blue, 0)] {
+                        let back = (((*dst >> shift) & 255) * u32::from(255 - a) + 127) / 255;
+                        out |= (u32::from(src) + back) << shift;
+                    }
+                    *dst = out;
+                }
+            }
+        }
+        self.visit(clip, origin, |x, y, color, rgb| {
+            let dst = &mut pixels[y * stride + x];
+            *dst = mix(*dst, color, rgb);
+        });
+    }
+    pub fn paint_field(&self, layer: &mut Pixmap, clip: Rect, background: u32) {
+        let stride = layer.width() as usize;
+        let pixels = layer.data_mut();
+        self.visit(clip, [0, 0], |x, y, color, rgb| {
+            let index = (y * stride + x) * 4;
+            let px = &mut pixels[index..index + 4];
+            // Resolve selection and preedit marks over the known opaque panel
+            // only at glyph samples, leaving all other layer pixels untouched.
+            let a = 255 - u32::from(px[3]);
+            let over =
+                |c: u8, shift: u32| u32::from(c) + (((background >> shift) & 255) * a + 127) / 255;
+            let dst = (over(px[0], 16) << 16) | (over(px[1], 8) << 8) | over(px[2], 0);
+            let [_, r, g, b] = mix(dst, color, rgb).to_be_bytes();
+            px.copy_from_slice(&[r, g, b, 255]);
+        });
+    }
+    fn visit(
         &self,
-        pixels: &mut [u32],
-        stride: usize,
         clip: Rect,
-        color: u32,
         origin: [i32; 2],
+        mut write: impl FnMut(usize, usize, u32, [u8; 3]),
     ) {
         let [l, t, r, b] = clip.edges();
-        for &(dx, dy, rgb) in &self.samples {
-            let x = origin[0] + dx;
-            let y = origin[1] + dy;
-            if !(l..r).contains(&x) || !(t..b).contains(&y) {
-                continue;
+        for (i, &(start, color)) in self.colors.iter().enumerate() {
+            let end = self
+                .colors
+                .get(i + 1)
+                .map_or(self.samples.len(), |&(end, _)| end);
+            for &(dx, dy, rgb) in &self.samples[start..end] {
+                let x = origin[0] + dx;
+                let y = origin[1] + dy;
+                if !(l..r).contains(&x) || !(t..b).contains(&y) {
+                    continue;
+                }
+                write(x as usize, y as usize, color, rgb);
             }
-            let dst = &mut pixels[y as usize * stride + x as usize];
-            let mut out = 0;
-            for (a, shift) in rgb.into_iter().zip([16, 8, 0]) {
-                let a = u32::from(a);
-                out |= ((((color >> shift) & 255) * a + ((*dst >> shift) & 255) * (255 - a) + 127)
-                    / 255)
-                    << shift;
-            }
-            *dst = out;
         }
+    }
+}
+
+fn mix(dst: u32, color: u32, rgb: [u8; 3]) -> u32 {
+    let mut out = 0;
+    for (a, shift) in rgb.into_iter().zip([16, 8, 0]) {
+        let a = u32::from(a);
+        // Round both normalized products before adding the two contributions.
+        let src = (((color >> shift) & 255) * a + 127) / 255;
+        let back = (((dst >> shift) & 255) * (255 - a) + 127) / 255;
+        out |= (src + back) << shift;
+    }
+    out
+}
+
+impl Node {
+    pub(super) fn lcd_offset(&self, scale: f32) -> f32 {
+        // Resolve the inline start on the same 1/64 logical grid as intrinsic widths.
+        let start = self.layout_bounds[0] + self.text_insets[0];
+        // The layer already follows its snapped box. Only the logical fraction
+        // within that box belongs to the glyph phase, independent of device DPI.
+        let box_start = (self.layout_bounds[0] + 0.5).floor();
+        ((start * 64.).floor() / 64. - box_start) * scale - (self.text_insets[0] * scale).round()
     }
 }

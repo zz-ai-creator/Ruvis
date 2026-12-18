@@ -14,6 +14,7 @@ pub(super) struct Flow {
     pub width: f32,
     exclusions: Vec<Exclusion>,
     pub text: String,
+    runs: Vec<TextRun>,
     offsets: Vec<[f32; 2]>,
     pub height: f32,
     pub advance: f32,
@@ -52,11 +53,49 @@ impl Node {
         if let Some(flow) = &self.flow {
             style.wrap = false;
             style.align = TextAlign::Left;
-            fonts.styled(&flow.text, *size * scale, *weight, &style, None)
+            fonts.styled_runs(
+                &flow.text,
+                *size * scale,
+                *weight,
+                &style,
+                None,
+                &flow.runs,
+                scale,
+            )
         } else {
-            fonts.styled(text, *size * scale, *weight, &style, width)
+            fonts.styled_runs(
+                text,
+                *size * scale,
+                *weight,
+                &style,
+                width,
+                &self.runs,
+                scale,
+            )
         }
     }
+}
+// Slice by byte offsets in the source label. A float can reflow any
+// suffix, including one beginning halfway through a styled span.
+fn fragments(runs: &[TextRun], source: &str, part: &str) -> Vec<TextRun> {
+    let start = part.as_ptr() as usize - source.as_ptr() as usize;
+    let end = start + part.len();
+    let mut base = 0;
+    let mut out = Vec::new();
+    for r in runs {
+        if base >= end {
+            break;
+        }
+        let next = base + r.text.len();
+        if next > start && next > base {
+            out.push(TextRun {
+                text: source[start.max(base)..end.min(next)].to_owned(),
+                ..*r
+            });
+        }
+        base = next;
+    }
+    out
 }
 impl Flow {
     fn interval(&self, y: f32, height: f32) -> (f32, f32, f32) {
@@ -83,6 +122,7 @@ impl Flow {
         let style = &node.text_style;
         let height = style.line_height.unwrap_or(*size * 1.4);
         let mut y = 0.;
+        let mut used = 0.;
         for paragraph in text.split('\n') {
             let mut rest = paragraph;
             loop {
@@ -92,7 +132,9 @@ impl Flow {
                     continue;
                 }
                 let width = (right - left).max(1.);
-                let buffer = fonts.styled(rest, *size, *weight, style, Some(width));
+                let spans = fragments(&node.runs, text, rest);
+                let buffer =
+                    fonts.styled_runs(rest, *size, *weight, style, Some(width), &spans, 1.);
                 // Reuse all consecutive runs in this slot. A change of available
                 // width is the only reason to reshape the remaining paragraph.
                 let mut runs = paint::aligned_runs(&buffer, 1.).peekable();
@@ -108,18 +150,25 @@ impl Flow {
                         self.first = y + run.line_y;
                     } else {
                         self.text.push('\n');
+                        if let Some(r) = node.runs.first() {
+                            self.runs.push(TextRun {
+                                text: String::from("\n"),
+                                ..*r
+                            });
+                        }
                     }
                     self.text.push_str(part);
+                    self.runs.extend(fragments(&node.runs, text, part));
                     let x = match style.align {
                         TextAlign::Left => left,
                         TextAlign::Right => right - run.line_w,
                         TextAlign::Center => (left + right - run.line_w) * 0.5,
                     };
-                    self.offsets
-                        .push([x, y - self.offsets.len() as f32 * height]);
+                    self.offsets.push([x, y - used]);
                     self.advance = self.advance.max(run.line_w);
-                    self.last = y + run.line_y;
-                    y += height;
+                    self.last = y + run.line_y - run.line_top;
+                    y += run.line_height;
+                    used += run.line_height;
                     start = end;
                     let (new_left, new_right, _) = self.interval(y, height);
                     if end == rest.len() || (left, right) != (new_left, new_right) {
@@ -189,6 +238,7 @@ impl Scene {
             width,
             exclusions,
             text: String::new(),
+            runs: Vec::new(),
             offsets: Vec::new(),
             height: 0.,
             advance: 0.,

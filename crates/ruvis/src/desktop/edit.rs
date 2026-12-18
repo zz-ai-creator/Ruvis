@@ -9,12 +9,16 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             .is_some()
     }
     pub(super) fn sync_ime(&mut self) {
-        let enabled = self
-            .scene
-            .focused()
-            .and_then(|h| self.scene.editor(h))
-            .is_some_and(|e| !e.is_read_only());
+        let editor = self.scene.focused().and_then(|h| self.scene.editor(h));
+        let enabled = editor.is_some_and(|e| !e.is_read_only());
         if let Some(w) = &self.window {
+            if enabled {
+                w.set_ime_purpose(if editor.is_some_and(|e| e.is_password()) {
+                    winit::window::ImePurpose::Password
+                } else {
+                    winit::window::ImePurpose::Normal
+                });
+            }
             if enabled != self.ime_allowed {
                 w.set_ime_allowed(enabled);
                 self.ime_allowed = enabled;
@@ -148,8 +152,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     "x" | "v" if editor.is_read_only() => {}
                     "z" if !shift => self.edit(Edit::Undo),
                     "z" | "y" => self.edit(Edit::Redo),
-                    "c" | "x" if !editor.selected().is_empty() => {
-                        let selected = editor.selected().to_string();
+                    "c" | "x" => {
+                        let Some(selected) = editor.clipboard_text() else {
+                            return;
+                        };
+                        let selected = selected.to_string();
                         if self.clipboard.is_none() {
                             self.clipboard = arboard::Clipboard::new().ok();
                         }

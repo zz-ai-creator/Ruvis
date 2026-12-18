@@ -268,6 +268,9 @@ impl Scene {
         self.check(h)?;
         if self.nodes[&h.1].disabled != disabled {
             self.nodes.get_mut(&h.1).unwrap().disabled = disabled;
+            if self.nodes[&h.1].native {
+                self.invalidate_control(Some(h));
+            }
             self.reconcile();
         }
         Ok(())
@@ -278,6 +281,11 @@ impl Scene {
     }
     /// Inject a platform appearance event.
     pub fn set_appearance(&mut self, value: Appearance) {
-        self.appearance = value
+        if self.appearance != value {
+            self.appearance = value;
+            for h in self.input.native_controls.clone() {
+                self.invalidate_control(Some(h));
+            }
+        }
     }
 }

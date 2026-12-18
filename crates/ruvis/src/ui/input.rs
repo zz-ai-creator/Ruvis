@@ -7,6 +7,12 @@ pub enum Role {
     ScrollArea,
     /// Editable text field or area.
     TextInput,
+    /// A document heading with a level from one through six.
+    Heading(u8),
+    /// A navigation action. The host owns the destination.
+    Link,
+    /// A named form landmark.
+    Form,
     /// A momentary action.
     Button,
     /// An on/off setting.
@@ -51,6 +57,8 @@ impl Role {
         !matches!(
             self,
             Self::Group
+                | Self::Heading(_)
+                | Self::Form
                 | Self::Label
                 | Self::Image
                 | Self::TabList
@@ -84,6 +92,8 @@ pub enum Input {
 #[derive(Default)]
 pub(super) struct Interaction {
     pointer: Option<(i32, i32)>,
+    pub(super) native_hover: Option<Handle>,
+    pub(super) native_controls: std::collections::HashSet<Handle>,
     pressed_node: Option<Handle>,
     keyboard: bool,
     last_keyboard: bool,
@@ -117,7 +127,7 @@ impl Scene {
     ) -> Result<(), Error> {
         self.check(h)?;
         let label = label.into();
-        if h == self.root() || label.trim().is_empty() {
+        if h == self.root() || label.trim().is_empty() || matches!(role, Role::Heading(0 | 7..)) {
             return Err(Error::Invalid);
         }
         if role != Role::TextInput && self.editor(h).is_some() {
@@ -127,6 +137,16 @@ impl Scene {
         self.record(Event::Semantics(h));
         if role != Role::Label {
             self.input.labels.remove(&h);
+        }
+        if self.nodes[&h.1].native && self.semantics(h).is_none_or(|(_, old)| *old != role) {
+            self.invalidate_control(Some(h));
+            if !role.has_native_paint() {
+                self.set_native_appearance(h, false)?;
+            }
+        }
+        if role != Role::ProgressBar && self.nodes[&h.1].progress.is_some() {
+            self.sync_progress_clock(h)?;
+            self.nodes.get_mut(&h.1).unwrap().progress = None;
         }
         self.input.controls.insert(h, (label, role));
         Ok(())
@@ -176,10 +196,10 @@ impl Scene {
         self.check(h).is_ok() && self.nodes[&h.1].invalid
     }
     /// Set a semantic value independently of the accessible name. None clears it.
-    /// A mounted editor always exposes its committed text.
+    /// Editors use their own values. Protected fields discard overrides.
     pub fn set_accessible_value(&mut self, h: Handle, value: Option<String>) -> Result<(), Error> {
         self.check(h)?;
-        if let Some(value) = value {
+        if let Some(value) = value.filter(|_| !self.editor(h).is_some_and(Editor::is_password)) {
             self.input.values.insert(h, value);
         } else {
             self.input.values.remove(&h);
@@ -218,11 +238,12 @@ impl Scene {
     pub fn accessible_description(&self, h: Handle) -> Option<&str> {
         self.input.descriptions.get(&h).map(String::as_str)
     }
-    /// Read the committed editor text or the explicit semantic value.
+    /// Read the semantic value. Protected editors expose no value.
     pub fn accessible_value(&self, h: Handle) -> Option<&str> {
-        self.editor(h)
-            .map(|e| e.text())
-            .or_else(|| self.input.values.get(&h).map(String::as_str))
+        if let Some(e) = self.editor(h) {
+            return (!e.is_password()).then(|| e.text());
+        }
+        self.input.values.get(&h).map(String::as_str)
     }
     /// Current name and role for a control.
     pub fn semantics(&self, h: Handle) -> Option<(&str, &Role)> {
@@ -378,6 +399,11 @@ impl Scene {
             .map(|d| d.node)
     }
     pub(super) fn invalidate_control(&mut self, h: Option<Handle>) {
+        if let Some(node) = h.and_then(|h| self.nodes.get_mut(&h.1))
+            && node.native
+        {
+            node.clear_layer();
+        }
         if let Some(d) = h.and_then(|h| self.nodes.get(&h.1)?.draw) {
             self.damage.invalidate(d.clip)
         }
@@ -431,6 +457,7 @@ impl Scene {
             .labels
             .retain(|label, target| *label != h && *target != h);
         self.input.required.remove(&h);
+        self.input.native_controls.remove(&h);
         self.input.descriptions.remove(&h);
         self.input.controls.remove(&h);
         self.input.skip_tab.remove(&h);
@@ -456,6 +483,7 @@ impl Scene {
         }
     }
     pub(super) fn reconcile(&mut self) {
+        self.sync_native_hover();
         self.input.pressed_node = self.pressed_node();
         if self.captured().is_some_and(|h| !self.eligible(h)) {
             self.capture_control(None)
@@ -478,9 +506,30 @@ impl Scene {
             self.input.keyboard,
         )
     }
+    fn update_pointer(&mut self, position: Option<(i32, i32)>) {
+        if self.input.pointer != position {
+            self.input.pointer = position;
+            self.sync_native_hover();
+        }
+    }
+    // Submission borrows the display list, so resolve the hit while it is available.
+    pub(super) fn sync_native_hover(&mut self) {
+        let before = self.input.native_hover;
+        let after = if self.input.native_controls.is_empty() {
+            None
+        } else {
+            self.hovered()
+                .filter(|h| self.input.native_controls.contains(h))
+        };
+        if before != after {
+            self.input.native_hover = after;
+            self.invalidate_control(before);
+            self.invalidate_control(after);
+        }
+    }
     /// Update the physical pointer position.
     pub fn pointer_move(&mut self, x: i32, y: i32) {
-        self.input.pointer = Some((x, y));
+        self.update_pointer(Some((x, y)));
         self.motion(x, y);
     }
     /// Hit-test the current pointer once against the live modal scope.
@@ -503,7 +552,7 @@ impl Scene {
     }
     /// Clear hover without releasing capture.
     pub fn pointer_leave(&mut self) {
-        self.input.pointer = None
+        self.update_pointer(None);
     }
     pub(super) fn cancel_space(&mut self) {
         let old = self.input.space.take();
@@ -519,6 +568,13 @@ impl Scene {
             return matches!(event.key.as_str(), "Enter" | "Space" | " ").then_some(false);
         }
         let enter = match self.semantics(h)?.1 {
+            Role::Link => {
+                return match event.key.as_str() {
+                    "Enter" => Some(event.pressed),
+                    " " | "Space" => Some(false),
+                    _ => None,
+                };
+            }
             Role::Button
             | Role::Tab(_)
             | Role::MenuItem
@@ -581,11 +637,11 @@ impl Scene {
         match event {
             Input::Down(x, y) => {
                 self.input.last_keyboard = false;
-                self.input.pointer = Some((x, y));
+                self.update_pointer(Some((x, y)));
                 self.input.pressed_node = self.hovered_node();
             }
             Input::Up(x, y) => {
-                self.input.pointer = Some((x, y));
+                self.update_pointer(Some((x, y)));
                 self.input.pressed_node = None;
             }
             Input::Cancel | Input::Blur | Input::Tab(_) => self.input.pressed_node = None,

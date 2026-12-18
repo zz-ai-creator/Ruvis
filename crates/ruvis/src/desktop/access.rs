@@ -29,9 +29,15 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Option(_) => accesskit::Role::ListBoxOption,
             Role::Group => accesskit::Role::Group,
             Role::Label => accesskit::Role::Label,
+            Role::Heading(_) => accesskit::Role::Heading,
+            Role::Link => accesskit::Role::Link,
+            Role::Form => accesskit::Role::Form,
             Role::Image => accesskit::Role::Image,
             Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_multiline()) => {
                 accesskit::Role::MultilineTextInput
+            }
+            Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_password()) => {
+                accesskit::Role::PasswordInput
             }
             Role::TextInput => accesskit::Role::TextInput,
             Role::ScrollArea => accesskit::Role::ScrollView,
@@ -39,6 +45,18 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Radio(_) => accesskit::Role::RadioButton,
             Role::Switch(_) => accesskit::Role::Switch,
         });
+        if let Role::Heading(level) = role {
+            n.set_level((*level).into());
+        }
+        if let Role::ProgressBar = role
+            && let Some((value, max)) = scene.progress(d.node)
+        {
+            n.set_min_numeric_value(0.);
+            n.set_max_numeric_value(max);
+            if let Some(v) = value {
+                n.set_numeric_value(v);
+            }
+        }
         if let Role::CheckboxMixed = role {
             n.set_toggled(accesskit::Toggled::Mixed);
         }
@@ -54,7 +72,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Some(text) = scene.accessible_description(d.node) {
             n.set_description(text);
         }
-        if scene.has_popup(d.node) {
+        if matches!(role, Role::Select(_)) {
+            n.set_has_popup(accesskit::HasPopup::Listbox);
+        } else if scene.has_popup(d.node) {
             n.set_has_popup(accesskit::HasPopup::Menu);
         }
         if let Some(target) = scene.controls(d.node)
@@ -135,6 +155,31 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
 mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
+    #[test]
+    fn password_accessibility_has_protected_role_without_value() {
+        let mut s = Scene::new(200, 32, 1.).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(180.),
+                        height: length(32.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        s.text_field(h, "Credential", "secret").unwrap();
+        s.set_password(h, true).unwrap();
+        s.set_accessible_value(h, Some("secret".into())).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Input");
+        let n = &t.nodes.iter().find(|v| v.0 == h.access_id()).unwrap().1;
+        assert_eq!(n.role(), accesskit::Role::PasswordInput);
+        assert!(n.value().is_none());
+    }
     #[test]
     fn text_input_accessibility_and_ime_share_client_pixels() {
         for scale in [1., 1.25, 2.] {

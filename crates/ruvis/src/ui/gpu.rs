@@ -178,6 +178,7 @@ enum Resource {
     Glyph(CacheKey, u32),
     Lcd(CacheKey, u32),
     Layer(Handle),
+    Chevron(u32, u32),
 }
 #[derive(Clone, Copy)]
 struct Entry {
@@ -343,8 +344,8 @@ impl Graphics {
             }
         };
         match &n.visual {
-            Visual::Empty if n.editor.is_none() => return Ok(()),
-            Visual::Panel(ink, radius) => {
+            Visual::Empty if !n.native && n.editor.is_none() => return Ok(()),
+            Visual::Panel(ink, radius) if !n.native => {
                 let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
                 if let Some(g) = n.gradient {
                     q[2] = color(g.from);
@@ -391,15 +392,38 @@ impl Graphics {
                 let width = n.label_width(s.scale);
                 let (x, y) = (x + left, y + top);
                 let buffer = n.label_buffer(&mut s.fonts, s.scale, width);
-                let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
+                let offset = n.lcd_offset(s.scale);
                 for run in paint::aligned_runs(&buffer, s.scale) {
+                    let mut origin = n.text_origin(run.line_i, s.scale, run.line_y);
+                    origin.0 += offset;
+                    for rule in &run.underlines {
+                        for ([l, t, r, b], a) in lcd::underline(
+                            rule,
+                            &run,
+                            origin,
+                            &mut s.fonts.lcd,
+                            s.fonts.system.as_ref().unwrap(),
+                        ) {
+                            if let Some(bounds) = Rect::new(x + l, y + t, x + r, y + b)
+                                && let Some(region) = bounds.intersection(clip)
+                            {
+                                let mut q = quad(bounds, region, 0., opacity);
+                                q[2] = lcd::rule_color(rule.ink, s.accent, a)
+                                    .map(|v| f32::from(v) / 255.);
+                                q[3] = q[2];
+                                self.driver.add(q);
+                            }
+                        }
+                    }
                     for glyph in &run.glyphs {
-                        let g = glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y));
+                        let ink = glyph.ink.as_ref().unwrap_or(ink);
+                        let c = (paint::solid(*ink, s.accent) << 8) | paint::alpha(*ink) as u32;
+                        let g = glyph.physical(origin);
                         if paint::alpha(*ink) == 255
-                            && let Some(glyph) = s.fonts.lcd.glyph(
-                                s.fonts.system.as_ref().unwrap(),
-                                glyph.physical(n.text_origin(run.line_i, s.scale, run.line_y)),
-                            )
+                            && let Some(glyph) = s
+                                .fonts
+                                .lcd
+                                .glyph(s.fonts.system.as_ref().unwrap(), glyph.physical(origin))
                         {
                             let mask = &glyph.mask;
                             if mask.width == 0 || mask.height == 0 {
@@ -446,7 +470,10 @@ impl Graphics {
             }
             _ => {}
         }
-        if n.editor.is_some() || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..)) {
+        if n.native
+            || n.editor.is_some()
+            || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..))
+        {
             let key = Resource::Layer(cmd.node);
             let before = stats.rasterized;
             s.prepare_layer(cmd, local, false, s.focused(), stats)?;
@@ -563,7 +590,9 @@ impl Backend for Graphics {
                         q[7][2] = width;
                         q
                     });
-                let simple = n.visible_axes == [false; 2]
+                let simple = !n.native
+                    && n.indicator.is_none()
+                    && n.visible_axes == [false; 2]
                     && n.border_colors.is_none()
                     && n.clip_radius == 0.
                     && bars.is_empty()
@@ -573,7 +602,8 @@ impl Backend for Graphics {
                     && matches!(n.visual, Visual::Panel(_, 0.))
                     && n.editor.is_none();
 
-                let single = n.opacity < 1.
+                let single = n.indicator.is_none()
+                    && n.opacity < 1.
                     && n.end == index + 1
                     && n.clip_radius == 0.
                     && bars.is_empty()
@@ -656,7 +686,19 @@ impl Backend for Graphics {
                         if leaf { n.opacity } else { 1. },
                         single,
                         stats,
-                    )?
+                    )?;
+                    if let Some((ink, x, y, side)) = s.indicator_geometry(cmd.node) {
+                        let rgb = paint::solid(ink, s.accent);
+                        let alpha = paint::alpha(ink);
+                        let key = Resource::Chevron(side, (rgb << 8) | alpha as u32);
+                        let entry = if let Some(e) = self.atlas.slots.get(&key) {
+                            *e
+                        } else {
+                            let mask = forms::chevron(side, rgb, alpha).ok_or(Error::Surface)?;
+                            self.upload(key, [side as i32; 2], [0; 2], mask.data(), stats)?
+                        };
+                        self.sprite(entry, x, y, clip, 1.);
+                    }
                 }
             }
         }

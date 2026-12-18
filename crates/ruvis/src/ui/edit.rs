@@ -71,9 +71,13 @@ pub struct Editor {
     font: Option<(f32, u16)>,
     pub(super) placeholder: Option<(String, Ink)>,
     read_only: bool,
+    password: bool,
+    pub(super) subpixel: bool,
     pub(super) layout_padding: bool,
     pub(super) insets: [f32; 4],
     pub(super) multi: bool,
+    pub(super) resize: ResizeMode,
+    pub(super) user_size: resize::UserSize,
     pub(super) stops: Vec<(usize, f32, f32)>,
     pub(super) origin: [f32; 2],
 
@@ -96,7 +100,37 @@ fn lines(v: &str) -> String {
         .filter(|c| *c == '\n' || !c.is_control())
         .collect()
 }
+const MASK: &str = "•";
+
+fn masked_len(text: &str) -> usize {
+    text.graphemes(true).count() * MASK.len()
+}
+
 impl Editor {
+    /// Whether display, clipboard and accessibility are protected.
+    pub fn is_password(&self) -> bool {
+        self.password
+    }
+    // Shaping and hit testing use mask bytes. Navigation and editing use
+    // committed UTF-8 byte offsets, including after a composition is canceled.
+    fn committed_offset(&self, offset: usize) -> usize {
+        if !self.password {
+            return offset;
+        }
+        let mut index = offset / MASK.len();
+        if let Some((pre, _)) = &self.composition {
+            let range = self.state.range();
+            let start = self.text()[..range.start].graphemes(true).count();
+            let end = start + pre.graphemes(true).count();
+            if index > start {
+                index = start + self.selected().graphemes(true).count() + index.saturating_sub(end);
+            }
+        }
+        self.text()
+            .grapheme_indices(true)
+            .nth(index)
+            .map_or(self.text().len(), |(i, _)| i)
+    }
     /// Hint for an empty field, independent of committed text.
     pub fn placeholder(&self) -> Option<&str> {
         self.placeholder.as_ref().map(|(s, _)| s.as_str())
@@ -132,6 +166,7 @@ impl Editor {
     pub fn multiline(value: &str) -> Self {
         let mut e = Self {
             multi: true,
+            resize: ResizeMode::Both,
             ..Default::default()
         };
         e.state.text = lines(value);
@@ -155,7 +190,7 @@ impl Editor {
                     .total_cmp(&(y - d).abs())
                     .then_with(|| (x - a).abs().total_cmp(&(x - c).abs()))
             })
-            .map(|t| t.0)
+            .map(|t| self.committed_offset(t.0))
     }
     fn navigate(&mut self, cmd: &Edit) -> bool {
         let Some(i) = self.stops.iter().position(|v| v.0 == self.state.pos) else {
@@ -204,20 +239,39 @@ impl Editor {
             ..Default::default()
         }
     }
-    /// Committed value, excluding the active composition.
+    /// Committed value for the application, including plaintext passwords.
     pub fn text(&self) -> &str {
         &self.state.text
     }
-    /// Selected committed text.
+    /// Selected committed text for the application, including plaintext passwords.
     pub fn selected(&self) -> &str {
         &self.state.text[self.state.range()]
+    }
+    /// Current selection eligible for copying. Protected and empty selections
+    /// never replace clipboard contents.
+    pub fn clipboard_text(&self) -> Option<&str> {
+        (!self.password && !self.selected().is_empty()).then(|| self.selected())
     }
     /// Whether the input method owns a provisional string.
     pub fn composing(&self) -> bool {
         self.composition.is_some()
     }
+    /// Display-safe text including any active composition.
+    pub fn display_text(&self) -> String {
+        self.display()
+    }
     /// Visible text with any composition substituted for the selection.
     pub fn display(&self) -> String {
+        if self.password {
+            let count = self.text().graphemes(true).count();
+            let visible = match &self.composition {
+                Some((pre, _)) => {
+                    count - self.selected().graphemes(true).count() + pre.graphemes(true).count()
+                }
+                None => count,
+            };
+            return MASK.repeat(visible);
+        }
         let mut s = self.state.text.clone();
         if let Some((v, _)) = &self.composition {
             s.replace_range(self.state.range(), v)
@@ -226,6 +280,26 @@ impl Editor {
     }
     pub(super) fn geometry(&self) -> (Option<usize>, Range<usize>, Range<usize>) {
         let range = self.state.range();
+        if self.password {
+            let start = masked_len(&self.text()[..range.start]);
+            if let Some((pre, cursor)) = &self.composition {
+                let (a, b) = cursor.unwrap_or_default();
+                let a = start + masked_len(&pre[..a]);
+                let b = start + masked_len(&pre[..b]);
+                return (
+                    cursor.map(|_| a),
+                    a.min(b)..a.max(b),
+                    start..start + masked_len(pre),
+                );
+            }
+            let end = start + masked_len(self.selected());
+            let pos = if self.state.pos == range.start {
+                start
+            } else {
+                end
+            };
+            return (Some(pos), start..end, 0..0);
+        }
         if let Some((v, c)) = &self.composition {
             let start = range.start;
             let (a, b) = c.unwrap_or_default();
@@ -285,7 +359,7 @@ impl Editor {
         if self.composition.take().is_some() {
             self.stops.clear()
         }
-        if self.navigate(&cmd) {
+        if !self.password && self.navigate(&cmd) {
             return;
         }
         if !matches!(cmd, Edit::Cancel | Edit::All) {
@@ -384,6 +458,31 @@ impl Scene {
         self.refresh_field(h);
         Ok(())
     }
+    /// Protect a single-line field. Apply before the first render. Application
+    /// accessors and undo history still hold the original text in memory.
+    pub fn set_password(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if enabled && e.multi {
+            return Err(Error::Invalid);
+        }
+        if e.password != enabled {
+            e.password = enabled;
+            e.stops.clear();
+            e.scroll = 0.;
+            if enabled {
+                self.set_accessible_value(h, None)?;
+            }
+            self.refresh_field(h);
+        }
+        Ok(())
+    }
     /// Set a separately colored hint. None removes it without editing the value.
     pub fn set_editor_placeholder(
         &mut self,
@@ -445,6 +544,24 @@ impl Scene {
         }
         Ok(())
     }
+    /// Request LCD glyphs on opaque, untransformed RGB editor surfaces.
+    /// Password masks request this automatically. Unsupported surfaces use grayscale.
+    pub fn set_editor_subpixel(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if e.subpixel != enabled {
+            e.subpixel = enabled;
+            self.refresh_field(h);
+        }
+        Ok(())
+    }
+
     /// Use resolved layout padding and border instead of the default editor inset.
     pub fn set_editor_layout_padding(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
@@ -549,8 +666,9 @@ impl Scene {
         }
         let [left, _, right, _] = e.padding(self.scale);
         let (size, weight) = e.font();
+        let mask = e.is_password().then(|| e.display());
         let buf = self.fonts.styled(
-            e.text(),
+            mask.as_deref().unwrap_or_else(|| e.text()),
             size * self.scale,
             weight,
             &TextStyle {
@@ -580,7 +698,7 @@ impl Scene {
                     .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
             })
             .map_or(0, |v| v.0);
-        e.place(index, extend);
+        e.place(e.committed_offset(index), extend);
         self.refresh_field(h);
     }
     /// Physical IME anchor of the focused editor after rendering.

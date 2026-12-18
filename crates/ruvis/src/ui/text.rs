@@ -20,6 +20,7 @@ pub(super) struct PhysicalGlyph {
     pub y: i32,
 }
 pub(super) struct Glyph {
+    pub ink: Option<super::Ink>,
     pub start: usize,
     pub end: usize,
     pub font_id: usize,
@@ -30,7 +31,7 @@ pub(super) struct Glyph {
 }
 impl Glyph {
     pub fn physical(&self, origin: (f32, f32)) -> PhysicalGlyph {
-        let x = ((origin.0 + self.x) * 4.).round() as i32;
+        let x = ((origin.0 + self.x) * 4. + 0.5).floor() as i32;
         PhysicalGlyph {
             x: x.div_euclid(4),
             y: (origin.1 + self.y).round() as i32,
@@ -50,7 +51,26 @@ pub(super) struct Cluster {
     pub w: f32,
     pub rtl: bool,
 }
+pub(super) struct Underline {
+    pub ink: super::Ink,
+    pub x: f32,
+    pub end: f32,
+    offset: f32,
+    thickness: f32,
+}
+impl Underline {
+    pub fn bounds(&self, origin: (f32, f32)) -> [i32; 4] {
+        let top = (origin.1 - self.offset).round() as i32;
+        [
+            (origin.0 + self.x).round() as i32,
+            top,
+            (origin.0 + self.end).round() as i32,
+            top + self.thickness.round().max(1.) as i32,
+        ]
+    }
+}
 pub(super) struct Line {
+    pub underlines: Vec<Underline>,
     pub max_ascent: f32,
     pub max_descent: f32,
     pub line_i: usize,
@@ -147,6 +167,7 @@ impl FontSystem {
         });
         Some(i)
     }
+    #[cfg(test)]
     pub fn shape(
         &mut self,
         text: &str,
@@ -154,6 +175,19 @@ impl FontSystem {
         weight: u16,
         style: &TextStyle,
         width: Option<f32>,
+    ) -> Buffer {
+        self.shape_runs(text, size, weight, style, width, &[], 1.)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_runs(
+        &mut self,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+        runs: &[super::TextRun],
+        scale: f32,
     ) -> Buffer {
         let mut stack = style.families.join(", ");
         if stack.is_empty() {
@@ -164,6 +198,15 @@ impl FontSystem {
             ", Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI Emoji, Segoe UI Symbol",
         );
         let height = style.line_height.unwrap_or(size * 1.4);
+        let ends: Vec<_> = runs
+            .iter()
+            .scan(0, |end, r| {
+                *end += r.text.len();
+                Some(*end)
+            })
+            .collect();
+        let mut base = 0;
+        let mut top = 0.;
         let mut lines = Vec::new();
         for (line_i, part) in text.split('\n').enumerate() {
             let mut b = self
@@ -178,6 +221,32 @@ impl FontSystem {
                 height,
             )));
             b.push_default(StyleProperty::OverflowWrap(parley::OverflowWrap::Anywhere));
+            let first = ends.partition_point(|&end| end <= base);
+            for (i, span) in runs.iter().enumerate().skip(first) {
+                let start = if i == 0 {
+                    0
+                } else {
+                    ends[i - 1].saturating_sub(base)
+                };
+                if start >= part.len() {
+                    break;
+                }
+                let end = (ends[i] - base).min(part.len());
+                if end <= start || !part.is_char_boundary(start) || !part.is_char_boundary(end) {
+                    continue;
+                }
+                b.push(StyleProperty::FontSize(span.size), start..end);
+                b.push(
+                    StyleProperty::FontWeight(parley::FontWeight::new(span.weight as f32)),
+                    start..end,
+                );
+                if span.italic {
+                    b.push(
+                        StyleProperty::FontStyle(parley::FontStyle::Italic),
+                        start..end,
+                    );
+                }
+            }
             let mut layout = b.build(part);
             layout.break_all_lines(width.filter(|_| style.wrap));
             for line in layout.lines() {
@@ -195,7 +264,8 @@ impl FontSystem {
                 };
                 let mut out = Line {
                     line_i,
-                    line_top: height * lines.len() as f32,
+                    line_top: top,
+                    underlines: Vec::new(),
                     line_height: height,
                     line_w: advance,
                     max_ascent: 0.,
@@ -203,8 +273,18 @@ impl FontSystem {
                     glyphs: Vec::new(),
                     clusters: Vec::new(),
                 };
+                // Inline fragment widths use the same logical grid as other
+                // intrinsic widths. Keep glyph advances unrounded inside each
+                // fragment and restart the grid on each physical line.
+                let mut previous = None;
+                let mut fragment = x;
+                let mut delta = 0.;
+                let quantize = |v: f32| (v * 64. / scale).ceil() * scale / 64.;
                 for run in line.runs() {
                     let metrics = run.font_metrics();
+                    if !runs.is_empty() && style.line_height.is_none() {
+                        out.line_height = out.line_height.max(run.font_size() * 1.4);
+                    }
                     out.max_ascent = out.max_ascent.max(metrics.ascent);
                     out.max_descent = out.max_descent.max(metrics.descent);
                     let coords: Vec<_> = run
@@ -219,6 +299,40 @@ impl FontSystem {
                     for cluster in run.visual_clusters() {
                         let range = cluster.text_range();
                         let w = cluster.advance();
+                        let index = ends.partition_point(|&end| end <= base + range.start);
+                        let span = runs.get(index);
+                        if span.is_some() && previous != Some(index) {
+                            let width = x - fragment;
+                            let extra = quantize(width) - width;
+                            if let Some(rule) = out.underlines.last_mut()
+                                && rule.end == x
+                            {
+                                rule.end += extra;
+                            }
+                            delta += extra;
+                            x += extra;
+                            gx += extra;
+                            fragment = x;
+                            previous = Some(index);
+                        }
+                        if let Some(span) = span.filter(|r| r.underline) {
+                            if let Some(rule) = out.underlines.last_mut()
+                                && rule.ink == span.ink
+                                && rule.end == x
+                                && rule.offset == metrics.underline_offset
+                                && rule.thickness == metrics.underline_size
+                            {
+                                rule.end = x + w;
+                            } else {
+                                out.underlines.push(Underline {
+                                    ink: span.ink,
+                                    x,
+                                    end: x + w,
+                                    offset: metrics.underline_offset,
+                                    thickness: metrics.underline_size,
+                                });
+                            }
+                        }
                         out.clusters.push(Cluster {
                             start: range.start,
                             end: range.end,
@@ -228,6 +342,7 @@ impl FontSystem {
                         });
                         for g in cluster.glyphs() {
                             out.glyphs.push(Glyph {
+                                ink: span.map(|r| r.ink),
                                 font_id,
                                 glyph_id: g.id as u16,
                                 size: run.font_size(),
@@ -241,8 +356,19 @@ impl FontSystem {
                         x += w;
                     }
                 }
+                if previous.is_some() {
+                    let extra = quantize(x - fragment) - (x - fragment);
+                    if let Some(rule) = out.underlines.last_mut()
+                        && rule.end == x
+                    {
+                        rule.end += extra;
+                    }
+                    out.line_w += delta + extra;
+                }
+                top += out.line_height;
                 lines.push(out);
             }
+            base += part.len() + 1;
         }
         Buffer { lines }
     }
@@ -325,7 +451,12 @@ impl GlyphCache {
                 Color::rgba(px[0], px[1], px[2], px[3])
             };
             if c.a() != 0 {
-                paint(p.left + (i % stride) as i32, (i / stride) as i32 - p.top, c);
+                let a = ((u16::from(c.a()) * u16::from(color.a()) + 127) / 255) as u8;
+                paint(
+                    p.left + (i % stride) as i32,
+                    (i / stride) as i32 - p.top,
+                    Color::rgba(c.r(), c.g(), c.b(), a),
+                );
             }
         }
     }

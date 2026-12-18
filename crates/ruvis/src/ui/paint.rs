@@ -148,6 +148,9 @@ fn border_ink(colors: [Ink; 4], local: Rect, widths: [f32; 4], p: sk::Point, acc
 // Fold opacity into a single solid paint before quantizing the source.
 // Multiple paints must first flatten into a group at full precision.
 pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
+    if n.native {
+        return false;
+    }
     let Visual::Panel(ink, _) = n.visual else {
         return false;
     };
@@ -175,7 +178,7 @@ fn blend_single(dst: &mut u32, src: [u8; 4], coverage: f32) {
     *dst = ch(r, 16) << 16 | ch(g, 8) << 8 | ch(b, 0);
 }
 
-fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
+pub(super) fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
     if coverage == 1. && alpha(ink) == 255 {
         *dst = solid(ink, accent);
         return;
@@ -320,17 +323,29 @@ fn draw_aligned(
     scale: f32,
     font_system: &mut FontSystem,
     cache: &mut GlyphCache,
-    color: impl Fn(usize, usize, usize) -> Color,
+    color: impl Fn(usize, usize, usize, Option<Ink>) -> Color,
     callback: impl FnMut(i32, i32, u32, u32, Color),
 ) {
     let mut callback = callback;
     for run in aligned_runs(buffer, scale) {
+        for rule in &run.underlines {
+            let [l, t, r, b] = rule.bounds(origin(run.line_i, run.line_y));
+            if r > l {
+                callback(
+                    l,
+                    t,
+                    (r - l) as u32,
+                    (b - t) as u32,
+                    color(run.line_i, 0, 0, Some(rule.ink)),
+                );
+            }
+        }
         for glyph in &run.glyphs {
             let g = glyph.physical(origin(run.line_i, run.line_y));
             cache.with_pixels(
                 font_system,
                 g.cache_key,
-                color(run.line_i, glyph.start, glyph.end),
+                color(run.line_i, glyph.start, glyph.end, glyph.ink),
                 |x, y, c| callback(x + g.x, y + g.y, 1, 1, c),
             );
         }
@@ -381,7 +396,9 @@ impl Scene {
                 height: f.height,
             });
         }
-        let b = self.fonts.styled(t, *size, *weight, &n.text_style, width);
+        let b = self
+            .fonts
+            .styled_runs(t, *size, *weight, &n.text_style, width, &n.runs, 1.);
         let mut m = TextMetrics {
             baseline: 0.,
             width: 0.,
@@ -460,13 +477,28 @@ impl Fonts {
         style: &TextStyle,
         width: Option<f32>,
     ) -> Rc<Buffer> {
-        if let Some(hit) = self.shapes.iter().rev().find(|s| {
-            s.size == size
-                && s.weight == weight
-                && s.text == text
-                && s.style == *style
-                && s.width == width
-        }) {
+        self.styled_runs(text, size, weight, style, width, &[], 1.)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn styled_runs(
+        &mut self,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+        runs: &[TextRun],
+        scale: f32,
+    ) -> Rc<Buffer> {
+        if runs.is_empty()
+            && let Some(hit) = self.shapes.iter().rev().find(|s| {
+                s.size == size
+                    && s.weight == weight
+                    && s.text == text
+                    && s.style == *style
+                    && s.width == width
+            })
+        {
             return Rc::clone(&hit.buffer);
         }
         #[cfg(feature = "desktop")]
@@ -475,7 +507,22 @@ impl Fonts {
         }
         let system = self.system.get_or_insert_with(FontSystem::new);
         use unicode_segmentation::UnicodeSegmentation;
-        let mut build = |value: &str| system.shape(value, size, weight, style, width);
+        let scaled;
+        let runs = if scale != 1. && !runs.is_empty() {
+            scaled = runs
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.size *= scale;
+                    r
+                })
+                .collect::<Vec<_>>();
+            scaled.as_slice()
+        } else {
+            runs
+        };
+        let mut build =
+            |value: &str| system.shape_runs(value, size, weight, style, width, runs, scale);
         let line = if style.ellipsis {
             text.lines().next().unwrap_or("")
         } else {
@@ -496,7 +543,7 @@ impl Fonts {
             }
         }
         let buffer = Rc::new(buffer);
-        if text.len() <= 256 {
+        if runs.is_empty() && text.len() <= 256 {
             if self.shapes.len() == 32 {
                 self.shapes.pop_front();
             }
@@ -523,13 +570,15 @@ impl Fonts {
         weight: u16,
         style: &TextStyle,
         width: Option<f32>,
+        runs: &[TextRun],
     ) -> LeafMetrics {
         use std::hash::{Hash, Hasher};
         const CAPACITY: usize = 1024;
         // Neither the advance nor the vertical metrics of unwrapped,
         // untruncated text depend on horizontal alignment space.
         let width = width.filter(|_| style.wrap || style.ellipsis);
-        let cacheable = text.len() <= 128
+        let cacheable = runs.is_empty()
+            && text.len() <= 128
             && style.families.len() <= 16
             && style
                 .families
@@ -565,7 +614,7 @@ impl Fonts {
         } else {
             None
         };
-        let buffer = self.styled(text, size, weight, style, width);
+        let buffer = self.styled_runs(text, size, weight, style, width, runs, 1.);
         let mut m = Size::<f32>::ZERO;
         for line in buffer.layout_runs() {
             m.width = m.width.max(line.line_w);
@@ -611,7 +660,7 @@ impl Fonts {
     pub(super) fn measure(&mut self, v: &Visual) -> Size<f32> {
         match v {
             Visual::Text(text, size, w, _) => {
-                self.leaf_metrics(text, *size, *w, &TextStyle::default(), None)
+                self.leaf_metrics(text, *size, *w, &TextStyle::default(), None, &[])
                     .size
             }
             Visual::Picture(image) => {
@@ -676,7 +725,6 @@ impl Fonts {
                 );
             }
             Visual::Text(_, _, _, ink) => {
-                let [r, g, b] = rgb(ink);
                 let [left, top, _] = node.text_insets.map(|v| (v * scale).round());
                 let limit = node.label_width(scale);
                 let buffer = node.label_buffer(self, scale, limit);
@@ -690,12 +738,13 @@ impl Fonts {
                     scale,
                     self.system.as_mut().unwrap(),
                     &mut self.cache,
-                    |_, _, _| Color::rgb(r, g, b),
+                    |_, _, _, span| {
+                        let ink = span.unwrap_or(*ink);
+                        let [r, g, b] = rgb(&ink);
+                        Color::rgba(r, g, b, alpha(ink))
+                    },
                     |x, y, w, h, c| {
                         let (x, y) = (x + left as i32, y + top as i32);
-                        // Apply ink opacity to both glyph masks and color glyphs.
-                        let a = ((u16::from(c.a()) * u16::from(alpha(*ink)) + 127) / 255) as u8;
-                        let c = Color::rgba(c.r(), c.g(), c.b(), a);
                         // Swash usually emits one coverage pixel at a time. Avoid
                         // constructing a fill pipeline unless glyphs overlap.
                         if w == 1 && h == 1 && (x as u32) < width && (y as u32) < height {
@@ -901,6 +950,17 @@ impl Scene {
         focused: Option<Handle>,
         stats: &mut Stats,
     ) -> Result<u32, Error> {
+        let native = if self.nodes[&cmd.node.1].native {
+            Some((
+                self.semantics(cmd.node).ok_or(Error::Invalid)?.1.clone(),
+                ControlState {
+                    hover: self.input.native_hover == Some(cmd.node),
+                    ..self.control_state(cmd.node)?
+                },
+            ))
+        } else {
+            None
+        };
         let n = self.nodes.get_mut(&cmd.node.1).unwrap();
         let [x, y, right, bottom] = local.edges();
         let w = right.abs_diff(x);
@@ -940,22 +1000,41 @@ impl Scene {
             }
         }) {
             let pad = u32::from(text && (u64::from(w) + 1) * (u64::from(h) + 1) <= 32_000_000);
-            n.layer = Some(self.fonts.raster(
-                n,
-                w + pad,
-                h + pad,
-                self.scale * density as f32,
-                self.accent,
-            )?);
-            if let Some(e) = &mut n.editor {
+            n.layer = if let Some((role, state)) = native {
+                if u64::from(w) * u64::from(h) > 32_000_000 {
+                    return Err(Error::Surface);
+                }
+                let mut layer = Pixmap::new(w, h).ok_or(Error::Surface)?;
+                forms::draw(
+                    &mut layer,
+                    &role,
+                    state,
+                    n.progress.as_deref(),
+                    self.scale,
+                    self.appearance == Appearance::Dark,
+                );
+                Some(layer)
+            } else {
+                Some(self.fonts.raster(
+                    n,
+                    w + pad,
+                    h + pad,
+                    self.scale * density as f32,
+                    self.accent,
+                )?)
+            };
+            if n.editor.is_some() {
+                let border = self.layout.layout(cmd.node.1).unwrap().border;
                 self.fonts.field(
-                    n.layer.as_mut().unwrap(),
-                    e,
+                    n,
                     self.scale,
                     focused == Some(cmd.node),
                     self.accent,
-                    &n.text_style,
+                    border,
                 );
+                if n.editor.as_ref().unwrap().resize != ResizeMode::None {
+                    resize::paint_grip(n.layer.as_mut().unwrap(), self.scale, border);
+                }
             }
             if self.fonts.cache.image_cache.len() > 1024
                 || matches!(n.visual,Visual::Text(_,size,_,_) if size*self.scale>128.)
@@ -1010,6 +1089,7 @@ impl Scene {
                     self.paint_bars(h, area)
                 }
                 if let Some(h) = g.outline {
+                    self.paint_indicator(h, area);
                     if let Some((stroke, color, radii)) = self.inset_outline(h) {
                         let n = &self.nodes[&h.1];
                         let local = n.local.unwrap();
@@ -1035,7 +1115,7 @@ impl Scene {
                                 }
                             }
                         }
-                    } else {
+                    } else if self.draws_focus_ring(h) {
                         self.paint_focus(area)
                     }
                 }
@@ -1072,7 +1152,9 @@ impl Scene {
             let node = &self.nodes[&cmd.node.1];
             let local = node.local.unwrap();
             let transformed = node.transformed;
-            let focus = node.inset_outline.is_some() || self.draws_focus_ring(cmd.node);
+            let focus = node.indicator.is_some()
+                || node.inset_outline.is_some()
+                || self.draws_focus_ring(cmd.node);
             let bars = self
                 .scrollbars(cmd.node)
                 .iter()
@@ -1274,10 +1356,11 @@ impl Scene {
                 continue;
             };
             let n = node;
-            if matches!(n.visual, Visual::Empty) && n.editor.is_none() {
+            if !n.native && matches!(n.visual, Visual::Empty) && n.editor.is_none() {
                 continue;
             }
             if let Visual::Panel(ink, radius) = n.visual
+                && !n.native
                 && (radius > 0.
                     || single
                     || n.editor.is_some()
@@ -1450,6 +1533,7 @@ impl Scene {
                 }
             }
             if let Visual::Panel(ink, 0.) = n.visual
+                && !n.native
                 && n.editor.is_none()
             {
                 if cmd.node.1 != self.root || base.is_none() {
@@ -1476,16 +1560,26 @@ impl Scene {
                 let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
                 let width = n.label_width(self.scale);
                 let color = solid(*ink, self.accent);
+                // Retain the unsnapped text origin relative to the raster box.
+                let offset = n.lcd_offset(self.scale);
                 if n.lcd_layer
                     .as_ref()
-                    .is_none_or(|cache| cache.width != width)
+                    .is_none_or(|cache| cache.width != width || cache.offset != offset)
                 {
-                    let layer = lcd::Layer::build(n, &mut self.fonts, self.scale, width, color);
+                    let layer = lcd::Layer::build(
+                        n,
+                        &mut self.fonts,
+                        self.scale,
+                        width,
+                        color,
+                        offset,
+                        self.accent,
+                    );
                     stats.rasterized += usize::from(layer.is_some());
                     self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer;
                 }
                 if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {
-                    layer.paint(&mut self.pixels, stride, clip, color, [x + left, y + top]);
+                    layer.paint(&mut self.pixels, stride, clip, [x + left, y + top]);
                     stats.painted += 1;
                     if let Some(t) = text_start {
                         stats.text_paint_time += t.elapsed();
@@ -1493,6 +1587,12 @@ impl Scene {
                     continue;
                 }
             }
+            // A fallback pixmap is limited to its own box even when the LCD
+            // glyphs would have covered a fractional edge outside that box.
+            #[cfg(windows)]
+            let Some(clip) = clip.intersection(cmd.bounds) else {
+                continue;
+            };
             let density = self.prepare_layer(cmd, local, transformed, focused, stats)?;
             stats.painted += 1;
             let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
@@ -1560,14 +1660,16 @@ impl Scene {
 impl Fonts {
     fn field(
         &mut self,
-        layer: &mut Pixmap,
-        e: &mut Editor,
+        node: &mut Node,
         scale: f32,
         focused: bool,
         accent: u32,
-        style: &TextStyle,
+        _border: taffy::Rect<f32>,
     ) {
         use unicode_segmentation::UnicodeSegmentation;
+        let layer = node.layer.as_mut().unwrap();
+        let e = node.editor.as_mut().unwrap();
+        let style = &node.text_style;
         let text = e.display();
         let [pl, pt, pr, pb] = e.padding(scale);
         let right = layer.width() as f32 - pr;
@@ -1735,7 +1837,7 @@ impl Fonts {
             anti_alias: false,
             ..Default::default()
         };
-        let mut rect = |x: f32, y: f32, w: f32, h: f32, c: Color| {
+        let mut rect = |layer: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Color| {
             let x0 = (left + x).max(pl);
             let y0 = (top + y).max(pt);
             let x1 = (left + x + w).min(right);
@@ -1754,42 +1856,94 @@ impl Fonts {
         };
         // One translucent highlight above the actual panel or ancestor surface.
         for (x, y, end) in highlights {
-            rect(x, y, end - x, line, Color::rgba(0, 65, 198, 204));
+            rect(layer, x, y, end - x, line, Color::rgba(0, 65, 198, 204));
         }
         for (x, y, w, h, c) in marks {
-            rect(x, y, w, h, c)
+            rect(layer, x, y, w, h, c)
         }
         // Include the fractional origin in the glyph cache key. Applying
         // it after rasterization loses the subpixel phase of aligned text.
-        draw_aligned(
-            &buf,
-            |_, y| (paint_left, y),
-            scale,
-            self.system.as_mut().unwrap(),
-            &mut self.cache,
-            |row, start, end| {
-                if !selection.is_empty() && selected(starts[row] + start, starts[row] + end) {
-                    Color::rgb(255, 255, 255)
-                } else {
-                    ink.map(color).unwrap_or(Color::rgb(32, 33, 57))
-                }
-            },
-            |x, y, w, h, c| {
-                rect(
-                    x as f32 - left,
-                    y as f32 + baseline_shift,
-                    w as f32,
-                    h as f32,
-                    c,
+        #[cfg(windows)]
+        // Only a layout-derived content box supplies the panel insets needed
+        // to precompose RGB samples. Preserve default native editor rendering.
+        let lcd = if let Visual::Panel(bg, radius) = node.visual
+            && (e.subpixel || e.is_password())
+            && e.layout_padding
+            && alpha(bg) == 255
+            && node.gradient.is_none()
+            && !node.transformed
+            && ink.is_none_or(|v| alpha(v) == 255)
+            && let Some(clip) = Rect::new(
+                pl.round() as i32,
+                pt.round() as i32,
+                right.round() as i32,
+                bottom.round() as i32,
+            ) {
+            let [l, t, r, b] = clip.edges();
+            let insets = [l, t, layer.width() as i32 - r, layer.height() as i32 - b];
+            let radius = node.decoration.radii.into_iter().fold(radius, f32::max) * scale;
+            let inside = insets
+                .into_iter()
+                .zip(widths(_border, scale))
+                .all(|(v, border)| v as f32 >= border)
+                && (l.min(insets[2]) as f32 >= radius || t.min(insets[3]) as f32 >= radius);
+            inside
+                && lcd::Layer::shape(
+                    self,
+                    &buf,
+                    scale,
+                    accent,
+                    |_, y| (paint_left, y + top + baseline_shift),
+                    |row, glyph| {
+                        if selected(starts[row] + glyph.start, starts[row] + glyph.end) {
+                            0xffffff
+                        } else {
+                            ink.map_or(0x202139, |v| solid(v, accent))
+                        }
+                    },
                 )
-            },
-        );
+                .is_some_and(|glyphs| {
+                    glyphs.paint_field(layer, clip, solid(bg, accent));
+                    true
+                })
+        } else {
+            false
+        };
+        #[cfg(not(windows))]
+        let lcd = false;
+        if !lcd {
+            draw_aligned(
+                &buf,
+                |_, y| (paint_left, y),
+                scale,
+                self.system.as_mut().unwrap(),
+                &mut self.cache,
+                |row, start, end, _| {
+                    if !selection.is_empty() && selected(starts[row] + start, starts[row] + end) {
+                        Color::rgb(255, 255, 255)
+                    } else {
+                        ink.map(color).unwrap_or(Color::rgb(32, 33, 57))
+                    }
+                },
+                |x, y, w, h, c| {
+                    rect(
+                        layer,
+                        x as f32 - left,
+                        y as f32 + baseline_shift,
+                        w as f32,
+                        h as f32,
+                        c,
+                    )
+                },
+            );
+        }
         if focused
             && !e.is_read_only()
             && cursor.is_some()
             && (selection.is_empty() || !pre.is_empty())
         {
             rect(
+                layer,
                 caret_x - left,
                 cy,
                 scale.max(1.),

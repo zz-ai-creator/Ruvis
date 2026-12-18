@@ -1,0 +1,148 @@
+#![cfg(feature = "ui")]
+use ruvis::ui::{taffy::prelude::*, *};
+
+fn add(s: &mut Scene, name: &str, role: Role, w: f32, h: f32) -> Handle {
+    let n = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(w),
+                    height: length(h),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    s.control(n, name, role).unwrap();
+    n
+}
+fn key(s: &mut Scene, key: &str, pressed: bool) -> Option<bool> {
+    s.button_key(&KeyInput {
+        key: key.into(),
+        pressed,
+        ..Default::default()
+    })
+}
+#[test]
+fn navigation_actions_and_landmarks() {
+    let mut s = Scene::new(320, 64, 1.).unwrap();
+    let title = add(&mut s, "Page", Role::Heading(1), 50., 32.);
+    assert!(s.control(title, "Title", Role::Heading(0)).is_err());
+    assert!(s.control(title, "Title", Role::Heading(7)).is_err());
+    add(&mut s, "Settings", Role::Form, 50., 32.);
+    let link = add(&mut s, "Details", Role::Link, 50., 32.);
+    let choice = add(&mut s, "Archive", Role::Checkbox(false), 13., 13.);
+    let radio = add(&mut s, "Primary", Role::Radio(false), 13., 13.);
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(link));
+    for k in ["Space", " "] {
+        for edge in [true, false] {
+            assert_eq!(key(&mut s, k, edge), Some(false));
+        }
+    }
+    assert_eq!(key(&mut s, "Enter", true), Some(true));
+    assert_eq!(s.dispatch(Input::Activate), Some(link));
+    assert_eq!(key(&mut s, "Enter", false), Some(false));
+    for h in [choice, radio] {
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(h));
+        assert_eq!(key(&mut s, "Enter", true), Some(false));
+        assert_eq!(key(&mut s, "Space", true), Some(false));
+        assert_eq!(key(&mut s, "Space", false), Some(true));
+        assert_eq!(s.dispatch(Input::Activate), Some(h));
+        s.set_disabled(h, true).unwrap();
+        assert_ne!(s.dispatch(Input::Click(h)), Some(h));
+        s.set_disabled(h, false).unwrap();
+        s.dispatch(Input::Focus(h));
+    }
+}
+
+fn controls(z: u32) -> (Scene, Handle, Handle, Handle) {
+    let mut s = Scene::new(256 * z, 32 * z, z as f32).unwrap();
+    let a = add(&mut s, "Accept", Role::Checkbox(false), 13., 13.);
+    let b = add(&mut s, "Size", Role::Radio(true), 13., 13.);
+    let c = add(&mut s, "Load", Role::ProgressBar, 144., 16.);
+    let d = add(&mut s, "Pick", Role::Select(false), 64., 32.);
+    for h in [a, b, c] {
+        s.set_native_appearance(h, true).unwrap();
+    }
+    s.set_progress(c, Some(40.), 100.).unwrap();
+    s.set_select_indicator(d, Some(Ink::Rgb(0))).unwrap();
+    (s, a, c, d)
+}
+
+#[test]
+fn indicator_state_and_damage() {
+    for z in [1, 2] {
+        let (mut s, a, c, d) = controls(z);
+        s.render().unwrap();
+        let pixel =
+            |s: &Scene, x: usize, y: usize| s.pixels()[(y * 256 * z as usize + x) * z as usize];
+        assert_eq!(pixel(&s, 6, 6), 0xffffff);
+        assert_eq!(pixel(&s, 19, 6), 0x0075ff);
+        assert_eq!(pixel(&s, 50, 8), 0x0075ff);
+        assert_eq!(pixel(&s, 84, 8), 0xefefef);
+        assert!(
+            s.pixels()
+                .chunks(256 * z as usize)
+                .any(|row| row[170 * z as usize..].iter().any(|&p| p != 0xffffff))
+        );
+        s.set_select_indicator(d, None).unwrap();
+        s.control(a, "Accept", Role::Checkbox(true)).unwrap();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 3, 3), 0x0075ff);
+        assert!(
+            s.pixels()
+                .chunks(256 * z as usize)
+                .all(|row| row[170 * z as usize..].iter().all(|&p| p == 0xffffff))
+        );
+        s.pointer_move(4, 4);
+        s.render().unwrap();
+        assert_ne!(pixel(&s, 3, 3), 0x0075ff);
+        s.pointer_leave();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 3, 3), 0x0075ff);
+        s.set_disabled(a, true).unwrap();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 3, 3), 0xd1d1d1);
+        s.set_native_appearance(a, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 3, 3), 0xffffff);
+        assert!(s.set_progress(c, Some(f64::NAN), 3.).is_err());
+        s.set_progress(c, Some(11.), 10.).unwrap();
+        assert_eq!(s.progress(c), Some((Some(10.), 10.)));
+        s.set_progress(c, None, 10.).unwrap();
+        s.render().unwrap();
+        let before = s.pixels().to_vec();
+        s.tick(s.deadline().unwrap());
+        s.render().unwrap();
+        assert_ne!(before, s.pixels());
+        s.control(c, "Status", Role::Label).unwrap();
+        assert!(s.deadline().is_none());
+        assert_eq!(s.progress(c), None);
+    }
+}
+
+#[cfg(all(feature = "gles", windows))]
+#[test]
+#[ignore = "Requires ANGLE beside the executable"]
+fn controls_angle() {
+    for z in [1, 2] {
+        let (mut s, _, _, _) = controls(z);
+        s.render().unwrap();
+        let before = s.pixels().to_vec();
+        let result = s.render_angle().unwrap();
+        assert!(result.gpu_renderer.is_some());
+        assert_eq!(
+            s.pixels()
+                .iter()
+                .zip(&before)
+                .filter(|(a, b)| a != b)
+                .count(),
+            0
+        );
+    }
+}
