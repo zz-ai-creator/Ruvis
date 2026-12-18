@@ -1,5 +1,6 @@
 """Stage an ANGLE pair from a single trusted Chrome distribution for CI only."""
 from pathlib import Path
+import ctypes
 import hashlib
 import shutil
 import sys
@@ -17,6 +18,11 @@ for egl in sorted(root.rglob("libEGL" + suffix)):
         for lib in (gles, egl):
             print(lib.name, hashlib.sha256(lib.read_bytes()).hexdigest())
             shutil.copyfile(lib, dest / lib.name)
+        # Check the standard public exports independently of GPU availability.
+        libraries = [ctypes.CDLL(str(dest / lib.name)) for lib in (gles, egl)]
+        for library, entry in zip(libraries, ("glGetString", "eglGetProcAddress")):
+            getattr(library, entry)
+            print("Resolved", entry)
         break
 else:
     raise SystemExit("Missing matched ANGLE libraries")

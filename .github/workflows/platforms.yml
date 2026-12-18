@@ -22,6 +22,15 @@ jobs:
       - if: matrix.backend == 'gles'
         id: chrome
         uses: browser-actions/setup-chrome@v2
+        with:
+          # Only native libraries from this archive are used by the probe.
+          chrome-version: '131.0.6778.204'
+      - if: matrix.backend == 'gles' && runner.os == 'Windows'
+        run: Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion
+      - if: matrix.backend == 'gles' && runner.os == 'macOS'
+        run: system_profiler SPDisplaysDataType
+      - if: matrix.backend == 'gles' && runner.os == 'Linux'
+        run: ls -l /dev/dri || echo "No DRM devices"
       - if: matrix.backend == 'gles'
         run: python tools/platform/stage.py "${{ steps.chrome.outputs.chrome-path }}" target/debug/examples
       - shell: bash
