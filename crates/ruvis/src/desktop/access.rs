@@ -80,6 +80,15 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Role::Option(v) | Role::Tab(v) = role {
             n.set_selected(*v)
         }
+        if matches!(role, Role::Separator | Role::TabList | Role::RadioGroup)
+            && let Some(vertical) = scene.orientation_vertical(d.node)
+        {
+            n.set_orientation(if vertical {
+                accesskit::Orientation::Vertical
+            } else {
+                accesskit::Orientation::Horizontal
+            });
+        }
         if let Some(v) = scene.expanded(d.node) {
             n.set_expanded(v);
         }
@@ -188,6 +197,53 @@ mod tests {
     }
     fn text(value: &str) -> Visual {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
+    }
+
+    #[test]
+    fn orientation_is_semantic_and_resets_on_role_change() {
+        use accesskit::Orientation::{Horizontal, Vertical};
+        let mut s = Scene::new(120, 48, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        assert!(s.set_orientation_vertical(h, true).is_err());
+        s.render().unwrap();
+        let bounds = s.layout_bounds(h).unwrap();
+        for (role, expected, default) in [
+            (Role::Separator, accesskit::Role::Splitter, Some(Horizontal)),
+            (Role::TabList, accesskit::Role::TabList, None),
+            (Role::RadioGroup, accesskit::Role::RadioGroup, None),
+        ] {
+            s.control(h, "Items", role.clone()).unwrap();
+            for (setting, axis) in [
+                (None, default),
+                (Some(false), Some(Horizontal)),
+                (Some(true), Some(Vertical)),
+            ] {
+                if let Some(vertical) = setting {
+                    s.set_orientation_vertical(h, vertical).unwrap();
+                    s.control(h, "Updated", role.clone()).unwrap();
+                }
+                s.render().unwrap();
+                assert_eq!(s.orientation_vertical(h), axis.map(|v| v == Vertical));
+                let t = tree(&s, "Test");
+                let n = &t
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == h.access_id())
+                    .unwrap()
+                    .1;
+                assert_eq!(n.role(), expected);
+                assert_eq!(n.orientation(), axis);
+                assert!(!n.supports_action(Action::Focus));
+                assert!(!n.supports_action(Action::Click));
+                assert_eq!(t.focus, s.root().access_id());
+                assert_eq!(s.layout_bounds(h).unwrap(), bounds);
+            }
+        }
+        s.control(h, "Text", Role::Label).unwrap();
+        assert_eq!(s.orientation_vertical(h), None);
+        assert!(s.set_orientation_vertical(h, true).is_err());
+        s.remove(h).unwrap();
+        assert!(s.set_orientation_vertical(h, true).is_err());
     }
 
     #[test]

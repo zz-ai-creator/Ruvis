@@ -103,6 +103,7 @@ pub(super) struct Interaction {
     values: HashMap<Handle, String>,
     labels: HashMap<Handle, Handle>,
     expanded: HashMap<Handle, bool>,
+    vertical: HashMap<Handle, bool>,
     relations: HashMap<Handle, Handle>,
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
@@ -147,6 +148,14 @@ impl Scene {
         if role != Role::ProgressBar && self.nodes[&h.1].progress.is_some() {
             self.sync_progress_clock(h)?;
             self.nodes.get_mut(&h.1).unwrap().progress = None;
+        }
+        if self
+            .input
+            .controls
+            .get(&h)
+            .is_some_and(|(_, previous)| previous != &role)
+        {
+            self.input.vertical.remove(&h);
         }
         self.input.controls.insert(h, (label, role));
         Ok(())
@@ -340,6 +349,31 @@ impl Scene {
     pub fn captured(&self) -> Option<Handle> {
         self.input.capture
     }
+    /// Set the accessibility orientation after registering a separator, tab list
+    /// or radio group. This does not affect layout or keyboard navigation.
+    pub fn set_orientation_vertical(&mut self, h: Handle, vertical: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if !matches!(
+            self.input.controls.get(&h),
+            Some((_, Role::Separator | Role::TabList | Role::RadioGroup))
+        ) {
+            return Err(Error::Invalid);
+        }
+        if self.input.vertical.insert(h, vertical) != Some(vertical) {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// Separators default to horizontal. Groups without an explicit axis return None.
+    pub fn orientation_vertical(&self, h: Handle) -> Option<bool> {
+        match self.semantics(h)?.1 {
+            Role::Separator => Some(self.input.vertical.get(&h).copied().unwrap_or(false)),
+            Role::TabList | Role::RadioGroup => self.input.vertical.get(&h).copied(),
+            _ => None,
+        }
+    }
+
     /// Set an optional expanded state independent of the control role.
     pub fn set_expanded(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
         self.check(h)?;
@@ -525,6 +559,7 @@ impl Scene {
         self.input.descriptions.remove(&h);
         self.input.controls.remove(&h);
         self.input.skip_tab.remove(&h);
+        self.input.vertical.remove(&h);
         self.input.expanded.remove(&h);
         self.input.relations.retain(|k, v| *k != h && *v != h);
         self.input.menus.remove(&h);
