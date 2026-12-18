@@ -1000,3 +1000,95 @@ fn fraction_shift_angle() {
         println!("{}", stats.gpu_renderer.unwrap());
     });
 }
+
+fn check_inset_shadow(mut draw: impl FnMut(&mut Scene)) {
+    for z in [1, 2] {
+        let mut s = Scene::new(80 * z, 48 * z, z as f32).unwrap();
+        let mut style = at(0., 0., 64., 32.);
+        style.border = Rect {
+            left: length(3.),
+            right: length(2.),
+            top: length(1.),
+            bottom: length(4.),
+        };
+        style.padding = Rect::length(5.);
+        let h = s.append(s.root(), style, panel(0xffffff)).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0x008800)),
+                radii: [6.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.control(h, "Target", Role::Button).unwrap();
+        draw(&mut s);
+        let original = s.pixels().to_vec();
+        let bounds = s.layout_bounds(h).unwrap();
+        let pixel = |s: &Scene, x: u32, y: u32| s.pixels()[((y * 80 * z + x) * z) as usize];
+        assert!(s.set_inset_shadow(h, Some((-1., Ink::Accent))).is_err());
+        assert!(
+            s.set_inset_shadow(h, Some((f32::NAN, Ink::Accent)))
+                .is_err()
+        );
+        s.set_inset_shadow(h, Some((2., Ink::Rgb(0x0000ff))))
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(s.layout_bounds(h).unwrap(), bounds);
+        for (x, y) in [(2, 16), (62, 16), (32, 0), (32, 28)] {
+            assert_eq!(pixel(&s, x, y), 0x008800);
+        }
+        for (x, y) in [
+            (3, 16),
+            (4, 16),
+            (60, 16),
+            (61, 16),
+            (32, 1),
+            (32, 2),
+            (32, 26),
+            (32, 27),
+        ] {
+            assert_eq!(pixel(&s, x, y), 0x0000ff);
+        }
+        assert_eq!(pixel(&s, 5, 16), 0xffffff);
+        assert_eq!(pixel(&s, 0, 0), 0xffffff);
+        s.set_inset_outline(h, Some((1., Ink::Rgb(0xff0000))))
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(pixel(&s, 32, 0), 0xff0000);
+        assert_eq!(pixel(&s, 32, 1), 0x0000ff);
+        s.set_inset_outline(h, None).unwrap();
+        let child = s.append(h, at(16., 0., 8., 6.), panel(0x112233)).unwrap();
+        draw(&mut s);
+        assert_eq!(pixel(&s, 20, 1), 0x112233);
+        s.remove(child).unwrap();
+        s.set_inset_shadow(h, None).unwrap();
+        draw(&mut s);
+        assert_eq!(s.pixels(), original);
+        s.set_inset_shadow(h, Some((64., Ink::Rgb(0x334455))))
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(pixel(&s, 32, 16), 0x334455);
+        s.set_inset_shadow(h, Some((0., Ink::Accent))).unwrap();
+        draw(&mut s);
+        assert_eq!(s.pixels(), original);
+    }
+}
+
+#[test]
+fn inset_shadow_software() {
+    check_inset_shadow(|s| {
+        s.render().unwrap();
+    });
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn inset_shadow_angle() {
+    check_inset_shadow(|s| {
+        let stats = s.render_angle().unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        println!("{}", stats.gpu_renderer.unwrap());
+    });
+}

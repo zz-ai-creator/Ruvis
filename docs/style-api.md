@@ -157,3 +157,7 @@ Corners use `Decoration::radii` in top-left, top-right, bottom-right, bottom-lef
 `loop_translate_x(h, from, to, duration, ease)` uses fractions of the current width. `loop_opacity(h, [start, middle, end], duration, ease)` eases each half of the cycle. The clock samples elapsed time modulo the duration, including after skipped frames. For deterministic playback set the start with `set_clock_time(Some(start))` and tick at absolute sample times. Use `stop(id)` to retain the last sample and restore the desired static values with `set_translate_x_fraction` and `set_opacity`.
 
 `ui::prefers_reduced_motion()` reads the Windows desktop client-area animation setting. Other builds and unavailable settings return false. Hosts decide which animations to replace or stop.
+
+## Inset shadows
+
+`Scene::set_inset_shadow(h, Some((spread, ink)))` paints one zero-offset, zero-blur shadow inward from the rounded padding edge. Spread is a nonnegative logical length. The shadow leaves layout and hit testing unchanged. Descendant content, inset outlines and keyboard focus indicators paint above it. Use `None` or zero spread to clear the shadow independently of outer shadows and outlines.

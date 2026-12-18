@@ -215,6 +215,14 @@ impl Scene {
         if !n.clip_children {
             return None;
         }
+        let mask = self.padding_mask(h)?;
+        if mask.radii == [0.; 4] && mask.edges == n.paint_edges() {
+            return None;
+        }
+        Some(mask)
+    }
+    pub(super) fn padding_mask(&self, h: Handle) -> Option<paint::GroupMask> {
+        let n = &self.nodes[&h.1];
         n.local?;
         let [l, t, r, b] = n.paint_edges();
         let [left, top, right, bottom] =
@@ -236,9 +244,6 @@ impl Scene {
         let limit = ((r - l).min(b - t) * 0.5).max(0.);
         let radii =
             std::array::from_fn(|i| ((corners[i] * self.scale).min(limit) - inset[i]).max(0.));
-        if radii == [0.; 4] && inset == [0.; 4] {
-            return None;
-        }
         Some(paint::GroupMask {
             inverse: n.inverse,
             edges,

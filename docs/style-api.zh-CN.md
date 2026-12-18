@@ -128,3 +128,7 @@ Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会�
 `loop_translate_x(h, from, to, duration, ease)` 按自身当前宽度的比例平移。`loop_opacity(h, [start, middle, end], duration, ease)` 分别对前后半周期应用缓动。时钟按经过时间对周期取模，跳帧后仍保持时间相位。确定性播放时用 `set_clock_time(Some(start))` 设置起点，按绝对时间调用 `tick`。调用 `stop(id)` 保留最后一次采样，再用 `set_translate_x_fraction` 和 `set_opacity` 恢复静态值。
 
 `ui::prefers_reduced_motion()` 读取 Windows 桌面的客户区动画设置。其他构建或读取失败时返回 false。宿主决定如何替换或停止动画。
+
+## 内阴影
+
+`Scene::set_inset_shadow(h, Some((spread, ink)))` 从内边距盒的圆角外缘向内绘制单层、无偏移、零模糊的阴影。扩展距离为非负逻辑长度，布局和命中区域保持不变。子内容、内描边和键盘焦点指示绘制在阴影上方。使用 `None` 或零扩展距离可单独清除内阴影，外阴影与描边保持不变。

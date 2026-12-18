@@ -229,6 +229,20 @@ impl Scene {
         self.dirty = true;
         Ok(())
     }
+    /// Paint a zero-offset, zero-blur inset shadow above the panel background
+    /// and below descendants. The spread is in logical pixels. None or zero clears it.
+    pub fn set_inset_shadow(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some_and(|(spread, _)| !spread.is_finite() || spread < 0.) {
+            return Err(Error::Invalid);
+        }
+        let value = value.filter(|(spread, _)| *spread > 0.);
+        if self.nodes[&h.1].inset_shadow != value {
+            self.nodes.get_mut(&h.1).unwrap().inset_shadow = value;
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
     /// Paint a solid outline inward from the outer edge, above descendants.
     /// Width is logical. None or zero restores the normal focus ring policy.
     pub fn set_inset_outline(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {

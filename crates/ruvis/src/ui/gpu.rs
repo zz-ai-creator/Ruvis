@@ -675,7 +675,8 @@ impl Backend for Graphics {
                         q[7][2] = width;
                         q
                     });
-                let simple = !s.texture_node(cmd.node)
+                let simple = n.inset_shadow.is_none()
+                    && !s.texture_node(cmd.node)
                     && !n.native
                     && n.indicator.is_none()
                     && n.visible_axes == [false; 2]
@@ -816,6 +817,19 @@ impl Backend for Graphics {
                             q[5] = [n.clip_radius * s.scale; 4];
                         }
                         self.driver.draw_stream(t.id, q);
+                    }
+                    if let Some((spread, ink)) = s.nodes[&cmd.node.1].inset_shadow
+                        && let Some(mask) = s.padding_mask(cmd.node)
+                        && mask.edges[0] < mask.edges[2]
+                        && mask.edges[1] < mask.edges[3]
+                    {
+                        let mut shadow = quad(local, clip, 0., 1.);
+                        shadow[1] = mask.edges;
+                        shadow[5] = mask.radii;
+                        shadow[6] = rgba(ink, s.accent);
+                        shadow[7][2] = spread * s.scale;
+                        shadow[8] = [spread * s.scale; 4];
+                        self.driver.add(shadow);
                     }
                     if let Some((ink, x, y, side)) = s.indicator_geometry(cmd.node) {
                         let rgb = paint::solid(ink, s.accent);

@@ -225,7 +225,7 @@ fn border_ink(colors: [Ink; 4], local: Rect, widths: [f32; 4], p: sk::Point, acc
 // Fold opacity into a single solid paint before quantizing the source.
 // Multiple paints must first flatten into a group at full precision.
 pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
-    if n.native {
+    if n.native || n.inset_shadow.is_some() {
         return false;
     }
     let Visual::Panel(ink, _) = n.visual else {
@@ -440,6 +440,38 @@ pub struct TextMetrics {
     pub height: f32,
 }
 impl Scene {
+    fn paint_inset_shadow(&mut self, h: Handle, clip: Rect, spread: f32, ink: Ink) {
+        let Some(mask) = self.padding_mask(h) else {
+            return;
+        };
+        let [x, y, u, v] = mask.edges;
+        if x >= u || y >= v {
+            return;
+        }
+        let hole = [x + spread, y + spread, u - spread, v - spread];
+        let inner = mask.radii.map(|r| (r - spread).max(0.));
+        let [l, t, r, b] = clip.edges();
+        for j in t..b {
+            for i in l..r {
+                let mut p = sk::Point::from_xy(i as f32 + 0.5, j as f32 + 0.5);
+                mask.inverse.map_point(&mut p);
+                let d = distance_edges(mask.edges, mask.radii, p.x, p.y);
+                let outer = (0.5 - d).clamp(0., 1.);
+                let inside = if hole[0] >= hole[2] || hole[1] >= hole[3] {
+                    0.
+                } else {
+                    (0.5 - d.max(distance_edges(hole, inner, p.x, p.y))).clamp(0., 1.)
+                };
+                if outer > inside {
+                    blend_single(
+                        &mut self.pixels[j as usize * self.width as usize + i as usize],
+                        premultiplied(ink, self.accent, 1.),
+                        outer - inside,
+                    );
+                }
+            }
+        }
+    }
     pub(super) fn paint_region(&self, commands: &[Draw], index: usize) -> Rect {
         let cmd = commands[index];
         let n = &self.nodes[&cmd.node.1];
@@ -1238,7 +1270,13 @@ impl Scene {
             Ok(back)
         };
         let mut pending: Option<(Rect, GroupMask, usize)> = None;
+        let mut inset = None;
         for index in 0..=commands.len() {
+            // Finish the previous background before opening its child clip or
+            // restoring an enclosing opacity group.
+            if let Some((h, rect, spread, ink)) = inset.take() {
+                self.paint_inset_shadow(h, rect, spread, ink);
+            }
             while groups
                 .last()
                 .is_some_and(|g| g.end <= index || index == commands.len())
@@ -1347,6 +1385,11 @@ impl Scene {
                 });
             }
             let node = &self.nodes[&cmd.node.1];
+            if let Some((spread, ink)) = node.inset_shadow
+                && let Some(rect) = cmd.clip.intersection(area)
+            {
+                inset = Some((cmd.node, rect, spread * self.scale, ink));
+            }
             if node.clip_children
                 && node.end > index + 1
                 && let Some(rect) = cmd.clip.intersection(area)
@@ -1373,7 +1416,11 @@ impl Scene {
                     .map(|m| m.resolve(node.paint_edges(), self.scale)),
             });
             // A leaf has no children to flatten. Blend its cached fill directly.
-            let direct = node.end == index + 1 && !focus && bars.is_none() && mask.is_none();
+            let direct = node.inset_shadow.is_none()
+                && node.end == index + 1
+                && !focus
+                && bars.is_none()
+                && mask.is_none();
             let single = direct
                 && node.opacity < 1.
                 && single_panel(node, self.layout.layout(cmd.node.1).unwrap().border);
