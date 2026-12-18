@@ -293,6 +293,28 @@ mod tests {
     }
 
     #[test]
+    fn reordered_siblings_keep_access_ids_and_follow_layout_order() {
+        let mut s = Scene::new(120, 80, 1.).unwrap();
+        let group = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let a = s.append(group, box_style(), Visual::Empty).unwrap();
+        let b = s.append(group, box_style(), Visual::Empty).unwrap();
+        s.control(group, "Tools", Role::Group).unwrap();
+        s.control(a, "A", Role::Button).unwrap();
+        s.control(b, "B", Role::Button).unwrap();
+        for order in [[a, b], [b, a]] {
+            s.reorder_children(group, &order).unwrap();
+            s.render().unwrap();
+            let t = tree(&s, "Test");
+            let (_, node) = t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == group.access_id())
+                .unwrap();
+            assert_eq!(node.children(), &order.map(|h| h.access_id()));
+        }
+    }
+
+    #[test]
     fn navigation_preserves_list_children_and_current_state() {
         use crate::ui::AriaCurrent as Current;
         use accesskit::AriaCurrent as Native;

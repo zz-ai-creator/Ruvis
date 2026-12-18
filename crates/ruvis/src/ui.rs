@@ -602,6 +602,58 @@ impl Scene {
         self.record(Event::Mount(h));
         Ok(h)
     }
+    /// Direct children in layout order, for a parent with application-owned order.
+    /// Virtual lists and the scene root while hosting floating layers are excluded.
+    pub fn child_order(&self, parent: Handle) -> Result<impl Iterator<Item = Handle> + '_, Error> {
+        use taffy::TraversePartialTree;
+        self.check(parent)?;
+        if self.rows.contains_key(&parent)
+            || self.virtual_rows(parent).is_some()
+            || (parent == self.root()
+                && (self.active_popup().is_some() || self.active_hint().is_some()))
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(self
+            .layout
+            .child_ids(parent.1)
+            .map(|id| Handle(self.id, id)))
+    }
+
+    /// Apply a complete permutation atomically. No reparenting, mount or dispose.
+    pub fn reorder_children(&mut self, parent: Handle, order: &[Handle]) -> Result<(), Error> {
+        use taffy::TraversePartialTree;
+        if self.child_order(parent)?.eq(order.iter().copied()) {
+            return Ok(());
+        }
+        if self.layout.child_count(parent.1) != order.len() {
+            return Err(Error::Invalid);
+        }
+        let mut seen = std::collections::HashSet::with_capacity(order.len());
+        let mut ids = Vec::with_capacity(order.len());
+        for &h in order {
+            self.check(h)?;
+            if self.layout.parent(h.1) != Some(parent.1) || !seen.insert(h.1) {
+                return Err(Error::Invalid);
+            }
+            ids.push(h.1);
+        }
+
+        // Overlapping siblings can swap paint order without any bounds changing.
+        // Include prior overflow here. New geometry is damaged during collection.
+        let node = &self.nodes[&parent.1];
+        if node.visible_axes != [false; 2] {
+            // Even a zero-sized parent can have visible descendants.
+            self.damage
+                .invalidate(Rect::new(0, 0, self.width as i32, self.height as i32).unwrap());
+        } else if let Some(d) = node.draw {
+            self.damage.invalidate(d.clip);
+        }
+        self.layout.set_children(parent.1, &ids).unwrap();
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Dispose a subtree, invalidate its previous bounds and retire every handle.
     pub fn remove(&mut self, h: Handle) -> Result<(), Error> {
         self.check(h)?;

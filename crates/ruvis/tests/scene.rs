@@ -20,6 +20,103 @@ fn red() -> Visual {
     Visual::Panel(Ink::Rgb(0xff0000), 0.)
 }
 #[test]
+fn reorder_is_atomic_and_keeps_handles() {
+    use ruvis::ui::{Input, Role};
+    let mut s = Scene::new(160, 80, 1.).unwrap();
+    let r = s.root();
+    let mut make = |x| s.append(r, at(x, 20.), red()).unwrap();
+    let [first, a, b, c, last, dead] = [0., 25., 50., 75., 100., 125.].map(&mut make);
+    s.remove(dead).unwrap();
+    let child = s.append(first, at(0., 10.), red()).unwrap();
+    let other = Scene::new(32, 32, 1.).unwrap().root();
+    for (h, name) in [
+        (first, "first"),
+        (a, "A"),
+        (b, "B"),
+        (c, "C"),
+        (last, "last"),
+    ] {
+        s.control(h, name, Role::Button).unwrap();
+    }
+    s.render().unwrap();
+    s.dispatch(Input::Focus(first));
+    s.render().unwrap();
+    s.trace(128);
+    let before = s.lifecycle_counts();
+    s.reorder_children(a, &[]).unwrap();
+    for bad in [
+        &[first, b, a, last][..],
+        &[first, c, b, c, last],
+        &[first, c, b, child, last],
+        &[first, c, b, other, last],
+        &[first, c, b, dead, last],
+    ] {
+        assert!(s.reorder_children(r, bad).is_err());
+        assert_eq!(s.focused(), Some(first));
+    }
+    assert_eq!(s.records().count(), 0);
+    s.reorder_children(r, &[first, a, b, c, last]).unwrap();
+    assert_eq!(s.render().unwrap().damage, None);
+    let order = [first, c, b, a, last];
+    s.reorder_children(r, &order).unwrap();
+    s.render().unwrap();
+    s.reorder_children(r, &order).unwrap();
+    assert_eq!(s.render().unwrap().damage, None);
+    assert_eq!(s.lifecycle_counts(), before);
+    assert_eq!(s.focused(), Some(first));
+    for h in [c, b, a, last] {
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(h));
+    }
+    s.keyed_list(child, &[], |_, _, _| Ok(())).unwrap();
+    assert!(s.reorder_children(child, &[]).is_err());
+    let popup = s.overlay(a, 10., 10., Visual::Empty, false, false).unwrap();
+    assert!(
+        s.reorder_children(r, &[popup, first, c, b, a, last])
+            .is_err()
+    );
+}
+
+#[test]
+fn reorder_updates_overlap_and_hit() {
+    use ruvis::ui::{Input, Role};
+    let mut s = Scene::new(160, 80, 1.).unwrap();
+    let r = s.root();
+    let a = s.append(r, at(10., 20.), red()).unwrap();
+    let b = s
+        .append(r, at(10., 20.), Visual::Panel(Ink::Rgb(0xff), 0.))
+        .unwrap();
+    s.control(a, "A", Role::Button).unwrap();
+    s.control(b, "B", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(18, 18), Some(b));
+    assert_eq!(s.pixels()[18 * 160 + 18], 0xff);
+    s.reorder_children(r, &[b, a]).unwrap();
+    assert!(s.render().unwrap().damage.is_some());
+    assert_eq!(s.pixels()[18 * 160 + 18], 0xff0000);
+    assert_eq!(s.hit_test(18, 18), Some(a));
+    s.dispatch(Input::Down(18, 18));
+    s.dispatch(Input::Up(18, 18));
+    assert_eq!(s.focused(), Some(a));
+}
+
+#[test]
+fn reorder_damages_visible_overflow_of_empty_parent() {
+    let mut s = Scene::new(160, 80, 1.).unwrap();
+    let p = s.append(s.root(), at(0., 0.), Visual::Empty).unwrap();
+    s.set_overflow_visible(p, true, true).unwrap();
+    let a = s.append(p, at(10., 20.), red()).unwrap();
+    let b = s
+        .append(p, at(10., 20.), Visual::Panel(Ink::Rgb(0xff), 0.))
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[28 * 160 + 18], 0xff);
+    s.reorder_children(p, &[b, a]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[28 * 160 + 18], 0xff0000);
+}
+
+#[test]
 fn flex_in_grid() {
     let mut s = Scene::new(300, 100, 1.).unwrap();
     let r = s.root();
