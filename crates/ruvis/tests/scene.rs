@@ -92,7 +92,10 @@ fn reorder_updates_overlap_and_hit() {
     assert_eq!(s.hit_test(18, 18), Some(b));
     assert_eq!(s.pixels()[18 * 160 + 18], 0xff);
     s.reorder_children(r, &[b, a]).unwrap();
-    assert!(s.render().unwrap().damage.is_some());
+    assert_eq!(
+        s.render().unwrap().damage.unwrap().edges(),
+        [10, 10, 30, 30]
+    );
     assert_eq!(s.pixels()[18 * 160 + 18], 0xff0000);
     assert_eq!(s.hit_test(18, 18), Some(a));
     s.dispatch(Input::Down(18, 18));

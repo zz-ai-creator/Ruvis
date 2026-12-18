@@ -641,13 +641,23 @@ impl Scene {
 
         // Overlapping siblings can swap paint order without any bounds changing.
         // Include prior overflow here. New geometry is damaged during collection.
-        let node = &self.nodes[&parent.1];
-        if node.visible_axes != [false; 2] {
-            // Even a zero-sized parent can have visible descendants.
-            self.damage
-                .invalidate(Rect::new(0, 0, self.width as i32, self.height as i32).unwrap());
-        } else if let Some(d) = node.draw {
-            self.damage.invalidate(d.clip);
+        for (old, new) in self.layout.child_ids(parent.1).zip(&ids) {
+            if old == *new {
+                continue;
+            }
+            let node = &self.nodes[&old];
+            if node.visible_axes != [false; 2] {
+                // Even a zero-sized child can have visible descendants.
+                self.damage
+                    .invalidate(Rect::new(0, 0, self.width as i32, self.height as i32).unwrap());
+                break;
+            }
+            for clip in [node.draw.map(|d| d.clip), node.shadow_clip]
+                .into_iter()
+                .flatten()
+            {
+                self.damage.invalidate(clip);
+            }
         }
         self.layout.set_children(parent.1, &ids).unwrap();
         self.dirty = true;
