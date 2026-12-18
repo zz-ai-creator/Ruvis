@@ -79,7 +79,15 @@ impl Driver {
                 return Err(format!("Expected ANGLE, received {renderer}"));
             }
             let identity = renderer.to_ascii_lowercase();
-            if [
+            // A dedicated debug build can require Mesa CPU Vulkan for CI.
+            // Never accept this device in the regular hardware job.
+            let lavapipe = cfg!(all(target_os = "linux", debug_assertions))
+                && option_env!("RUVIS_PROBE_LAVAPIPE") == Some("1");
+            if lavapipe {
+                if !identity.contains("llvmpipe") && !identity.contains("lavapipe") {
+                    return Err(format!("Expected CPU Vulkan, received {renderer}"));
+                }
+            } else if [
                 "swiftshader",
                 "llvmpipe",
                 "lavapipe",

@@ -9,6 +9,11 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
         backend: [desktop, gles]
+        device: [default]
+        include:
+          - os: ubuntu-latest
+            backend: gles
+            device: lavapipe
     timeout-minutes: 35
     runs-on: ${{ matrix.os }}
     steps:
@@ -33,6 +38,16 @@ jobs:
         run: |
           ls -l /dev/dri || echo "No DRM devices"
           xvfb-run -a vulkaninfo --summary || echo "Vulkan enumeration failed"
+          loader=$(dpkg -L libvulkan1:amd64 | grep '/libvulkan.so.1$')
+          test -f "$loader"
+          for name in libvulkan.so.1 libvulkan.so; do
+            ln -s "$loader" "target/debug/examples/$name"
+          done
+      - if: matrix.device == 'lavapipe'
+        name: Build the CPU Vulkan diagnostic separately
+        env:
+          RUVIS_PROBE_LAVAPIPE: '1'
+        run: cargo build -p ruvis --features gles --example platform_probe
       - if: matrix.backend == 'gles'
         run: python tools/platform/stage.py "${{ steps.chrome.outputs.chrome-path }}" target/debug/examples
       - shell: bash
@@ -47,7 +62,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.os }}-${{ matrix.backend }}
+          name: ${{ matrix.os }}-${{ matrix.backend }}-${{ matrix.device || 'default' }}
           path: renderer.log
   browser:
     runs-on: ubuntu-latest
