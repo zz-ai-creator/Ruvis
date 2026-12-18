@@ -49,6 +49,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Heading(_) => accesskit::Role::Heading,
             Role::Link => accesskit::Role::Link,
             Role::Form => accesskit::Role::Form,
+            Role::Alert => accesskit::Role::Alert,
             Role::Image => accesskit::Role::Image,
             Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_multiline()) => {
                 accesskit::Role::MultilineTextInput
@@ -62,6 +63,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Radio(_) => accesskit::Role::RadioButton,
             Role::Switch(_) => accesskit::Role::Switch,
         });
+        if *role == Role::Alert {
+            n.set_live(accesskit::Live::Assertive);
+        }
         if let Role::Heading(level) = role {
             n.set_level((*level).into());
         }
@@ -307,6 +311,69 @@ mod tests {
         assert!(s.set_orientation_vertical(h, true).is_err());
         s.remove(h).unwrap();
         assert!(s.set_orientation_vertical(h, true).is_err());
+    }
+
+    #[test]
+    fn alert_is_a_single_assertive_message_without_actions() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let alert = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let leaf = s.append(alert, box_style(), text("Required")).unwrap();
+        let field = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(field, "Name", "").unwrap();
+        for message in ["Required", "Invalid value"] {
+            s.apply(vec![crate::ui::Change::Visual(leaf, text(message))])
+                .unwrap();
+            s.control(alert, message, Role::Alert).unwrap();
+            s.set_accessible_description(field, Some(message.into()))
+                .unwrap();
+            s.render().unwrap();
+            s.dispatch(Input::Tab(false));
+            s.dispatch(Input::Focus(alert));
+            assert_eq!(s.focused(), Some(field));
+            let t = tree(&s, "Test");
+            let node = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == alert.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(node.role(), accesskit::Role::Alert);
+            assert_eq!(node.live(), Some(accesskit::Live::Assertive));
+            assert_eq!(node.label(), Some(message));
+            assert!(node.children().is_empty());
+            assert!(!t.nodes.iter().any(|(id, _)| *id == leaf.access_id()));
+            assert_eq!(
+                t.nodes
+                    .iter()
+                    .find(|(id, _)| *id == field.access_id())
+                    .unwrap()
+                    .1
+                    .description(),
+                Some(message)
+            );
+            for action in [Action::Focus, Action::Click] {
+                assert!(!node.supports_action(action));
+                assert!(
+                    input(
+                        &s,
+                        ActionRequest {
+                            action,
+                            target_tree: TreeId::ROOT,
+                            target_node: alert.access_id(),
+                            data: None
+                        }
+                    )
+                    .is_none()
+                );
+            }
+        }
+        s.set_accessibility_hidden(alert, true).unwrap();
+        assert!(
+            tree(&s, "Test")
+                .nodes
+                .iter()
+                .all(|(id, _)| *id != alert.access_id() && *id != leaf.access_id())
+        );
     }
 
     #[test]

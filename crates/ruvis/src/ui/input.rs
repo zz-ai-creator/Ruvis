@@ -1,6 +1,6 @@
 use super::*;
 
-/// Semantics for a focusable control. Applications own the checked state.
+/// Semantics for a scene node. Applications own the checked state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
     /// Keyboard-scrollable viewport.
@@ -13,6 +13,8 @@ pub enum Role {
     Link,
     /// A named form landmark.
     Form,
+    /// An assertive, non-interactive message named by its visible text.
+    Alert,
     /// A momentary action.
     Button,
     /// An on/off setting.
@@ -59,6 +61,7 @@ impl Role {
             Self::Group
                 | Self::Heading(_)
                 | Self::Form
+                | Self::Alert
                 | Self::Label
                 | Self::Image
                 | Self::TabList
