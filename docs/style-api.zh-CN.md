@@ -114,3 +114,9 @@ Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会�
 应用新目标样式前先读取当前宽度。两端均为百分比时，用 `sampled_width_percent(h)` 取得当前比例，应用目标后调用 `transition_width_percent(h, from, duration, ease)`。比例 0.25 表示 25%。每一帧都按当前包含块计算，父级改变尺寸时会同步调整。
 
 其他单位先调用 `resolved_width(h)` 更新布局，无需绘制，再用 `sampled_width(h)` 读取符合盒模型的起始值。应用目标样式后调用 `transition_width(h, from, duration, ease)`。动画期间使用测量时的终点宽度，最后一帧恢复原目标单位。两种接口都会替换当前宽度时钟，保留高度动画。若只取消过渡，请先调用 `stop(clock)`，再应用新样式。
+
+## 子内容圆角裁剪
+
+调用 `Scene::set_clip_children(h, true)`，将后代绘制与指针命中限制在父级内边距盒的两个轴内。滚动期间裁剪区保持固定。父级单独绘制背景、边框和滚动条。传入 `false` 恢复原有溢出策略。
+
+四角依次使用 `Decoration::radii` 的左上、右上、右下、左下半径，未指定时使用面板半径。内角半径扣除相邻两边中较大的边框宽度。边框宽度不相等时仍使用圆形内角。软件与 GLES 对单个实色填充先合并覆盖率再量化，对复杂内容整组合成。变换与原生子窗口仍受已有能力限制。

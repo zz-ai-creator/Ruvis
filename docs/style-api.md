@@ -143,3 +143,9 @@ See the [software benchmark](baseline.md).
 Read the current width before applying a new target style. When both endpoints are percentages, use `sampled_width_percent(h)` and pass the fraction to `transition_width_percent(h, from, duration, ease)` after applying the target. A fraction of 0.25 means 25%. Each frame uses the current containing block, even after a resize.
 
 For other units, call `resolved_width(h)` to refresh layout without painting, then read `sampled_width(h)` for the box-sizing-aware starting value. Apply the target style and call `transition_width(h, from, duration, ease)`. The measured endpoint stays fixed until the last sample restores the target dimension. Both methods replace the current width clock without interrupting height. To cancel without starting a replacement, call `stop(clock)` before applying the new style.
+
+## Rounded child clipping
+
+Call `Scene::set_clip_children(h, true)` to clip descendant drawing and pointer hits to the padding box on both axes. The clip stays fixed during scrolling. The parent paints its own background, border and scrollbars separately. Pass `false` to restore the existing overflow policy.
+
+Corners use `Decoration::radii` in top-left, top-right, bottom-right, bottom-left order, falling back to the panel radius. The inner radius subtracts the larger adjacent border width. Unequal borders use circular inner corners. Software and GLES combine coverage before quantization for a single solid fill and isolate complex content as a group. Existing transform and native child window limitations apply.

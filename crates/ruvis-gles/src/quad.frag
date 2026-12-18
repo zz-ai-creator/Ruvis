@@ -82,6 +82,11 @@ void main(){
     }
     float d=mode.x==0. && mode.z==0. && all(equal(radii,vec4(0.))) ? -1. : distanceToBox(pixel);
     float coverage=clamp(.5-d,0.,1.);
+    if(mode.x==6.) {
+        float clip=clamp(.5-distanceToEdges(pixel,c1,axis),0.,1.);
+        color=c0*(coverage*clip);
+        return;
+    }
     if(mode.x==3.) {
         ivec2 xy=ivec2(floor(pixel-data.xy));
         if(viewport.y>0.) xy.y=int(data.z)-1-xy.y;

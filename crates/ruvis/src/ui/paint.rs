@@ -102,8 +102,44 @@ fn over(rgb: u32, old: u32, alpha: u32) -> u32 {
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
+impl Scene {
+    // A single solid fill can combine both coverages before quantization.
+    // More complex subtrees need an isolated backdrop instead.
+    pub(super) fn clipped_fill(&self, h: Handle) -> Option<(Ink, [f32; 4])> {
+        let n = &self.nodes[&h.1];
+        let Visual::Panel(ink, radius) = n.visual else {
+            return None;
+        };
+        if n.transformed
+            || n.opacity != 1.
+            || n.clip_radius != 0.
+            || n.radial_mask.is_some()
+            || n.indicator.is_some()
+            || n.inset_outline.is_some()
+            || n.decoration.border.is_some()
+            || !single_panel(n, self.layout.layout(h.1).unwrap().border)
+            || self.draws_focus_ring(h)
+            || self.scrollbars(h).iter().any(Option::is_some)
+        {
+            return None;
+        }
+        let corners = if n.decoration.radii == [0.; 4] {
+            [radius; 4]
+        } else {
+            n.decoration.radii
+        };
+        Some((ink, corners.map(|v| v * self.scale)))
+    }
+}
+
+pub(super) struct GroupMask {
+    pub inverse: Transform,
+    pub edges: [f32; 4],
+    pub radii: [f32; 4],
+    pub radial: Option<RadialMask>,
+}
 struct Group {
-    mask: Option<(Transform, Rect, f32, Option<RadialMask>)>,
+    mask: Option<GroupMask>,
     bars: Option<Handle>,
     end: usize,
     outline: Option<Handle>,
@@ -285,7 +321,7 @@ fn shadow_coverage(distance: f32, blur: f32) -> f32 {
 pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
     distance_edges(b.edges().map(|v| v as f32), radii, x, y)
 }
-fn distance_edges([l, t, r, d]: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
+pub(super) fn distance_edges([l, t, r, d]: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
     let (w, h) = ((r - l) * 0.5, (d - t) * 0.5);
     let (x, y) = (x - l - w, y - t - h);
     let radius = radii[match (x < 0., y < 0.) {
@@ -1143,6 +1179,27 @@ impl Scene {
         let mut ancestors = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
         let mut bytes = 0;
+        let snapshot = |rect: Rect,
+                        pixels: &[u32],
+                        resources: &mut backend::Software,
+                        stats: &mut Stats,
+                        bytes: &mut usize|
+         -> Result<Vec<u32>, Error> {
+            let [l, t, r, b] = rect.edges();
+            let count = (r - l) as usize * (b - t) as usize;
+            *bytes += count * 4;
+            if *bytes > 128_000_000 {
+                return Err(Error::Surface);
+            }
+            stats.composition_bytes = stats.composition_bytes.max(*bytes);
+            let mut back = resources.snapshot(count, stats);
+            for j in t..b {
+                let row = j as usize * stride;
+                back.extend_from_slice(&pixels[row + l as usize..row + r as usize]);
+            }
+            Ok(back)
+        };
+        let mut pending: Option<(Rect, GroupMask, usize)> = None;
         for index in 0..=commands.len() {
             while groups
                 .last()
@@ -1190,16 +1247,17 @@ impl Scene {
                     for (j, background) in (t..b).zip(back.chunks_exact((r - l) as usize)) {
                         let row = j as usize * stride;
                         let foreground = &mut self.pixels[row + l as usize..row + r as usize];
-                        if let Some((inv, rect, radius, radial)) = g.mask {
+                        if let Some(mask) = &g.mask {
                             for (i, (dst, &old)) in
                                 foreground.iter_mut().zip(background).enumerate()
                             {
                                 let mut p =
                                     sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
-                                inv.map_point(&mut p);
-                                let coverage = (0.5 - distance(rect, [radius; 4], p.x, p.y))
-                                    .clamp(0., 1.)
-                                    * radial.map_or(1., |m| m.coverage(p.x, p.y));
+                                mask.inverse.map_point(&mut p);
+                                let coverage = (0.5
+                                    - distance_edges(mask.edges, mask.radii, p.x, p.y))
+                                .clamp(0., 1.)
+                                    * mask.radial.map_or(1., |m| m.coverage(p.x, p.y));
                                 let color = *dst;
                                 *dst = old;
                                 blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
@@ -1214,7 +1272,49 @@ impl Scene {
             let Some(&cmd) = commands.get(index) else {
                 break;
             };
+            // Start the child group only after the parent's own paint.
+            if let Some((rect, mask, end)) = pending.take() {
+                if end == index + 1
+                    && let Some((ink, radii)) = self.clipped_fill(cmd.node)
+                {
+                    if let Some(region) = cmd.clip.intersection(rect) {
+                        let [l, t, r, b] = region.edges();
+                        let bounds = self.nodes[&cmd.node.1].local.unwrap();
+                        let color = premultiplied(ink, self.accent, 1.);
+                        for y in t..b {
+                            for x in l..r {
+                                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                                let clip = (0.5 - distance_edges(mask.edges, mask.radii, px, py))
+                                    .clamp(0., 1.);
+                                let fill = (0.5 - distance(bounds, radii, px, py)).clamp(0., 1.);
+                                blend_single(
+                                    &mut self.pixels[y as usize * stride + x as usize],
+                                    color,
+                                    clip * fill,
+                                );
+                            }
+                        }
+                        stats.painted += 1;
+                    }
+                    continue;
+                }
+                let back = snapshot(rect, &self.pixels, resources, stats, &mut bytes)?;
+                groups.push(Group {
+                    mask: Some(mask),
+                    bars: None,
+                    end,
+                    outline: None,
+                    backdrop: Some((rect, back, 1.)),
+                });
+            }
             let node = &self.nodes[&cmd.node.1];
+            if node.clip_children
+                && node.end > index + 1
+                && let Some(rect) = cmd.clip.intersection(area)
+                && let Some(mask) = self.child_mask(cmd.node)
+            {
+                pending = Some((rect, mask, node.end));
+            }
             let local = node.local.unwrap();
             let transformed = node.transformed;
             let focus = node.indicator.is_some()
@@ -1225,12 +1325,12 @@ impl Scene {
                 .iter()
                 .any(Option::is_some)
                 .then_some(cmd.node);
-            let mask = (node.clip_radius > 0. || node.radial_mask.is_some()).then_some((
-                node.inverse,
-                local,
-                node.clip_radius * self.scale,
-                node.radial_mask.map(|m| m.resolve(local, self.scale)),
-            ));
+            let mask = (node.clip_radius > 0. || node.radial_mask.is_some()).then_some(GroupMask {
+                inverse: node.inverse,
+                edges: local.edges().map(|v| v as f32),
+                radii: [node.clip_radius * self.scale; 4],
+                radial: node.radial_mask.map(|m| m.resolve(local, self.scale)),
+            });
             // A leaf has no children to flatten. Blend its cached fill directly.
             let direct = node.end == index + 1 && !focus && bars.is_none() && mask.is_none();
             let single = direct
@@ -1305,18 +1405,7 @@ impl Scene {
                 let backdrop = if (node.opacity < 1. || mask.is_some())
                     && let Some(rect) = region.intersection(area)
                 {
-                    let [l, t, r, b] = rect.edges();
-                    let count = (r - l) as usize * (b - t) as usize;
-                    bytes += count * 4;
-                    if bytes > 128_000_000 {
-                        return Err(Error::Surface);
-                    }
-                    stats.composition_bytes = stats.composition_bytes.max(bytes);
-                    let mut back = resources.snapshot(count, stats);
-                    for j in t..b {
-                        let row = j as usize * stride;
-                        back.extend_from_slice(&self.pixels[row + l as usize..row + r as usize]);
-                    }
+                    let back = snapshot(rect, &self.pixels, resources, stats, &mut bytes)?;
                     Some((rect, back, node.opacity))
                 } else {
                     None

@@ -236,6 +236,7 @@ struct Node {
     image_background: Option<Ink>,
     image_position: [f32; 2],
     clip_ratio: Option<f32>,
+    clip_children: bool,
     radial_mask: Option<RadialMask>,
     clip_radius: f32,
     gradient: Option<LinearGradient>,
@@ -328,6 +329,7 @@ impl Node {
             image_background: None,
             image_position: [0.5; 2],
             clip_ratio: None,
+            clip_children: false,
             radial_mask: None,
             clip_radius: 0.,
             gradient: None,
@@ -896,6 +898,7 @@ impl Scene {
         let child_clip = if axes != [false; 2]
             && inverse.is_some()
             && self.nodes[&key].clip_radius == 0.
+            && !self.nodes[&key].clip_children
             && self.layout.style(key).unwrap().display != taffy::Display::None
         {
             parent.and_then(|parent| {

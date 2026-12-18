@@ -161,13 +161,62 @@ impl Scene {
         self.nodes[&h.1].inverse.map_point(&mut p);
         p
     }
+    /// Clip descendants and their pointer hits to the rounded padding box.
+    /// The node's own background, border and scrollbars retain their own coverage.
+    pub fn set_clip_children(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].clip_children != enabled {
+            self.invalidate_overflow(h);
+            self.invalidate_style(h);
+            self.nodes.get_mut(&h.1).unwrap().clip_children = enabled;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn child_mask(&self, h: Handle) -> Option<paint::GroupMask> {
+        let n = &self.nodes[&h.1];
+        if !n.clip_children {
+            return None;
+        }
+        let local = n.local?;
+        let [l, t, r, b] = local.edges().map(|v| v as f32);
+        let [left, top, right, bottom] =
+            paint::widths(self.layout.layout(h.1).ok()?.border, self.scale);
+        let edges = [l + left, t + top, r - right, b - bottom];
+        let corners = if n.decoration.radii == [0.; 4]
+            && let Visual::Panel(_, radius) = n.visual
+        {
+            [radius; 4]
+        } else {
+            n.decoration.radii
+        };
+        let inset = [
+            left.max(top),
+            right.max(top),
+            right.max(bottom),
+            left.max(bottom),
+        ];
+        let limit = ((r - l).min(b - t) * 0.5).max(0.);
+        let radii =
+            std::array::from_fn(|i| ((corners[i] * self.scale).min(limit) - inset[i]).max(0.));
+        if radii == [0.; 4] && inset == [0.; 4] {
+            return None;
+        }
+        Some(paint::GroupMask {
+            inverse: n.inverse,
+            edges,
+            radii,
+            radial: None,
+        })
+    }
     pub(super) fn contains_pixel(&self, h: Handle, x: i32, y: i32) -> bool {
         let mut id = Some(h.1);
         while let Some(k) = id {
             let Some(n) = self.nodes.get(&k) else {
                 return false;
             };
-            if k != h.1 && n.visible_axes != [false; 2] && n.clip_radius == 0. {
+            if k != h.1 && !n.clip_children && n.visible_axes != [false; 2] && n.clip_radius == 0. {
                 // The target clip already includes every constrained ancestor axis.
                 id = self.layout.parent(k);
                 continue;
@@ -178,6 +227,13 @@ impl Scene {
                 return false;
             }
             let p = self.unmap_pixel(d.node, x, y);
+            if k != h.1
+                && n.clip_children
+                && let Some(mask) = self.child_mask(d.node)
+                && paint::distance_edges(mask.edges, mask.radii, p.x, p.y) > 0.
+            {
+                return false;
+            }
             if n.clip_radius > 0.
                 && paint::distance(n.local.unwrap(), [n.clip_radius * self.scale; 4], p.x, p.y) > 0.
             {

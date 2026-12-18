@@ -737,3 +737,113 @@ fn radial_mask_angle() {
         println!("{}", stats.gpu_renderer.unwrap());
     });
 }
+
+fn check_child_clip(mut draw: impl FnMut(&mut Scene)) {
+    let mut s = Scene::new(64, 48, 1.).unwrap();
+    let root = s.root();
+    s.apply(vec![Change::Visual(root, panel(0))]).unwrap();
+    let h = s.append(root, at(4., 4., 40., 20.), Visual::Empty).unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            radii: [9., 0., 0., 9.],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let a = s.append(h, at(0., 0., 40., 20.), panel(0xff0000)).unwrap();
+    let b = s.append(h, at(0., 20., 40., 20.), panel(0x00ff00)).unwrap();
+    s.control(a, "First", Role::Button).unwrap();
+    s.control(b, "Next", Role::Button).unwrap();
+    s.scroll_area(h, 40.).unwrap();
+    s.set_clip_children(h, true).unwrap();
+    draw(&mut s);
+    assert_eq!(s.pixels()[4 * 64 + 4], 0);
+    assert_eq!(s.pixels()[4 * 64 + 43], 0xff0000);
+    assert_eq!(s.hit_test(4, 4), None);
+    assert_eq!(s.hit_test(20, 10), Some(a));
+    s.scroll_to(h, 20.).unwrap();
+    draw(&mut s);
+    assert_eq!(s.pixels()[4 * 64 + 4], 0);
+    assert_eq!(s.pixels()[4 * 64 + 43], 0x00ff00);
+    assert_eq!(s.hit_test(4, 4), None);
+    assert_eq!(s.hit_test(20, 10), Some(b));
+    s.set_clip_children(h, false).unwrap();
+    draw(&mut s);
+    assert_eq!(s.pixels()[4 * 64 + 4], 0x00ff00);
+    assert_eq!(s.hit_test(4, 4), Some(b));
+
+    let mut s = Scene::new(64, 48, 1.).unwrap();
+    let root = s.root();
+    let parent = s
+        .append(
+            root,
+            at(2., 2., 40., 4.),
+            Visual::Panel(Ink::Rgb(0x808080), 2.),
+        )
+        .unwrap();
+    s.set_clip_children(parent, true).unwrap();
+    draw(&mut s);
+    let original = s.pixels().to_vec();
+    let fill = s
+        .append(parent, at(0., 0., 20., 4.), Visual::Panel(Ink::Rgb(0), 2.))
+        .unwrap();
+    draw(&mut s);
+    let edge = 2 * 64 + 2;
+    assert_eq!(s.pixels()[edge + 39], original[edge + 39]);
+    assert_eq!(s.pixels()[edge + 10], 0);
+    let coverage = 2.5_f32 - 1.5_f32.hypot(1.5);
+    let alpha = (255. * coverage * coverage).round() as u32;
+    let expected = ((original[edge] & 255) * (255 - alpha) + 127) / 255;
+    assert_eq!(s.pixels()[edge], expected * 0x010101);
+    s.remove(fill).unwrap();
+    draw(&mut s);
+    assert_eq!(s.pixels(), original);
+
+    // Multiple overlapping descendants share one clip at the padding edge.
+    let mut box_style = at(2., 12., 36., 28.);
+    box_style.border = Rect::length(3.);
+    let frame = s.append(root, box_style, panel(0x123456)).unwrap();
+    s.set_decoration(
+        frame,
+        Decoration {
+            radii: [12.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_clip_children(frame, true).unwrap();
+    draw(&mut s);
+    let base = s.pixels().to_vec();
+    s.append(frame, at(-3., -3., 36., 28.), panel(0xff0000))
+        .unwrap();
+    let top = s
+        .append(frame, at(-3., -3., 36., 28.), panel(0x00ff00))
+        .unwrap();
+    s.control(top, "Content", Role::Button).unwrap();
+    draw(&mut s);
+    for (x, y) in [(3, 24), (5, 15)] {
+        assert_eq!(s.pixels()[y * 64 + x], base[y * 64 + x]);
+        assert_eq!(s.hit_test(x as i32, y as i32), None);
+    }
+    assert_eq!(s.pixels()[24 * 64 + 15], 0x00ff00);
+    assert_eq!(s.hit_test(15, 24), Some(top));
+}
+
+#[test]
+fn child_clip_software() {
+    check_child_clip(|s| {
+        s.render().unwrap();
+    });
+}
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn child_clip_angle() {
+    check_child_clip(|s| {
+        let stats = s.render_angle().unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        println!("{}", stats.gpu_renderer.unwrap());
+    });
+}

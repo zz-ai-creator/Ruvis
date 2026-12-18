@@ -561,6 +561,7 @@ impl Backend for Graphics {
             self.driver.clear(area.edges(), base.unwrap_or([1.; 4]));
             let mut groups: Vec<Group> = Vec::new();
             let mut bytes = 0;
+            let mut pending: Option<(Rect, paint::GroupMask, usize)> = None;
             for index in 0..=frame.commands.len() {
                 while groups
                     .last()
@@ -584,7 +585,50 @@ impl Backend for Graphics {
                 let Some(&cmd) = frame.commands.get(index) else {
                     break;
                 };
+                if let Some((rect, mask, end)) = pending.take() {
+                    if end == index + 1
+                        && !s.texture_node(cmd.node)
+                        && let Some((ink, radii)) = s.clipped_fill(cmd.node)
+                    {
+                        if let Some(region) = cmd.clip.intersection(rect) {
+                            let mut q = quad(s.nodes[&cmd.node.1].local.unwrap(), region, 6., 1.);
+                            q[2] = rgba(ink, s.accent);
+                            q[3] = mask.edges;
+                            q[4] = mask.radii;
+                            q[5] = radii;
+                            self.driver.add(q);
+                        }
+                        continue;
+                    }
+                    let [x, y, r, b] = rect.edges();
+                    let size = (r - x) as usize * (b - y) as usize * 4;
+                    bytes += size;
+                    if bytes > 128_000_000 {
+                        return Err(Error::Surface);
+                    }
+                    stats.composition_bytes = stats.composition_bytes.max(bytes);
+                    self.driver.save(rect.edges()).map_err(|_| Error::Surface)?;
+                    let mut q = quad(rect, rect, 3., 1.);
+                    q[1] = mask.edges;
+                    q[5] = mask.radii;
+                    q[7][3] = 1.;
+                    q[8] = [x as f32, y as f32, (b - y) as f32, 0.];
+                    groups.push(Group {
+                        end,
+                        restore: Some(q),
+                        bars: Vec::new(),
+                        focus: None,
+                        bytes: size,
+                    });
+                }
                 let n = &s.nodes[&cmd.node.1];
+                if n.clip_children
+                    && n.end > index + 1
+                    && let Some(rect) = cmd.clip.intersection(area)
+                    && let Some(mask) = s.child_mask(cmd.node)
+                {
+                    pending = Some((rect, mask, n.end));
+                }
                 let local = n.local.unwrap();
                 let region = s.paint_region(frame.commands, index);
                 let Some(region) = region.intersection(area) else {
