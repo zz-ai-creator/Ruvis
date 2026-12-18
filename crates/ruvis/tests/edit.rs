@@ -454,3 +454,62 @@ fn stretched_field_recomputes_baseline_at_unchanged_bounds() {
         assert!(s.pixels() == before);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn fractional_editor_origin_updates_cached_text_and_hint() {
+    use ruvis::ui::{Change, TextStyle};
+    for z in [1, 2] {
+        for value in ["Field", ""] {
+            let mut s = Scene::new(128 * z, 40 * z, z as f32).unwrap();
+            let style = |x| Style {
+                position: Position::Absolute,
+                inset: Rect {
+                    left: length(x),
+                    top: length(0.),
+                    right: auto(),
+                    bottom: auto(),
+                },
+                size: Size {
+                    width: length(110.),
+                    height: length(30.),
+                },
+                padding: Rect::length(4.),
+                ..Default::default()
+            };
+            let h = s
+                .append(s.root(), style(8.), Visual::Panel(Ink::Rgba(0), 0.))
+                .unwrap();
+            s.text_field(h, "Field", value).unwrap();
+            s.set_editor_placeholder(h, Some("Hint".into()), Ink::Rgb(0x707070))
+                .unwrap();
+            s.set_editor_layout_padding(h, true).unwrap();
+            s.set_editor_font(h, 14., 400).unwrap();
+            s.set_editor_subpixel(h, true).unwrap();
+            s.set_text_style(
+                h,
+                TextStyle {
+                    families: vec!["Segoe UI".into()],
+                    line_height: Some(20.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            let original = s.pixels().to_vec();
+            s.apply(vec![Change::Layout(h, Box::new(style(7.5)))])
+                .unwrap();
+            s.render().unwrap();
+            assert!(s.pixels() != original);
+            if z == 2 {
+                for (a, b) in original.chunks_exact(256).zip(s.pixels().chunks_exact(256)) {
+                    assert_eq!(&a[1..], &b[..255]);
+                }
+            }
+            s.apply(vec![Change::Layout(h, Box::new(style(8.)))])
+                .unwrap();
+            s.render().unwrap();
+            assert!(s.pixels() == original);
+        }
+    }
+}

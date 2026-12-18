@@ -92,6 +92,7 @@ pub struct Editor {
     pub(super) lcd_clip: Option<crate::Rect>,
     pub(super) layout_padding: bool,
     pub(super) stretched: bool,
+    pub(super) phase: [f32; 2],
     pub(super) insets: [f32; 4],
     pub(super) multi: bool,
     pub(super) resize: ResizeMode,
@@ -166,7 +167,13 @@ impl Editor {
     }
     pub(super) fn padding(&self, scale: f32) -> [f32; 4] {
         if self.layout_padding {
-            self.insets.map(|v| v * scale)
+            let [l, t, r, b] = self.insets;
+            [
+                (l + self.phase[0]) * scale,
+                t * scale,
+                (r - self.phase[1]) * scale,
+                b * scale,
+            ]
         } else if self.multi {
             [10. * scale; 4]
         } else {

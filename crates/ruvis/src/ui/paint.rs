@@ -2225,9 +2225,10 @@ impl Fonts {
             && !node.transformed
             && ink.is_none_or(|v| alpha(v) == 255)
             && let Some(clip) = Rect::new(
-                pl.round() as i32,
+                // Clip at snapped padding edges, independent of glyph phase.
+                (pl - e.phase[0] * scale).round() as i32,
                 pt.round() as i32,
-                right.round() as i32,
+                (right - e.phase[1] * scale).round() as i32,
                 bottom.round() as i32,
             ) {
             let [l, t, r, b] = clip.edges();

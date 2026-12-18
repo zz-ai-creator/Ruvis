@@ -873,7 +873,19 @@ impl Scene {
                             taffy::AlignItems::NORMAL | taffy::AlignItems::STRETCH
                         )
                 });
-            if e.stretched != stretched || (e.layout_padding && e.insets != insets) {
+            // Keep the fractional content edges relative to the snapped layer.
+            // A layout change can move glyphs without moving the raster box.
+            let phase = if !e.multi && e.layout_padding && !transformed && l.size.width >= 1. {
+                let offset = |v: f32| (v * 64.).floor() / 64. - (v + 0.5).floor();
+                [offset(x), offset(x + l.size.width)]
+            } else {
+                [0.; 2]
+            };
+            if e.stretched != stretched
+                || e.phase != phase
+                || (e.layout_padding && e.insets != insets)
+            {
+                e.phase = phase;
                 e.stretched = stretched;
                 n.layer = None;
                 e.stops.clear();
