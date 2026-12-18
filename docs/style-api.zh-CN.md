@@ -120,3 +120,11 @@ Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会�
 调用 `Scene::set_clip_children(h, true)`，将后代绘制与指针命中限制在父级内边距盒的两个轴内。滚动期间裁剪区保持固定。父级单独绘制背景、边框和滚动条。传入 `false` 恢复原有溢出策略。
 
 四角依次使用 `Decoration::radii` 的左上、右上、右下、左下半径，未指定时使用面板半径。内角半径扣除相邻两边中较大的边框宽度。边框宽度不相等时仍使用圆形内角。软件与 GLES 对单个实色填充先合并覆盖率再量化，对复杂内容整组合成。变换与原生子窗口仍受已有能力限制。
+
+## 背景渐变与循环动画
+
+`Scene::set_background_gradient(h, Some(BackgroundGradient { start, end, stops }))` 在当前面板底色上绘制三停点线性渐变。端点相对于边框盒，停点位置须在 [0, 1] 内严格递增。颜色按预乘透明度插值，透明停点透出面板底色。两种渐变接口共享同一填充位置，传入 `None` 恢复纯色。
+
+`loop_translate_x(h, from, to, duration, ease)` 按自身当前宽度的比例平移。`loop_opacity(h, [start, middle, end], duration, ease)` 分别对前后半周期应用缓动。时钟按经过时间对周期取模，跳帧后仍保持时间相位。确定性播放时用 `set_clock_time(Some(start))` 设置起点，按绝对时间调用 `tick`。调用 `stop(id)` 保留最后一次采样，再用 `set_translate_x_fraction` 和 `set_opacity` 恢复静态值。
+
+`ui::prefers_reduced_motion()` 读取 Windows 桌面的客户区动画设置。其他构建或读取失败时返回 false。宿主决定如何替换或停止动画。

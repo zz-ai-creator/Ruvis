@@ -20,6 +20,7 @@ enum Mode {
     Once,
     Repeat,
     Animation,
+    Loop(Option<Instant>),
 }
 #[derive(Default)]
 pub(super) struct Clocks {
@@ -50,7 +51,7 @@ impl Scene {
         }
         let start = self.clocks.time.unwrap_or_else(Instant::now);
         let end = start.checked_add(duration).ok_or(Error::Invalid)?;
-        let due = if matches!(mode, Mode::Animation) {
+        let due = if matches!(mode, Mode::Animation | Mode::Loop(_)) {
             start
         } else {
             end
@@ -94,6 +95,73 @@ impl Scene {
     ) -> Result<ClockId, Error> {
         self.schedule(owner, duration, Mode::Animation, Box::new(f))
     }
+    /// Set horizontal translation in fractions of the current border-box width.
+    pub fn set_translate_x_fraction(&mut self, h: Handle, value: f32) -> Result<(), Error> {
+        self.check(h)?;
+        if !value.is_finite() {
+            return Err(Error::Invalid);
+        }
+        if self.nodes[&h.1].translate_fraction != value {
+            self.invalidate_overflow(h);
+            self.invalidate_style(h);
+            self.nodes.get_mut(&h.1).unwrap().translate_fraction = value;
+        }
+        Ok(())
+    }
+    /// Cycle between two horizontal offsets relative to the node's own width.
+    pub fn loop_translate_x(
+        &mut self,
+        h: Handle,
+        from: f32,
+        to: f32,
+        duration: Duration,
+        ease: Easing,
+    ) -> Result<ClockId, Error> {
+        if !from.is_finite() || !to.is_finite() || !ease.valid() {
+            return Err(Error::Invalid);
+        }
+        let id = self.schedule(
+            h,
+            duration,
+            Mode::Loop(None),
+            Box::new(move |s, h, t| {
+                let u = ease.sample(t);
+                let _ = s.set_translate_x_fraction(h, from * (1. - u) + to * u);
+            }),
+        )?;
+        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[5].replace(id) {
+            self.stop(old);
+        }
+        self.set_translate_x_fraction(h, from)?;
+        Ok(id)
+    }
+    /// Repeat opacity keyframes at 0%, 50% and 100%, easing each interval.
+    pub fn loop_opacity(
+        &mut self,
+        h: Handle,
+        values: [f32; 3],
+        duration: Duration,
+        ease: Easing,
+    ) -> Result<ClockId, Error> {
+        if !values.iter().all(|v| (0. ..=1.).contains(v)) || !ease.valid() {
+            return Err(Error::Invalid);
+        }
+        let id = self.schedule(
+            h,
+            duration,
+            Mode::Loop(None),
+            Box::new(move |s, h, t| {
+                let i = usize::from(t >= 0.5);
+                let u = ease.sample(2. * t - i as f32);
+                let _ = s.set_opacity(h, (values[i] * (1. - u) + values[i + 1] * u).clamp(0., 1.));
+            }),
+        )?;
+        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[0].replace(id) {
+            self.stop(old);
+        }
+        self.set_opacity(h, values[0])?;
+        Ok(id)
+    }
     /// Stop a timer or animation, including from inside its own callback.
     pub fn stop(&mut self, id: ClockId) -> bool {
         self.clocks.jobs.remove(&id).is_some()
@@ -113,7 +181,13 @@ impl Scene {
             .clocks
             .jobs
             .iter()
-            .filter(|(_, j)| j.due <= now && j.run.is_some())
+            .filter(|(_, j)| {
+                (j.due <= now
+                    || (matches!(j.mode, Mode::Loop(last) if last != Some(now))
+                        && self.clocks.time.is_some()
+                        && now >= j.start))
+                    && j.run.is_some()
+            })
             .map(|(&id, j)| (j.due, id))
             .collect();
         due.sort_unstable();
@@ -125,13 +199,19 @@ impl Scene {
             let owner = j.owner;
             let mut run = j.run.take().unwrap();
             let end = j.start + j.duration;
-            let progress = if now >= end {
+            let progress = if matches!(j.mode, Mode::Loop(_)) {
+                j.mode = Mode::Loop(Some(now));
+                let period = j.duration.as_nanos();
+                ((now.saturating_duration_since(j.start).as_nanos() % period) as f64
+                    / period as f64) as f32
+            } else if now >= end {
                 1.
             } else {
                 now.saturating_duration_since(j.start).as_secs_f32() / j.duration.as_secs_f32()
             };
             let next = match j.mode {
                 Mode::Once => None,
+                Mode::Loop(_) => now.checked_add(Duration::from_millis(16).min(j.duration)),
                 Mode::Repeat => now.checked_add(j.duration),
                 Mode::Animation if now < end => {
                     Some(now + Duration::from_millis(16).min(end - now))

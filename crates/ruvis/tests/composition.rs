@@ -847,3 +847,104 @@ fn child_clip_angle() {
         println!("{}", stats.gpu_renderer.unwrap());
     });
 }
+
+fn check_motion_gradient(mut draw: impl FnMut(&mut Scene)) {
+    let mut s = Scene::new(32, 12, 1.).unwrap();
+    let h = s
+        .append(s.root(), at(0., 0., 9., 4.), panel(0x0000ff))
+        .unwrap();
+    let g = BackgroundGradient {
+        start: [0., 0.5],
+        end: [1., 0.5],
+        stops: [
+            (0., Ink::Rgb(0xff0000)),
+            (0.5, Ink::Rgba(0x00ff0000)),
+            (1., Ink::Rgb(0xffffff)),
+        ],
+    };
+    s.set_background_gradient(h, Some(g)).unwrap();
+    draw(&mut s);
+    assert_eq!(s.pixels()[4], 0x0000ff);
+    assert_eq!(s.pixels()[1], 0xaa0055);
+    assert_eq!(s.pixels()[7], 0xaaaaff);
+    s.apply(vec![Change::Visual(h, panel(0x224466))]).unwrap();
+    draw(&mut s);
+    assert_eq!(s.pixels()[4], 0x224466);
+    let mut invalid = g;
+    invalid.stops[1].0 = 0.;
+    assert!(s.set_background_gradient(h, Some(invalid)).is_err());
+    s.set_background_gradient(h, None).unwrap();
+    draw(&mut s);
+    assert_eq!(&s.pixels()[..9], &[0x224466; 9]);
+}
+
+#[test]
+fn motion_gradient_over_panel() {
+    check_motion_gradient(|s| {
+        s.render().unwrap();
+    });
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn motion_gradient_angle() {
+    check_motion_gradient(|s| {
+        let stats = s.render_angle().unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        println!("{}", stats.gpu_renderer.unwrap());
+    });
+}
+
+#[test]
+fn motion_cycles_use_absolute_time_and_live_width() {
+    use std::time::{Duration, Instant};
+    let mut s = Scene::new(240, 32, 1.).unwrap();
+    let h = s.append(s.root(), at(40., 0., 20., 8.), panel(0)).unwrap();
+    s.control(h, "Moving", Role::Button).unwrap();
+    let start = Instant::now();
+    s.set_clock_time(Some(start));
+    let ms = Duration::from_millis;
+    let slide = s
+        .loop_translate_x(h, -1., 3., ms(100), Easing::Linear)
+        .unwrap();
+    let pulse = s
+        .loop_opacity(h, [0.2, 1., 0.2], ms(100), Easing::Linear)
+        .unwrap();
+    for (elapsed, left, pixel) in [
+        (0, 20, 0xcccccc),
+        (25, 40, 0x666666),
+        (50, 60, 0),
+        (75, 80, 0x666666),
+        (100, 20, 0xcccccc),
+        (1050, 60, 0),
+        (1055, 64, 0x141414),
+    ] {
+        assert_eq!(s.tick(start + ms(elapsed)), 2);
+        assert_eq!(s.tick(start + ms(elapsed)), 0);
+        s.render().unwrap();
+        assert_eq!(s.bounds(h).unwrap().unwrap().edges()[0], left);
+        assert_eq!(s.layout_bounds(h).unwrap().unwrap()[0], 40.);
+        assert_eq!(s.hit_test(left + 1, 2), Some(h));
+        assert_eq!(s.pixels()[left as usize], pixel);
+    }
+    s.apply(vec![Change::Layout(h, Box::new(at(40., 0., 40., 8.)))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.bounds(h).unwrap().unwrap().edges()[0], 88);
+    assert!(s.stop(slide) && s.stop(pulse));
+    s.set_translate_x_fraction(h, 0.).unwrap();
+    s.set_opacity(h, 1.).unwrap();
+    s.tick(start + ms(1100));
+    s.render().unwrap();
+    assert_eq!(s.pixels()[40], 0);
+    assert_eq!(s.deadline(), None);
+    assert!(
+        s.loop_translate_x(h, 0., 1., Duration::ZERO, Easing::Linear)
+            .is_err()
+    );
+    assert!(
+        s.loop_opacity(h, [0., 1.1, 0.], ms(1), Easing::Linear)
+            .is_err()
+    );
+    let _ = prefers_reduced_motion();
+}

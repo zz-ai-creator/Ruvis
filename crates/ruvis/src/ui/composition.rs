@@ -13,6 +13,21 @@ pub struct LinearGradient {
     /// End color.
     pub to: Ink,
 }
+/// Three-stop linear gradient composited over the panel's current color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundGradient {
+    /// Start point in border-box fractions.
+    pub start: [f32; 2],
+    /// End point in border-box fractions.
+    pub end: [f32; 2],
+    /// Strictly increasing positions from zero to one and their colors.
+    pub stops: [(f32, Ink); 3],
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum GradientFill {
+    Linear(LinearGradient),
+    Background(BackgroundGradient),
+}
 /// Scale then rotate about the center, then translate in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine {
@@ -115,6 +130,26 @@ impl Scene {
         }) {
             return Err(Error::Invalid);
         }
+        self.update_gradient(h, value.map(GradientFill::Linear))
+    }
+    /// Overlay the current panel color. None restores the solid fill.
+    pub fn set_background_gradient(
+        &mut self,
+        h: Handle,
+        value: Option<BackgroundGradient>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some_and(|g| {
+            g.start == g.end
+                || !g.start.into_iter().chain(g.end).all(f32::is_finite)
+                || !g.stops.iter().all(|s| (0. ..=1.).contains(&s.0))
+                || !g.stops.windows(2).all(|p| p[0].0 < p[1].0)
+        }) {
+            return Err(Error::Invalid);
+        }
+        self.update_gradient(h, value.map(GradientFill::Background))
+    }
+    fn update_gradient(&mut self, h: Handle, value: Option<GradientFill>) -> Result<(), Error> {
         if self.nodes[&h.1].gradient != value {
             self.invalidate_style(h);
             self.nodes.get_mut(&h.1).unwrap().gradient = value;
@@ -461,7 +496,7 @@ pub enum Easing {
     CubicBezier(f32, f32, f32, f32),
 }
 impl Easing {
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         match self {
             Self::CubicBezier(a, b, c, d) => {
                 (0.0..=1.).contains(&a) && (0.0..=1.).contains(&c) && b.is_finite() && d.is_finite()

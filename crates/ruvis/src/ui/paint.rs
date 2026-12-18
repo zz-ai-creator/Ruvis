@@ -59,6 +59,44 @@ pub(super) fn mix_ink(a: Ink, b: Ink, t: f32, accent: u32) -> Ink {
     };
     Ink::Rgba(c(16) << 24 | c(8) << 16 | c(0) << 8 | total.round() as u32)
 }
+impl BackgroundGradient {
+    // Source-over is affine in premultiplied color for a constant backdrop.
+    // Composite each stop once before interpolating.
+    pub(super) fn colors(self, base: Ink, accent: u32) -> [[f32; 4]; 3] {
+        let rgba = |ink| {
+            let [_, r, g, b] = solid(ink, accent).to_be_bytes();
+            let a = alpha(ink) as f32 / 255.;
+            [r as f32 * a, g as f32 * a, b as f32 * a, a * 255.]
+        };
+        let bg = rgba(base);
+        self.stops.map(|(_, ink)| {
+            let fg = rgba(ink);
+            std::array::from_fn(|i| fg[i] + bg[i] * (1. - fg[3] / 255.))
+        })
+    }
+    fn sample(self, rect: Rect, x: f32, y: f32, colors: &[[f32; 4]; 3]) -> Ink {
+        let [l, t, r, b] = rect.edges().map(|v| v as f32);
+        let (w, h) = (r - l, b - t);
+        let dx = (self.end[0] - self.start[0]) * w;
+        let dy = (self.end[1] - self.start[1]) * h;
+        let u = ((x - l - self.start[0] * w) * dx + (y - t - self.start[1] * h) * dy)
+            / (dx * dx + dy * dy);
+        let i = usize::from(u >= self.stops[1].0);
+        let v = ((u - self.stops[i].0) / (self.stops[i + 1].0 - self.stops[i].0)).clamp(0., 1.);
+        let ch = |k: usize| colors[i][k] + (colors[i + 1][k] - colors[i][k]) * v;
+        let a = ch(3);
+        if a <= 0. {
+            return Ink::Rgba(0);
+        }
+        let rgb = |k| (ch(k) * 255. / a).round() as u8;
+        Ink::Rgba(u32::from_be_bytes([
+            rgb(0),
+            rgb(1),
+            rgb(2),
+            a.round() as u8,
+        ]))
+    }
+}
 impl LinearGradient {
     fn sample(self, rect: Rect, x: f32, y: f32, accent: u32) -> Ink {
         let [l, t, r, b] = rect.edges().map(|v| v as f32);
@@ -1347,7 +1385,7 @@ impl Scene {
                     && node.border_colors.is_none()
                     && node.shadows().is_empty()
                     && node.decoration == Decoration::default()
-                    && let Some(g) = node.gradient
+                    && let Some(GradientFill::Linear(g)) = node.gradient
                     && alpha(g.from) == 255
                     && alpha(g.to) == 255
                     && let Some(clip) = cmd.clip.intersection(area)
@@ -1557,6 +1595,10 @@ impl Scene {
                     let rs = std::array::from_fn(|i| (radii[i] - corners[i]).max(0.));
                     (0.5 - distance_edges(bounds, rs, x, y).max(d)).clamp(0., 1.)
                 };
+                let background = match n.gradient {
+                    Some(GradientFill::Background(g)) => Some((g, g.colors(ink, self.accent))),
+                    _ => None,
+                };
                 let source = single.then(|| {
                     premultiplied(
                         if alpha(ink) > 0 {
@@ -1636,9 +1678,13 @@ impl Scene {
                             );
                             continue;
                         }
-                        let ink = n
-                            .gradient
-                            .map_or(ink, |g| g.sample(local, p.x, p.y, self.accent));
+                        let ink = if let Some((g, colors)) = &background {
+                            g.sample(local, p.x, p.y, colors)
+                        } else if let Some(GradientFill::Linear(g)) = n.gradient {
+                            g.sample(local, p.x, p.y, self.accent)
+                        } else {
+                            ink
+                        };
                         if radii == [0.; 4]
                             && n.decoration.border.is_none()
                             && n.border_colors.is_none()

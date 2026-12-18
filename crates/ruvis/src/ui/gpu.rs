@@ -371,7 +371,7 @@ impl Graphics {
             Visual::Empty if !n.native && n.editor.is_none() => return Ok(()),
             Visual::Panel(ink, radius) if !n.native => {
                 let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
-                if let Some(g) = n.gradient {
+                if let Some(GradientFill::Linear(g)) = n.gradient {
                     q[2] = color(g.from);
                     q[3] = color(g.to);
                     q[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
@@ -384,6 +384,20 @@ impl Graphics {
                 } else {
                     n.decoration.radii.map(|v| v * s.scale)
                 };
+                if let Some(GradientFill::Background(g)) = n.gradient {
+                    let mut fill = q;
+                    fill[7][0] = 7.;
+                    [fill[2], fill[3], fill[6]] =
+                        g.colors(*ink, s.accent).map(|c| c.map(|v| v / 255.));
+                    fill[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
+                    fill[8] = [g.stops[0].0, g.stops[1].0, g.stops[2].0, 0.];
+                    self.driver.add(fill);
+                    if n.border_colors.is_none() && n.decoration.border.is_none() {
+                        return Ok(());
+                    }
+                    q[2] = [0.; 4];
+                    q[3] = [0.; 4];
+                }
                 if let Some(colors) = n.border_colors {
                     let widths =
                         paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);

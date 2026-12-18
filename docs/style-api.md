@@ -149,3 +149,11 @@ For other units, call `resolved_width(h)` to refresh layout without painting, th
 Call `Scene::set_clip_children(h, true)` to clip descendant drawing and pointer hits to the padding box on both axes. The clip stays fixed during scrolling. The parent paints its own background, border and scrollbars separately. Pass `false` to restore the existing overflow policy.
 
 Corners use `Decoration::radii` in top-left, top-right, bottom-right, bottom-left order, falling back to the panel radius. The inner radius subtracts the larger adjacent border width. Unequal borders use circular inner corners. Software and GLES combine coverage before quantization for a single solid fill and isolate complex content as a group. Existing transform and native child window limitations apply.
+
+## Background gradients and repeating motion
+
+`Scene::set_background_gradient(h, Some(BackgroundGradient { start, end, stops }))` draws a three-stop linear gradient over the current panel color. Endpoints are relative to the border box. Stop positions must increase strictly within [0, 1]. Colors interpolate in premultiplied space. Transparent stops reveal the panel color. The two gradient setters share one slot. Pass `None` to return to the solid fill.
+
+`loop_translate_x(h, from, to, duration, ease)` uses fractions of the current width. `loop_opacity(h, [start, middle, end], duration, ease)` eases each half of the cycle. The clock samples elapsed time modulo the duration, including after skipped frames. For deterministic playback set the start with `set_clock_time(Some(start))` and tick at absolute sample times. Use `stop(id)` to retain the last sample and restore the desired static values with `set_translate_x_fraction` and `set_opacity`.
+
+`ui::prefers_reduced_motion()` reads the Windows desktop client-area animation setting. Other builds and unavailable settings return false. Hosts decide which animations to replace or stop.

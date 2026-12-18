@@ -198,3 +198,18 @@ mod tests {
         }
     }
 }
+
+/// Read the system setting for client-area animations.
+pub fn prefers_reduced_motion() -> bool {
+    let mut enabled = 1i32;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the supplied pointer.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        )
+    };
+    ok != 0 && enabled == 0
+}

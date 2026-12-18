@@ -133,6 +133,12 @@ void main(){
     vec2 size=box.zw-box.xy;
     vec2 v=(axis.zw-axis.xy)*size;
     float t=clamp(dot(pixel-box.xy-axis.xy*size,v)/max(dot(v,v),1.e-20),0.,1.);
+    if(mode.x==7.) {
+        vec4 gradient=t<data.y ? mix(c0,c1,clamp((t-data.x)/(data.y-data.x),0.,1.))
+            : mix(c1,border,clamp((t-data.y)/(data.z-data.y),0.,1.));
+        color=gradient*(coverage*opacity);
+        return;
+    }
     vec4 fill=mode.w>0.?vec4(0.):mix(c0,c1,t)*coverage;
     float insideCoverage=clamp(.5-d-mode.z,0.,1.);
     if(any(greaterThan(data,vec4(0.)))) {

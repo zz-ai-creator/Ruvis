@@ -39,6 +39,18 @@ pub use resources::{Canvas, ImageCache, ImageFit};
 pub use route::{Gesture, KeyInput};
 mod scroll;
 pub use clock::ClockId;
+
+/// Query the Windows desktop animation preference. Other builds default to motion.
+pub fn prefers_reduced_motion() -> bool {
+    #[cfg(all(windows, feature = "desktop"))]
+    {
+        ruvis_surface_win::prefers_reduced_motion()
+    }
+    #[cfg(not(all(windows, feature = "desktop")))]
+    {
+        false
+    }
+}
 pub use scroll::ScrollKey;
 mod edit;
 mod input;
@@ -229,7 +241,7 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
-    tracks: [Option<ClockId>; 5],
+    tracks: [Option<ClockId>; 6],
     layer_density: u32,
     fit: ImageFit,
     image_box: Option<Box<[[f32; 4]; 2]>>,
@@ -239,8 +251,10 @@ struct Node {
     clip_children: bool,
     radial_mask: Option<RadialMask>,
     clip_radius: f32,
-    gradient: Option<LinearGradient>,
+    gradient: Option<GradientFill>,
     opacity: f32,
+    translate_fraction: f32,
+    paint_shift: f32,
     affine: Affine,
     world: Transform,
     inverse: Transform,
@@ -322,7 +336,7 @@ impl Node {
     }
     fn new(visual: Visual) -> Self {
         Self {
-            tracks: [None; 5],
+            tracks: [None; 6],
             layer_density: 1,
             fit: Default::default(),
             image_box: None,
@@ -334,6 +348,8 @@ impl Node {
             clip_radius: 0.,
             gradient: None,
             opacity: 1.,
+            translate_fraction: 0.,
+            paint_shift: 0.,
             affine: Default::default(),
             world: Transform::identity(),
             inverse: Transform::identity(),
@@ -653,9 +669,14 @@ impl Scene {
                         self.record(Event::Accent(rgb));
                         self.accent = rgb;
                         for n in self.nodes.values_mut().filter(|n| {
-                            n.gradient
-                                .is_some_and(|g| g.from == Ink::Accent || g.to == Ink::Accent)
-                                || n.visual.accent()
+                            n.gradient.is_some_and(|g| match g {
+                                GradientFill::Linear(g) => {
+                                    g.from == Ink::Accent || g.to == Ink::Accent
+                                }
+                                GradientFill::Background(g) => {
+                                    g.stops.iter().any(|v| v.1 == Ink::Accent)
+                                }
+                            }) || n.visual.accent()
                                 || n.runs.iter().any(|r| r.ink == Ink::Accent)
                                 || n.image_background == Some(Ink::Accent)
                                 || n.editor.as_ref().is_some_and(|e| {
@@ -741,6 +762,11 @@ impl Scene {
         let s = self.scale;
         let p = self.layout.parent(key).map(|id| &self.nodes[&id]);
         let affine = self.nodes[&key].affine;
+        // Translate paint and hit geometry together, without feeding the shift
+        // into the next layout pass or forcing a transformed GPU subtree.
+        let shift = self.nodes[&key].translate_fraction * l.size.width;
+        let paint_shift = p.map_or(0., |node| node.paint_shift) + shift;
+        let x = x + shift;
         let transformed = p.is_some_and(|v| v.transformed) || affine != Affine::default();
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
@@ -857,7 +883,8 @@ impl Scene {
         if let Some(ratio) = n.clip_ratio {
             n.clip_radius = ratio * l.size.width.min(l.size.height);
         }
-        n.layout_bounds = [x, y, l.size.width, l.size.height];
+        n.paint_shift = paint_shift;
+        n.layout_bounds = [x - paint_shift, y, l.size.width, l.size.height];
         n.transformed = transformed;
         let shadow_clip = draw.and_then(|_| {
             n.shadows()
