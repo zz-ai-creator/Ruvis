@@ -74,6 +74,12 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 n.set_numeric_value(v);
             }
         }
+        // AccessKit expresses a toggle button as a button with a toggled state.
+        if matches!(role, Role::Button)
+            && let Some(value) = scene.aria_pressed(d.node)
+        {
+            n.set_toggled(value.into());
+        }
         if let Role::CheckboxMixed = role {
             n.set_toggled(accesskit::Toggled::Mixed);
         }
@@ -197,6 +203,63 @@ mod tests {
     }
     fn text(value: &str) -> Visual {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
+    }
+
+    #[test]
+    fn toggle_button_state_is_owned_by_the_host() {
+        let mut s = Scene::new(120, 48, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        assert!(s.set_aria_pressed(h, Some(true)).is_err());
+        s.control(h, "Pin", Role::Button).unwrap();
+        s.render().unwrap();
+        let check = |s: &Scene, expected: Option<bool>| {
+            let t = tree(s, "Test");
+            let n = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(n.role(), accesskit::Role::Button);
+            assert_eq!(n.toggled(), expected.map(Into::into));
+            assert_eq!(s.aria_pressed(h), expected);
+            assert!(n.supports_action(Action::Focus));
+            assert!(n.supports_action(Action::Click));
+        };
+        check(&s, None);
+        for value in [false, true] {
+            s.set_aria_pressed(h, Some(value)).unwrap();
+            s.control(h, "Updated", Role::Button).unwrap();
+            s.dispatch(Input::Down(5, 5));
+            assert!(s.control_state(h).unwrap().pressed);
+            check(&s, Some(value));
+            s.dispatch(Input::Up(5, 5));
+            assert!(!s.control_state(h).unwrap().pressed);
+            check(&s, Some(value));
+            s.dispatch(Input::Activate);
+            check(&s, Some(value));
+        }
+        s.set_accessibility_hidden(h, true).unwrap();
+        assert!(
+            tree(&s, "Test")
+                .nodes
+                .iter()
+                .all(|(id, _)| *id != h.access_id())
+        );
+        s.set_accessibility_hidden(h, false).unwrap();
+        check(&s, Some(true));
+        s.set_aria_pressed(h, None).unwrap();
+        check(&s, None);
+        s.set_aria_pressed(h, Some(false)).unwrap();
+        s.control(h, "Title", Role::Label).unwrap();
+        assert_eq!(s.aria_pressed(h), None);
+        assert!(s.set_aria_pressed(h, Some(true)).is_err());
+        s.control(h, "Pin", Role::Button).unwrap();
+        check(&s, None);
+        s.set_aria_pressed(h, Some(true)).unwrap();
+        s.remove(h).unwrap();
+        assert_eq!(s.aria_pressed(h), None);
+        assert!(s.set_aria_pressed(h, None).is_err());
     }
 
     #[test]

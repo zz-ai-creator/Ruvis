@@ -104,6 +104,7 @@ pub(super) struct Interaction {
     labels: HashMap<Handle, Handle>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
+    aria_pressed: HashMap<Handle, bool>,
     relations: HashMap<Handle, Handle>,
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
@@ -156,6 +157,7 @@ impl Scene {
             .is_some_and(|(_, previous)| previous != &role)
         {
             self.input.vertical.remove(&h);
+            self.input.aria_pressed.remove(&h);
         }
         self.input.controls.insert(h, (label, role));
         Ok(())
@@ -349,6 +351,28 @@ impl Scene {
     pub fn captured(&self) -> Option<Handle> {
         self.input.capture
     }
+    /// Set the host-owned toggle state of a button. None restores ordinary
+    /// button semantics. Pointer and keyboard presses never change this value.
+    pub fn set_aria_pressed(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some() && !matches!(self.input.controls.get(&h), Some((_, Role::Button))) {
+            return Err(Error::Invalid);
+        }
+        let old = match value {
+            Some(v) => self.input.aria_pressed.insert(h, v),
+            None => self.input.aria_pressed.remove(&h),
+        };
+        if old != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// The persistent button state, independent of the transient pressed style.
+    pub fn aria_pressed(&self, h: Handle) -> Option<bool> {
+        self.input.aria_pressed.get(&h).copied()
+    }
+
     /// Set the accessibility orientation after registering a separator, tab list
     /// or radio group. This does not affect layout or keyboard navigation.
     pub fn set_orientation_vertical(&mut self, h: Handle, vertical: bool) -> Result<(), Error> {
@@ -560,6 +584,7 @@ impl Scene {
         self.input.controls.remove(&h);
         self.input.skip_tab.remove(&h);
         self.input.vertical.remove(&h);
+        self.input.aria_pressed.remove(&h);
         self.input.expanded.remove(&h);
         self.input.relations.retain(|k, v| *k != h && *v != h);
         self.input.menus.remove(&h);
