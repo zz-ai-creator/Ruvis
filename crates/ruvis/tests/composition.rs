@@ -1290,3 +1290,89 @@ fn transparent_editor_lcd_is_software_only() {
     s.render().unwrap();
     assert!(s.pixels() == before);
 }
+
+fn check_outer_outline(mut draw: impl FnMut(&mut Scene)) {
+    for z in [1, 2] {
+        let mut s = Scene::new(80 * z, 60 * z, z as f32).unwrap();
+        let patch = s
+            .append(s.root(), at(42., 24., 1., 2.), panel(0xffffff))
+            .unwrap();
+        let parent = s
+            .append(s.root(), at(8., 8., 56., 40.), Visual::Empty)
+            .unwrap();
+        let h = s
+            .append(parent, at(1., 8., 32., 20.), panel(0x112233))
+            .unwrap();
+        s.control(h, "Target", Role::Button).unwrap();
+        let px = |s: &Scene, x: u32, y: u32| s.pixels()[((y * 80 * z + x) * z) as usize];
+        draw(&mut s);
+        let original = s.pixels().to_vec();
+        let bounds = s.layout_bounds(h).unwrap();
+        for w in [-1., f32::NAN, f32::INFINITY] {
+            assert!(s.set_outer_outline(h, Some((w, Ink::Accent))).is_err());
+        }
+        s.set_outer_outline(h, Some((3., Ink::Rgb(0xff0000))))
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(s.layout_bounds(h).unwrap(), bounds);
+        assert_eq!(s.hit_test(42 * z as i32, 25 * z as i32), None);
+        assert_eq!(s.hit_test(39 * z as i32, 25 * z as i32), Some(h));
+        for (x, y) in [(8, 22), (43, 13), (42, 25), (20, 38)] {
+            assert_eq!(px(&s, x, y), 0xff0000);
+        }
+        // Damage only the exterior ring, without intersecting the border box.
+        s.apply(vec![Change::Visual(patch, panel(0x123456))])
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 42, 25), 0xff0000);
+        s.apply(vec![Change::Visual(patch, panel(0xffffff))])
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 7, 22), 0xffffff);
+        assert_eq!(px(&s, 20, 16), 0x112233);
+        s.set_outer_outline(h, Some((1., Ink::Rgb(0x00ff00))))
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 42, 25), 0xffffff);
+        assert_eq!(px(&s, 41, 25), 0x00ff00);
+        s.set_outer_outline(h, None).unwrap();
+        draw(&mut s);
+        assert!(s.pixels() == original);
+        s.set_decoration(
+            h,
+            Decoration {
+                radii: [0., 8., 8., 0.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_outer_outline(h, Some((3., Ink::Rgb(0xff0000))))
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 43, 13), 0xffffff);
+        assert_eq!(px(&s, 8, 13), 0xff0000);
+        assert_eq!(px(&s, 40, 17), 0xff0000);
+        s.apply(vec![Change::Layout(h, Box::new(at(14., 8., 32., 20.)))])
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 8, 13), 0xffffff);
+        assert_eq!(px(&s, 55, 25), 0xff0000);
+        s.set_outer_outline(h, Some((0., Ink::Accent))).unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 55, 25), 0xffffff);
+    }
+}
+#[test]
+fn outer_outline_software() {
+    check_outer_outline(|s| {
+        s.render().unwrap();
+    });
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn outer_outline_angle() {
+    check_outer_outline(|s| {
+        assert!(s.render_angle().unwrap().gpu_fallback.is_none());
+    });
+}

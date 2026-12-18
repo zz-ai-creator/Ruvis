@@ -535,6 +535,7 @@ struct Group {
     restore: Option<Instance>,
     bars: Vec<Rect>,
     focus: Option<Instance>,
+    outer: Option<Instance>,
     bytes: usize,
 }
 // The four disjoint strips preserve the parent gradient's local coordinates.
@@ -592,6 +593,9 @@ impl Backend for Graphics {
                     if let Some(q) = group.focus {
                         self.driver.add(q)
                     }
+                    if let Some(q) = group.outer {
+                        self.driver.add(q);
+                    }
                     if let Some(q) = group.restore {
                         self.driver.restore(q)
                     }
@@ -634,6 +638,7 @@ impl Backend for Graphics {
                         restore: Some(q),
                         bars: Vec::new(),
                         focus: None,
+                        outer: None,
                         bytes: size,
                     });
                 }
@@ -675,6 +680,15 @@ impl Backend for Graphics {
                         q[7][2] = width;
                         q
                     });
+                let outer = s.outer_outline(cmd.node, area).map(|outline| {
+                    let mut q = quad(local, outline.clip, 0., 1.);
+                    q[1] = outline.edges;
+                    q[5] = outline.radii;
+                    q[6] = rgba(outline.ink, s.accent);
+                    q[7][2] = outline.width;
+                    q[8] = [outline.width; 4];
+                    q
+                });
                 let simple = n.inset_shadows.is_empty()
                     && !s.texture_node(cmd.node)
                     && !n.native
@@ -685,6 +699,7 @@ impl Backend for Graphics {
                     && n.radial_mask.is_none()
                     && bars.is_empty()
                     && focus.is_none()
+                    && outer.is_none()
                     && n.shadows().is_empty()
                     && n.decoration == Decoration::default()
                     && matches!(n.visual, Visual::Panel(_, 0.))
@@ -698,6 +713,7 @@ impl Backend for Graphics {
                     && n.radial_mask.is_none()
                     && bars.is_empty()
                     && focus.is_none()
+                    && outer.is_none()
                     && paint::single_panel(n, s.layout.layout(cmd.node.1).unwrap().border);
                 let mut leaf = single || (simple && n.end == index + 1);
                 let mut region = region;
@@ -734,6 +750,7 @@ impl Backend for Graphics {
                     end: n.end,
                     bars,
                     focus,
+                    outer,
                     restore: None,
                     bytes: 0,
                 };
@@ -764,7 +781,11 @@ impl Backend for Graphics {
                     }
                     group.restore = Some(q);
                 }
-                if group.restore.is_some() || !group.bars.is_empty() || group.focus.is_some() {
+                if group.restore.is_some()
+                    || !group.bars.is_empty()
+                    || group.focus.is_some()
+                    || group.outer.is_some()
+                {
                     groups.push(group)
                 }
                 if let Some(c) = n.shadow_clip.and_then(|r| r.intersection(area)) {

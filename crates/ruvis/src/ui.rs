@@ -277,6 +277,7 @@ struct Node {
     focus_ring: bool,
     inset_shadows: Vec<(f32, Ink)>,
     inset_outline: Option<(f32, Ink)>,
+    outer_outline: Option<(f32, Ink)>,
     visible_axes: [bool; 2],
     text_insets: [f32; 3],
     border_colors: Option<[Ink; 4]>,
@@ -387,6 +388,7 @@ impl Node {
             focus_ring: true,
             inset_shadows: Vec::new(),
             inset_outline: None,
+            outer_outline: None,
             visible_axes: [false; 2],
             text_insets: [0.; 3],
             border_colors: None,
@@ -700,6 +702,7 @@ impl Scene {
                                 })
                                 || n.inset_shadows.iter().any(|(_, ink)| *ink == Ink::Accent)
                                 || matches!(n.inset_outline, Some((_, Ink::Accent)))
+                                || matches!(n.outer_outline, Some((_, Ink::Accent)))
                                 || n.decoration.border == Some(Ink::Accent)
                                 || n.border_colors.is_some_and(|c| c.contains(&Ink::Accent))
                                 || n.shadows().iter().any(|s| s.color == Ink::Accent)
@@ -940,12 +943,25 @@ impl Scene {
         n.paint_shift = paint_shift;
         n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
+        // Outer outlines share the ancestor-clipped overflow and damage path
+        // with shadows. Neither expands the layout or pointer target.
         let shadow_clip = draw.and_then(|_| {
             n.shadows()
                 .iter()
                 .filter_map(|sh| {
                     composition::mapped(world, sh.bounds(bounds?, s)?)?.intersection(parent?)
                 })
+                .chain(n.outer_outline.and_then(|(width, _)| {
+                    let [l, t, r, b] = n.paint_edges();
+                    let w = width * s;
+                    let outer = Rect::new(
+                        (l - w).floor() as i32,
+                        (t - w).floor() as i32,
+                        (r + w).ceil() as i32,
+                        (b + w).ceil() as i32,
+                    )?;
+                    composition::mapped(world, outer)?.intersection(parent?)
+                }))
                 .reduce(|a, b| a.bounding_box(b))
         });
         if moved || shadow_clip != n.shadow_clip || n.draw != draw {

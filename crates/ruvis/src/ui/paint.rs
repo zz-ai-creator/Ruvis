@@ -154,6 +154,7 @@ impl Scene {
             || n.radial_mask.is_some()
             || n.indicator.is_some()
             || n.inset_outline.is_some()
+            || n.outer_outline.is_some()
             || n.decoration.border.is_some()
             || !single_panel(n, self.layout.layout(h.1).unwrap().border)
             || self.draws_focus_ring(h)
@@ -1381,6 +1382,31 @@ impl Scene {
                     } else if self.draws_focus_ring(h) {
                         self.paint_focus(area)
                     }
+                    if let Some(outline) = self.outer_outline(h, area) {
+                        let [l, t, r, b] = outline.clip.edges();
+                        let inner = self.nodes[&h.1].paint_edges();
+                        let inverse = self.nodes[&h.1].inverse;
+                        let radii = outline.radii.map(|v| (v - outline.width).max(0.));
+                        for y in t..b {
+                            for x in l..r {
+                                let mut p = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
+                                inverse.map_point(&mut p);
+                                let px = p.x;
+                                let outer = distance_edges(outline.edges, outline.radii, px, p.y);
+                                let inside = distance_edges(inner, radii, px, p.y);
+                                let edge =
+                                    (0.5 - outer).clamp(0., 1.) - (0.5 - inside).clamp(0., 1.);
+                                if edge > 0. {
+                                    blend(
+                                        &mut self.pixels[y as usize * stride + x as usize],
+                                        outline.ink,
+                                        self.accent,
+                                        edge,
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 if let Some((rect, back, opacity)) = g.backdrop {
                     let [l, t, r, b] = rect.edges();
@@ -1467,6 +1493,7 @@ impl Scene {
             let transformed = node.transformed;
             let focus = node.indicator.is_some()
                 || node.inset_outline.is_some()
+                || node.outer_outline.is_some()
                 || self.draws_focus_ring(cmd.node);
             let bars = self
                 .scrollbars(cmd.node)

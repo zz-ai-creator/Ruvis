@@ -257,6 +257,41 @@ impl Scene {
         }
         Ok(())
     }
+    /// Draw a solid outline immediately outside the border box, above descendants.
+    /// The logical width does not affect layout or hit testing. None or zero clears it.
+    pub fn set_outer_outline(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some_and(|(w, _)| !w.is_finite() || w < 0.) {
+            return Err(Error::Invalid);
+        }
+        let value = value.filter(|(w, _)| *w > 0.);
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.outer_outline != value {
+            n.outer_outline = value;
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
+    pub(super) fn outer_outline(&self, h: Handle, area: Rect) -> Option<OuterOutline> {
+        let n = &self.nodes[&h.1];
+        let (width, ink) = n.outer_outline?;
+        let clip = n.shadow_clip?.intersection(area)?;
+        let w = width * self.scale;
+        let inner = n.paint_edges();
+        let [l, t, r, b] = inner;
+        let corners = match n.visual {
+            Visual::Panel(_, radius) if n.decoration.radii == [0.; 4] => [radius; 4],
+            _ => n.decoration.radii,
+        };
+        let radii = paint::normalize_corners(inner, corners.map(|v| v * self.scale));
+        Some(OuterOutline {
+            clip,
+            ink,
+            width: w,
+            edges: [l - w, t - w, r + w, b + w],
+            radii: radii.map(|v| if v > 0. { v + w } else { 0. }),
+        })
+    }
     /// Paint a solid outline inward from the outer edge, above descendants.
     /// Width is logical. None or zero restores the normal focus ring policy.
     pub fn set_inset_outline(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {
@@ -376,4 +411,12 @@ impl Scene {
             }
         }
     }
+}
+
+pub(super) struct OuterOutline {
+    pub clip: Rect,
+    pub ink: Ink,
+    pub width: f32,
+    pub edges: [f32; 4],
+    pub radii: [f32; 4],
 }
