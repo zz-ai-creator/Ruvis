@@ -102,3 +102,9 @@ Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会�
 - `field-description` 第 1 版提供 `set_required(h, bool)?`、`required(h)`、`set_accessible_description(h, Option<String>)?` 和 `accessible_description(h)`。快照和 AccessKit 分开提供描述、名称与值。宿主负责解析描述引用并执行校验。
 
 参见[软件渲染基准](baseline.zh-CN.md)。
+
+## 径向透明度遮罩
+
+`Scene::set_radial_mask(handle, Some(mask))` 在边框盒内对整个绘制子树应用遮罩。传入 `None` 可清除遮罩。布局和命中测试保持不变。软件和 GLES 合成器将遮罩与圆角裁剪覆盖率、组透明度相乘。原生子窗口不参与合成。
+
+`RadialMask` 的 `center` 以边框盒左上角为原点，按宽高比例定位，再加上带符号的逻辑像素偏移 `offset`。`radii` 是两个非负且严格递增的逻辑像素半径。`alpha` 的两个值均在 [0, 1] 内。透明度在两个停点之间线性变化，范围外保持端点值。要从右下角向内定位透明圆心，可用 `center: [1., 1.]`、负偏移和 `alpha: [0., 1.]`。

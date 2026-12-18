@@ -19,7 +19,10 @@ impl Scene {
     }
     fn unsupported_transform(&self, d: &Draw) -> bool {
         let n = &self.nodes[&d.node.1];
-        n.transformed && !(self.texture_node(d.node) && matches!(n.visual, Visual::Empty))
+        n.transformed
+            && !(self.texture_node(d.node)
+                && n.radial_mask.is_none()
+                && matches!(n.visual, Visual::Empty))
     }
 
     /// Prefer an ANGLE D3D11 desktop surface for this scene. Headless render()
@@ -544,6 +547,7 @@ impl Backend for Graphics {
                 && root.gradient.is_none()
                 && root.opacity == 1.
                 && root.clip_radius == 0.
+                && root.radial_mask.is_none()
                 && root.decoration == Decoration::default()
                 && root.editor.is_none()
                 && root
@@ -617,6 +621,7 @@ impl Backend for Graphics {
                     && n.visible_axes == [false; 2]
                     && n.border_colors.is_none()
                     && n.clip_radius == 0.
+                    && n.radial_mask.is_none()
                     && bars.is_empty()
                     && focus.is_none()
                     && n.shadows().is_empty()
@@ -629,6 +634,7 @@ impl Backend for Graphics {
                     && n.opacity < 1.
                     && n.end == index + 1
                     && n.clip_radius == 0.
+                    && n.radial_mask.is_none()
                     && bars.is_empty()
                     && focus.is_none()
                     && paint::single_panel(n, s.layout.layout(cmd.node.1).unwrap().border);
@@ -670,7 +676,10 @@ impl Backend for Graphics {
                     restore: None,
                     bytes: 0,
                 };
-                if !n.transformed && !leaf && (n.opacity < 1. || n.clip_radius > 0.) {
+                if !n.transformed
+                    && !leaf
+                    && (n.opacity < 1. || n.clip_radius > 0. || n.radial_mask.is_some())
+                {
                     let [x, y, r, b] = region.edges();
                     group.bytes = (r - x) as usize * (b - y) as usize * 4;
                     bytes += group.bytes;
@@ -685,6 +694,12 @@ impl Backend for Graphics {
                     q[5] = [n.clip_radius * s.scale; 4];
                     q[7][3] = n.clip_radius;
                     q[8] = [x as f32, y as f32, (b - y) as f32, 0.];
+                    if let Some(mask) = n.radial_mask {
+                        let m = mask.resolve(local, s.scale);
+                        q[2] = [m.center[0], m.center[1], m.radii[0], m.radii[1]];
+                        q[3] = [m.alpha[0], m.alpha[1], 0., 0.];
+                        q[7][2] = 1.;
+                    }
                     group.restore = Some(q);
                 }
                 if group.restore.is_some() || !group.bars.is_empty() || group.focus.is_some() {

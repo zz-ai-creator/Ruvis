@@ -647,3 +647,93 @@ fn clipped_axis_stops_at_padding_edge_and_diagonals_mix_both_sides() {
         assert_eq!(s.hit_test(84 * k as i32, 76 * k as i32), None);
     }
 }
+
+fn radial_subtree(mut draw: impl FnMut(&mut Scene)) {
+    for d in [1, 2] {
+        let mut s = Scene::new(48 * d, 48 * d, d as f32).unwrap();
+        let root = s.root();
+        s.apply(vec![Change::Visual(root, panel(0x003366))])
+            .unwrap();
+        let h = s
+            .append(root, at(4., 4., 32., 32.), panel(0xff0000))
+            .unwrap();
+        s.control(h, "Tile", Role::Button).unwrap();
+        let mut png = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
+        png.data_mut().copy_from_slice(&[255, 255, 255, 255]);
+        let child = s
+            .append(
+                h,
+                at(0., 0., 32., 32.),
+                Visual::Picture(Image::decode(&png.encode_png().unwrap()).unwrap()),
+            )
+            .unwrap();
+        s.set_image_fit(child, ImageFit::Stretch).unwrap();
+        s.set_clip_radius(h, 4.).unwrap();
+        let pixel = |s: &Scene, x: u32, y: u32| s.pixels()[(y * d * 48 * d + x * d) as usize];
+        for (anchor, dx, x, other) in [(1., -6., 30, 10), (0., 6., 10, 30)] {
+            let mask = RadialMask {
+                center: [anchor, 1.],
+                offset: [dx, -6.],
+                radii: [6.75, 7.25],
+                alpha: [0., 1.],
+            };
+            s.set_radial_mask(h, Some(mask)).unwrap();
+            draw(&mut s);
+            assert_eq!(pixel(&s, x, 30), 0x003366);
+            assert_eq!(pixel(&s, other, 30), 0xffffff);
+            assert_eq!(pixel(&s, 4, 4), 0x003366);
+            assert_eq!(s.hit_test((x * d) as i32, (30 * d) as i32), Some(h));
+            assert!(
+                s.set_radial_mask(
+                    h,
+                    Some(RadialMask {
+                        radii: [2., 1.],
+                        ..mask
+                    })
+                )
+                .is_err()
+            );
+        }
+        // A pixel center one third of the way through the ramp blends the
+        // flattened white image with the parent, never the red tile below it.
+        s.set_radial_mask(
+            h,
+            Some(RadialMask {
+                center: [0.5, 0.5],
+                offset: [0.5 / d as f32; 2],
+                radii: [3., 6.],
+                alpha: [0., 1.],
+            }),
+        )
+        .unwrap();
+        draw(&mut s);
+        assert_eq!(pixel(&s, 24, 20), 0x557799);
+        s.set_opacity(h, 1. / 3.).unwrap();
+        draw(&mut s);
+        assert_eq!(pixel(&s, 30, 20), 0x557799);
+        assert_eq!(pixel(&s, 20, 20), 0x003366);
+        s.set_opacity(h, 1.).unwrap();
+        s.set_radial_mask(h, None).unwrap();
+        draw(&mut s);
+        assert_eq!(pixel(&s, 10, 30), 0xffffff);
+        assert_eq!(pixel(&s, 30, 30), 0xffffff);
+    }
+}
+
+#[test]
+fn radial_mask_subtree() {
+    radial_subtree(|s| {
+        s.render().unwrap();
+    });
+}
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn radial_mask_angle() {
+    radial_subtree(|s| {
+        let stats = s.render_angle().unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        println!("{}", stats.gpu_renderer.unwrap());
+    });
+}

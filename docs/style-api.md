@@ -131,3 +131,9 @@ Square-cornered panels with four opaque, positive integer border widths and a no
 - `field-description` revision 1 adds `set_required(h, bool)?`, `required(h)`, `set_accessible_description(h, Option<String>)?` and `accessible_description(h)`. Snapshots and AccessKit expose description separately from name and value. Hosts resolve description references and implement validation.
 
 See the [software benchmark](baseline.md).
+
+## Radial alpha masks
+
+`Scene::set_radial_mask(handle, Some(mask))` masks the whole painted subtree within its border box. Use `None` to clear it. Layout and hit testing stay unchanged. The software and GLES compositors multiply the mask by the rounded clip and group opacity. Native child windows do not participate.
+
+`RadialMask` uses a fractional border-box `center` measured from the top left plus signed logical pixel `offset`. The two `radii` must be nonnegative and strictly increasing in logical pixels. The two `alpha` values are in [0, 1]. Alpha varies linearly between stops and stays constant outside them. For a transparent center inset from the bottom right, use `center: [1., 1.]`, negative offsets and `alpha: [0., 1.]`.

@@ -85,7 +85,12 @@ void main(){
     if(mode.x==3.) {
         ivec2 xy=ivec2(floor(pixel-data.xy));
         if(viewport.y>0.) xy.y=int(data.z)-1-xy.y;
-        float a=1.-opacity*(mode.w>0.?coverage:1.);
+        float mask=mode.w>0.?coverage:1.;
+        if(mode.z>0.) {
+            float t=clamp((length(pixel-c0.xy)-c0.z)/(c0.w-c0.z),0.,1.);
+            mask=coverage*mix(c1.x,c1.y,t);
+        }
+        float a=1.-opacity*mask;
         color=vec4(texelFetch(source,xy,0).rgb*a,a);
         return;
     }

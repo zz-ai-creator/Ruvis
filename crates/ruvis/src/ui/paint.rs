@@ -103,7 +103,7 @@ fn over(rgb: u32, old: u32, alpha: u32) -> u32 {
 }
 
 struct Group {
-    mask: Option<(Transform, Rect, f32)>,
+    mask: Option<(Transform, Rect, f32, Option<RadialMask>)>,
     bars: Option<Handle>,
     end: usize,
     outline: Option<Handle>,
@@ -370,7 +370,10 @@ impl Scene {
         let cmd = commands[index];
         let n = &self.nodes[&cmd.node.1];
         let mut region = n.shadow_clip.map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
-        if n.opacity < 1. && n.visible_axes != [false; 2] && n.clip_radius == 0. {
+        if (n.opacity < 1. || n.radial_mask.is_some())
+            && n.visible_axes != [false; 2]
+            && n.clip_radius == 0.
+        {
             for child in &commands[index + 1..n.end.min(commands.len())] {
                 region = region.bounding_box(child.clip);
                 if let Some(shadow) = self.nodes[&child.node.1].shadow_clip {
@@ -1121,6 +1124,7 @@ impl Scene {
                     && self.nodes[&self.root].gradient.is_none()
                     && self.nodes[&self.root].border_colors.is_none()
                     && self.nodes[&self.root].opacity == 1.
+                    && self.nodes[&self.root].radial_mask.is_none()
                     && !self.nodes[&self.root].transformed
                     && self.nodes[&self.root].decoration == Decoration::default()
                     && self.nodes[&self.root].editor.is_none()
@@ -1186,15 +1190,16 @@ impl Scene {
                     for (j, background) in (t..b).zip(back.chunks_exact((r - l) as usize)) {
                         let row = j as usize * stride;
                         let foreground = &mut self.pixels[row + l as usize..row + r as usize];
-                        if let Some((inv, rect, radius)) = g.mask {
+                        if let Some((inv, rect, radius, radial)) = g.mask {
                             for (i, (dst, &old)) in
                                 foreground.iter_mut().zip(background).enumerate()
                             {
                                 let mut p =
                                     sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
                                 inv.map_point(&mut p);
-                                let coverage =
-                                    (0.5 - distance(rect, [radius; 4], p.x, p.y)).clamp(0., 1.);
+                                let coverage = (0.5 - distance(rect, [radius; 4], p.x, p.y))
+                                    .clamp(0., 1.)
+                                    * radial.map_or(1., |m| m.coverage(p.x, p.y));
                                 let color = *dst;
                                 *dst = old;
                                 blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
@@ -1220,10 +1225,11 @@ impl Scene {
                 .iter()
                 .any(Option::is_some)
                 .then_some(cmd.node);
-            let mask = (node.clip_radius > 0.).then_some((
+            let mask = (node.clip_radius > 0. || node.radial_mask.is_some()).then_some((
                 node.inverse,
                 local,
                 node.clip_radius * self.scale,
+                node.radial_mask.map(|m| m.resolve(local, self.scale)),
             ));
             // A leaf has no children to flatten. Blend its cached fill directly.
             let direct = node.end == index + 1 && !focus && bars.is_none() && mask.is_none();

@@ -1,4 +1,65 @@
 use super::*;
+
+/// Circular two-stop alpha gradient applied to the flattened subtree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadialMask {
+    /// Anchor in fractions of the border box, measured from the top left.
+    pub center: [f32; 2],
+    /// Signed logical offsets added to the anchor.
+    pub offset: [f32; 2],
+    /// Inner and outer radii in logical pixels, strictly increasing.
+    pub radii: [f32; 2],
+    /// Opacity at each stop, extended constantly beyond the stops.
+    pub alpha: [f32; 2],
+}
+
+impl RadialMask {
+    fn valid(self) -> bool {
+        self.center
+            .into_iter()
+            .chain(self.offset)
+            .chain(self.radii)
+            .all(f32::is_finite)
+            && self.radii[0] >= 0.
+            && self.radii[1] > self.radii[0]
+            && self.alpha.into_iter().all(|a| (0. ..=1.).contains(&a))
+    }
+    pub(super) fn resolve(self, rect: Rect, scale: f32) -> Self {
+        let [x, y, r, b] = rect.edges().map(|v| v as f32);
+        Self {
+            center: [
+                x + (r - x) * self.center[0] + scale * self.offset[0],
+                y + (b - y) * self.center[1] + scale * self.offset[1],
+            ],
+            radii: self.radii.map(|v| v * scale),
+            offset: [0.; 2],
+            ..self
+        }
+    }
+    pub(super) fn coverage(self, x: f32, y: f32) -> f32 {
+        let d = ((x - self.center[0]).powi(2) + (y - self.center[1]).powi(2)).sqrt();
+        let t = ((d - self.radii[0]) / (self.radii[1] - self.radii[0])).clamp(0., 1.);
+        self.alpha[0] + (self.alpha[1] - self.alpha[0]) * t
+    }
+}
+
+impl Scene {
+    /// Mask the composited subtree without changing layout or hit testing.
+    /// Pass None to remove the mask.
+    pub fn set_radial_mask(&mut self, h: Handle, mask: Option<RadialMask>) -> Result<(), Error> {
+        self.check(h)?;
+        if mask.is_some_and(|m| !m.valid()) {
+            return Err(Error::Invalid);
+        }
+        if self.nodes[&h.1].radial_mask != mask {
+            self.invalidate_overflow(h);
+            self.invalidate_style(h);
+            self.nodes.get_mut(&h.1).unwrap().radial_mask = mask;
+        }
+        Ok(())
+    }
+}
+
 /// System appearance hint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
