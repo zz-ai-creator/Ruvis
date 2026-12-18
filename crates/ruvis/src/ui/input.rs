@@ -23,6 +23,8 @@ pub enum Role {
     Form,
     /// An assertive, non-interactive message named by its visible text.
     Alert,
+    /// Non-interactive contextual description.
+    Tooltip,
     /// A momentary action.
     Button,
     /// An on/off setting.
@@ -75,6 +77,7 @@ impl Role {
                 | Self::ListItem
                 | Self::Form
                 | Self::Alert
+                | Self::Tooltip
                 | Self::Label
                 | Self::Image
                 | Self::TabList
@@ -628,7 +631,7 @@ impl Scene {
     }
     fn pointer_group(&self, h: Handle) -> bool {
         self.input.pointer_click.contains(&h)
-            && self.in_scope(h)
+            && self.input_scope(h)
             && !self.hidden(h)
             && self.nodes[&h.1].draw.is_some()
     }
@@ -640,7 +643,7 @@ impl Scene {
                 .controls
                 .get(&h)
                 .is_some_and(|(_, role)| role.interactive())
-            || !self.in_scope(h)
+            || !self.input_scope(h)
             || self.hidden(h)
         {
             return false;
@@ -671,7 +674,7 @@ impl Scene {
         !self.input.skip_tab.contains(&h) && self.eligible(h)
     }
     pub(super) fn eligible(&self, h: Handle) -> bool {
-        self.in_scope(h)
+        self.input_scope(h)
             && self
                 .input
                 .controls
@@ -687,7 +690,7 @@ impl Scene {
             self.eligible(h)
                 || self.pointer_group(h)
                 || self.blocks_group_click(h)
-                || (self.input.labels.contains_key(&h) && self.in_scope(h) && !self.hidden(h))
+                || (self.input.labels.contains_key(&h) && self.input_scope(h) && !self.hidden(h))
         })?;
         if let Some(&target) = self.input.labels.get(&hit) {
             return (!self.nodes[&hit.1].disabled && self.eligible(target)).then_some(target);
@@ -888,7 +891,7 @@ impl Scene {
     pub fn pressed_node(&self) -> Option<Handle> {
         self.input
             .pressed_node
-            .filter(|&h| self.in_scope(h) && !self.hidden(h) && self.nodes[&h.1].draw.is_some())
+            .filter(|&h| self.input_scope(h) && !self.hidden(h) && self.nodes[&h.1].draw.is_some())
     }
     /// Clear hover without releasing capture.
     pub fn pointer_leave(&mut self) {
@@ -974,12 +977,21 @@ impl Scene {
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: std::time::Instant) -> Option<Handle> {
+        match event {
+            Input::Cancel if self.dismiss_hint() => return None,
+            Input::Blur => {
+                self.hint_escape = false;
+                self.dismiss_hint();
+            }
+            _ => {}
+        }
         // Drag and scrollbar handlers may consume either edge before routing.
         match event {
             Input::Down(x, y) => {
                 self.input.modality = Some(InputModality::Pointer);
                 self.update_pointer(Some((x, y)));
-                self.input.pressed_node = self.hovered_node();
+                self.input.pressed_node =
+                    self.hit_where(x, y, |h| self.input_scope(h) && !self.hidden(h));
             }
             Input::Up(x, y) => {
                 self.update_pointer(Some((x, y)));

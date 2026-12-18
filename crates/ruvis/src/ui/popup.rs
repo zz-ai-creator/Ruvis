@@ -30,6 +30,29 @@ pub struct OverlayOptions {
     pub restore_on_outside: bool,
 }
 
+/// Non-interactive floating content. Omitted axes use intrinsic dimensions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HintOptions {
+    /// Logical width or intrinsic width.
+    pub width: Option<f32>,
+    /// Logical height or intrinsic height.
+    pub height: Option<f32>,
+    /// Logical separation from the anchor.
+    pub gap: f32,
+    /// Preferred placement before collision handling.
+    pub placement: OverlayPlacement,
+}
+impl Default for HintOptions {
+    fn default() -> Self {
+        Self {
+            width: None,
+            height: None,
+            gap: 0.,
+            placement: OverlayPlacement::TopCenter,
+        }
+    }
+}
+
 pub(super) struct Popup {
     pub root: Handle,
     pub owner: Handle,
@@ -131,7 +154,7 @@ impl Scene {
         self.sync_anchored_popups();
         Ok(root)
     }
-    /// Reposition an open independent overlay without rebuilding its contents.
+    /// Reposition an open independent overlay or hint without rebuilding its contents.
     pub fn set_overlay_placement(
         &mut self,
         h: Handle,
@@ -141,6 +164,7 @@ impl Scene {
         let options = self
             .popup
             .iter_mut()
+            .chain(&mut self.hint)
             .find(|p| p.root == h)
             .and_then(|p| p.independent.as_mut())
             .ok_or(Error::Invalid)?;
@@ -150,7 +174,7 @@ impl Scene {
         }
         Ok(())
     }
-    /// Change the requested logical height of an open anchored popup or overlay.
+    /// Change the requested logical height of an open anchored popup, overlay or hint.
     /// Pass the returned popup root. Layout applies viewport limits and placement
     /// without replacing the subtree or transferring focus.
     pub fn set_anchored_height(&mut self, h: Handle, height: f32) -> Result<(), Error> {
@@ -162,6 +186,7 @@ impl Scene {
         let popup = self
             .popup
             .iter_mut()
+            .chain(&mut self.hint)
             .find(|p| p.root == h)
             .ok_or(Error::Invalid)?;
         let requested = if let Some(options) = &mut popup.independent {
@@ -217,7 +242,7 @@ impl Scene {
     pub(super) fn sync_anchored_popups(&mut self) -> bool {
         let [w, h] = self.logical_size();
         let mut changed = false;
-        for p in &self.popup {
+        for p in self.popup.iter().chain(&self.hint) {
             let Some(owner) = self.nodes[&p.owner.1].draw else {
                 continue;
             };
@@ -268,8 +293,34 @@ impl Scene {
         modal: bool,
         side: bool,
     ) -> Result<Handle, Error> {
+        let root = self.floating_root(owner, width, height, visual)?;
+        if modal {
+            self.dismiss_hint();
+        }
+        self.popup.push(Popup {
+            modal,
+            side,
+            root,
+            owner,
+            restore: Some(self.focused().unwrap_or(owner)),
+            anchored_height: None,
+            independent: None,
+        });
+        self.capture_control(None);
+        if modal {
+            self.focus_control(None);
+        }
+        Ok(root)
+    }
+    fn floating_root(
+        &mut self,
+        owner: Handle,
+        width: f32,
+        height: f32,
+        visual: Visual,
+    ) -> Result<Handle, Error> {
         self.bounds(owner)?.ok_or(Error::Invalid)?;
-        if !self.in_scope(owner)
+        if !self.input_scope(owner)
             || !width.is_finite()
             || !height.is_finite()
             || width <= 0.
@@ -289,21 +340,74 @@ impl Scene {
             },
             ..Default::default()
         };
-        let root = self.append(self.root(), style, visual)?;
-        self.popup.push(Popup {
-            modal,
-            side,
+        self.append(self.root(), style, visual)
+    }
+    /// Replace the current hint only after the new anchor and dimensions validate.
+    pub fn anchored_hint(
+        &mut self,
+        owner: Handle,
+        visual: Visual,
+        options: HintOptions,
+    ) -> Result<Handle, Error> {
+        if !options.gap.is_finite() || options.gap < 0. {
+            return Err(Error::Invalid);
+        }
+        let [w, h] = self.logical_size();
+        let root = self.floating_root(
+            owner,
+            options.width.unwrap_or(w),
+            options.height.unwrap_or(h),
+            visual,
+        )?;
+        self.dismiss_hint();
+        self.hint = Some(Popup {
             root,
             owner,
-            restore: Some(self.focused().unwrap_or(owner)),
+            restore: None,
+            modal: false,
+            side: false,
             anchored_height: None,
-            independent: None,
+            independent: Some(OverlayOptions {
+                width: options.width,
+                height: options.height,
+                gap: options.gap,
+                placement: options.placement,
+                ..Default::default()
+            }),
         });
-        self.capture_control(None);
-        if modal {
-            self.focus_control(None);
-        }
+        self.sync_anchored_popups();
         Ok(root)
+    }
+    /// Current hint root, independent of the popup stack.
+    pub fn active_hint(&self) -> Option<Handle> {
+        self.hint.as_ref().map(|p| p.root)
+    }
+    /// Remove the hint without changing focus or pointer capture.
+    pub fn dismiss_hint(&mut self) -> bool {
+        self.active_hint().is_some_and(|h| self.remove(h).is_ok())
+    }
+    /// Replace the listener notified once after each hint root is disposed.
+    pub fn on_hint_closed(&mut self, callback: impl FnMut(Handle) + 'static) {
+        self.hint_closed = Some(Box::new(callback));
+    }
+    pub(crate) fn in_hint(&self, h: Handle) -> bool {
+        let Some(root) = self.active_hint() else {
+            return false;
+        };
+        if self.check(h).is_err() {
+            return false;
+        }
+        let mut node = Some(h.1);
+        while let Some(id) = node {
+            if id == root.1 {
+                return true;
+            }
+            node = self.layout.parent(id);
+        }
+        false
+    }
+    pub(crate) fn input_scope(&self, h: Handle) -> bool {
+        !self.in_hint(h) && self.in_scope(h)
     }
     pub(super) fn popup_position(
         &self,
@@ -311,7 +415,11 @@ impl Scene {
         width: f32,
         height: f32,
     ) -> Option<(f32, f32)> {
-        let p = self.popup.iter().find(|p| p.root.1 == key)?;
+        let p = self
+            .popup
+            .iter()
+            .chain(&self.hint)
+            .find(|p| p.root.1 == key)?;
         if key != p.root.1 {
             return None;
         }
@@ -391,6 +499,9 @@ impl Scene {
         }
     }
     pub(crate) fn in_scope(&self, h: Handle) -> bool {
+        if self.in_hint(h) {
+            return true;
+        }
         let Some(index) = self.popup.iter().rposition(|p| p.modal) else {
             return true;
         };
@@ -407,6 +518,9 @@ impl Scene {
         false
     }
     pub(super) fn close_scope(&mut self, h: Handle) {
+        if self.hint.as_ref().is_some_and(|p| p.owner == h) {
+            self.dismiss_hint();
+        }
         if self.popup.iter().any(|p| p.root == h) {
             while let Some(child) = self
                 .popup

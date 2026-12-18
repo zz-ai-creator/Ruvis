@@ -21,7 +21,7 @@ mod forms;
 pub use contract::*;
 mod clock;
 mod popup;
-pub use popup::{OverlayOptions, OverlayPlacement};
+pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
@@ -418,6 +418,9 @@ pub struct Scene {
     trace: contract::Trace,
     clocks: clock::Clocks,
     popup: Vec<popup::Popup>,
+    hint: Option<popup::Popup>,
+    hint_closed: Option<Box<dyn FnMut(Handle)>>,
+    hint_escape: bool,
     #[cfg(all(feature = "texture-d3d11", windows))]
     pub(crate) textures: HashMap<Handle, TextureSurface>,
     pub(crate) surfaces: HashMap<Handle, Surface>,
@@ -466,6 +469,9 @@ impl Scene {
             input: Default::default(),
             clocks: Default::default(),
             popup: Vec::new(),
+            hint: None,
+            hint_closed: None,
+            hint_escape: false,
             router: Default::default(),
             rows: Default::default(),
             scrolls: HashMap::new(),
@@ -596,6 +602,13 @@ impl Scene {
         }
         self.layout.remove(h.1).unwrap();
         self.record(Event::Dispose(h));
+        if self.active_hint() == Some(h) {
+            self.hint = None;
+            self.list.retain(|d| self.nodes.contains_key(&d.node.1));
+            if let Some(closed) = &mut self.hint_closed {
+                closed(h);
+            }
+        }
         self.dirty = true;
         Ok(())
     }
@@ -1060,7 +1073,11 @@ impl Scene {
         };
         use taffy::TraversePartialTree;
         let overlays = if key == self.root {
-            self.popup.iter().map(|p| p.root.1).collect::<Vec<_>>()
+            self.popup
+                .iter()
+                .chain(&self.hint)
+                .map(|p| p.root.1)
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
@@ -1177,7 +1194,7 @@ impl Scene {
             }
             let mut pass = 0;
             let mut flow_passes = 0;
-            while pass <= 1 + self.popup.len() {
+            while pass <= 1 + (self.popup.len() + usize::from(self.hint.is_some())) {
                 self.layout
                     .compute_layout_with_measure(
                         self.root,
@@ -1307,7 +1324,9 @@ impl Scene {
                     0.,
                     Rect::new(0, 0, self.width as i32, self.height as i32),
                 );
-                if pass > self.popup.len() || !self.sync_anchored_popups() {
+                if pass > (self.popup.len() + usize::from(self.hint.is_some()))
+                    || !self.sync_anchored_popups()
+                {
                     break;
                 }
                 pass += 1;
@@ -1320,6 +1339,13 @@ impl Scene {
                 let h = self.popup[i].root;
                 self.remove(h)?;
                 self.list.retain(|d| self.nodes.contains_key(&d.node.1));
+            }
+            if self
+                .hint
+                .as_ref()
+                .is_some_and(|p| self.nodes[&p.owner.1].draw.is_none() || self.hidden(p.owner))
+            {
+                self.dismiss_hint();
             }
             self.reconcile();
             self.dirty = false;

@@ -68,6 +68,16 @@ impl Scene {
         {
             return false;
         }
+        if event.key == "Escape" {
+            if self.hint_escape && (!event.pressed || event.repeat) {
+                self.hint_escape = event.pressed;
+                return true;
+            }
+            self.hint_escape = event.pressed && self.dismiss_hint();
+            if self.hint_escape {
+                return true;
+            }
+        }
         if event.pressed
             && !event.ctrl
             && !event.meta
@@ -82,7 +92,7 @@ impl Scene {
         let mut id = Some(target.1);
         while let Some(k) = id {
             let h = Handle(self.id, k);
-            if !self.in_scope(h) {
+            if !self.input_scope(h) {
                 break;
             }
             if let Some(f) = self.router.keys.get_mut(&h)
@@ -115,7 +125,7 @@ impl Scene {
         let mut id = Some(target.1);
         while let Some(k) = id {
             let h = Handle(self.id, k);
-            if !self.in_scope(h) {
+            if !self.input_scope(h) {
                 break;
             }
             if let Some(listener) = self.router.listeners.get_mut(&h)
@@ -197,7 +207,7 @@ impl Scene {
                     self.router.press = None;
                     return true;
                 }
-                for d in self.list.iter().rev().filter(|d| self.in_scope(d.node)) {
+                for d in self.list.iter().rev().filter(|d| self.input_scope(d.node)) {
                     for (axis, bar) in self.scrollbars(d.node).into_iter().enumerate() {
                         if let Some(bar) = bar
                             && let Some([u, v]) = self.local_point(d.node, x, y)

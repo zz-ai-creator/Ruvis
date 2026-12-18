@@ -2094,3 +2094,151 @@ fn overlay_preference_flips_and_clamps_intrinsic_axes() {
     s.render().unwrap();
     assert_eq!(s.layout_bounds(popup).unwrap().unwrap()[3], 180.);
 }
+
+#[test]
+fn hint_hover_is_independent_of_click_focus_and_lifetime() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    let owner = s
+        .append(s.root(), at(100., 100., 80., 30.), panel())
+        .unwrap();
+    let under = s
+        .append(s.root(), at(100., 70., 80., 30.), panel())
+        .unwrap();
+    s.control(owner, "Owner", Role::Button).unwrap();
+    s.control(under, "Under", Role::Button).unwrap();
+    s.render().unwrap();
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.on_hint_closed(move |h| out.borrow_mut().push(h));
+    let opts = HintOptions {
+        width: Some(80.),
+        height: Some(30.),
+        ..Default::default()
+    };
+    s.dispatch(Input::Down(120, 80));
+    let a = s.anchored_hint(owner, panel(), opts).unwrap();
+    let leaf = s.append(a, at(0., 0., 80., 30.), panel()).unwrap();
+    s.control(a, "Description", Role::Tooltip).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.captured(), Some(under));
+    s.pointer_move(120, 80);
+    assert_eq!(s.hovered_node(), Some(leaf));
+    assert_eq!(s.hit_test(120, 80), Some(under));
+    assert_eq!(s.dispatch(Input::Up(120, 80)), Some(under));
+    assert_eq!(s.focused(), Some(under));
+    assert!(
+        s.anchored_hint(owner, panel(), HintOptions { gap: -1., ..opts })
+            .is_err()
+    );
+    assert_eq!(s.active_hint(), Some(a));
+    let b = s.anchored_hint(owner, panel(), opts).unwrap();
+    assert_eq!(*log.borrow(), [a]);
+    assert!(s.bounds(leaf).is_err());
+    s.render().unwrap();
+    assert_eq!(s.focused(), Some(under));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(owner));
+    assert_eq!(s.active_hint(), Some(b));
+    s.set_overlay_placement(b, OverlayPlacement::BottomStart)
+        .unwrap();
+    s.set_anchored_height(b, 48.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(b).unwrap(), Some([100., 130., 80., 48.]));
+    assert_eq!(s.focused(), Some(owner));
+    s.remove(owner).unwrap();
+    assert!(!s.dismiss_hint());
+    assert_eq!(*log.borrow(), [a, b]);
+}
+
+#[test]
+fn hint_escape_precedes_focused_handlers_and_popup_dismissal() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    let owner = s
+        .append(s.root(), at(100., 100., 80., 30.), panel())
+        .unwrap();
+    s.control(owner, "Owner", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(owner));
+    let popup = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(80.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.render().unwrap();
+    let opts = HintOptions {
+        width: Some(80.),
+        height: Some(30.),
+        ..Default::default()
+    };
+    s.anchored_hint(owner, panel(), opts).unwrap();
+    s.render().unwrap();
+    s.on_key(owner, |_, _| {
+        panic!("hint must handle Escape before the focus target")
+    })
+    .unwrap();
+    for (pressed, repeat) in [(true, false), (true, true), (false, false)] {
+        assert!(s.route_key(&KeyInput {
+            key: "Escape".into(),
+            pressed,
+            repeat,
+            ..Default::default()
+        }));
+        assert_eq!(s.active_hint(), None);
+        assert_eq!(s.active_popup(), Some(popup));
+        assert_eq!(s.focused(), Some(owner));
+    }
+    s.anchored_hint(popup, panel(), opts).unwrap();
+    s.dispatch(Input::Cancel);
+    assert_eq!(s.active_hint(), None);
+    assert_eq!(s.active_popup(), Some(popup));
+    s.anchored_hint(popup, panel(), opts).unwrap();
+    s.dismiss();
+    assert_eq!(s.active_hint(), None);
+    assert_eq!(s.active_popup(), None);
+}
+
+#[test]
+fn modal_hint_retires_once_when_anchor_disappears() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    let trigger = s
+        .append(s.root(), at(80., 100., 100., 20.), panel())
+        .unwrap();
+    s.render().unwrap();
+    let modal = s.overlay(trigger, 100., 80., panel(), true, false).unwrap();
+    let owner = s.append(modal, at(0., 0., 80., 20.), panel()).unwrap();
+    s.control(owner, "Field", Role::Button).unwrap();
+    s.render().unwrap();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = calls.clone();
+    s.on_hint_closed(move |_| counter.set(counter.get() + 1));
+    let h = s
+        .anchored_hint(
+            owner,
+            panel(),
+            HintOptions {
+                width: Some(80.),
+                height: Some(25.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.render().unwrap();
+    let [x, y, ..] = s.layout_bounds(h).unwrap().unwrap();
+    s.pointer_move(x as i32 + 1, y as i32 + 1);
+    assert_eq!(s.hovered_node(), Some(h));
+    let mut hidden = at(0., 0., 80., 20.);
+    hidden.display = taffy::Display::None;
+    s.apply(vec![Change::Layout(owner, Box::new(hidden))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.active_hint(), None);
+    assert_eq!(s.active_popup(), Some(modal));
+    s.dispatch(Input::Blur);
+    assert_eq!(calls.get(), 1);
+}

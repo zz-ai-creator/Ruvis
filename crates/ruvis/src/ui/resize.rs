@@ -96,7 +96,7 @@ impl Scene {
 
     pub(super) fn drag_resize(&mut self, drag: Drag, x: i32, y: i32) {
         let h = drag.node;
-        if !self.in_scope(h) || self.nodes[&h.1].disabled || self.hidden(h) {
+        if !self.input_scope(h) || self.nodes[&h.1].disabled || self.hidden(h) {
             return;
         }
         let p = self.unmap_pixel(h, x, y);

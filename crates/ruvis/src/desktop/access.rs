@@ -52,6 +52,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::List => accesskit::Role::List,
             Role::ListItem => accesskit::Role::ListItem,
             Role::Form => accesskit::Role::Form,
+            Role::Tooltip => accesskit::Role::Tooltip,
             Role::Alert => accesskit::Role::Alert,
             Role::Image => accesskit::Role::Image,
             Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_multiline()) => {
@@ -205,7 +206,10 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
         .iter()
         .find(|d| d.node.access_id() == req.target_node)?
         .node;
-    if scene.accessibility_hidden(h) || !scene.in_scope(h) || !scene.semantics(h)?.1.interactive() {
+    if scene.accessibility_hidden(h)
+        || !scene.input_scope(h)
+        || !scene.semantics(h)?.1.interactive()
+    {
         return None;
     }
     if scene.control_state(h).ok()?.disabled
@@ -612,6 +616,38 @@ mod tests {
         assert!(s.set_orientation_vertical(h, true).is_err());
         s.remove(h).unwrap();
         assert!(s.set_orientation_vertical(h, true).is_err());
+    }
+
+    #[test]
+    fn tooltip_has_no_focus_or_click_actions() {
+        let mut s = Scene::new(180, 100, 1.).unwrap();
+        let owner = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(owner, "Open", Role::Button).unwrap();
+        s.render().unwrap();
+        let h = s
+            .anchored_hint(
+                owner,
+                Visual::Empty,
+                crate::ui::HintOptions {
+                    width: Some(80.),
+                    height: Some(24.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.control(h, "Description", Role::Tooltip).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Test");
+        let n = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(n.role(), accesskit::Role::Tooltip);
+        assert_eq!(n.label(), Some("Description"));
+        assert!(!n.supports_action(Action::Focus));
+        assert!(!n.supports_action(Action::Click));
     }
 
     #[test]
