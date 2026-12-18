@@ -2242,3 +2242,109 @@ fn modal_hint_retires_once_when_anchor_disappears() {
     s.dispatch(Input::Blur);
     assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn modal_viewport_tracks_dpi_and_nested_focus_boundaries() {
+    fn open(s: &mut Scene, owner: Handle) -> (Handle, Handle, Handle) {
+        let root = s.modal_layer(owner, Visual::Empty).unwrap();
+        let bg = s.append(root, at(0., 0., 480., 320.), panel()).unwrap();
+        s.control(bg, "", Role::Group).unwrap();
+        s.set_pointer_click(bg, true).unwrap();
+        s.set_modal_backdrop(bg, true).unwrap();
+        let dialog = s
+            .append(
+                root,
+                Style {
+                    size: Size {
+                        width: length(220.),
+                        height: length(140.),
+                    },
+                    margin: taffy::Rect::auto(),
+                    ..Default::default()
+                },
+                panel(),
+            )
+            .unwrap();
+        s.control(dialog, "Options", Role::Dialog).unwrap();
+        s.set_aria_modal(dialog, Some(true)).unwrap();
+        let first = s.append(dialog, at(20., 20., 90., 30.), panel()).unwrap();
+        s.control(first, "Next", Role::Button).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.focused(), Some(first));
+        (root, dialog, first)
+    }
+    let mut s = Scene::new(480, 320, 1.).unwrap();
+    let trigger = s.append(s.root(), at(20., 20., 80., 20.), panel()).unwrap();
+    s.control(trigger, "Open", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(trigger));
+    let (outer, dialog, first) = open(&mut s, trigger);
+    assert!(s.set_modal_backdrop(first, true).is_err());
+    assert!(s.set_aria_modal(first, Some(true)).is_err());
+    let second = s.append(dialog, at(20., 60., 90., 30.), panel()).unwrap();
+    s.control(second, "Close", Role::Button).unwrap();
+    for (w, h, dpi) in [(480, 320, 1.), (750, 500, 1.25), (800, 600, 2.)] {
+        s.resize(w, h, dpi).unwrap();
+        s.render().unwrap();
+        let [x, y] = s.logical_size();
+        assert_eq!(s.layout_bounds(outer).unwrap(), Some([0., 0., x, y]));
+        assert_eq!(
+            s.layout_bounds(dialog).unwrap(),
+            Some([(x - 220.) / 2., (y - 140.) / 2., 220., 140.])
+        );
+        assert_eq!(
+            s.hit_test((x * dpi / 2.) as i32 + 60, (y * dpi / 2.) as i32),
+            None
+        );
+    }
+    for (reverse, target) in [(true, second), (false, first)] {
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(target));
+    }
+    for backdrop in [false, true] {
+        let (inner, _, back) = open(&mut s, first);
+        for rev in [true, false] {
+            s.dispatch(Input::Tab(rev));
+            assert_eq!(s.focused(), Some(back));
+            assert_eq!(s.active_popup(), Some(inner));
+        }
+        if backdrop {
+            s.dispatch(Input::Down(8, 8));
+            assert!(s.dispatch(Input::Up(8, 8)).is_some());
+            s.remove(inner).unwrap();
+        } else {
+            s.dispatch(Input::Cancel);
+        }
+        assert_eq!(s.focused(), Some(first));
+        assert_eq!(s.active_popup(), Some(outer));
+        s.render().unwrap();
+    }
+    s.dispatch(Input::Blur);
+    assert_eq!(s.active_popup(), Some(outer));
+    s.dispatch(Input::Cancel);
+    assert_eq!(s.focused(), Some(trigger));
+    s.render().unwrap();
+    let (last, _, _) = open(&mut s, trigger);
+    s.dispatch(Input::Down(8, 8));
+    assert!(s.dispatch(Input::Up(8, 8)).is_some());
+    s.remove(last).unwrap();
+    assert_eq!(s.focused(), None);
+}
+
+#[test]
+fn viewport_layer_survives_hidden_owner_but_not_disposal() {
+    let mut s = Scene::new(240, 120, 1.).unwrap();
+    let owner = s.append(s.root(), at(0., 0., 20., 20.), panel()).unwrap();
+    s.control(owner, "Open", Role::Button).unwrap();
+    let h = s.modal_layer(owner, Visual::Empty).unwrap();
+    let mut style = at(0., 0., 20., 20.);
+    style.display = taffy::Display::None;
+    s.apply(vec![Change::Layout(owner, Box::new(style))])
+        .unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.active_popup(), Some(h));
+    s.remove(owner).unwrap();
+    assert_eq!(s.active_popup(), None);
+}

@@ -58,6 +58,7 @@ pub(super) struct Popup {
     pub owner: Handle,
     restore: Option<Handle>,
     pub modal: bool,
+    pub viewport: bool,
     side: bool,
     anchored_height: Option<f32>,
     independent: Option<OverlayOptions>,
@@ -243,13 +244,15 @@ impl Scene {
         let [w, h] = self.logical_size();
         let mut changed = false;
         for p in self.popup.iter().chain(&self.hint) {
-            let Some(owner) = self.nodes[&p.owner.1].draw else {
-                continue;
-            };
-            let [l, _, r, _] = owner.bounds.edges();
-            let (width, height) = if let Some(options) = p.independent {
+            let (width, height) = if p.viewport {
+                (Some(w), Some(h))
+            } else if let Some(options) = p.independent {
                 (options.width, options.height)
             } else if let Some(height) = p.anchored_height {
+                let Some(owner) = self.nodes[&p.owner.1].draw else {
+                    continue;
+                };
+                let [l, _, r, _] = owner.bounds.edges();
                 (Some(r.abs_diff(l) as f32 / self.scale), Some(height))
             } else {
                 continue;
@@ -283,6 +286,42 @@ impl Scene {
         p.anchored_height?;
         self.contains_pixel(p.root, x, y).then_some(p.owner)
     }
+    /// Cover the logical viewport and confine focus until the layer closes.
+    /// The owner controls lifetime and fallback focus, not geometry.
+    pub fn modal_layer(&mut self, owner: Handle, visual: Visual) -> Result<Handle, Error> {
+        self.check(owner)?;
+        if !self.input_scope(owner) {
+            return Err(Error::Invalid);
+        }
+        let [w, h] = self.logical_size();
+        let root = self.append(
+            self.root(),
+            Style {
+                position: Position::Absolute,
+                flex_direction: taffy::FlexDirection::Column,
+                size: Size {
+                    width: length(w),
+                    height: length(h),
+                },
+                ..Default::default()
+            },
+            visual,
+        )?;
+        self.dismiss_hint();
+        self.popup.push(Popup {
+            root,
+            owner,
+            restore: Some(self.focused().unwrap_or(owner)),
+            modal: true,
+            viewport: true,
+            side: false,
+            anchored_height: None,
+            independent: None,
+        });
+        self.capture_control(None);
+        self.focus_control(None);
+        Ok(root)
+    }
     /// Open a modal or modeless overlay. Side placement prefers the right of the anchor.
     pub fn overlay(
         &mut self,
@@ -298,6 +337,7 @@ impl Scene {
             self.dismiss_hint();
         }
         self.popup.push(Popup {
+            viewport: false,
             modal,
             side,
             root,
@@ -361,6 +401,7 @@ impl Scene {
         )?;
         self.dismiss_hint();
         self.hint = Some(Popup {
+            viewport: false,
             root,
             owner,
             restore: None,
@@ -420,8 +461,8 @@ impl Scene {
             .iter()
             .chain(&self.hint)
             .find(|p| p.root.1 == key)?;
-        if key != p.root.1 {
-            return None;
+        if p.viewport {
+            return Some((0., 0.));
         }
         let [l, t, r, b] = self.nodes[&p.owner.1].draw?.clip.edges();
         let [w, h] = self.logical_size();
@@ -551,7 +592,13 @@ impl Scene {
                 return;
             }
             self.capture_control(None);
-            let focus = p.restore.and_then(|h| {
+            let restore = if self.clear_on_dismiss == Some(h) && !self.popup.iter().any(|p| p.modal)
+            {
+                None
+            } else {
+                p.restore
+            };
+            let focus = restore.and_then(|h| {
                 self.eligible(h)
                     .then_some(h)
                     .or_else(|| self.eligible(p.owner).then_some(p.owner))
@@ -563,7 +610,8 @@ impl Scene {
         let Some(p) = self.popup.last() else {
             return false;
         };
-        !self.contains_pixel(p.root, x, y)
+        !p.viewport
+            && !self.contains_pixel(p.root, x, y)
             && !(p.anchored_height.is_some() && self.hit_test(x, y) == Some(p.owner))
             && !(p.independent.is_some() && !p.modal && self.contains_pixel(p.owner, x, y))
     }

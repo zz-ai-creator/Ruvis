@@ -52,6 +52,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::List => accesskit::Role::List,
             Role::ListItem => accesskit::Role::ListItem,
             Role::Form => accesskit::Role::Form,
+            Role::Dialog => accesskit::Role::Dialog,
             Role::Tooltip => accesskit::Role::Tooltip,
             Role::Alert => accesskit::Role::Alert,
             Role::Image => accesskit::Role::Image,
@@ -68,6 +69,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Radio(_) => accesskit::Role::RadioButton,
             Role::Switch(_) => accesskit::Role::Switch,
         });
+        if *role == Role::Dialog && scene.aria_modal(d.node) == Some(true) {
+            n.set_modal();
+        }
         if *role == Role::Alert {
             n.set_live(accesskit::Live::Assertive);
         }
@@ -616,6 +620,40 @@ mod tests {
         assert!(s.set_orientation_vertical(h, true).is_err());
         s.remove(h).unwrap();
         assert!(s.set_orientation_vertical(h, true).is_err());
+    }
+
+    #[test]
+    fn dialog_preserves_optional_modality_in_the_snapshot() {
+        let mut s = Scene::new(320, 200, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(h, "Settings", Role::Dialog).unwrap();
+        for value in [Some(true), Some(false), None] {
+            s.set_aria_modal(h, value).unwrap();
+            s.render().unwrap();
+            let snapshot = s.snapshot().unwrap();
+            assert_eq!(
+                snapshot
+                    .views
+                    .iter()
+                    .find(|v| v.draw.node == h)
+                    .unwrap()
+                    .aria_modal,
+                value
+            );
+            let t = tree(&s, "Test");
+            let n = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(n.role(), accesskit::Role::Dialog);
+            assert_eq!(n.is_modal(), value == Some(true));
+            assert!(!n.supports_action(Action::Focus));
+        }
+        s.set_aria_modal(h, Some(true)).unwrap();
+        s.control(h, "", Role::Group).unwrap();
+        assert_eq!(s.aria_modal(h), None);
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub enum Role {
     Alert,
     /// Non-interactive contextual description.
     Tooltip,
+    /// Dialog container. Focus belongs to its controls.
+    Dialog,
     /// A momentary action.
     Button,
     /// An on/off setting.
@@ -78,6 +80,7 @@ impl Role {
                 | Self::Form
                 | Self::Alert
                 | Self::Tooltip
+                | Self::Dialog
                 | Self::Label
                 | Self::Image
                 | Self::TabList
@@ -165,6 +168,8 @@ pub(super) struct Interaction {
     labels: HashMap<Handle, Handle>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
+    aria_modal: HashMap<Handle, bool>,
+    backdrops: std::collections::HashSet<Handle>,
     aria_pressed: HashMap<Handle, bool>,
     current: HashMap<Handle, AriaCurrent>,
     relations: HashMap<Handle, Handle>,
@@ -196,7 +201,7 @@ impl Scene {
             || (label.trim().is_empty()
                 && !matches!(
                     role,
-                    Role::Group | Role::Navigation | Role::List | Role::ListItem
+                    Role::Group | Role::Dialog | Role::Navigation | Role::List | Role::ListItem
                 ))
             || matches!(role, Role::Heading(0 | 7..))
         {
@@ -242,6 +247,8 @@ impl Scene {
             }
             self.input.vertical.remove(&h);
             self.input.aria_pressed.remove(&h);
+            self.input.aria_modal.remove(&h);
+            self.input.backdrops.remove(&h);
         }
         self.input.controls.insert(h, (label, role));
         Ok(())
@@ -436,6 +443,7 @@ impl Scene {
                 && (!matches!(
                     role,
                     Role::Group
+                        | Role::Dialog
                         | Role::Navigation
                         | Role::List
                         | Role::ListItem
@@ -478,6 +486,40 @@ impl Scene {
     /// Primary pointer capture, if active.
     pub fn captured(&self) -> Option<Handle> {
         self.input.capture
+    }
+    /// Set explicit dialog modality without changing the interaction scope.
+    pub fn set_aria_modal(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some() && !matches!(self.input.controls.get(&h), Some((_, Role::Dialog))) {
+            return Err(Error::Invalid);
+        }
+        let old = match value {
+            Some(v) => self.input.aria_modal.insert(h, v),
+            None => self.input.aria_modal.remove(&h),
+        };
+        if old != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// Explicit modal state of a dialog, if supplied.
+    pub fn aria_modal(&self, h: Handle) -> Option<bool> {
+        self.input.aria_modal.get(&h).copied()
+    }
+    /// Mark a pointer group as a backdrop. A completed click clears return focus
+    /// when the outermost modal layer is dismissed before the next input.
+    pub fn set_modal_backdrop(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if enabled {
+            if !matches!(self.input.controls.get(&h), Some((_, Role::Group))) {
+                return Err(Error::Invalid);
+            }
+            self.input.backdrops.insert(h);
+        } else {
+            self.input.backdrops.remove(&h);
+        }
+        Ok(())
     }
     /// Set the host-owned toggle state of a button. None restores ordinary
     /// button semantics. Pointer and keyboard presses never change this value.
@@ -692,6 +734,14 @@ impl Scene {
                 || self.blocks_group_click(h)
                 || (self.input.labels.contains_key(&h) && self.input_scope(h) && !self.hidden(h))
         })?;
+        if self.input.backdrops.contains(&hit) {
+            let mut top = self
+                .hit_where(x, y, |h| self.input_scope(h) && !self.hidden(h))?
+                .1;
+            while top != hit.1 {
+                top = self.layout.parent(top)?;
+            }
+        }
         if let Some(&target) = self.input.labels.get(&hit) {
             return (!self.nodes[&hit.1].disabled && self.eligible(target)).then_some(target);
         }
@@ -803,6 +853,8 @@ impl Scene {
         self.input.pointer_click.remove(&h);
         self.input.vertical.remove(&h);
         self.input.aria_pressed.remove(&h);
+        self.input.aria_modal.remove(&h);
+        self.input.backdrops.remove(&h);
         self.input.expanded.remove(&h);
         self.input.relations.retain(|k, v| *k != h && *v != h);
         self.input.menus.remove(&h);
@@ -977,6 +1029,7 @@ impl Scene {
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: std::time::Instant) -> Option<Handle> {
+        self.clear_on_dismiss = None;
         match event {
             Input::Cancel if self.dismiss_hint() => return None,
             Input::Blur => {
@@ -1025,6 +1078,9 @@ impl Scene {
                 && (matches!(event, Input::Up(..)) || !self.input.pointer_click.contains(&h))
         });
         if let Some(h) = action {
+            if self.input.backdrops.contains(&h) {
+                self.clear_on_dismiss = self.popup.last().filter(|p| p.viewport).map(|p| p.root);
+            }
             self.record(Event::Activate(h));
         }
         action
@@ -1039,7 +1095,11 @@ impl Scene {
                     self.dismiss();
                     return None;
                 }
-                Input::Blur => while self.dismiss() {},
+                Input::Blur => {
+                    while self.popup.last().is_some_and(|p| !p.viewport) {
+                        self.dismiss();
+                    }
+                }
                 Input::Down(x, y) if self.outside(x, y) => {
                     let mut restore_blank = self.dismiss_on_tab();
                     loop {

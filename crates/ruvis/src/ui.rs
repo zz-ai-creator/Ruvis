@@ -421,6 +421,7 @@ pub struct Scene {
     hint: Option<popup::Popup>,
     hint_closed: Option<Box<dyn FnMut(Handle)>>,
     hint_escape: bool,
+    clear_on_dismiss: Option<Handle>,
     #[cfg(all(feature = "texture-d3d11", windows))]
     pub(crate) textures: HashMap<Handle, TextureSurface>,
     pub(crate) surfaces: HashMap<Handle, Surface>,
@@ -472,6 +473,7 @@ impl Scene {
             hint: None,
             hint_closed: None,
             hint_escape: false,
+            clear_on_dismiss: None,
             router: Default::default(),
             rows: Default::default(),
             scrolls: HashMap::new(),
@@ -1334,7 +1336,7 @@ impl Scene {
             while let Some(i) = self
                 .popup
                 .iter()
-                .position(|p| self.nodes[&p.owner.1].draw.is_none())
+                .position(|p| !p.viewport && self.nodes[&p.owner.1].draw.is_none())
             {
                 let h = self.popup[i].root;
                 self.remove(h)?;
