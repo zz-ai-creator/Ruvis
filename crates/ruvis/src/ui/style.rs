@@ -232,13 +232,27 @@ impl Scene {
     /// Paint a zero-offset, zero-blur inset shadow above the panel background
     /// and below descendants. The spread is in logical pixels. None or zero clears it.
     pub fn set_inset_shadow(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {
+        self.set_inset_shadows(h, value.as_slice())
+    }
+    /// Replace zero-offset, zero-blur inset shadows in CSS order (first on top).
+    /// Each spread is measured from the padding edge in logical pixels.
+    /// Zero spreads are skipped. An empty slice clears all layers.
+    pub fn set_inset_shadows(&mut self, h: Handle, layers: &[(f32, Ink)]) -> Result<(), Error> {
         self.check(h)?;
-        if value.is_some_and(|(spread, _)| !spread.is_finite() || spread < 0.) {
+        if layers
+            .iter()
+            .any(|(spread, _)| !spread.is_finite() || *spread < 0.)
+        {
             return Err(Error::Invalid);
         }
-        let value = value.filter(|(spread, _)| *spread > 0.);
-        if self.nodes[&h.1].inset_shadow != value {
-            self.nodes.get_mut(&h.1).unwrap().inset_shadow = value;
+        let visible = layers.iter().copied().filter(|(spread, _)| *spread > 0.);
+        if self.nodes[&h.1]
+            .inset_shadows
+            .iter()
+            .copied()
+            .ne(visible.clone())
+        {
+            self.nodes.get_mut(&h.1).unwrap().inset_shadows = visible.collect();
             self.invalidate_style(h);
         }
         Ok(())

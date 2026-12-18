@@ -225,7 +225,7 @@ fn border_ink(colors: [Ink; 4], local: Rect, widths: [f32; 4], p: sk::Point, acc
 // Fold opacity into a single solid paint before quantizing the source.
 // Multiple paints must first flatten into a group at full precision.
 pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
-    if n.native || n.inset_shadow.is_some() {
+    if n.native || !n.inset_shadows.is_empty() {
         return false;
     }
     let Visual::Panel(ink, _) = n.visual else {
@@ -1270,12 +1270,15 @@ impl Scene {
             Ok(back)
         };
         let mut pending: Option<(Rect, GroupMask, usize)> = None;
-        let mut inset = None;
+        let mut inset: Option<(Handle, Rect)> = None;
         for index in 0..=commands.len() {
             // Finish the previous background before opening its child clip or
             // restoring an enclosing opacity group.
-            if let Some((h, rect, spread, ink)) = inset.take() {
-                self.paint_inset_shadow(h, rect, spread, ink);
+            if let Some((h, rect)) = inset.take() {
+                for i in (0..self.nodes[&h.1].inset_shadows.len()).rev() {
+                    let (spread, ink) = self.nodes[&h.1].inset_shadows[i];
+                    self.paint_inset_shadow(h, rect, spread * self.scale, ink);
+                }
             }
             while groups
                 .last()
@@ -1385,10 +1388,10 @@ impl Scene {
                 });
             }
             let node = &self.nodes[&cmd.node.1];
-            if let Some((spread, ink)) = node.inset_shadow
+            if !node.inset_shadows.is_empty()
                 && let Some(rect) = cmd.clip.intersection(area)
             {
-                inset = Some((cmd.node, rect, spread * self.scale, ink));
+                inset = Some((cmd.node, rect));
             }
             if node.clip_children
                 && node.end > index + 1
@@ -1416,7 +1419,7 @@ impl Scene {
                     .map(|m| m.resolve(node.paint_edges(), self.scale)),
             });
             // A leaf has no children to flatten. Blend its cached fill directly.
-            let direct = node.inset_shadow.is_none()
+            let direct = node.inset_shadows.is_empty()
                 && node.end == index + 1
                 && !focus
                 && bars.is_none()

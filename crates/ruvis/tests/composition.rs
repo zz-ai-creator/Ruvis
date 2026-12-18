@@ -1027,6 +1027,24 @@ fn check_inset_shadow(mut draw: impl FnMut(&mut Scene)) {
         let original = s.pixels().to_vec();
         let bounds = s.layout_bounds(h).unwrap();
         let pixel = |s: &Scene, x: u32, y: u32| s.pixels()[((y * 80 * z + x) * z) as usize];
+        let layers = [(1., Ink::Rgb(0)), (2., Ink::Rgb(0x336699))];
+        s.set_inset_shadows(h, &layers).unwrap();
+        assert!(
+            s.set_inset_shadows(h, &[layers[1], (f32::NAN, Ink::Accent)])
+                .is_err()
+        );
+        draw(&mut s);
+        assert_eq!(pixel(&s, 32, 0), 0x008800);
+        assert_eq!(pixel(&s, 32, 1), 0);
+        assert_eq!(pixel(&s, 32, 2), 0x336699);
+        assert_eq!(pixel(&s, 32, 3), 0xffffff);
+        s.set_inset_shadows(h, &layers[..1]).unwrap();
+        draw(&mut s);
+        assert_eq!(pixel(&s, 32, 1), 0);
+        assert_eq!(pixel(&s, 32, 2), 0xffffff);
+        s.set_inset_shadows(h, &[]).unwrap();
+        draw(&mut s);
+        assert_eq!(s.pixels(), original);
         assert!(s.set_inset_shadow(h, Some((-1., Ink::Accent))).is_err());
         assert!(
             s.set_inset_shadow(h, Some((f32::NAN, Ink::Accent)))

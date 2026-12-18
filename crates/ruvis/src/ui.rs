@@ -275,7 +275,7 @@ struct Node {
     indicator: Option<Ink>,
     progress: Option<Box<forms::Progress>>,
     focus_ring: bool,
-    inset_shadow: Option<(f32, Ink)>,
+    inset_shadows: Vec<(f32, Ink)>,
     inset_outline: Option<(f32, Ink)>,
     visible_axes: [bool; 2],
     text_insets: [f32; 3],
@@ -385,7 +385,7 @@ impl Node {
             indicator: None,
             progress: None,
             focus_ring: true,
-            inset_shadow: None,
+            inset_shadows: Vec::new(),
             inset_outline: None,
             visible_axes: [false; 2],
             text_insets: [0.; 3],
@@ -698,7 +698,7 @@ impl Scene {
                                     e.ink == Some(Ink::Accent)
                                         || matches!(e.placeholder, Some((_, Ink::Accent)))
                                 })
-                                || matches!(n.inset_shadow, Some((_, Ink::Accent)))
+                                || n.inset_shadows.iter().any(|(_, ink)| *ink == Ink::Accent)
                                 || matches!(n.inset_outline, Some((_, Ink::Accent)))
                                 || n.decoration.border == Some(Ink::Accent)
                                 || n.border_colors.is_some_and(|c| c.contains(&Ink::Accent))
@@ -924,7 +924,7 @@ impl Scene {
         }
         if n.draw != draw {
             if focused
-                || n.inset_shadow.is_some()
+                || !n.inset_shadows.is_empty()
                 || n.inset_outline.is_some()
                 || n.editor.is_some()
                 || n.indicator.is_some()
