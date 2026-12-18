@@ -8,7 +8,8 @@ chrome = Path(sys.argv[1]).resolve()
 dest = Path(sys.argv[2]).resolve()
 root = chrome.parent
 if sys.platform == "darwin":
-    root = next(parent for parent in chrome.parents if parent.suffix == ".app")
+    # Hosted Chrome archives can omit the outer .app directory.
+    root = next(parent for parent in chrome.parents if parent.name == "Contents")
 suffix = {"win32": ".dll", "linux": ".so", "darwin": ".dylib"}[sys.platform]
 for egl in sorted(root.rglob("libEGL" + suffix)):
     gles = egl.with_name("libGLESv2" + suffix)

@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libfontconfig1-dev mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev mesa-vulkan-drivers
       - run: cargo check -p ruvis --no-default-features
       - run: cargo check -p ruvis --features ${{ matrix.backend }} --example platform_probe
       - run: cargo build -p ruvis --features ${{ matrix.backend }} --example platform_probe
@@ -43,13 +43,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: browser-actions/setup-chrome@v2
-        id: chrome
+      - run: google-chrome --version
       - run: cargo build -p ruvis --example platform_probe --target wasm32-unknown-unknown
       - shell: bash
         run: |
           set -eo pipefail
-          python3 tools/platform/browser.py "${{ steps.chrome.outputs.chrome-path }}" target/wasm32-unknown-unknown/debug/examples/platform_probe.wasm | tee renderer.log
+          python3 tools/platform/browser.py "$(command -v google-chrome)" target/wasm32-unknown-unknown/debug/examples/platform_probe.wasm | tee renderer.log
       - if: always()
         uses: actions/upload-artifact@v4
         with:
