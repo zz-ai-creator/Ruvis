@@ -2,6 +2,106 @@
 use ruvis::ui::{Edit::*, Editor, Ink, Input, Scene, Visual, taffy::prelude::*};
 
 #[test]
+fn controlled_correction_is_one_history_group_and_preserves_the_caret() {
+    for multi in [false, true] {
+        let mut s = Scene::new(320, 90, 1.).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(180.),
+                        height: length(48.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xffffff), 0.),
+            )
+            .unwrap();
+        if multi {
+            s.text_area(h, "Name", "AB").unwrap();
+        } else {
+            s.text_field(h, "Name", "AB").unwrap();
+        }
+        s.set_editor_controlled(h, true).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(h));
+        assert_eq!(s.focused(), Some(h));
+        s.edit(Home(false));
+        for (cmd, expected, accepted) in [
+            (Type("c".into()), "cAB", "CAB"),
+            (Type("d".into()), "CdAB", "CDAB"),
+            (Undo, "AB", "AB"),
+            (Redo, "CDAB", "CDAB"),
+            (Paste("ß".into()), "CDßAB", "CDSSAB"),
+            (Commit("x".into()), "CDSSxAB", "CDSSAB"),
+            (Undo, "CDAB", "CDAB"),
+        ] {
+            s.edit(cmd);
+            assert_eq!(s.editor(h).unwrap().text(), expected);
+            assert_eq!(
+                s.reconcile_editor(h, accepted).unwrap(),
+                expected != accepted
+            );
+            assert_eq!(s.editor(h).unwrap().text(), accepted);
+            assert_eq!(s.focused(), Some(h));
+        }
+        s.edit(All);
+        for _ in 0..2 {
+            s.edit(Paste("x".into()));
+            assert!(s.reconcile_editor(h, "CDAB").unwrap());
+            assert_eq!(s.editor(h).unwrap().selected(), "CDAB");
+        }
+        s.edit(Redo);
+        assert_eq!(s.editor(h).unwrap().text(), "CDSSAB");
+        s.reconcile_editor(h, "CDSSAB").unwrap();
+        s.edit(Undo);
+        s.reconcile_editor(h, "CDSSAB").unwrap();
+        s.edit(Undo);
+        assert_eq!(s.editor(h).unwrap().text(), "CDAB");
+    }
+}
+
+#[test]
+fn controlled_composition_and_external_reset_have_separate_histories() {
+    let mut s = Scene::new(320, 90, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(180.),
+                    height: length(48.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    s.text_area(h, "Message", "old").unwrap();
+    s.set_editor_controlled(h, true).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    assert_eq!(s.focused(), Some(h));
+    s.edit(All);
+    s.edit(Preedit("ni".into(), None));
+    assert!(!s.reconcile_editor(h, "old").unwrap());
+    assert_eq!(s.editor(h).unwrap().display(), "ni");
+    s.edit(Commit("你".into()));
+    s.reconcile_editor(h, "你好\n").unwrap();
+    s.edit(Type("x".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "你好\nx");
+    s.reconcile_editor(h, "你好\n").unwrap();
+    s.edit(Undo);
+    assert_eq!(s.editor(h).unwrap().selected(), "old");
+    s.reconcile_editor(h, "old").unwrap();
+    s.reconcile_editor(h, "new").unwrap();
+    s.edit(Redo);
+    assert_eq!(s.editor(h).unwrap().text(), "new");
+    assert!(s.reconcile_editor(s.root(), "").is_err());
+}
+
+#[test]
 fn provisional_text_preserves_selection_and_undo() {
     for (draft, result) in [
         ("nihao", "\u{4f60}\u{597d}"),

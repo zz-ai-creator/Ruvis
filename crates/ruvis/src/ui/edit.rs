@@ -1,5 +1,6 @@
 use super::*;
 use std::ops::Range;
+use std::sync::Arc as Shared;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Text editing commands. Movement is by extended grapheme cluster.
@@ -77,6 +78,39 @@ enum Typing {
     Forward,
 }
 
+// Only a controlled field with an outstanding edit owns a checkpoint.
+// History entries are immutable and shared, including any evicted oldest entry.
+struct Checkpoint {
+    state: State,
+    typing: Option<Typing>,
+    undo: Vec<Shared<State>>,
+    redo: Vec<Shared<State>>,
+}
+
+// Preserve positions by grapheme ordinal in the changed span and by distance
+// from the end in an unchanged suffix. Never form an interior UTF-8 offset.
+fn map_position(old: &str, new: &str, at: usize) -> usize {
+    let before = old[..at].graphemes(true).count();
+    let after = old[at..].graphemes(true).count();
+    let count = new.graphemes(true).count();
+    let suffix = old
+        .graphemes(true)
+        .rev()
+        .zip(new.graphemes(true).rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let index = if before == 0 {
+        0
+    } else if after <= suffix {
+        count - after
+    } else {
+        before.min(count - suffix)
+    };
+    new.grapheme_indices(true)
+        .nth(index)
+        .map_or(new.len(), |(i, _)| i)
+}
+
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
@@ -102,8 +136,10 @@ pub struct Editor {
 
     state: State,
     typing: Option<Typing>,
-    undo: Vec<State>,
-    redo: Vec<State>,
+    undo: Vec<Shared<State>>,
+    redo: Vec<Shared<State>>,
+    controlled: bool,
+    pending: Option<Box<Checkpoint>>,
     composition: Option<(String, Option<(usize, usize)>)>,
     pub(super) scroll: f32,
     pub(super) caret: [i32; 3],
@@ -372,7 +408,7 @@ impl Editor {
             if self.undo.len() == 100 {
                 self.undo.remove(0);
             }
-            self.undo.push(self.state.clone());
+            self.undo.push(Shared::new(self.state.clone()));
         }
         self.typing = next;
         self.redo.clear();
@@ -412,7 +448,25 @@ impl Editor {
             cmd,
             Left(_) | Right(_) | Home(_) | End(_) | Up(_) | Down(_) | All
         ) {
+            let checkpoint =
+                self.controlled && self.pending.is_none() && !matches!(cmd, Preedit(..) | Cancel);
+            if checkpoint {
+                self.pending = Some(Box::new(Checkpoint {
+                    state: self.state.clone(),
+                    typing: self.typing,
+                    undo: self.undo.clone(),
+                    redo: self.redo.clone(),
+                }));
+            }
             self.apply_command(cmd);
+            if checkpoint
+                && self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|v| v.state.text == self.state.text)
+            {
+                self.pending = None;
+            }
             return;
         }
         let before = (self.state.anchor, self.state.pos);
@@ -515,18 +569,96 @@ impl Editor {
             }
             Undo => {
                 if let Some(prev) = self.undo.pop() {
-                    self.redo.push(std::mem::replace(s, prev))
+                    self.redo.push(Shared::new(std::mem::replace(
+                        s,
+                        Shared::unwrap_or_clone(prev),
+                    )))
                 }
             }
             Redo => {
                 if let Some(next) = self.redo.pop() {
-                    self.undo.push(std::mem::replace(s, next))
+                    self.undo.push(Shared::new(std::mem::replace(
+                        s,
+                        Shared::unwrap_or_clone(next),
+                    )))
                 }
             }
         }
     }
+    fn reconcile(&mut self, value: &str) -> bool {
+        let pending = self.pending.take();
+        if self.text() == value {
+            return false;
+        }
+        let value = if self.multi {
+            lines(value)
+        } else {
+            clean(value)
+        };
+        if self.text() == value {
+            return false;
+        }
+        self.stops.clear();
+        match pending {
+            Some(old) if old.state.text == value => {
+                self.state = old.state;
+                self.typing = old.typing;
+                self.undo = old.undo;
+                self.redo = old.redo;
+            }
+            Some(_) => {
+                self.state.anchor = map_position(self.text(), &value, self.state.anchor);
+                self.state.pos = map_position(self.text(), &value, self.state.pos);
+                self.state.text = value;
+            }
+            None => {
+                self.state.mov(value.len(), false);
+                self.state.text = value;
+                self.typing = None;
+                self.undo.clear();
+                self.redo.clear();
+                self.composition = None;
+            }
+        }
+        true
+    }
 }
 impl Scene {
+    /// Opt a field into reversible local edits. Resolve each batch, including
+    /// unchanged acknowledgements, before applying the next authoritative value.
+    pub fn set_editor_controlled(&mut self, h: Handle, controlled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        e.controlled = controlled;
+        if !controlled {
+            e.pending = None;
+        }
+        Ok(())
+    }
+    /// Confirm or correct the outstanding local batch without a new edit event.
+    /// Returning the previous value restores selection and both history stacks.
+    /// A different value without a pending edit starts a fresh history.
+    pub fn reconcile_editor(&mut self, h: Handle, value: &str) -> Result<bool, Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        let changed = e.reconcile(value);
+        if changed {
+            self.refresh_field(h);
+        }
+        Ok(changed)
+    }
     /// Mount a wrapping editor with independent history.
     pub fn text_area(&mut self, h: Handle, label: &str, value: &str) -> Result<(), Error> {
         self.text_field(h, label, "")?;
