@@ -293,7 +293,10 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "gles", windows))]
+    #[cfg(all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    ))]
     #[test]
     #[ignore = "requires Windows ANGLE D3D11"]
     fn resize_grip_matches_angle() {

@@ -279,7 +279,10 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
                 ime_allowed: false,
                 title: s.title,
                 scene: s.scene,
-                #[cfg(all(feature = "gles", windows))]
+                #[cfg(all(
+                    feature = "gles",
+                    any(windows, target_os = "macos", target_os = "linux")
+                ))]
                 gpu: Default::default(),
                 #[cfg(windows)]
                 targets: Default::default(),

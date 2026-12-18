@@ -5,13 +5,15 @@ edition.workspace = true
 rust-version = "1.89"
 license.workspace = true
 repository.workspace = true
-description = "Windows ANGLE driver for Ruvis"
+description = "Native ANGLE driver for Ruvis"
 
 [features]
 texture-d3d11 = ["dep:windows"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Security"] }
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 glow = "0.18"
 libloading = "0.8"
 winit = "0.30.13"

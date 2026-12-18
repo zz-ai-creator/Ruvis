@@ -26,6 +26,7 @@ accesskit_winit = { version = "0.34.3", optional = true }
 ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.0-alpha.1", optional = true }
 accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/accesskit_windows", version = "=0.35.3", optional = true }
 ruvis-dwrite = { path = "../ruvis-dwrite", version = "=0.1.0-alpha.1", optional = true }
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 ruvis-gles = { path = "../ruvis-gles", version = "=0.1.0-alpha.1", optional = true }
 
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]

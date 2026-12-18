@@ -1,5 +1,15 @@
 //! All handles stay on the owning event thread. Libraries outlive their function pointers.
+#[cfg(unix)]
+use libloading::Library;
+#[cfg(windows)]
 use libloading::os::windows::Library;
+#[cfg(windows)]
+const PLATFORM: i32 = 0x3208; // D3D11
+#[cfg(target_os = "linux")]
+const PLATFORM: i32 = 0x3450; // Vulkan
+#[cfg(target_os = "macos")]
+const PLATFORM: i32 = 0x3489; // Metal
+
 use std::{
     cell::RefCell,
     ffi::{CString, c_void},
@@ -73,12 +83,28 @@ impl Display {
         // Only load the application-provided pair. Search dependencies in the
         // DLL directory and System32, never the process working directory.
         unsafe {
+            #[cfg(windows)]
             let load = |name: &str| {
                 Library::load_with_flags(exe.with_file_name(name), 0x100 | 0x800)
                     .map_err(|e| format!("Cannot load {name} from the executable directory: {e}"))
             };
-            let gles = load("libGLESv2.dll")?;
-            let egl = load("libEGL.dll")?;
+            #[cfg(windows)]
+            let (gles, egl) = (load("libGLESv2.dll")?, load("libEGL.dll")?);
+            #[cfg(unix)]
+            let (gles, egl) = {
+                if adapter.is_some() {
+                    return Err("DXGI adapter selection requires Windows".into());
+                }
+                let load =
+                    |name: &str| {
+                        Library::new(exe.with_file_name(format!(
+                            "lib{name}.{}",
+                            std::env::consts::DLL_EXTENSION
+                        )))
+                        .map_err(|e| e.to_string())
+                    };
+                (load("GLESv2")?, load("EGL")?)
+            };
             let get = proc!(egl,b"eglGetProcAddress",(*const u8)->Handle);
             let p = get(c"eglGetPlatformDisplayEXT".as_ptr().cast());
             if p.is_null() {
@@ -86,7 +112,7 @@ impl Display {
             }
             let platform: unsafe extern "system" fn(u32, Handle, *const i32) -> Handle =
                 std::mem::transmute(p);
-            let mut attrs = vec![0x3203, 0x3208];
+            let mut attrs = vec![0x3203, PLATFORM];
             if let Some(luid) = adapter {
                 let extensions = proc!(egl,b"eglQueryString",(Handle,i32)->*const std::ffi::c_char)(
                     null_mut(),
@@ -110,7 +136,7 @@ impl Display {
                     null_mut(),
                     null_mut(),
                 ),
-                "initialize D3D11",
+                "initialize ANGLE",
             )?;
             let extensions =
                 proc!(egl,b"eglQueryString",(Handle,i32)->*const std::ffi::c_char)(raw, 0x3055);
@@ -177,11 +203,11 @@ pub struct Context {
     size: [i32; 2],
 }
 impl Context {
-    #[cfg(feature = "texture-d3d11")]
+    #[cfg(all(windows, feature = "texture-d3d11"))]
     pub(super) fn display(&self) -> Handle {
         self.d.raw
     }
-    #[cfg(feature = "texture-d3d11")]
+    #[cfg(all(windows, feature = "texture-d3d11"))]
     pub(super) fn entry(&self, name: &std::ffi::CStr) -> Result<*const c_void, String> {
         // SAFETY: EGL supplies entry points scoped to the live display library.
         unsafe {
@@ -254,13 +280,29 @@ impl Context {
                 && (self.size != size || self.surface.is_null())
             {
                 self.release();
-                let RawWindowHandle::Win32(h) =
-                    window.window_handle().map_err(|e| e.to_string())?.as_raw()
-                else {
-                    return Err("Expected HWND".into());
+                let native = match window.window_handle().map_err(|e| e.to_string())?.as_raw() {
+                    #[cfg(windows)]
+                    RawWindowHandle::Win32(h) => h.hwnd.get() as Handle,
+                    #[cfg(target_os = "linux")]
+                    RawWindowHandle::Xlib(h) => h.window as Handle,
+                    #[cfg(target_os = "macos")]
+                    RawWindowHandle::AppKit(h) => {
+                        // winit supplies a live NSView on the AppKit main thread.
+                        #[link(name = "objc")]
+                        unsafe extern "C" {
+                            fn sel_registerName(name: *const std::ffi::c_char) -> Handle;
+                            fn objc_msgSend(view: Handle, selector: Handle) -> Handle;
+                        }
+                        let layer =
+                            objc_msgSend(h.ns_view.as_ptr(), sel_registerName(c"layer".as_ptr()));
+                        if layer.is_null() {
+                            return Err("ANGLE requires a layer-backed NSView".into());
+                        }
+                        layer
+                    }
+                    _ => return Err("Unsupported ANGLE native window".into()),
                 };
                 let create = proc!(self.d.egl,b"eglCreateWindowSurface",(Handle,Handle,Handle,*const i32)->Handle);
-                let native = h.hwnd.get() as Handle;
                 self.partial = false;
                 if self.d.post.is_some() {
                     self.surface =

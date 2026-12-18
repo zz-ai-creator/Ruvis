@@ -1,0 +1,57 @@
+name: Platform rendering
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        backend: [desktop, gles]
+    timeout-minutes: 35
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libfontconfig1-dev mesa-vulkan-drivers
+      - run: cargo check -p ruvis --no-default-features
+      - run: cargo check -p ruvis --features ${{ matrix.backend }} --example platform_probe
+      - run: cargo build -p ruvis --features ${{ matrix.backend }} --example platform_probe
+      - if: matrix.backend == 'gles'
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+      - if: matrix.backend == 'gles'
+        run: python tools/platform/stage.py "${{ steps.chrome.outputs.chrome-path }}" target/debug/examples
+      - shell: bash
+        run: |
+          set -eo pipefail
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" target/debug/examples/platform_probe 2>&1 | tee renderer.log
+          "${prefix[@]}" target/debug/examples/platform_probe --window 2>&1 | tee -a renderer.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.backend }}
+          path: renderer.log
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+      - run: cargo build -p ruvis --example platform_probe --target wasm32-unknown-unknown
+      - shell: bash
+        run: |
+          set -eo pipefail
+          python3 tools/platform/browser.py "${{ steps.chrome.outputs.chrome-path }}" target/wasm32-unknown-unknown/debug/examples/platform_probe.wasm | tee renderer.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser
+          path: renderer.log

@@ -1,4 +1,5 @@
-//! Windows host adapter. The software path remains available on every frame.
+//! Desktop host adapter. The software path remains available on every frame.
+#[cfg(windows)]
 use super::text::{CacheKey, Color, GlyphCache};
 use super::*;
 use backend::{Backend, Frame};
@@ -7,11 +8,11 @@ use winit::window::Window;
 
 impl Scene {
     fn texture_node(&self, h: Handle) -> bool {
-        #[cfg(feature = "texture-d3d11")]
+        #[cfg(all(windows, feature = "texture-d3d11"))]
         {
             self.textures.contains_key(&h)
         }
-        #[cfg(not(feature = "texture-d3d11"))]
+        #[cfg(not(all(windows, feature = "texture-d3d11")))]
         {
             let _ = h;
             false
@@ -25,7 +26,7 @@ impl Scene {
                 && matches!(n.visual, Visual::Empty))
     }
 
-    /// Prefer an ANGLE D3D11 desktop surface for this scene. Headless render()
+    /// Prefer an ANGLE desktop surface for this scene. Headless render()
     /// produces software pixels unless an active texture requires hardware.
     /// See Stats for the active path.
     pub fn prefer_angle(&mut self, enabled: bool) {
@@ -41,7 +42,7 @@ impl Scene {
     pub fn set_angle_readback(&mut self, enabled: bool) {
         self.readback = enabled
     }
-    /// Render a complete offscreen D3D11 frame into pixels(). This diagnostic
+    /// Render a complete offscreen GLES frame into pixels(). This diagnostic
     /// creates a fresh ANGLE context and synchronously reads back its canvas.
     /// No software fallback is attempted.
     pub fn render_angle(&mut self) -> Result<Stats, String> {
@@ -199,7 +200,9 @@ impl Slot {
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Resource {
+    #[cfg(windows)]
     Glyph(CacheKey, u32),
+    #[cfg(windows)]
     Lcd(CacheKey, u32),
     Layer(Handle),
     Chevron(u32, u32),
@@ -308,6 +311,7 @@ impl Graphics {
             self.driver.add(q)
         }
     }
+    #[cfg(windows)]
     fn glyph(
         &mut self,
         fonts: &mut paint::Fonts,
@@ -426,6 +430,7 @@ impl Graphics {
                 }
                 self.driver.add(q)
             }
+            #[cfg(windows)]
             Visual::Text(_, _, _, ink) if n.editor.is_none() => {
                 let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let width = n.label_width(s.scale);
@@ -512,6 +517,7 @@ impl Graphics {
         if n.native
             || n.editor.is_some()
             || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..))
+            || (!cfg!(windows) && matches!(n.visual, Visual::Text(..)))
         {
             let key = Resource::Layer(cmd.node);
             let before = stats.rasterized;
@@ -808,7 +814,7 @@ impl Backend for Graphics {
                         single,
                         stats,
                     )?;
-                    #[cfg(feature = "texture-d3d11")]
+                    #[cfg(all(windows, feature = "texture-d3d11"))]
                     if let Some(t) = s.textures.get(&cmd.node)
                         && let Some(layout) = s.surface_layout(cmd.node)
                         && layout.visible
@@ -874,7 +880,7 @@ impl Backend for Graphics {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     static EVENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::*;

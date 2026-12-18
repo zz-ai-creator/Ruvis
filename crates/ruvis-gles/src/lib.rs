@@ -1,9 +1,9 @@
-//! Window-bound OpenGL ES 3 driver for the Ruvis Windows host.
+//! Window-bound OpenGL ES 3 driver for the Ruvis desktop host.
 //! EGL resources and all GLES calls stay on the creating thread.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod egl;
 mod mesh;
-#[cfg(feature = "texture-d3d11")]
+#[cfg(all(windows, feature = "texture-d3d11"))]
 pub mod texture;
 use glow::{self as gl, HasContext, PixelUnpackData as Data};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ type Size = [i32; 2];
 pub struct Driver {
     gl: gl::Context,
     egl: egl::Context,
-    #[cfg(feature = "texture-d3d11")]
+    #[cfg(all(windows, feature = "texture-d3d11"))]
     streams: std::collections::HashMap<u64, texture::Stream>,
     pub renderer: String,
     program: gl::NativeProgram,
@@ -75,6 +75,33 @@ impl Driver {
         // all its GL objects, including partially initialized shader resources.
         unsafe {
             let renderer = g.get_parameter_string(gl::RENDERER);
+            if !renderer.contains("ANGLE") {
+                return Err(format!("Expected ANGLE, received {renderer}"));
+            }
+            let identity = renderer.to_ascii_lowercase();
+            if [
+                "swiftshader",
+                "llvmpipe",
+                "lavapipe",
+                "softpipe",
+                "software rasterizer",
+                "microsoft basic render",
+                "warp rasterizer",
+            ]
+            .iter()
+            .any(|name| identity.contains(name))
+            {
+                return Err(format!("Software adapter rejected: {renderer}"));
+            }
+            #[cfg(target_os = "linux")]
+            if !renderer.contains("Vulkan") {
+                return Err(format!("Expected ANGLE Vulkan, received {renderer}"));
+            }
+            #[cfg(target_os = "macos")]
+            if !renderer.contains("Metal") {
+                return Err(format!("Expected ANGLE Metal, received {renderer}"));
+            }
+            #[cfg(windows)]
             if !renderer.contains("Direct3D11") || renderer.contains("Microsoft Basic Render") {
                 return Err(format!("Expected hardware D3D11, received {renderer}"));
             }
@@ -97,7 +124,7 @@ impl Driver {
                 Ok(program)
             };
             let fragment = include_str!("quad.frag");
-            #[cfg(feature = "texture-d3d11")]
+            #[cfg(all(windows, feature = "texture-d3d11"))]
             let fragment = &fragment.replacen(
                 "#version 300 es",
                 "#version 300 es\n#define RUVIS_TEXTURE",
@@ -133,7 +160,7 @@ impl Driver {
             Ok(Self {
                 egl,
                 gl: g,
-                #[cfg(feature = "texture-d3d11")]
+                #[cfg(all(windows, feature = "texture-d3d11"))]
                 streams: Default::default(),
                 renderer,
                 program,
@@ -435,7 +462,7 @@ impl Driver {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

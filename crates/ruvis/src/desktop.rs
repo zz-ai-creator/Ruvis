@@ -137,7 +137,10 @@ struct Host<F, G> {
     ime_allowed: bool,
     title: String,
     scene: Scene,
-    #[cfg(all(feature = "gles", windows))]
+    #[cfg(all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    ))]
     gpu: crate::ui::gpu::Slot,
     #[cfg(windows)]
     targets: targets::Targets,
@@ -235,11 +238,20 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             )
             .map_err(|e| format!("{e:?}"))?;
         (self.before_render)(&mut self.scene);
-        #[cfg(all(feature = "gles", windows))]
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
         let mut hardware: Option<Stats> = None;
-        #[cfg(not(all(feature = "gles", windows)))]
+        #[cfg(not(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        )))]
         let hardware: Option<Stats> = None;
-        #[cfg(all(feature = "gles", windows))]
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
         let reason = self.gpu.draw(&mut self.scene, window, &mut hardware);
         #[cfg(all(feature = "texture-d3d11", windows))]
         if !self.scene.textures.is_empty() && hardware.is_none() {
@@ -291,7 +303,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             result.map_err(|e| e.to_string())?;
             stats
         };
-        #[cfg(all(feature = "gles", windows))]
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
         {
             stats.gpu_fallback = reason;
         }
@@ -358,7 +373,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         self.adapter = None;
         self.ime_allowed = false;
         self.scene.dispatch(Input::Blur);
-        #[cfg(all(feature = "gles", windows))]
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
         {
             self.gpu = Default::default();
         }
@@ -655,7 +673,10 @@ fn run_frame_loop(
         ime_allowed: false,
         title: title.into(),
         scene,
-        #[cfg(all(feature = "gles", windows))]
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
         gpu: Default::default(),
         #[cfg(windows)]
         targets: Default::default(),

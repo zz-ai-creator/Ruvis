@@ -58,7 +58,10 @@ mod input;
 pub use edit::{Edit, Editor};
 mod backend;
 mod flow;
-#[cfg(all(feature = "gles", windows))]
+#[cfg(all(
+    feature = "gles",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
 pub(crate) mod gpu;
 #[cfg(windows)]
 mod lcd;
@@ -442,13 +445,25 @@ pub struct Scene {
     accent: u32,
     pixels: Vec<u32>,
     software: backend::Software,
-    #[cfg(all(feature = "gles", windows))]
+    #[cfg(all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    ))]
     angle: bool,
-    #[cfg(all(feature = "gles", windows))]
+    #[cfg(all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    ))]
     angle_adapter: Option<u64>,
-    #[cfg(all(feature = "gles", windows))]
+    #[cfg(all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    ))]
     readback: bool,
-    #[cfg(all(feature = "gles", windows))]
+    #[cfg(all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    ))]
     offscreen_frame: bool,
     fonts: paint::Fonts,
 }
@@ -490,13 +505,25 @@ impl Scene {
             accent: 0x16655d,
             pixels: vec![],
             software: Default::default(),
-            #[cfg(all(feature = "gles", windows))]
+            #[cfg(all(
+                feature = "gles",
+                any(windows, target_os = "macos", target_os = "linux")
+            ))]
             angle: false,
-            #[cfg(all(feature = "gles", windows))]
+            #[cfg(all(
+                feature = "gles",
+                any(windows, target_os = "macos", target_os = "linux")
+            ))]
             angle_adapter: None,
-            #[cfg(all(feature = "gles", windows))]
+            #[cfg(all(
+                feature = "gles",
+                any(windows, target_os = "macos", target_os = "linux")
+            ))]
             readback: false,
-            #[cfg(all(feature = "gles", windows))]
+            #[cfg(all(
+                feature = "gles",
+                any(windows, target_os = "macos", target_os = "linux")
+            ))]
             offscreen_frame: false,
             fonts: Default::default(),
         };
@@ -1358,7 +1385,10 @@ impl Scene {
         &mut self,
         submit: impl FnOnce(&mut Self, &[Rect], &mut Stats) -> Result<(), Error>,
     ) -> Result<Stats, Error> {
-        #[cfg(all(feature = "gles", windows))]
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
         if std::mem::take(&mut self.offscreen_frame) {
             self.redraw_all();
         }

@@ -17,7 +17,7 @@ rendering are outside the scope of this release.
 
 The default build retains the dependency-free geometry core. Enable `ui` for
 a retained scene with offscreen rendering or `desktop` for a native window.
-The `gles` feature includes desktop support and enables per-window ANGLE selection on Windows. Supply the matching ANGLE DLLs next to the executable. Software remains the default.
+Software remains the default desktop renderer. The optional `gles` feature enables per-window ANGLE selection. See [platform probes](docs/platforms.md) for native library requirements, experimental targets and browser coverage.
 Optional builds require Rust 1.96 or newer and system fonts for text. Parley shapes and lays out text for both renderers. Fontique discovers fonts (using system Fontconfig on Linux). Swash rasterizes glyphs, with DirectWrite masks for eligible Windows faces.
 Run from the repository root.
 
