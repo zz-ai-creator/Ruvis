@@ -1172,3 +1172,121 @@ fn oversized_corners_angle() {
         assert!(s.render_angle().unwrap().gpu_fallback.is_none());
     });
 }
+
+#[cfg(windows)]
+#[test]
+fn transparent_multiline_lcd_uses_live_backdrop() {
+    for z in [1, 2] {
+        let make = |opaque: bool| {
+            let mut s = Scene::new(200 * z, 80 * z, z as f32).unwrap();
+            let root = s.root();
+            let base = s
+                .append(root, at(10., 8., 140., 54.), panel(0xffffff))
+                .unwrap();
+            let patch = s
+                .append(base, at(8., 8., 20., 30.), panel(0xffffff))
+                .unwrap();
+            let mut style = at(0., 0., 140., 54.);
+            style.padding = Rect::length(6.);
+            let h = s
+                .append(
+                    base,
+                    style,
+                    if opaque {
+                        panel(0xffffff)
+                    } else {
+                        Visual::Panel(Ink::Rgba(0), 0.)
+                    },
+                )
+                .unwrap();
+            s.text_area(h, "Notes", "Alpha\nBeta\nGamma\nDelta")
+                .unwrap();
+            s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
+            s.set_editor_layout_padding(h, true).unwrap();
+            s.set_editor_subpixel(h, true).unwrap();
+            s.set_text_style(
+                h,
+                TextStyle {
+                    families: vec!["Segoe UI".into()],
+                    line_height: Some(20.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            (s, base, patch, h)
+        };
+        let (mut s, base, patch, h) = make(false);
+        let (mut reference, _, _, field) = make(true);
+        let colored = |s: &Scene| s.pixels().iter().any(|p| p & 255 != (p >> 8) & 255);
+        assert!(colored(&s));
+        assert!(s.pixels() == reference.pixels());
+        let before = s.pixels().to_vec();
+        s.apply(vec![Change::Visual(patch, panel(0x777777))])
+            .unwrap();
+        let damage = s.render().unwrap().damage.unwrap().edges();
+        assert!(damage[2] - damage[0] < 140 * z as i32);
+        let partial = s.pixels().to_vec();
+        assert!(partial != before);
+        s.set_editor_subpixel(h, false).unwrap();
+        s.render().unwrap();
+        assert!(!colored(&s));
+        s.set_editor_subpixel(h, true).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == partial);
+        s.apply(vec![Change::Visual(patch, panel(0xffffff))])
+            .unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == before);
+        s.set_opacity(base, 0.5).unwrap();
+        s.render().unwrap();
+        assert!(!colored(&s));
+        s.set_opacity(base, 1.).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == before);
+        s.dispatch(Input::Focus(h));
+        reference.dispatch(Input::Focus(field));
+        for edit in [
+            || Edit::All,
+            || Edit::Left(false),
+            || Edit::Down(false),
+            || Edit::Down(false),
+            || Edit::Down(false),
+            || Edit::Home(true),
+        ] {
+            s.edit(edit());
+            reference.edit(edit());
+            s.render().unwrap();
+            reference.render().unwrap();
+            assert!(s.pixels() == reference.pixels());
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn transparent_editor_lcd_is_software_only() {
+    let mut s = Scene::new(160, 60, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            at(0., 0., 140., 50.),
+            Visual::Panel(Ink::Rgba(0xffffff00), 0.),
+        )
+        .unwrap();
+    s.text_area(h, "Notes", "Alpha\nBeta").unwrap();
+    s.set_editor_layout_padding(h, true).unwrap();
+    s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
+    s.set_editor_subpixel(h, true).unwrap();
+    s.render().unwrap();
+    let before = s.pixels().to_vec();
+    assert!(before.iter().any(|p| p & 255 != (p >> 8) & 255));
+    assert!(s.render_angle().unwrap().gpu_fallback.is_none());
+    assert!(s.pixels().iter().all(|p| p & 255 == (p >> 8) & 255));
+    assert!(s.pixels().contains(&0x242424));
+    s.apply(vec![Change::Visual(s.root(), panel(0xffffff))])
+        .unwrap();
+    s.render().unwrap();
+    assert!(s.pixels() == before);
+}

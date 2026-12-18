@@ -515,7 +515,7 @@ impl Graphics {
         {
             let key = Resource::Layer(cmd.node);
             let before = stats.rasterized;
-            s.prepare_layer(cmd, local, false, s.focused(), stats)?;
+            s.prepare_layer(cmd, local, false, s.focused(), stats, false)?;
             let entry = if before == stats.rasterized
                 && let Some(e) = self.atlas.slots.get(&key)
             {

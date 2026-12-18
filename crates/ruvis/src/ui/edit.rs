@@ -73,6 +73,10 @@ pub struct Editor {
     read_only: bool,
     password: bool,
     pub(super) subpixel: bool,
+    #[cfg(windows)]
+    pub(super) deferred_lcd: bool,
+    #[cfg(windows)]
+    pub(super) lcd_clip: Option<crate::Rect>,
     pub(super) layout_padding: bool,
     pub(super) insets: [f32; 4],
     pub(super) multi: bool,
@@ -545,6 +549,8 @@ impl Scene {
         Ok(())
     }
     /// Request LCD glyphs on opaque, untransformed RGB editor surfaces.
+    /// Software rendering can also resolve transparent editors against the
+    /// current RGB destination when no intermediate effects are required.
     /// Password masks request this automatically. Unsupported surfaces use grayscale.
     pub fn set_editor_subpixel(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;

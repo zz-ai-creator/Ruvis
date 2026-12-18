@@ -329,6 +329,25 @@ impl Layer {
             *dst = mix(*dst, color, rgb);
         });
     }
+    /// Selection and composition marks are already in the destination.
+    /// Opaque foreground pixels (caret and resize grip) stay above the glyphs.
+    pub fn paint_over_field(
+        &self,
+        pixels: &mut [u32],
+        stride: usize,
+        clip: Rect,
+        origin: [i32; 2],
+        overlay: &Pixmap,
+    ) {
+        self.visit(clip, origin, |x, y, color, rgb| {
+            let i = (y as i32 - origin[1]) as usize * overlay.width() as usize
+                + (x as i32 - origin[0]) as usize;
+            if overlay.pixels()[i].alpha() != 255 {
+                let dst = &mut pixels[y * stride + x];
+                *dst = mix(*dst, color, rgb);
+            }
+        });
+    }
     pub fn paint_field(&self, layer: &mut Pixmap, clip: Rect, background: u32) {
         let stride = layer.width() as usize;
         let pixels = layer.data_mut();

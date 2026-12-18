@@ -1134,6 +1134,35 @@ impl Scene {
         let count = count + self.fonts.lcd.len();
         (self.fonts.shapes.len(), count)
     }
+    #[cfg(windows)]
+    fn can_defer_editor_lcd(&self, h: Handle) -> bool {
+        let n = &self.nodes[&h.1];
+        if !n
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.subpixel && e.layout_padding)
+            || !(matches!(n.visual, Visual::Empty)
+                || matches!(n.visual,Visual::Panel(bg,_) if alpha(bg)==0))
+        {
+            return false;
+        }
+        let mut id = Some(h.1);
+        while let Some(k) = id {
+            let a = &self.nodes[&k];
+            if a.transformed
+                || a.shift_phase() != 0.
+                || a.gradient.is_some()
+                || a.opacity != 1.
+                || a.radial_mask.is_some()
+                || a.clip_radius != 0.
+            {
+                return false;
+            }
+            id = self.layout.parent(k);
+        }
+        true
+    }
+
     pub(super) fn prepare_layer(
         &mut self,
         cmd: Draw,
@@ -1141,7 +1170,18 @@ impl Scene {
         transformed: bool,
         focused: Option<Handle>,
         stats: &mut Stats,
+        _software: bool,
     ) -> Result<u32, Error> {
+        #[cfg(windows)]
+        if self.nodes[&cmd.node.1].editor.is_some() {
+            let defer = _software && self.can_defer_editor_lcd(cmd.node);
+            let n = self.nodes.get_mut(&cmd.node.1).unwrap();
+            let e = n.editor.as_mut().unwrap();
+            if e.deferred_lcd != defer {
+                e.deferred_lcd = defer;
+                n.layer = None;
+            }
+        }
         let native = if self.nodes[&cmd.node.1].native {
             Some((
                 self.semantics(cmd.node).ok_or(Error::Invalid)?.1.clone(),
@@ -1874,7 +1914,7 @@ impl Scene {
             let Some(clip) = clip.intersection(cmd.bounds) else {
                 continue;
             };
-            let density = self.prepare_layer(cmd, local, transformed, focused, stats)?;
+            let density = self.prepare_layer(cmd, local, transformed, focused, stats, true)?;
             stats.painted += 1;
             let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
             let w = pixmap.width();
@@ -1928,6 +1968,20 @@ impl Scene {
                     let mix =
                         |c: u8, shift: u32| u32::from(c) + (((*to >> shift) & 255) * a + 127) / 255;
                     *to = (mix(p.red(), 16) << 16) | (mix(p.green(), 8) << 8) | mix(p.blue(), 0);
+                }
+            }
+            #[cfg(windows)]
+            {
+                let n = &self.nodes[&cmd.node.1];
+                if let Some(bounds) = n.editor.as_ref().and_then(|e| e.lcd_clip)
+                    && let Some(glyphs) = &n.lcd_layer
+                {
+                    let [l, t, r, b] = bounds.edges();
+                    if let Some(region) =
+                        Rect::new(x + l, y + t, x + r, y + b).and_then(|r| r.intersection(clip))
+                    {
+                        glyphs.paint_over_field(&mut self.pixels, stride, region, [x, y], pixmap);
+                    }
                 }
             }
             if let Some(t) = text_start {
@@ -2145,12 +2199,21 @@ impl Fonts {
         // Include the fractional origin in the glyph cache key. Applying
         // it after rasterization loses the subpixel phase of aligned text.
         #[cfg(windows)]
-        // Only a layout-derived content box supplies the panel insets needed
-        // to precompose RGB samples. Preserve default native editor rendering.
-        let lcd = if let Visual::Panel(bg, radius) = node.visual
+        let panel = match node.visual {
+            Visual::Panel(bg, radius) => Some((bg, radius)),
+            Visual::Empty if e.deferred_lcd => Some((Ink::Rgba(0), 0.)),
+            _ => None,
+        };
+        #[cfg(windows)]
+        {
+            e.lcd_clip = None;
+            node.lcd_layer = None;
+        }
+        #[cfg(windows)]
+        let lcd = if let Some((bg, radius)) = panel
             && (e.subpixel || e.is_password())
             && e.layout_padding
-            && alpha(bg) == 255
+            && (alpha(bg) == 255 || e.deferred_lcd)
             && node.gradient.is_none()
             && !node.transformed
             && ink.is_none_or(|v| alpha(v) == 255)
@@ -2184,7 +2247,12 @@ impl Fonts {
                     },
                 )
                 .is_some_and(|glyphs| {
-                    glyphs.paint_field(layer, clip, solid(bg, accent));
+                    if e.deferred_lcd {
+                        node.lcd_layer = Some(glyphs);
+                        e.lcd_clip = Some(clip);
+                    } else {
+                        glyphs.paint_field(layer, clip, solid(bg, accent));
+                    }
                     true
                 })
         } else {
