@@ -27,6 +27,44 @@ impl Rasterizer {
             Some(Self(factory, params))
         }
     }
+    /// Resolve a missing static weight using the system family and style.
+    pub fn matching_weight(&self, family: &str, weight: u16, italic: bool) -> Option<u16> {
+        let name = HSTRING::from(family);
+        // SAFETY: all COM interfaces and out parameters remain live through each call.
+        unsafe {
+            let mut collection = None;
+            self.0
+                .GetSystemFontCollection(&mut collection, false)
+                .ok()?;
+            let collection = collection?;
+            let mut index = 0;
+            let mut found = Default::default();
+            collection
+                .FindFamilyName(&name, &mut index, &mut found)
+                .ok()?;
+            if !found.as_bool() {
+                return None;
+            }
+            let style = if italic {
+                DWRITE_FONT_STYLE_ITALIC
+            } else {
+                DWRITE_FONT_STYLE_NORMAL
+            };
+            let font = collection
+                .GetFontFamily(index)
+                .ok()?
+                .GetFirstMatchingFont(
+                    DWRITE_FONT_WEIGHT(i32::from(weight)),
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    style,
+                )
+                .ok()?;
+            if font.GetSimulations() != DWRITE_FONT_SIMULATIONS_NONE {
+                return None;
+            }
+            u16::try_from(font.GetWeight().0).ok()
+        }
+    }
     pub fn face(&self, path: &Path, index: u32) -> Option<Face> {
         let path = HSTRING::from(path.as_os_str());
         // SAFETY: the filename and output parameters outlive the synchronous calls.

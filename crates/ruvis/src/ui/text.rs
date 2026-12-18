@@ -114,10 +114,37 @@ pub(super) struct FontSystem {
     pub context: FontContext,
     layout: LayoutContext<()>,
     pub faces: Vec<Face>,
+    #[cfg(windows)]
+    weights: HashMap<(parley::fontique::FamilyId, u16, bool), u16>,
 }
 impl FontSystem {
     pub fn new() -> Self {
         Self::default()
+    }
+    #[cfg(windows)]
+    fn resolve_weight(&mut self, style: &TextStyle, weight: u16, italic: bool) -> u16 {
+        for name in &style.families {
+            let Some(family) = self.context.collection.family_by_name(name) else {
+                continue;
+            };
+            return *self
+                .weights
+                .entry((family.id(), weight, italic))
+                .or_insert_with(|| {
+                    let fonts = family.fonts();
+                    if fonts
+                        .iter()
+                        .any(|f| f.has_weight_axis() || f.weight().value() == f32::from(weight))
+                    {
+                        return weight;
+                    }
+                    ruvis_dwrite::Rasterizer::new()
+                        .and_then(|r| r.matching_weight(name, weight, italic))
+                        .filter(|w| fonts.iter().any(|f| f.weight().value() == f32::from(*w)))
+                        .unwrap_or(weight)
+                });
+        }
+        weight
     }
     #[cfg(windows)]
     fn path(
@@ -189,6 +216,13 @@ impl FontSystem {
         runs: &[super::TextRun],
         scale: f32,
     ) -> Buffer {
+        #[cfg(windows)]
+        let weight = self.resolve_weight(style, weight, false);
+        #[cfg(windows)]
+        let span_weights: Vec<_> = runs
+            .iter()
+            .map(|r| self.resolve_weight(style, r.weight, r.italic))
+            .collect();
         let mut stack = style.families.join(", ");
         if stack.is_empty() {
             stack.push_str("sans-serif");
@@ -235,9 +269,13 @@ impl FontSystem {
                 if end <= start || !part.is_char_boundary(start) || !part.is_char_boundary(end) {
                     continue;
                 }
+                #[cfg(windows)]
+                let span_weight = span_weights[i];
+                #[cfg(not(windows))]
+                let span_weight = span.weight;
                 b.push(StyleProperty::FontSize(span.size), start..end);
                 b.push(
-                    StyleProperty::FontWeight(parley::FontWeight::new(span.weight as f32)),
+                    StyleProperty::FontWeight(parley::FontWeight::new(span_weight as f32)),
                     start..end,
                 );
                 if span.italic {
@@ -512,6 +550,43 @@ mod tests {
             for c in &line.clusters {
                 assert!(part.get(c.start..c.end).is_some());
                 assert_eq!(c.rtl, i == 2);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_weight_follows_the_system_family_for_plain_and_inline_text() {
+        let mut fonts = FontSystem::new();
+        for (family, expected) in [("Segoe UI", 600), ("Arial", 400)] {
+            let style = TextStyle {
+                families: std::vec![family.into()],
+                ..Default::default()
+            };
+            let span = super::super::TextRun {
+                text: "medium".into(),
+                weight: 500,
+                size: 14.,
+                ink: super::super::Ink::Rgb(0),
+                italic: false,
+                underline: false,
+            };
+            let exact = fonts.shape("medium", 14., expected, &style, None);
+            let plain = fonts.shape("medium", 14., 500, &style, None);
+            let inline = fonts.shape_runs("medium", 14., 400, &style, None, &[span], 1.);
+            let ids = |b: &Buffer| {
+                b.lines[0]
+                    .glyphs
+                    .iter()
+                    .map(|g| g.font_id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(&plain).len(), 6);
+            assert_eq!(ids(&plain), ids(&exact));
+            assert_eq!(ids(&inline), ids(&exact));
+            if family == "Segoe UI" {
+                let regular = fonts.shape("medium", 14., 400, &style, None);
+                assert_ne!(ids(&plain), ids(&regular));
             }
         }
     }
