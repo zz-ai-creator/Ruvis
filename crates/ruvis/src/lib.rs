@@ -3,6 +3,9 @@
 #![deny(missing_docs)]
 #![doc = include_str!(concat!("../", env!("CARGO_PKG_README")))]
 
+#[cfg(feature = "texture")]
+pub mod texture;
+
 mod geometry;
 pub use geometry::{Damage, Rect};
 

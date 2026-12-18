@@ -25,10 +25,14 @@ mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
 pub(crate) mod surface;
+#[cfg(all(feature = "texture-d3d11", windows))]
+mod texture_surface;
 pub use resize::ResizeMode;
 pub use surface::{
     Surface, SurfaceBitmap, SurfaceDiagnostics, SurfaceLayout, SurfaceMapping, SurfaceTarget,
 };
+#[cfg(all(feature = "texture-d3d11", windows))]
+pub use texture_surface::*;
 mod route;
 mod rows;
 pub use resources::{Canvas, ImageCache, ImageFit};
@@ -263,6 +267,8 @@ struct Node {
     visual: Visual,
     intrinsic: Option<Size<f32>>,
     surface_base: Option<Box<Visual>>,
+    #[cfg(all(feature = "texture-d3d11", windows))]
+    texture_size: Option<[f32; 2]>,
     surface_size: Option<[f32; 2]>,
     layer: Option<Pixmap>,
     #[cfg(windows)]
@@ -325,6 +331,8 @@ impl Node {
             visual,
             intrinsic: None,
             surface_base: None,
+            #[cfg(all(feature = "texture-d3d11", windows))]
+            texture_size: None,
             surface_size: None,
             layer: None,
             #[cfg(windows)]
@@ -343,6 +351,8 @@ pub struct Scene {
     trace: contract::Trace,
     clocks: clock::Clocks,
     popup: Vec<popup::Popup>,
+    #[cfg(all(feature = "texture-d3d11", windows))]
+    pub(crate) textures: HashMap<Handle, TextureSurface>,
     pub(crate) surfaces: HashMap<Handle, Surface>,
     rows: HashMap<Handle, rows::Rows>,
     scrolls: HashMap<Handle, scroll::Scroll>,
@@ -380,6 +390,8 @@ impl Scene {
         let root = layout.new_leaf(Style::default()).unwrap();
         let mut scene = Self {
             wrapped: Default::default(),
+            #[cfg(all(feature = "texture-d3d11", windows))]
+            textures: Default::default(),
             surfaces: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             trace: Default::default(),
@@ -494,6 +506,8 @@ impl Scene {
         self.set_z_index(h, 0)?;
         self.close_scope(h);
         self.clocks.retire(h);
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        self.textures.remove(&h);
         self.surfaces.remove(&h);
         self.rows.remove(&h);
         self.scrolls.remove(&h);
@@ -933,6 +947,10 @@ impl Scene {
     }
     /// Flush layout and paint once. Clean frames perform neither pass.
     pub fn render(&mut self) -> Result<Stats, Error> {
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        if !self.textures.is_empty() {
+            return Err(Error::Surface);
+        }
         self.render_to(Self::submit)
     }
     /// Resolve pending layout without consuming damage or painting. Returns
@@ -1027,7 +1045,7 @@ impl Scene {
                                         };
                                     }
                                     if let Some([w, h]) =
-                                        n.surface_size.or_else(|| match &n.visual {
+                                        n.natural_surface_size().or_else(|| match &n.visual {
                                             Visual::Picture(image) => Some(image.intrinsic_size()),
                                             _ => None,
                                         })

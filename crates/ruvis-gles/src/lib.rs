@@ -3,6 +3,8 @@
 #![cfg(windows)]
 mod egl;
 mod mesh;
+#[cfg(feature = "texture-d3d11")]
+pub mod texture;
 use glow::{self as gl, HasContext, PixelUnpackData as Data};
 use std::sync::Arc;
 use winit::window::Window;
@@ -20,6 +22,8 @@ type Size = [i32; 2];
 pub struct Driver {
     gl: gl::Context,
     egl: egl::Context,
+    #[cfg(feature = "texture-d3d11")]
+    streams: std::collections::HashMap<u64, texture::Stream>,
     pub renderer: String,
     program: gl::NativeProgram,
     fill: gl::NativeProgram,
@@ -92,7 +96,14 @@ impl Driver {
                 }
                 Ok(program)
             };
-            let program = link(include_str!("quad.vert"), include_str!("quad.frag"))?;
+            let fragment = include_str!("quad.frag");
+            #[cfg(feature = "texture-d3d11")]
+            let fragment = &fragment.replacen(
+                "#version 300 es",
+                "#version 300 es\n#define RUVIS_TEXTURE",
+                1,
+            );
+            let program = link(include_str!("quad.vert"), fragment)?;
             let mesh = link(include_str!("mesh.vert"), include_str!("mesh.frag"))?;
             let fill = link(include_str!("fill.vert"), include_str!("fill.frag"))?;
             g.use_program(Some(program));
@@ -122,6 +133,8 @@ impl Driver {
             Ok(Self {
                 egl,
                 gl: g,
+                #[cfg(feature = "texture-d3d11")]
+                streams: Default::default(),
                 renderer,
                 program,
                 fill,

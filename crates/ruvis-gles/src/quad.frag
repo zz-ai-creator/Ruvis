@@ -30,8 +30,52 @@ float shadowCoverage(float distancePx,float blur){
     float tail=.5*t*(.2548296+t*(-.28449672+t*(1.4214138+t*(-1.4531521+t*1.0614054))))*exp(-x*x);
     return distancePx<0.?1.-tail:tail;
 }
+#ifdef RUVIS_TEXTURE
+// Mitchell-Netravali kernel (B=C=1/3), evaluated on premultiplied samples.
+vec4 weights(float t) {
+    vec4 u=vec4(1.-t,1.-t,t,t);
+    vec4 nearWeight=(1.+u*(9.+u*(27.-21.*u)))/18.;
+    vec4 farWeight=u*u*(7.*u-6.)/18.;
+    return vec4(farWeight.x,nearWeight.y,nearWeight.z,farWeight.w);
+}
+vec4 sampleFrame(vec2 uv) {
+    ivec2 size=textureSize(source,0);
+    if(all(equal(vec2(size),axis.zw)) && all(equal(floor(axis.xy),axis.xy))){
+        vec4 c=texture(source,uv);
+        return vec4(floor(c.rgb*c.a*255.+.5)/255.,c.a);
+    }
+    vec2 p=uv*vec2(size)-.5;
+    ivec2 start=ivec2(floor(p))-1;
+    vec4 x=weights(fract(p.x)), y=weights(fract(p.y));
+    vec4 sum=vec4(0.);
+    for(int j=0;j<4;j++) for(int i=0;i<4;i++){
+        ivec2 xy=clamp(start+ivec2(i,j),ivec2(0),size-1);
+        vec4 v=texelFetch(source,xy,0);
+        v.rgb=floor(v.rgb*v.a*255.+.5)/255.;
+        sum+=v*(x[i]*y[j]);
+    }
+    sum=clamp(sum,0.,1.);
+    if(mode.z>0.) sum.rgb=min(sum.rgb,vec3(sum.a));
+    sum=floor(sum*255.+.5)/255.;
+    return sum.a==0.?vec4(0.):sum;
+}
+#endif
 void main(){
     float opacity=mode.y;
+#ifdef RUVIS_TEXTURE
+    if(mode.x==5.) {
+        vec3 p=vec3(pixel,1.);
+        vec2 pos=vec2(dot(c0.xyz,p),dot(c1.xyz,p));
+        vec2 local=pos-border.xy;
+        vec2 uv=(local-axis.xy)/axis.zw;
+        if(any(lessThan(pos,border.xy))||any(greaterThanEqual(pos,border.xy+border.zw))
+            ||any(lessThan(local,floor(axis.xy+.5)))||any(greaterThanEqual(local,floor(axis.xy+axis.zw+.5)))) discard;
+        vec4 texel=sampleFrame(uv);
+        float mask=radii.x>0.?clamp(.5-distanceToBox(pos),0.,1.):1.;
+        color=texel*opacity*mask;
+        return;
+    }
+#endif
     if(mode.x==1. || mode.x==4.) {
         color=texelFetch(source,ivec2(floor(pixel-box.xy+data.xy)),0)*opacity;
         return;

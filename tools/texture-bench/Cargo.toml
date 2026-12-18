@@ -1,0 +1,12 @@
+[workspace]
+[package]
+name="texture-perf"
+version="0.1.0"
+edition="2024"
+publish=false
+[dependencies]
+ruvis={path="../../crates/ruvis", features=["texture-d3d11"]}
+windows={version="0.62.2",features=["Wdk_Graphics_Direct3D","Win32_Graphics_Direct3D11","Win32_Graphics_Dxgi_Common","Win32_Graphics_Direct3D","Win32_Security","Win32_System_Threading"]}
+[[bin]]
+name="paired"
+path="paired.rs"

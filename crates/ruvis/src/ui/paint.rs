@@ -23,11 +23,14 @@ fn filtered(p: &Pixmap, x: f32, y: f32) -> sk::ColorU8 {
         (row(a, b) * (1. - v) + row(c, d) * v).round() as u8
     };
     use sk::PremultipliedColorU8 as C;
+    // A cubic filter can overshoot the alpha channel at a translucent edge.
+    // Restore the premultiplied invariant before converting to straight color.
+    let alpha = channel(C::alpha);
     C::from_rgba(
-        channel(C::red),
-        channel(C::green),
-        channel(C::blue),
-        channel(C::alpha),
+        channel(C::red).min(alpha),
+        channel(C::green).min(alpha),
+        channel(C::blue).min(alpha),
+        alpha,
     )
     .unwrap()
     .demultiply()

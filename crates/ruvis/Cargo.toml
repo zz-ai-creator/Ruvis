@@ -13,6 +13,8 @@ include = ["src/**/*.rs", "examples/**", "tests/**", "LICENSE", "Cargo.toml"]
 
 [features]
 default = []
+texture = []
+texture-d3d11 = ["texture", "gles", "ruvis-gles/texture-d3d11"]
 gles = ["desktop", "dep:ruvis-gles"]
 ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:parley", "dep:fontique", "dep:swash", "dep:unicode-segmentation"]
 desktop = ["ui", "dep:ruvis-surface-win", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows", "dep:arboard"]

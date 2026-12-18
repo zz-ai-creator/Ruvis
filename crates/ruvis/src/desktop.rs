@@ -241,6 +241,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         let hardware: Option<Stats> = None;
         #[cfg(all(feature = "gles", windows))]
         let reason = self.gpu.draw(&mut self.scene, window, &mut hardware);
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        if !self.scene.textures.is_empty() && hardware.is_none() {
+            return Err(reason.unwrap_or_else(|| "Texture surfaces require ANGLE".into()));
+        }
         let mut stats = if let Some(stats) = hardware {
             stats
         } else {

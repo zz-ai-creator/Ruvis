@@ -177,6 +177,23 @@ pub struct Context {
     size: [i32; 2],
 }
 impl Context {
+    #[cfg(feature = "texture-d3d11")]
+    pub(super) fn display(&self) -> Handle {
+        self.d.raw
+    }
+    #[cfg(feature = "texture-d3d11")]
+    pub(super) fn entry(&self, name: &std::ffi::CStr) -> Result<*const c_void, String> {
+        // SAFETY: EGL supplies entry points scoped to the live display library.
+        unsafe {
+            let addr =
+                proc!(self.d.egl,b"eglGetProcAddress",( *const i8 )->*const c_void)(name.as_ptr());
+            if addr.is_null() {
+                return Err(format!("Missing {name:?}"));
+            }
+            Ok(addr)
+        }
+    }
+
     pub fn open(
         window: Option<Arc<Window>>,
         adapter: Option<u64>,

@@ -144,6 +144,8 @@ impl Scene {
     pub fn set_surface(&mut self, h: Handle, surface: Option<Surface>) -> Result<(), Error> {
         self.check(h)?;
         if let Some(surface) = surface {
+            #[cfg(all(feature = "texture-d3d11", windows))]
+            self.set_surface_texture(h, None)?;
             self.set_surface_bitmap(h, None)?;
             self.surfaces.insert(h, surface);
         } else {
@@ -174,10 +176,13 @@ impl Scene {
     pub fn surface_layout(&self, h: Handle) -> Option<SurfaceLayout> {
         self.check(h).ok()?;
         let node = &self.nodes[&h.1];
+        let composited = node.surface_base.is_some();
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        let composited = composited || self.textures.contains_key(&h);
         let size = node
-            .surface_size
+            .natural_surface_size()
             .or_else(|| node.frame().map(Image::intrinsic_size));
-        if !self.surfaces.contains_key(&h) && size.is_none() {
+        if !composited && !self.surfaces.contains_key(&h) && size.is_none() {
             return None;
         }
         let mut output = SurfaceLayout {
@@ -202,7 +207,7 @@ impl Scene {
         }
         let m = node.fit.mapping(w, hgt, [a, b], 1., node.image_position);
         output.fitted = [x + m.tx, y + m.ty, a * m.sx, b * m.sy];
-        if node.surface_base.is_some() && node.transformed {
+        if composited && node.transformed {
             // SurfaceLayout describes rectangular extents. Preserve the host-space
             // bounding boxes even when the scene rotates a composited layer.
             let bounds = |[x, y, w, h]: [f32; 4]| {
@@ -242,8 +247,7 @@ impl Scene {
         let mut id = Some(h.1);
         while let Some(key) = id {
             let n = &self.nodes[&key];
-            if n.opacity == 0. || (node.surface_base.is_none() && (n.opacity < 1. || n.transformed))
-            {
+            if n.opacity == 0. || (!composited && (n.opacity < 1. || n.transformed)) {
                 return Some(output);
             }
             id = self.layout.parent(key);
@@ -294,6 +298,14 @@ impl SurfaceBitmap {
     }
 }
 impl Node {
+    pub(super) fn natural_surface_size(&self) -> Option<[f32; 2]> {
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        if self.surface_size.is_none() {
+            return self.texture_size;
+        }
+        self.surface_size
+    }
+
     fn frame(&self) -> Option<&Image> {
         self.surface_base.as_ref()?;
         match &self.visual {
@@ -328,6 +340,10 @@ impl Scene {
         frame: Option<SurfaceBitmap>,
     ) -> Result<(), Error> {
         self.check(h)?;
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        if frame.is_some() {
+            self.set_surface_texture(h, None)?;
+        }
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.frame() == frame.as_ref().map(|v| &v.0) {
             return Ok(());

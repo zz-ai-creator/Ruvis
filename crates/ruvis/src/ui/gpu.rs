@@ -6,8 +6,25 @@ use ruvis_gles::{Driver, Instance, SIDE};
 use winit::window::Window;
 
 impl Scene {
+    fn texture_node(&self, h: Handle) -> bool {
+        #[cfg(feature = "texture-d3d11")]
+        {
+            self.textures.contains_key(&h)
+        }
+        #[cfg(not(feature = "texture-d3d11"))]
+        {
+            let _ = h;
+            false
+        }
+    }
+    fn unsupported_transform(&self, d: &Draw) -> bool {
+        let n = &self.nodes[&d.node.1];
+        n.transformed && !(self.texture_node(d.node) && matches!(n.visual, Visual::Empty))
+    }
+
     /// Prefer an ANGLE D3D11 desktop surface for this scene. Headless render()
-    /// still produces software pixels. See Stats for the active path.
+    /// produces software pixels unless an active texture requires hardware.
+    /// See Stats for the active path.
     pub fn prefer_angle(&mut self, enabled: bool) {
         self.angle = enabled
     }
@@ -30,9 +47,11 @@ impl Scene {
             atlas: Atlas::default(),
         };
         gpu.driver.begin([self.width as i32, self.height as i32])?;
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        self.sync_textures(&mut gpu.driver)?;
         self.redraw_all();
         let frame = self.render_to(|s, parts, stats| {
-            if s.list.iter().any(|d| s.nodes[&d.node.1].transformed) {
+            if s.list.iter().any(|d| s.unsupported_transform(d)) {
                 return Err(Error::Surface);
             }
             s.dispatch_frame(&mut gpu, parts, stats)
@@ -120,9 +139,11 @@ impl Slot {
                 .driver
                 .begin([scene.width as i32, scene.height as i32])
                 .and_then(|_| {
+                    #[cfg(all(feature = "texture-d3d11", windows))]
+                    scene.sync_textures(&mut gpu.driver)?;
                     let mut stats = scene
                         .render_to(|s, parts, stats| {
-                            unsupported = s.list.iter().any(|d| s.nodes[&d.node.1].transformed);
+                            unsupported = s.list.iter().any(|d| s.unsupported_transform(d));
                             if unsupported {
                                 return Err(Error::Surface);
                             }
@@ -590,7 +611,8 @@ impl Backend for Graphics {
                         q[7][2] = width;
                         q
                     });
-                let simple = !n.native
+                let simple = !s.texture_node(cmd.node)
+                    && !n.native
                     && n.indicator.is_none()
                     && n.visible_axes == [false; 2]
                     && n.border_colors.is_none()
@@ -602,7 +624,8 @@ impl Backend for Graphics {
                     && matches!(n.visual, Visual::Panel(_, 0.))
                     && n.editor.is_none();
 
-                let single = n.indicator.is_none()
+                let single = !s.texture_node(cmd.node)
+                    && n.indicator.is_none()
                     && n.opacity < 1.
                     && n.end == index + 1
                     && n.clip_radius == 0.
@@ -647,7 +670,7 @@ impl Backend for Graphics {
                     restore: None,
                     bytes: 0,
                 };
-                if !leaf && (n.opacity < 1. || n.clip_radius > 0.) {
+                if !n.transformed && !leaf && (n.opacity < 1. || n.clip_radius > 0.) {
                     let [x, y, r, b] = region.edges();
                     group.bytes = (r - x) as usize * (b - y) as usize * 4;
                     bytes += group.bytes;
@@ -687,6 +710,37 @@ impl Backend for Graphics {
                         single,
                         stats,
                     )?;
+                    #[cfg(feature = "texture-d3d11")]
+                    if let Some(t) = s.textures.get(&cmd.node)
+                        && let Some(layout) = s.surface_layout(cmd.node)
+                        && layout.visible
+                    {
+                        let n = &s.nodes[&cmd.node.1];
+                        // Match the bitmap rasterizer: fit inside the snapped physical
+                        // content box, without rounding the logical layout snapshot.
+                        let [x, y, r, b] = edges(local);
+                        let l = s.layout.layout(cmd.node.1).unwrap();
+                        let [left, top, right, bottom] =
+                            paint::widths(l.border + l.padding, 1.).map(|v| (v * s.scale).round());
+                        let (cw, ch) = (r - x - left - right, b - y - top - bottom);
+                        if cw <= 0. || ch <= 0. {
+                            continue;
+                        }
+                        let [iw, ih] = layout.intrinsic;
+                        let fit = n.fit.mapping(cw, ch, [iw, ih], s.scale, n.image_position);
+                        let mut q =
+                            quad(local, clip, 5., if n.transformed { n.opacity } else { 1. });
+                        let m = n.inverse;
+                        q[7][2] = if n.transformed { 1. } else { 0. };
+                        q[2] = [m.sx, m.kx, m.tx, 0.];
+                        q[3] = [m.ky, m.sy, m.ty, 0.];
+                        q[4] = [fit.tx, fit.ty, fit.sx * iw, fit.sy * ih];
+                        q[6] = [x + left, y + top, cw, ch];
+                        if n.transformed {
+                            q[5] = [n.clip_radius * s.scale; 4];
+                        }
+                        self.driver.draw_stream(t.id, q);
+                    }
                     if let Some((ink, x, y, side)) = s.indicator_geometry(cmd.node) {
                         let rgb = paint::solid(ink, s.accent);
                         let alpha = paint::alpha(ink);
