@@ -362,6 +362,11 @@ impl Scene {
             n.visual = *base;
         }
         let new = n.frame().map(Image::intrinsic_size);
+        if n.picture_style.is_some() || (new.is_none() && matches!(n.visual, Visual::Picture(_))) {
+            let mut style = self.layout.style(h.1).unwrap().clone();
+            n.refresh_picture_layout(&mut style);
+            self.layout.set_style(h.1, style).unwrap();
+        }
         if old.is_none() || new.is_none() || (n.surface_size.is_none() && old != new) {
             n.intrinsic = None;
             self.layout.mark_dirty(h.1).unwrap();

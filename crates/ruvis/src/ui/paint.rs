@@ -807,6 +807,14 @@ impl Fonts {
                         snap(&mut transform.ty, &mut transform.sy, bitmap.height(), ch);
                     }
                     match image.0.as_ref() {
+                        Source::Bitmap(p)
+                            if node.surface_base.is_none()
+                                && transform.sx >= 1.
+                                && transform.sy >= 1.
+                                && (transform.sx > 1. || transform.sy > 1.) =>
+                        {
+                            enlarge_bitmap(p.as_ref(), transform, surface);
+                        }
                         Source::Bitmap(p) => surface.draw_pixmap(
                             0,
                             0,
@@ -897,6 +905,44 @@ impl Fonts {
         Ok(layer)
     }
 }
+// Clamp to the fitted source subset before filtering. The full content
+// layer is independent of ancestor clips and damage rectangles.
+fn enlarge_bitmap(src: sk::PixmapRef<'_>, mut t: Transform, dst: &mut Pixmap) {
+    let axis = |count: u32, extent: u32, origin: f32, scale: f32| {
+        let start = (-origin / scale).floor() as u32;
+        let end = (((extent as f32 - origin) / scale).ceil() as u32).min(count);
+        (start, end.saturating_sub(start))
+    };
+    let (x, w) = axis(src.width(), dst.width(), t.tx, t.sx);
+    let (y, h) = axis(src.height(), dst.height(), t.ty, t.sy);
+    let cropped;
+    let image = if w == src.width() && h == src.height() {
+        src
+    } else {
+        let Some(rect) = sk::IntRect::from_xywh(x as i32, y as i32, w, h) else {
+            return;
+        };
+        let Some(subset) = src.clone_rect(rect) else {
+            return;
+        };
+        cropped = subset;
+        t.tx += x as f32 * t.sx;
+        t.ty += y as f32 * t.sy;
+        cropped.as_ref()
+    };
+    dst.draw_pixmap(
+        0,
+        0,
+        image,
+        &sk::PixmapPaint {
+            quality: sk::FilterQuality::Bilinear,
+            ..Default::default()
+        },
+        t,
+        None,
+    );
+}
+
 // Integrate small vector layers over a finer grid. The scratch surface
 // is bounded to 4 MiB and discarded before caching the resolved layer.
 fn raster_vector(tree: &resvg::usvg::Tree, transform: Transform, layer: &mut Pixmap) {

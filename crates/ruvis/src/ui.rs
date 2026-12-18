@@ -267,6 +267,7 @@ struct Node {
     editor: Option<Editor>,
     visual: Visual,
     intrinsic: Option<Size<f32>>,
+    picture_style: Option<(bool, Option<f32>)>,
     surface_base: Option<Box<Visual>>,
     #[cfg(all(feature = "texture-d3d11", windows))]
     texture_size: Option<[f32; 2]>,
@@ -279,6 +280,31 @@ struct Node {
     measures: usize,
 }
 impl Node {
+    fn refresh_picture_layout(&mut self, style: &mut Style) {
+        if let Some((replaced, ratio)) = self.picture_style.take() {
+            style.item_is_replaced = replaced;
+            style.aspect_ratio = ratio;
+        }
+        if self.surface_base.is_none() {
+            self.picture_style = Self::picture_layout(style, &self.visual);
+        }
+    }
+
+    // Store authored properties separately so replacing or removing an image
+    // never leaves its intrinsic ratio on the next visual.
+    fn picture_layout(style: &mut Style, visual: &Visual) -> Option<(bool, Option<f32>)> {
+        let Visual::Picture(image) = visual else {
+            return None;
+        };
+        let original = (style.item_is_replaced, style.aspect_ratio);
+        style.item_is_replaced = true;
+        let [w, h] = image.intrinsic_size();
+        if style.size.width.is_auto() || style.size.height.is_auto() {
+            style.aspect_ratio.get_or_insert(w / h);
+        }
+        Some(original)
+    }
+
     fn clear_layer(&mut self) {
         self.layer = None;
         #[cfg(windows)]
@@ -332,6 +358,7 @@ impl Node {
             invalid: false,
             visual,
             intrinsic: None,
+            picture_style: None,
             surface_base: None,
             #[cfg(all(feature = "texture-d3d11", windows))]
             texture_size: None,
@@ -485,9 +512,12 @@ impl Scene {
         if !visual.valid() || style.flex_line_count == 0 {
             return Err(Error::Invalid);
         }
+        let mut style = style;
+        let mut node = Node::new(visual);
+        node.picture_style = Node::picture_layout(&mut style, &node.visual);
         let key = self.layout.new_leaf(style).unwrap();
         self.layout.add_child(parent.1, key).unwrap();
-        self.nodes.insert(key, Node::new(visual));
+        self.nodes.insert(key, node);
         self.dirty = true;
         let h = Handle(self.id, key);
         self.record(Event::Mount(h));
@@ -556,6 +586,12 @@ impl Scene {
                     if let Some(editor) = &self.nodes[&h.1].editor {
                         editor.user_size.apply(&mut style);
                     }
+                    let n = self.nodes.get_mut(&h.1).unwrap();
+                    n.picture_style = if n.surface_base.is_some() {
+                        None
+                    } else {
+                        Node::picture_layout(&mut style, &n.visual)
+                    };
                     self.record(Event::Layout(h));
                     if self.layout.style(h.1).unwrap() == &*style {
                         continue;
@@ -600,6 +636,11 @@ impl Scene {
                         n.runs.clear();
                     }
                     n.visual = v;
+                    if n.picture_style.is_some() || matches!(n.visual, Visual::Picture(_)) {
+                        let mut style = self.layout.style(h.1).unwrap().clone();
+                        n.refresh_picture_layout(&mut style);
+                        self.layout.set_style(h.1, style).unwrap();
+                    }
                     n.clear_layer();
                 }
                 Change::Accent(rgb) => {

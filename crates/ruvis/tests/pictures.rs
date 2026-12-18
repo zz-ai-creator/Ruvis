@@ -278,3 +278,145 @@ fn contained_bitmap_snaps_both_edges_before_scaling() {
         }
     }
 }
+
+#[test]
+fn block_and_flex_picture_sizing() {
+    for display in [Display::Block, Display::Flex] {
+        let mut s = Scene::new(80, 64, 1.).unwrap();
+        let cell = s
+            .append(
+                s.root(),
+                Style {
+                    display,
+                    align_items: AlignItems::FLEX_START,
+                    size: Size {
+                        width: length(80.),
+                        height: length(64.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        let png = resvg::tiny_skia::Pixmap::new(64, 24)
+            .unwrap()
+            .encode_png()
+            .unwrap();
+        let image = Image::decode(&png).unwrap();
+        let id = s
+            .append(cell, Style::default(), Visual::Picture(image))
+            .unwrap();
+        for (width, height, expected) in [
+            (auto(), auto(), [64., 24.]),
+            (length(32.), auto(), [32., 12.]),
+            (auto(), length(12.), [32., 12.]),
+            (length(32.), length(24.), [32., 24.]),
+            (percent(1.), length(24.), [80., 24.]),
+        ] {
+            s.apply(vec![Change::Layout(
+                id,
+                Box::new(Style {
+                    size: Size { width, height },
+                    ..Default::default()
+                }),
+            )])
+            .unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_bounds(id).unwrap().unwrap()[2..],
+                expected,
+                "{display:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bitmap_sampling_clamps_to_object_crop_only() {
+    let mut src = resvg::tiny_skia::Pixmap::new(3, 1).unwrap();
+    src.data_mut()
+        .copy_from_slice(&[0, 0, 0, 255, 200, 0, 0, 255, 0, 200, 0, 255]);
+    let image = Image::decode(&src.encode_png().unwrap()).unwrap();
+    let mut s = Scene::new(8, 4, 2.).unwrap();
+    let fixed = |w| Style {
+        position: Position::Absolute,
+        size: Size {
+            width: length(w),
+            height: length(1.),
+        },
+        ..Default::default()
+    };
+    let parent = s.append(s.root(), fixed(1.), Visual::Empty).unwrap();
+    let id = s.append(parent, fixed(2.), Visual::Picture(image)).unwrap();
+    s.set_image_fit(id, ImageFit::Natural).unwrap();
+    s.set_image_position(id, [0., 0.]).unwrap();
+    for visible in [false, true, false] {
+        s.set_overflow_visible(parent, visible, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(&s.pixels()[..2], &[0, 0x320000]);
+        if visible {
+            assert_eq!(&s.pixels()[2..4], &[0x960000, 0xc80000]);
+        } else {
+            assert_eq!(s.pixels()[2], 0xffffff);
+        }
+    }
+    s.set_overflow_visible(parent, true, false).unwrap();
+    s.render().unwrap();
+    let original = s.pixels().to_vec();
+    let overlay = s
+        .append(s.root(), fixed(1.), Visual::Panel(Ink::Rgb(0), 0.))
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[1], 0);
+    s.remove(overlay).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels(), original);
+}
+
+#[test]
+fn picture_replacement_preserves_authored_sizing() {
+    let mut scene = Scene::new(120, 80, 1.).unwrap();
+    let id = picture(&mut scene, length(40.), auto());
+    let png = resvg::tiny_skia::Pixmap::new(4, 4)
+        .unwrap()
+        .encode_png()
+        .unwrap();
+    let square = Visual::Picture(Image::decode(&png).unwrap());
+    let height = |s: &mut Scene| {
+        s.render().unwrap();
+        s.layout_bounds(id).unwrap().unwrap()[3]
+    };
+    assert_eq!(height(&mut scene), 20.);
+    let frame = SurfaceBitmap::from_rgba8(1, 1, &[255; 4]).unwrap();
+    scene.set_surface_bitmap(id, Some(frame)).unwrap();
+    assert_eq!(height(&mut scene), 40.);
+    scene.set_surface_bitmap(id, None).unwrap();
+    assert_eq!(height(&mut scene), 20.);
+    scene
+        .apply(vec![Change::Visual(id, square.clone())])
+        .unwrap();
+    assert_eq!(height(&mut scene), 40.);
+    scene
+        .apply(vec![Change::Visual(id, Visual::Empty)])
+        .unwrap();
+    scene.render().unwrap();
+    assert_eq!(scene.layout_bounds(id).unwrap(), None);
+    scene
+        .apply(vec![
+            Change::Layout(
+                id,
+                Box::new(Style {
+                    position: Position::Absolute,
+                    size: Size {
+                        width: length(40.),
+                        height: auto(),
+                    },
+                    aspect_ratio: Some(4.),
+                    ..Default::default()
+                }),
+            ),
+            Change::Visual(id, square),
+        ])
+        .unwrap();
+    assert_eq!(height(&mut scene), 10.);
+}
