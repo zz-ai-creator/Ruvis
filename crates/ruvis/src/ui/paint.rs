@@ -359,17 +359,40 @@ fn shadow_coverage(distance: f32, blur: f32) -> f32 {
 pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
     distance_edges(b.edges().map(|v| v as f32), radii, x, y)
 }
-pub(super) fn distance_edges([l, t, r, d]: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
+/// Scale all corners together when adjacent radii overlap.
+pub(super) fn normalize_corners([l, t, r, b]: [f32; 4], c: [f32; 4]) -> [f32; 4] {
+    let [tl, tr, br, bl] = c;
+    let mut f = 1.0_f32;
+    for (span, sum) in [
+        (r - l, (tl + tr).max(bl + br)),
+        (b - t, (tl + bl).max(tr + br)),
+    ] {
+        if sum > span && sum > 0. {
+            f = f.min(span / sum);
+        }
+    }
+    c.map(|v| v * f.max(0.))
+}
+pub(super) fn distance_edges(edges: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
+    let [l, t, r, d] = edges;
+    if radii != [radii[0]; 4] {
+        // A corner can cross either midline. Test its own tangent square.
+        let mut dist = (l - x).max(x - r).max(t - y).max(y - d);
+        for (rad, (u, v)) in normalize_corners(edges, radii).into_iter().zip([
+            (x - l, y - t),
+            (r - x, y - t),
+            (r - x, d - y),
+            (x - l, d - y),
+        ]) {
+            if u < rad && v < rad {
+                dist = dist.max(((rad - u).powi(2) + (rad - v).powi(2)).sqrt() - rad);
+            }
+        }
+        return dist;
+    }
     let (w, h) = ((r - l) * 0.5, (d - t) * 0.5);
+    let radius = radii[0].min(w).min(h);
     let (x, y) = (x - l - w, y - t - h);
-    let radius = radii[match (x < 0., y < 0.) {
-        (true, true) => 0,
-        (false, true) => 1,
-        (false, false) => 2,
-        _ => 3,
-    }]
-    .min(w)
-    .min(h);
     let (a, b) = (x.abs() - w + radius, y.abs() - h + radius);
     a.max(b).min(0.) + (a.max(0.).powi(2) + b.max(0.).powi(2)).sqrt() - radius
 }
@@ -1625,6 +1648,7 @@ impl Scene {
                 } else {
                     n.decoration.radii.map(|v| v * self.scale)
                 };
+                let radii = normalize_corners(local.edges().map(|v| v as f32), radii);
                 let widths = widths(self.layout.layout(cmd.node.1).unwrap().border, self.scale);
                 // An opaque border matching the fill shares its outer coverage.
                 // Painting it twice would darken the antialiased silhouette.
@@ -2212,6 +2236,25 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlapping_corners_share_the_tightest_side_scale() {
+        let corners = [32., 8., 4., 16.];
+        for (w, h) in [(20., 80.), (80., 24.)] {
+            assert_eq!(
+                super::normalize_corners([0., 0., w, h], corners),
+                [16., 4., 2., 8.]
+            );
+        }
+        let edges = [0., 0., 24., 32.];
+        let right = [0., 10000., 10000., 0.];
+        let expected = (4.5_f32.powi(2) + 15.5_f32.powi(2)).sqrt() - 16.;
+        assert_eq!(super::distance_edges(edges, right, 12.5, 0.5), expected);
+        assert_eq!(
+            super::distance_edges(edges, [10000., 0., 0., 10000.], 11.5, 0.5),
+            expected
+        );
+    }
+
     use super::*;
     #[test]
     fn rounded_shadow_preserves_filtered_edge_across_scales() {

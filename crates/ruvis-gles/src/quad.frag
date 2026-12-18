@@ -14,11 +14,28 @@ uniform sampler2D source;
 uniform vec2 viewport;
 out vec4 color;
 
+vec4 normalizedCorners(vec4 edges,vec4 c) {
+    vec2 size=edges.zw-edges.xy;
+    float x=max(c.x+c.y,c.z+c.w), y=max(c.x+c.w,c.y+c.z);
+    float f=1.;
+    if(x>size.x && x>0.) f=min(f,size.x/x);
+    if(y>size.y && y>0.) f=min(f,size.y/y);
+    return c*max(0.,f);
+}
 float distanceToEdges(vec2 p,vec4 edges,vec4 corners) {
+    if(any(notEqual(corners,corners.xxxx))) {
+        vec4 c=normalizedCorners(edges,corners);
+        vec4 gaps=vec4(p-edges.xy,edges.zw-p);
+        float d=-min(min(gaps.x,gaps.y),min(gaps.z,gaps.w));
+        vec4 u=c-gaps.xzzx, v=c-gaps.yyww;
+        for(int i=0;i<4;i++) {
+            if(u[i]>0. && v[i]>0.) d=max(d,length(vec2(u[i],v[i]))-c[i]);
+        }
+        return d;
+    }
     vec2 halfSize = (edges.zw-edges.xy)*.5;
     vec2 q = p-edges.xy-halfSize;
-    float r = q.y<0. ? (q.x<0.?corners.x:corners.y) : (q.x<0.?corners.w:corners.z);
-    r = min(r,min(halfSize.x,halfSize.y));
+    float r=min(corners.x,min(halfSize.x,halfSize.y));
     vec2 v=abs(q)-halfSize+r;
     return min(max(v.x,v.y),0.)+length(max(v,vec2(0.)))-r;
 }
@@ -143,7 +160,7 @@ void main(){
     float insideCoverage=clamp(.5-d-mode.z,0.,1.);
     if(any(greaterThan(data,vec4(0.)))) {
         vec4 innerBox=vec4(box.xy+data.xy,box.zw-data.zw);
-        vec4 corners=max(vec4(0.),radii-max(data.xzzx,data.yyww));
+        vec4 corners=max(vec4(0.),normalizedCorners(box,radii)-max(data.xzzx,data.yyww));
         insideCoverage=any(greaterThanEqual(innerBox.xy,innerBox.zw)) ? 0. :
             clamp(.5-max(d,distanceToEdges(pixel,innerBox,corners)),0.,1.);
     }

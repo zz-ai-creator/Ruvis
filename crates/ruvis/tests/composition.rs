@@ -1110,3 +1110,65 @@ fn inset_shadow_angle() {
         println!("{}", stats.gpu_renderer.unwrap());
     });
 }
+
+fn check_oversized_corners(mut draw: impl FnMut(&mut Scene)) {
+    for z in [1, 2] {
+        let mut s = Scene::new(32 * z, 40 * z, z as f32).unwrap();
+        let mut style = at(0., 0., 24., 32.);
+        style.border = Rect::length(1.);
+        style.border.left = length(0.);
+        let h = s.append(s.root(), style, panel(0x111111)).unwrap();
+        s.control(h, "Panel", Role::Button).unwrap();
+        let decorate = |s: &mut Scene, r| {
+            s.set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgb(0x009900)),
+                    radii: [0., r, r, 0.],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        decorate(&mut s, 10000.);
+        draw(&mut s);
+        let snapshot = s.pixels().to_vec();
+        assert_eq!(snapshot[4 * z as usize], 0x009900);
+        assert_eq!(snapshot[16 * z as usize], 0xffffff);
+        if z == 2 {
+            assert_eq!(snapshot[24], 0xffffff);
+        }
+        let scale = z as i32;
+        assert_eq!(s.hit_test(16 * scale, 0), None);
+        assert_eq!(s.hit_test(8 * scale, 0), Some(h));
+        decorate(&mut s, 16.);
+        draw(&mut s);
+        assert_eq!(s.pixels(), snapshot);
+        s.set_clip_children(h, true).unwrap();
+        let child = s.append(h, at(0., 0., 24., 32.), panel(0xff0000)).unwrap();
+        s.control(child, "Child", Role::Button).unwrap();
+        decorate(&mut s, 10000.);
+        draw(&mut s);
+        assert_eq!(s.hit_test(17 * scale, scale), None);
+        assert_eq!(s.hit_test(8 * scale, 2 * scale), Some(child));
+        assert_eq!(s.pixels()[(32 * z * z * 2 + 8 * z) as usize], 0xff0000);
+        let clipped = s.pixels().to_vec();
+        decorate(&mut s, 16.);
+        draw(&mut s);
+        assert_eq!(s.pixels(), clipped);
+    }
+}
+#[test]
+fn oversized_corners_software() {
+    check_oversized_corners(|s| {
+        s.render().unwrap();
+    });
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn oversized_corners_angle() {
+    check_oversized_corners(|s| {
+        assert!(s.render_angle().unwrap().gpu_fallback.is_none());
+    });
+}

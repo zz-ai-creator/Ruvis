@@ -241,9 +241,8 @@ impl Scene {
             right.max(bottom),
             left.max(bottom),
         ];
-        let limit = ((r - l).min(b - t) * 0.5).max(0.);
-        let radii =
-            std::array::from_fn(|i| ((corners[i] * self.scale).min(limit) - inset[i]).max(0.));
+        let outer = paint::normalize_corners([l, t, r, b], corners.map(|v| v * self.scale));
+        let radii = std::array::from_fn(|i| (outer[i] - inset[i]).max(0.));
         Some(paint::GroupMask {
             inverse: n.inverse,
             edges,
@@ -281,6 +280,17 @@ impl Scene {
                 return false;
             }
             let [l, t, r, b] = n.local.unwrap().edges().map(|v| v as f32);
+            if k == h.1
+                && n.decoration.radii != [0.; 4]
+                && paint::distance_edges(
+                    n.paint_edges(),
+                    n.decoration.radii.map(|v| v * self.scale),
+                    p.x + n.shift_phase(),
+                    p.y,
+                ) > 0.
+            {
+                return false;
+            }
             if !(l..r).contains(&p.x) || !(t..b).contains(&p.y) {
                 return false;
             }
