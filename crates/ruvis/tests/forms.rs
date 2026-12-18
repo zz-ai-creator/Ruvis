@@ -75,6 +75,47 @@ fn controls(z: u32) -> (Scene, Handle, Handle, Handle) {
 }
 
 #[test]
+fn native_vectors_keep_fractional_device_edges() {
+    for scale in [1.25, 1.75] {
+        let mut s = Scene::new(128, 96, scale).unwrap();
+        add(&mut s, "Spacer", Role::Heading(1), 10., 12.);
+        let h = add(&mut s, "Choice", Role::Checkbox(true), 12., 12.);
+        s.set_native_appearance(h, true).unwrap();
+        s.render().unwrap();
+        // The right edge falls halfway through a pixel at both scales.
+        let x = (22. * scale).floor() as usize;
+        let y = (6. * scale) as usize;
+        let red = (s.pixels()[y * 128 + x] >> 16) & 255;
+        assert!((127..=128).contains(&red));
+    }
+}
+
+#[test]
+fn native_keyboard_outline_repaints_outside_the_control() {
+    for (scale, size) in [(1.25, 17.), (1.75, 21.)] {
+        let mut s = Scene::new(128, 96, scale).unwrap();
+        add(&mut s, "Spacer", Role::Heading(1), 12., 12.);
+        let h = add(&mut s, "Option", Role::Checkbox(true), size, size);
+        s.set_native_appearance(h, true).unwrap();
+        s.render().unwrap();
+        let before = s.pixels().to_vec();
+        s.dispatch(Input::Focus(h));
+        s.render().unwrap();
+        let left = (12. * scale) as usize;
+        assert!(
+            before
+                .iter()
+                .zip(s.pixels())
+                .enumerate()
+                .any(|(i, (a, b))| i % 128 < left && a != b)
+        );
+        s.set_focus_ring(h, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(before, s.pixels());
+    }
+}
+
+#[test]
 fn indicator_state_and_damage() {
     for z in [1, 2] {
         let (mut s, a, c, d) = controls(z);

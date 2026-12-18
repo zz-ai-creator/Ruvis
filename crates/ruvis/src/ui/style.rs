@@ -1,5 +1,9 @@
 use super::*;
 
+// Reserve the outside stroke and its clear gap in the ancestor clip.
+pub(super) const FOCUS_WIDTH: f32 = 2.;
+pub(super) const FOCUS_EXTENT: f32 = FOCUS_WIDTH + 1.;
+
 /// Circular two-stop alpha gradient applied to the flattened subtree.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialMask {
@@ -84,7 +88,7 @@ pub enum TextAlign {
 pub struct TextStyle {
     /// Ordered preferred font families.
     pub families: Vec<String>,
-    /// Explicit line height, or 1.4 em.
+    /// Explicit line height, or normal spacing from the shaped font metrics.
     pub line_height: Option<f32>,
     /// Horizontal placement.
     pub align: TextAlign,
@@ -272,8 +276,43 @@ impl Scene {
         }
         Ok(())
     }
+    pub(super) fn native_focus(&self, h: Handle) -> bool {
+        let n = &self.nodes[&h.1];
+        n.native
+            && n.inset_outline.is_none()
+            && n.outer_outline.is_none()
+            && self.draws_focus_ring(h)
+            && matches!(
+                self.semantics(h),
+                Some((_, Role::Checkbox(_) | Role::CheckboxMixed | Role::Radio(_)))
+            )
+    }
     pub(super) fn outer_outline(&self, h: Handle, area: Rect) -> Option<OuterOutline> {
         let n = &self.nodes[&h.1];
+        if self.native_focus(h) {
+            let [l, t, r, b] = n.native_edges(self.scale);
+            let pad = FOCUS_EXTENT * self.scale;
+            let radius = if matches!(self.semantics(h), Some((_, Role::Radio(_)))) {
+                (r - l).min(b - t) * 0.5 + pad
+            } else {
+                pad
+            };
+            // Keep a valid inner curve even if a custom size collapses
+            // one of the control axes at fractional device scale.
+            let edges = [l - pad, t - pad, r + pad, b + pad];
+            let width = (FOCUS_WIDTH * self.scale).min(((r - l).min(b - t) * 0.5 + pad).max(0.));
+            return Some(OuterOutline {
+                clip: n.shadow_clip?.intersection(area)?,
+                ink: Ink::Rgb(if self.appearance == Appearance::Dark {
+                    0xffffff
+                } else {
+                    0x101010
+                }),
+                width,
+                edges,
+                radii: paint::normalize_corners(edges, [radius; 4]),
+            });
+        }
         let (width, ink) = n.outer_outline?;
         let clip = n.shadow_clip?.intersection(area)?;
         let w = width * self.scale;

@@ -6,6 +6,15 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
+/// Default family for simplified Chinese Windows UI locales.
+pub fn default_family() -> &'static str {
+    // SAFETY: no arguments, returns the current user's UI language identifier.
+    match unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } {
+        0x0804 | 0x1004 => "Microsoft YaHei, sans-serif",
+        _ => "sans-serif",
+    }
+}
+
 /// A shared system factory with display rendering parameters.
 pub struct Rasterizer(IDWriteFactory, IDWriteRenderingParams);
 /// One face from a font file or collection.
@@ -93,6 +102,18 @@ impl Rasterizer {
         }
     }
     pub fn mask(&self, face: &Face, id: u16, size: f32, x: f32) -> Option<Mask> {
+        self.mask_with_mode(face, id, size, x, false)
+    }
+    /// Match integer-grid fonts at their monochrome strike sizes, including
+    /// outline glyphs sharing a run with embedded bitmaps.
+    pub fn mask_with_mode(
+        &self,
+        face: &Face,
+        id: u16,
+        size: f32,
+        x: f32,
+        mono: bool,
+    ) -> Option<Mask> {
         if !size.is_finite() || size <= 0. || !x.is_finite() {
             return None;
         }
@@ -108,7 +129,9 @@ impl Rasterizer {
                 .ok()?;
             // Outline mode has no alpha texture. Keep large glyphs on the
             // bitmap path with symmetric horizontal and vertical smoothing.
-            let mode = if mode == DWRITE_RENDERING_MODE_OUTLINE {
+            let mode = if mono {
+                DWRITE_RENDERING_MODE_ALIASED
+            } else if mode == DWRITE_RENDERING_MODE_OUTLINE {
                 DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
             } else {
                 mode
@@ -131,7 +154,11 @@ impl Rasterizer {
             );
             ManuallyDrop::drop(&mut run.fontFace);
             let analysis = result.ok()?;
-            let texture = DWRITE_TEXTURE_CLEARTYPE_3x1;
+            let texture = if mono {
+                DWRITE_TEXTURE_ALIASED_1x1
+            } else {
+                DWRITE_TEXTURE_CLEARTYPE_3x1
+            };
             let r = analysis.GetAlphaTextureBounds(texture).ok()?;
             let width = usize::try_from(r.right.checked_sub(r.left)?).ok()?;
             let height = usize::try_from(r.bottom.checked_sub(r.top)?).ok()?;
@@ -139,9 +166,12 @@ impl Rasterizer {
             if len > 16 * 1024 * 1024 {
                 return None;
             }
-            let mut pixels = vec![0; len];
+            let mut pixels = vec![0; if mono { len / 3 } else { len }];
             if len != 0 {
                 analysis.CreateAlphaTexture(texture, &r, &mut pixels).ok()?;
+            }
+            if mono {
+                pixels = pixels.into_iter().flat_map(|v| [v; 3]).collect();
             }
             Some(Mask {
                 left: r.left,
@@ -173,6 +203,16 @@ mod tests {
                 .unwrap();
         }
         assert_ne!(glyph, 0);
+        let mono = rasterizer
+            .mask_with_mode(&face, glyph, 13., 0., true)
+            .unwrap();
+        assert_eq!(mono.pixels.len(), mono.width * mono.height * 3);
+        assert!(mono.pixels.contains(&255));
+        assert!(
+            mono.pixels
+                .chunks_exact(3)
+                .all(|p| p == [0; 3] || p == [255; 3])
+        );
         for size in [68., 136., 256.] {
             let mask = rasterizer.mask(&face, glyph, size, 0.25).unwrap();
             assert_eq!(mask.pixels.len(), mask.width * mask.height * 3);

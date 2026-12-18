@@ -60,7 +60,8 @@ pub(super) struct Underline {
 }
 impl Underline {
     pub fn bounds(&self, origin: (f32, f32)) -> [i32; 4] {
-        let top = (origin.1 - self.offset).round() as i32;
+        // Snap the baseline before resolving the underline inset.
+        let top = origin.1.round() as i32 + (-self.offset).floor().max(1.) as i32;
         [
             (origin.0 + self.x).round() as i32,
             top,
@@ -97,6 +98,35 @@ pub(super) struct Face {
     pub path: Option<std::sync::Arc<std::path::Path>>,
 }
 impl Face {
+    // Windows line metrics use OS/2 win extents unless the font opts into
+    // typographic metrics. Preserve the shaper's values for variable faces.
+    #[cfg(windows)]
+    fn windows_extents(&self, size: f32) -> Option<(f32, f32)> {
+        if !self.static_face() {
+            return None;
+        }
+        let font = self.font();
+        let os2 = font.table(u32::from_be_bytes(*b"OS/2"))?;
+        let word = |i: usize| Some(u16::from_be_bytes(os2.get(i..i + 2)?.try_into().ok()?));
+        if word(62)? & (1 << 7) != 0 {
+            return None;
+        }
+        let (up, down) = (word(74)?, word(76)?);
+        let em = font.metrics(&[]).units_per_em;
+        if up == 0 || em == 0 {
+            return None;
+        }
+        let unit = size / f32::from(em);
+        Some((f32::from(up) * unit, f32::from(down) * unit))
+    }
+
+    pub fn monochrome(&self, size: f32) -> bool {
+        cfg!(windows)
+            && self
+                .font()
+                .alpha_strikes()
+                .any(|strike| strike.bit_depth() == 1 && strike.ppem() == size.round() as u16)
+    }
     pub fn font(&self) -> swash::FontRef<'_> {
         swash::FontRef {
             data: self.data.data.data(),
@@ -234,13 +264,18 @@ impl FontSystem {
             stack.push_str(&self.fallback);
         }
         if stack.is_empty() {
+            #[cfg(windows)]
+            stack.push_str(ruvis_dwrite::default_family());
+            #[cfg(not(windows))]
             stack.push_str("sans-serif");
         }
         #[cfg(windows)]
         stack.push_str(
             ", Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI Emoji, Segoe UI Symbol",
         );
-        let height = style.line_height.unwrap_or(size * 1.4);
+        let height = style
+            .line_height
+            .map_or(parley::LineHeight::NORMAL, parley::LineHeight::Absolute);
         let ends: Vec<_> = runs
             .iter()
             .scan(0, |end, r| {
@@ -260,9 +295,7 @@ impl FontSystem {
             b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
                 weight as f32,
             )));
-            b.push_default(StyleProperty::LineHeight(parley::LineHeight::Absolute(
-                height,
-            )));
+            b.push_default(StyleProperty::LineHeight(height));
             b.push_default(StyleProperty::OverflowWrap(parley::OverflowWrap::Anywhere));
             let first = ends.partition_point(|&end| end <= base);
             for (i, span) in runs.iter().enumerate().skip(first) {
@@ -318,7 +351,9 @@ impl FontSystem {
                     line_i,
                     line_top: top,
                     underlines: Vec::new(),
-                    line_height: height,
+                    line_height: style
+                        .line_height
+                        .unwrap_or_else(|| (m.line_height / scale).round().max(1.) * scale),
                     line_w: advance,
                     max_ascent: 0.,
                     max_descent: 0.,
@@ -331,13 +366,10 @@ impl FontSystem {
                 let mut previous = None;
                 let mut fragment = x;
                 let mut delta = 0.;
+                let mut leading = 0_f32;
                 for run in line.runs() {
                     let metrics = run.font_metrics();
-                    if !runs.is_empty() && style.line_height.is_none() {
-                        out.line_height = out.line_height.max(run.font_size() * 1.4);
-                    }
-                    out.max_ascent = out.max_ascent.max(metrics.ascent);
-                    out.max_descent = out.max_descent.max(metrics.descent);
+                    leading = leading.max(metrics.leading);
                     let coords: Vec<_> = run
                         .normalized_coords()
                         .iter()
@@ -346,10 +378,25 @@ impl FontSystem {
                     let Some(font_id) = self.face(run.font(), &coords) else {
                         continue;
                     };
+                    let extents = (metrics.ascent, metrics.descent);
+                    #[cfg(windows)]
+                    let extents = self.faces[font_id]
+                        .windows_extents(run.font_size())
+                        .unwrap_or(extents);
+                    out.max_ascent = out.max_ascent.max(extents.0);
+                    out.max_descent = out.max_descent.max(extents.1);
+                    // Monochrome runs use integer advances for caret stops
+                    // and glyph origins, including Latin glyphs in CJK fonts.
+                    let mono = self.faces[font_id].monochrome(run.font_size());
                     let mut gx = x;
                     for cluster in run.visual_clusters() {
                         let range = cluster.text_range();
-                        let w = cluster.advance();
+                        let mut w = cluster.advance();
+                        if mono {
+                            let snapped = cluster.glyphs().map(|g| g.advance.round()).sum::<f32>();
+                            out.line_w += snapped - w;
+                            w = snapped;
+                        }
                         let index = ends.partition_point(|&end| end <= base + range.start);
                         let span = runs.get(index);
                         if span.is_some() && previous != Some(index) {
@@ -402,7 +449,7 @@ impl FontSystem {
                                 start: range.start,
                                 end: range.end,
                             });
-                            gx += g.advance;
+                            gx += if mono { g.advance.round() } else { g.advance };
                         }
                         x += w;
                     }
@@ -415,6 +462,14 @@ impl FontSystem {
                         rule.end += extra;
                     }
                     out.line_w += delta + extra;
+                }
+                if style.line_height.is_none() && out.max_ascent > 0. {
+                    // Use the same logical pixel grid as aligned_runs. Rounding the
+                    // total instead shifts some baselines by a pixel per line.
+                    let snap = |v: f32| (v / scale).round();
+                    out.line_height =
+                        (snap(out.max_ascent) + snap(out.max_descent) + snap(leading)).max(1.)
+                            * scale;
                 }
                 top += out.line_height;
                 lines.push(out);

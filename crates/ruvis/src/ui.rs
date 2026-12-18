@@ -17,6 +17,7 @@ use std::{
 };
 use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
 mod contract;
+mod coverage;
 mod forms;
 pub use contract::*;
 mod clock;
@@ -313,6 +314,17 @@ impl Node {
     }
     fn shift_phase(&self) -> f32 {
         self.paint_shift - Self::shift_pixels(self.paint_shift)
+    }
+    // Layout allocates integer physical pixels. Native vectors keep
+    // the subpixel remainder of the scaled logical bounds inside that clip.
+    fn native_edges(&self, scale: f32) -> [f32; 4] {
+        let [x, y, w, h] = self.layout_bounds;
+        if self.transformed || w < 1. || h < 1. {
+            return self.paint_edges();
+        }
+        let dx = self.paint_shift;
+        let device = |v: f32| (v + 0.5).floor() * scale;
+        [device(x) + dx, device(y), device(x + w) + dx, device(y + h)]
     }
     fn paint_edges(&self) -> [f32; 4] {
         let [l, t, r, b] = self.local.unwrap().edges().map(|v| v as f32);
@@ -950,7 +962,9 @@ impl Scene {
             let insets = l.padding + l.border;
             let next = [insets.left, insets.top, insets.right];
             if n.text_insets != next
-                || (cfg!(windows) && n.layout_bounds[0] != x && n.local == bounds)
+                || (cfg!(windows)
+                    && (n.layout_bounds[0] != x || n.layout_bounds[1] != y)
+                    && n.local == bounds)
                 || (n.text_style != TextStyle::default() && n.layout_bounds[2] != l.size.width)
             {
                 n.text_insets = next;
@@ -961,6 +975,18 @@ impl Scene {
             }
         }
         let shifted = n.paint_shift != paint_shift;
+        // Native path vertices are quantized in device space before caching.
+        if n.native
+            && (n.local != bounds
+                || n.layout_bounds != [x, y, l.size.width, l.size.height]
+                || n.transformed != transformed
+                || shifted)
+        {
+            n.clear_layer();
+            if let Some(d) = draw {
+                self.damage.invalidate(d.clip);
+            }
+        }
         let moved = n.world != world || n.local != bounds || shifted;
         if moved {
             for r in [n.draw, draw].into_iter().flatten() {
@@ -999,17 +1025,22 @@ impl Scene {
                 .filter_map(|sh| {
                     composition::mapped(world, sh.bounds(bounds?, s)?)?.intersection(parent?)
                 })
-                .chain(n.outer_outline.and_then(|(width, _)| {
-                    let [l, t, r, b] = n.paint_edges();
-                    let w = width * s;
-                    let outer = Rect::new(
-                        (l - w).floor() as i32,
-                        (t - w).floor() as i32,
-                        (r + w).ceil() as i32,
-                        (b + w).ceil() as i32,
-                    )?;
-                    composition::mapped(world, outer)?.intersection(parent?)
-                }))
+                .chain(
+                    n.outer_outline
+                        .map(|(width, _)| width)
+                        .or_else(|| n.native.then_some(style::FOCUS_EXTENT))
+                        .and_then(|width| {
+                            let [l, t, r, b] = n.paint_edges();
+                            let w = width * s;
+                            let outer = Rect::new(
+                                (l - w).floor() as i32,
+                                (t - w).floor() as i32,
+                                (r + w).ceil() as i32,
+                                (b + w).ceil() as i32,
+                            )?;
+                            composition::mapped(world, outer)?.intersection(parent?)
+                        }),
+                )
                 .reduce(|a, b| a.bounding_box(b))
         });
         if moved || shadow_clip != n.shadow_clip || n.draw != draw {

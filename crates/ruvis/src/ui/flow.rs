@@ -120,7 +120,13 @@ impl Flow {
             return;
         };
         let style = &node.text_style;
-        let height = style.line_height.unwrap_or(*size * 1.4);
+        let height = style.line_height.unwrap_or_else(|| {
+            fonts
+                .styled(" ", *size, *weight, style, None)
+                .layout_runs()
+                .next()
+                .map_or(*size, |line| line.line_height)
+        });
         let mut y = 0.;
         let mut used = 0.;
         for paragraph in text.split('\n') {

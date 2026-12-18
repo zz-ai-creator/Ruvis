@@ -464,8 +464,9 @@ impl Graphics {
                 let buffer = n.label_buffer(&mut s.fonts, s.scale, width);
                 let offset = n.lcd_offset(s.scale);
                 for run in paint::aligned_runs(&buffer, s.scale) {
-                    let mut origin = n.text_origin(run.line_i, s.scale, run.line_y);
-                    origin.0 += offset;
+                    let mut origin = n.text_origin(run.line_i, s.scale, run.baseline);
+                    origin.0 += offset[0];
+                    origin.1 = (origin.1 + offset[1]).round();
                     for rule in &run.underlines {
                         for ([l, t, r, b], a) in lcd::underline(
                             rule,
@@ -542,8 +543,8 @@ impl Graphics {
         }
         if n.native
             || n.editor.is_some()
-            || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..))
             || (!cfg!(windows) && matches!(n.visual, Visual::Text(..)))
+            || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..))
         {
             let key = Resource::Layer(cmd.node);
             let before = stats.rasterized;
@@ -699,7 +700,10 @@ impl Backend for Graphics {
                     })
                     .collect();
                 let focus = clip
-                    .filter(|_| n.inset_outline.is_some() || s.draws_focus_ring(cmd.node))
+                    .filter(|_| {
+                        n.inset_outline.is_some()
+                            || (s.draws_focus_ring(cmd.node) && !s.native_focus(cmd.node))
+                    })
                     .map(|c| {
                         let mut q = quad(local, c, 0., 1.);
                         let (width, ink, radii) = s.inset_outline(cmd.node).unwrap_or((

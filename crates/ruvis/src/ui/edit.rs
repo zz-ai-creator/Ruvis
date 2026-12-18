@@ -133,6 +133,7 @@ pub struct Editor {
     pub(super) user_size: resize::UserSize,
     pub(super) stops: Vec<(usize, f32, f32)>,
     pub(super) origin: [f32; 2],
+    pub(super) painted_line_height: f32,
 
     state: State,
     typing: Option<Typing>,
@@ -197,9 +198,6 @@ impl Editor {
     }
     pub(super) fn font(&self) -> (f32, u16) {
         self.font.unwrap_or((16., 400))
-    }
-    pub(super) fn line_height(&self, style: &TextStyle) -> f32 {
-        style.line_height.unwrap_or(self.font().0 * 1.4)
     }
     pub(super) fn padding(&self, scale: f32) -> [f32; 4] {
         if self.layout_padding {
@@ -856,7 +854,7 @@ impl Scene {
         if let Some(e) = node.editor.as_mut()
             && let Some(at) = e.nearest(
                 p.x - l as f32 - e.origin[0],
-                p.y - t as f32 - e.origin[1] - e.line_height(&node.text_style) * 0.5 * self.scale,
+                p.y - t as f32 - e.origin[1] - e.painted_line_height * 0.5,
             )
         {
             e.place(at, extend);

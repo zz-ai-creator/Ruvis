@@ -59,6 +59,16 @@ pub(super) fn mix_ink(a: Ink, b: Ink, t: f32, accent: u32) -> Ink {
     };
     Ink::Rgba(c(16) << 24 | c(8) << 16 | c(0) << 8 | total.round() as u32)
 }
+// Ordered 8x8 dithering spreads a one-level interpolation error across
+// neighboring pixels instead of drawing stripes. Phase follows the raster
+// surface, including the one-pixel guard rows of Chrome's horizontal tiles.
+fn gradient_threshold(x: i32, y: i32, tile: i32) -> f32 {
+    let y = y.rem_euclid(tile - 2);
+    let y = if y == tile - 3 { y + 2 } else { y };
+    let bits = |n: i32| ((n & 1) << 4) | ((n & 2) << 1) | ((n & 4) >> 2);
+    ((bits(x) | (bits(y) << 1)) as f32 + 0.5) / 64.
+}
+
 impl BackgroundGradient {
     // Source-over is affine in premultiplied color for a constant backdrop.
     // Composite each stop once before interpolating.
@@ -98,7 +108,7 @@ impl BackgroundGradient {
     }
 }
 impl LinearGradient {
-    fn sample(self, rect: Rect, x: f32, y: f32, accent: u32) -> Ink {
+    fn sample(self, rect: Rect, x: f32, y: f32, accent: u32, threshold: f32) -> Ink {
         let [l, t, r, b] = rect.edges().map(|v| v as f32);
         let (w, h) = (r - l, b - t);
         let (dx, dy) = (
@@ -114,7 +124,7 @@ impl LinearGradient {
             let channel = |shift: u32| {
                 let from = ((a >> shift) & 255) as f32;
                 let to = ((b >> shift) & 255) as f32;
-                (from + (to - from) * t + 0.5) as u32
+                (from + (to - from) * t + threshold) as u32
             };
             return Ink::Rgb(channel(16) << 16 | channel(8) << 8 | channel(0));
         }
@@ -342,11 +352,57 @@ impl ShadowProfile {
     }
 }
 
+// A rectangle's blurred mask is the product of two one-dimensional
+// Gaussian integrals. Quantize the integral before bilinear sampling, as
+// for an A8 coverage texture. Small rectangles need both opposing edges.
+struct RectShadow {
+    edges: [f32; 4],
+    integral: Vec<f32>,
+    scale: f32,
+}
+impl RectShadow {
+    fn new(edges: [f32; 4], blur: f32, spread: f32) -> Self {
+        let [l, t, r, b] = edges;
+        let n = ((6. * blur).ceil().clamp(32., 1024.) as usize).next_power_of_two();
+        let mut integral: Vec<_> = (0..n)
+            .map(|i| {
+                let d = ((i as f32 + 0.5) / n as f32 - 0.5) * 3.;
+                // Normalize A8 texels to the sampler's ten fraction bits.
+                let a = (shadow_coverage(d, 1.) * 255.).round() / 255.;
+                f32::from_bits((a.to_bits() + 0x1000) & !0x1fff)
+            })
+            .collect();
+        integral[0] = 1.;
+        integral[n - 1] = 0.;
+        Self {
+            edges: [l - spread, t - spread, r + spread, b + spread],
+            integral,
+            scale: n as f32 / (3. * blur),
+        }
+    }
+
+    fn coverage(&self, x: f32, y: f32) -> f32 {
+        let half = self.integral.len() as f32 * 0.5;
+        let sample = |d: f32| ShadowProfile::linear(&self.integral, half + d * self.scale);
+        let axis = |a: f32, b: f32| {
+            if (a + b) * self.scale <= -2. * half {
+                sample(a.max(b))
+            } else {
+                (sample(a) + sample(b) - 1.).max(0.)
+            }
+        };
+        let [l, t, r, b] = self.edges;
+        // Drop excess product precision only after filtering both axes.
+        let value = axis(l - x, x - r) * axis(t - y, y - b);
+        f32::from_bits(value.to_bits() & !0x1fff)
+    }
+}
+
 // Gaussian half-plane coverage along the local edge normal. CSS blur
 // radius is twice sigma. Approximate erfc using A&S 7.1.26.
 fn shadow_coverage(distance: f32, blur: f32) -> f32 {
     if blur == 0. {
-        return (0.5 - distance).clamp(0., 1.);
+        return coverage::edge(distance);
     }
     let x = distance.abs() * std::f32::consts::SQRT_2 / blur;
     let t = 1. / (1. + 0.3275911 * x);
@@ -360,46 +416,13 @@ fn shadow_coverage(distance: f32, blur: f32) -> f32 {
 pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
     distance_edges(b.edges().map(|v| v as f32), radii, x, y)
 }
-/// Scale all corners together when adjacent radii overlap.
-pub(super) fn normalize_corners([l, t, r, b]: [f32; 4], c: [f32; 4]) -> [f32; 4] {
-    let [tl, tr, br, bl] = c;
-    let mut f = 1.0_f32;
-    for (span, sum) in [
-        (r - l, (tl + tr).max(bl + br)),
-        (b - t, (tl + bl).max(tr + br)),
-    ] {
-        if sum > span && sum > 0. {
-            f = f.min(span / sum);
-        }
-    }
-    c.map(|v| v * f.max(0.))
-}
-pub(super) fn distance_edges(edges: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
-    let [l, t, r, d] = edges;
-    if radii != [radii[0]; 4] {
-        // A corner can cross either midline. Test its own tangent square.
-        let mut dist = (l - x).max(x - r).max(t - y).max(y - d);
-        for (rad, (u, v)) in normalize_corners(edges, radii).into_iter().zip([
-            (x - l, y - t),
-            (r - x, y - t),
-            (r - x, d - y),
-            (x - l, d - y),
-        ]) {
-            if u < rad && v < rad {
-                dist = dist.max(((rad - u).powi(2) + (rad - v).powi(2)).sqrt() - rad);
-            }
-        }
-        return dist;
-    }
-    let (w, h) = ((r - l) * 0.5, (d - t) * 0.5);
-    let radius = radii[0].min(w).min(h);
-    let (x, y) = (x - l - w, y - t - h);
-    let (a, b) = (x.abs() - w + radius, y.abs() - h + radius);
-    a.max(b).min(0.) + (a.max(0.).powi(2) + b.max(0.).powi(2)).sqrt() - radius
-}
+pub(super) use super::coverage::{distance_edges, normalize_corners};
+
 pub(super) struct AlignedLine<'a> {
     line: &'a Line,
     pub line_y: f32,
+    #[cfg(windows)]
+    pub baseline: f32,
 }
 impl std::ops::Deref for AlignedLine<'_> {
     type Target = Line;
@@ -412,9 +435,12 @@ pub(super) fn aligned_runs(buffer: &Buffer, scale: f32) -> impl Iterator<Item = 
         let ascent = (line.max_ascent / scale).round();
         let descent = (line.max_descent / scale).round();
         let leading = (line.line_height / scale - ascent - descent) * 0.5;
+        let baseline = line.line_top + (ascent + leading.floor()) * scale;
         AlignedLine {
             line,
-            line_y: (line.line_top + (ascent + leading.floor()) * scale).round(),
+            line_y: baseline.round(),
+            #[cfg(windows)]
+            baseline,
         }
     })
 }
@@ -480,11 +506,11 @@ impl Scene {
                 let mut p = sk::Point::from_xy(i as f32 + 0.5, j as f32 + 0.5);
                 mask.inverse.map_point(&mut p);
                 let d = distance_edges(mask.edges, mask.radii, p.x, p.y);
-                let outer = (0.5 - d).clamp(0., 1.);
+                let outer = coverage::edge(d);
                 let inside = if hole[0] >= hole[2] || hole[1] >= hole[3] {
                     0.
                 } else {
-                    (0.5 - d.max(distance_edges(hole, inner, p.x, p.y))).clamp(0., 1.)
+                    coverage::edge(d.max(distance_edges(hole, inner, p.x, p.y)))
                 };
                 if outer > inside {
                     blend_single(
@@ -582,6 +608,7 @@ struct MetricEntry {
     result: LeafMetrics,
 }
 struct Shaped {
+    scale: f32,
     text: String,
     size: f32,
     weight: u16,
@@ -629,6 +656,7 @@ impl Fonts {
         if runs.is_empty()
             && let Some(hit) = self.shapes.iter().rev().find(|s| {
                 s.size == size
+                    && s.scale == scale
                     && s.weight == weight
                     && s.text == text
                     && s.style == *style
@@ -684,6 +712,7 @@ impl Fonts {
                 self.shapes.pop_front();
             }
             self.shapes.push_back(Shaped {
+                scale,
                 text: text.to_owned(),
                 size,
                 weight,
@@ -1240,6 +1269,7 @@ impl Scene {
                 let mut layer = Pixmap::new(w, h).ok_or(Error::Surface)?;
                 forms::draw(
                     &mut layer,
+                    ([x as f32, y as f32], n.native_edges(self.scale)),
                     &role,
                     state,
                     n.progress.as_deref(),
@@ -1287,6 +1317,7 @@ impl Scene {
     ) -> Result<(), Error> {
         let focused = self.focused();
         let stride = self.width as usize;
+        let tile = (self.height.div_ceil(128) * 32).clamp(256, 512) as i32;
         let [left, top, right, bottom] = area.edges();
         let base = match self.nodes[&self.root].visual {
             Visual::Panel(ink, 0.)
@@ -1365,9 +1396,8 @@ impl Scene {
                                         continue;
                                     }
                                     let p = self.unmap_pixel(h, x, y);
-                                    let coverage = 0.5 - distance(local, radii, p.x, p.y);
-                                    let edge =
-                                        coverage.clamp(0., 1.) - (coverage - stroke).clamp(0., 1.);
+                                    let d = distance(local, radii, p.x, p.y);
+                                    let edge = coverage::band(d, d + stroke);
                                     if edge > 0. {
                                         blend(
                                             &mut self.pixels[y as usize * stride + x as usize],
@@ -1379,12 +1409,14 @@ impl Scene {
                                 }
                             }
                         }
-                    } else if self.draws_focus_ring(h) {
+                    } else if self.draws_focus_ring(h) && !self.native_focus(h) {
                         self.paint_focus(area)
                     }
                     if let Some(outline) = self.outer_outline(h, area) {
                         let [l, t, r, b] = outline.clip.edges();
-                        let inner = self.nodes[&h.1].paint_edges();
+                        let [l0, t0, r0, b0] = outline.edges;
+                        let w = outline.width;
+                        let inner = [l0 + w, t0 + w, r0 - w, b0 - w];
                         let inverse = self.nodes[&h.1].inverse;
                         let radii = outline.radii.map(|v| (v - outline.width).max(0.));
                         for y in t..b {
@@ -1394,8 +1426,7 @@ impl Scene {
                                 let px = p.x;
                                 let outer = distance_edges(outline.edges, outline.radii, px, p.y);
                                 let inside = distance_edges(inner, radii, px, p.y);
-                                let edge =
-                                    (0.5 - outer).clamp(0., 1.) - (0.5 - inside).clamp(0., 1.);
+                                let edge = coverage::band(outer, inside);
                                 if edge > 0. {
                                     blend(
                                         &mut self.pixels[y as usize * stride + x as usize],
@@ -1422,10 +1453,10 @@ impl Scene {
                                 let mut p =
                                     sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
                                 mask.inverse.map_point(&mut p);
-                                let coverage = (0.5
-                                    - distance_edges(mask.edges, mask.radii, p.x, p.y))
-                                .clamp(0., 1.)
-                                    * mask.radial.map_or(1., |m| m.coverage(p.x, p.y));
+                                let coverage =
+                                    coverage::edge(distance_edges(
+                                        mask.edges, mask.radii, p.x, p.y,
+                                    )) * mask.radial.map_or(1., |m| m.coverage(p.x, p.y));
                                 let color = *dst;
                                 *dst = old;
                                 blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
@@ -1452,10 +1483,9 @@ impl Scene {
                         for y in t..b {
                             for x in l..r {
                                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                                let clip = (0.5 - distance_edges(mask.edges, mask.radii, px, py))
-                                    .clamp(0., 1.);
-                                let fill =
-                                    (0.5 - distance_edges(bounds, radii, px, py)).clamp(0., 1.);
+                                let clip =
+                                    coverage::edge(distance_edges(mask.edges, mask.radii, px, py));
+                                let fill = coverage::edge(distance_edges(bounds, radii, px, py));
                                 blend_single(
                                     &mut self.pixels[y as usize * stride + x as usize],
                                     color,
@@ -1540,18 +1570,28 @@ impl Scene {
                     let h = b.abs_diff(y) as usize;
 
                     resources
-                        .layer(backend::Key(g, accent, w, h), stats, || {
-                            let mut pixels = Vec::with_capacity(w * h);
-                            for j in y..b {
-                                for i in x..r {
-                                    pixels.push(solid(
-                                        g.sample(local, i as f32 + 0.5, j as f32 + 0.5, accent),
-                                        accent,
-                                    ));
+                        .layer(
+                            backend::Key(g, accent, w, h, [x & 7, y.rem_euclid(tile - 2), tile]),
+                            stats,
+                            || {
+                                let mut pixels = Vec::with_capacity(w * h);
+                                for j in y..b {
+                                    for i in x..r {
+                                        pixels.push(solid(
+                                            g.sample(
+                                                local,
+                                                i as f32 + 0.5,
+                                                j as f32 + 0.5,
+                                                accent,
+                                                gradient_threshold(i, j, tile),
+                                            ),
+                                            accent,
+                                        ));
+                                    }
                                 }
-                            }
-                            pixels.into_boxed_slice()
-                        })
+                                pixels.into_boxed_slice()
+                            },
+                        )
                         .map(|pixels| (pixels, clip, x, y, w))
                 } else {
                     None
@@ -1637,6 +1677,14 @@ impl Scene {
             };
             let [ll, tt, rr, bb] = local.edges().map(|x| x as f32);
             let phase = node.shift_phase();
+            // A rotated solid panel can partially cover a pixel even when
+            // its center falls outside. Ancestor clips still apply.
+            let aa_rect = rotated
+                && matches!(node.visual, Visual::Panel(_, 0.))
+                && node.decoration == Decoration::default()
+                && node.border_colors.is_none()
+                && node.editor.is_none()
+                && node.gradient.is_none();
             let sample = |x: i32, y: i32, shadow: bool| {
                 let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
                 if !transformed {
@@ -1645,7 +1693,7 @@ impl Scene {
                 let mut p = world;
                 inverse.map_point(&mut p);
                 p.x -= phase;
-                if !shadow && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y)) {
+                if !shadow && !aa_rect && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y)) {
                     return None;
                 }
                 for &(matrix, [l, t, r, b]) in &ancestors {
@@ -1660,7 +1708,11 @@ impl Scene {
             if let Some(region) = node.shadow_clip.and_then(|r| r.intersection(area)) {
                 for sh in node.shadows().iter().rev() {
                     let radii = node.decoration.radii.map(|v| v * self.scale);
-                    let profile = ShadowProfile::new(local, radii, sh.blur * self.scale);
+                    let blur = sh.blur * self.scale;
+                    let profile = ShadowProfile::new(local, radii, blur);
+                    let rect = (radii == [0.; 4] && blur >= 1.)
+                        .then(|| RectShadow::new([ll, tt, rr, bb], blur, sh.spread * self.scale));
+                    let shadow_color = premultiplied(sh.color, self.accent, 1.);
                     let [l, t, r, b] = region.edges();
                     for y in t..b {
                         for x in l..r {
@@ -1669,6 +1721,16 @@ impl Scene {
                             };
                             let (px, py) = (p.x, p.y);
                             if distance(local, radii, px, py) < 0. {
+                                continue;
+                            }
+                            if let Some(mask) = &rect {
+                                let coverage =
+                                    mask.coverage(px - sh.x * self.scale, py - sh.y * self.scale);
+                                blend_single(
+                                    &mut self.pixels[y as usize * stride + x as usize],
+                                    shadow_color,
+                                    coverage,
+                                );
                                 continue;
                             }
                             let d = distance(
@@ -1728,9 +1790,31 @@ impl Scene {
                 } else {
                     widths.into_iter().fold(0., f32::max)
                 };
+                // Native buttons stroke a rounded centerline.
+                let button = !single
+                    && widths == [self.scale; 4]
+                    && stroke == self.scale
+                    && radii == [2. * self.scale; 4]
+                    && n.gradient.is_none()
+                    && n.border_colors.is_none()
+                    && alpha(ink) == 255
+                    && n.decoration.border.is_some_and(|c| alpha(c) == 255)
+                    && matches!(self.semantics(cmd.node), Some((_, Role::Button)));
+                let radii = if button {
+                    normalize_corners(
+                        local.edges().map(|v| v as f32),
+                        [radii[0] + stroke * 0.5; 4],
+                    )
+                } else {
+                    radii
+                };
+                let bevel = !transformed
+                    && (n.editor.is_some() || n.indicator.is_some())
+                    && radii == [self.scale; 4]
+                    && widths == [self.scale; 4];
                 let inner = |x: f32, y: f32, d: f32| {
                     if widths == [stroke; 4] {
-                        return (0.5 - d - stroke).clamp(0., 1.);
+                        return coverage::edge(d + stroke);
                     }
                     let [l, t, r, b] = local.edges().map(|v| v as f32);
                     let [a, c, e, f] = widths;
@@ -1740,7 +1824,7 @@ impl Scene {
                     }
                     let corners = [a.max(c), e.max(c), e.max(f), a.max(f)];
                     let rs = std::array::from_fn(|i| (radii[i] - corners[i]).max(0.));
-                    (0.5 - distance_edges(bounds, rs, x, y).max(d)).clamp(0., 1.)
+                    coverage::edge(distance_edges(bounds, rs, x, y).max(d))
                 };
                 let background = match n.gradient {
                     Some(GradientFill::Background(g)) => Some((g, g.colors(ink, self.accent))),
@@ -1814,7 +1898,21 @@ impl Scene {
                         };
                         if let Some(src) = source {
                             let d = distance(local, radii, p.x, p.y);
-                            let mut coverage = (0.5 - d).clamp(0., 1.);
+                            let mut coverage = if aa_rect {
+                                let dx = (p.x - ll).min(rr - p.x) / footprint[0];
+                                let dy = (p.y - tt).min(bb - p.y) / footprint[1];
+                                (0.5 + dx.min(dy)).clamp(0., 1.)
+                            } else if alpha(ink) > 0 {
+                                coverage::path_cover(
+                                    local.edges().map(|v| v as f32),
+                                    radii,
+                                    p.x,
+                                    p.y,
+                                    d,
+                                )
+                            } else {
+                                coverage::edge(d)
+                            };
                             if alpha(ink) == 0 {
                                 coverage -= inner(p.x, p.y, d);
                             }
@@ -1828,7 +1926,7 @@ impl Scene {
                         let ink = if let Some((g, colors)) = &background {
                             g.sample(local, p.x, p.y, colors)
                         } else if let Some(GradientFill::Linear(g)) = n.gradient {
-                            g.sample(local, p.x, p.y, self.accent)
+                            g.sample(local, p.x, p.y, self.accent, gradient_threshold(x, y, tile))
                         } else {
                             ink
                         };
@@ -1853,13 +1951,52 @@ impl Scene {
                         }
                         let d = distance(local, radii, p.x, p.y);
                         let dst = &mut self.pixels[y as usize * stride + x as usize];
-                        let cover = (0.5 - d).clamp(0., 1.);
+                        let cover = if stroke == 0. {
+                            coverage::path_cover(
+                                local.edges().map(|v| v as f32),
+                                radii,
+                                p.x,
+                                p.y,
+                                d,
+                            )
+                        } else {
+                            coverage::edge(d)
+                        };
+                        if bevel
+                            && (p.x - ll).min(rr - p.x) + (p.y - tt).min(bb - p.y)
+                                < 1.5 * self.scale
+                        {
+                            continue;
+                        }
+                        if button && cover > 0. && d > -stroke - 0.5 {
+                            // Native buttons fill the centerline path before stroking it.
+                            let face = coverage::edge(d + stroke * 0.5);
+                            let rim = coverage::band(d, d + stroke);
+                            let border = n.decoration.border.unwrap();
+                            if n.disabled
+                                && ink == Ink::Rgb(0xeeeeee)
+                                && border == Ink::Rgb(0xd0d0d0)
+                            {
+                                let layer = coverage::gray_layers(&[
+                                    (169, 51, face),
+                                    (239, 77, face),
+                                    (118, 77, rim),
+                                ]);
+                                let pixel =
+                                    [layer.red(), layer.green(), layer.blue(), layer.alpha()];
+                                blend_single(dst, pixel, 1.);
+                            } else {
+                                blend_single(dst, premultiplied(ink, accent, 1.), face);
+                                blend_single(dst, premultiplied(border, accent, 1.), rim);
+                            }
+                            continue;
+                        }
                         if cover > 0. && cover < 1. {
                             blend_single(dst, premultiplied(ink, self.accent, 1.), cover);
                         } else {
                             blend(dst, ink, self.accent, cover);
                         }
-                        let coverage = (0.5 - d).clamp(0., 1.) - inner(p.x, p.y, d);
+                        let coverage = coverage::edge(d) - inner(p.x, p.y, d);
                         if stroke > 0.
                             && coverage > 0.
                             && let Some(color) = n
@@ -1903,7 +2040,7 @@ impl Scene {
             if let Visual::Text(_, _, _, ink) = &n.visual
                 && !transformed
                 && n.editor.is_none()
-                && alpha(*ink) == 255
+                && (alpha(*ink) == 255 || n.runs.is_empty())
             {
                 let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
                 let width = n.label_width(self.scale);
@@ -2037,8 +2174,14 @@ impl Fonts {
         let right = layer.width() as f32 - pr;
         let bottom = layer.height() as f32 - pb;
         let avail = (right - pl).max(1.);
-        let line = e.line_height(style) * scale;
         let (size, weight) = e.font();
+        let line = style.line_height.unwrap_or_else(|| {
+            self.styled(" ", size, weight, style, None)
+                .layout_runs()
+                .next()
+                .map_or(size, |run| run.line_height)
+        }) * scale;
+        e.painted_line_height = line;
         let field_style = TextStyle {
             align: style.align,
             wrap: e.multi,
@@ -2272,7 +2415,7 @@ impl Fonts {
                     &buf,
                     scale,
                     accent,
-                    |_, y| (paint_left, y + top + baseline_shift),
+                    |_, y| (paint_left, y.round() + top + baseline_shift),
                     |row, glyph| {
                         if selected(starts[row] + glyph.start, starts[row] + glyph.end) {
                             0xffffff
@@ -2339,6 +2482,29 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dither_is_balanced_and_repeats_across_tiles() {
+        let mut seen = [false; 64];
+        for y in 0..8 {
+            for x in 0..8 {
+                let t = super::gradient_threshold(x, y, 288);
+                seen[(64. * t) as usize] = true;
+                assert_eq!(t, super::gradient_threshold(x + 8, y + 286, 288));
+            }
+        }
+        assert!(seen.into_iter().all(|v| v));
+    }
+
+    #[test]
+    fn rectangular_blur_integrates_both_axes() {
+        let shadow = super::RectShadow::new([0., 0., 100., 100.], 8., 0.);
+        assert!((shadow.coverage(0., 0.) - 0.25).abs() < 0.001);
+        assert!((shadow.coverage(0., 50.) - 0.5).abs() < 0.001);
+        assert_eq!(shadow.coverage(102., 10.), shadow.coverage(-2., 90.));
+        let thin = super::RectShadow::new([0., 0., 1., 100.], 8., 0.);
+        assert!(thin.coverage(0.5, 50.) < 0.15);
+    }
+
     #[test]
     fn overlapping_corners_share_the_tightest_side_scale() {
         let corners = [32., 8., 4., 16.];
@@ -2472,6 +2638,40 @@ mod tests {
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn normal_line_height_uses_logical_font_metrics() {
+        let mut fonts = Fonts::default();
+        let mut style = TextStyle {
+            families: vec!["Microsoft YaHei".into()],
+            ..Default::default()
+        };
+        let _ = fonts.styled("Hg", 16., 400, &style, None);
+        if fonts
+            .system
+            .as_mut()
+            .unwrap()
+            .context
+            .collection
+            .family_by_name("Microsoft YaHei")
+            .is_none()
+        {
+            return;
+        }
+        for scale in [1., 1.5, 2.] {
+            for (size, height) in [(16., 21.), (24., 31.), (32., 42.)] {
+                let buf = fonts.styled_runs("Hg", size * scale, 700, &style, None, &[], scale);
+                assert_eq!(
+                    buf.layout_runs().next().unwrap().line_height,
+                    height * scale
+                );
+            }
+        }
+        style.line_height = Some(18.5);
+        let buf = fonts.styled("Hg", 24., 700, &style, None);
+        assert_eq!(buf.layout_runs().next().unwrap().line_height, 18.5);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn browser_line_boxes_at_multiple_scales() {

@@ -764,6 +764,9 @@ impl Scene {
         if let Some(node) = h.and_then(|h| self.nodes.get_mut(&h.1))
             && node.native
         {
+            if let Some(clip) = node.shadow_clip {
+                self.damage.invalidate(clip);
+            }
             node.clear_layer();
         }
         if let Some(d) = h.and_then(|h| self.nodes.get(&h.1)?.draw) {

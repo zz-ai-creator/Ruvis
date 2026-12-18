@@ -95,24 +95,29 @@ impl Cache {
         let mask = if let Some(mask) = self.masks.get(&key) {
             Rc::clone(mask)
         } else {
-            if self.rasterizer.is_none() {
-                self.rasterizer = Rasterizer::new();
-            }
-            let r = self.rasterizer.as_ref()?;
-            let face = self
-                .faces
-                .entry(key.font_id)
-                .or_insert_with(|| {
-                    let face = &system.faces[key.font_id];
-                    r.face(face.path.as_deref()?, face.data.index)
-                })
-                .as_ref()?;
-            let mask = Rc::new(r.mask(
-                face,
-                key.glyph_id,
-                f32::from_bits(key.font_size_bits),
-                key.phase as f32 * 0.25,
-            )?);
+            let mask = {
+                if self.rasterizer.is_none() {
+                    self.rasterizer = Rasterizer::new();
+                }
+                let r = self.rasterizer.as_ref()?;
+                let face = self
+                    .faces
+                    .entry(key.font_id)
+                    .or_insert_with(|| {
+                        let face = &system.faces[key.font_id];
+                        r.face(face.path.as_deref()?, face.data.index)
+                    })
+                    .as_ref()?;
+                let size = f32::from_bits(key.font_size_bits);
+                let mono = system.faces[key.font_id].monochrome(size);
+                Rc::new(r.mask_with_mode(
+                    face,
+                    key.glyph_id,
+                    size,
+                    key.phase as f32 * 0.25,
+                    mono,
+                )?)
+            };
             if self.bytes + mask.pixels.len() > 8 * 1024 * 1024 || self.masks.len() >= 4096 {
                 self.masks.clear();
                 self.bytes = 0;
@@ -134,7 +139,8 @@ impl Cache {
 // require another shape pass, and the background never enters the glyph cache.
 pub(super) struct Layer {
     pub width: Option<f32>,
-    pub offset: f32,
+    pub offset: [f32; 2],
+    opacity: u8,
     samples: Vec<(i32, i32, [u8; 3])>,
     colors: Vec<(usize, u32)>,
     rules: Vec<([i32; 4], [u8; 4])>,
@@ -162,7 +168,7 @@ pub(super) fn underline(
         for y in (t - g.y).max(0)..(b - g.y).min(g.mask.height as i32) {
             let row = &g.mask.pixels[y as usize * width * 3..(y as usize + 1) * width * 3];
             for (i, sample) in row.chunks_exact(3).enumerate() {
-                if sample[1] != 0 {
+                if sample.iter().any(|&v| v != 0) {
                     left = left.min(g.x + i as i32);
                     right = right.max(g.x + i as i32 + 1);
                 }
@@ -226,7 +232,7 @@ impl Layer {
         scale: f32,
         width: Option<f32>,
         color: u32,
-        offset: f32,
+        offset: [f32; 2],
         accent: u32,
     ) -> Option<Self> {
         if n.runs.iter().any(|r| paint::alpha(r.ink) != 255) {
@@ -240,11 +246,16 @@ impl Layer {
             accent,
             |row, y| {
                 let (x, y) = n.text_origin(row, scale, y);
-                (x + offset, y)
+                (x + offset[0], (y + offset[1]).round())
             },
             |_, glyph| glyph.ink.map_or(color, |i| paint::solid(i, accent)),
         )
         .map(|mut layer| {
+            // Apply opacity after the transfer curve. Preblending a gray
+            // foreground changes the contrast of the entire glyph mask.
+            if let Visual::Text(_, _, _, ink) = &n.visual {
+                layer.opacity = paint::alpha(*ink);
+            }
             layer.width = width;
             layer.offset = offset;
             layer
@@ -273,7 +284,7 @@ impl Layer {
             }
         };
         for run in paint::aligned_runs(buffer, scale) {
-            let origin = origin(run.line_i, run.line_y);
+            let origin = origin(run.line_i, run.baseline);
             for rule in &run.underlines {
                 for (bounds, a) in underline(rule, &run, origin, &mut fonts.lcd, system) {
                     rules.push((bounds, rule_color(rule.ink, accent, a)));
@@ -303,10 +314,11 @@ impl Layer {
         }
         Some(Self {
             width: None,
+            opacity: 255,
             samples,
             colors,
             rules,
-            offset: 0.,
+            offset: [0.; 2],
         })
     }
     pub fn paint(&self, pixels: &mut [u32], stride: usize, clip: Rect, origin: [i32; 2]) {
@@ -326,7 +338,7 @@ impl Layer {
         }
         self.visit(clip, origin, |x, y, color, rgb| {
             let dst = &mut pixels[y * stride + x];
-            *dst = mix(*dst, color, rgb);
+            *dst = mix(*dst, color, rgb, self.opacity);
         });
     }
     /// Selection and composition marks are already in the destination.
@@ -344,7 +356,7 @@ impl Layer {
                 + (x as i32 - origin[0]) as usize;
             if overlay.pixels()[i].alpha() != 255 {
                 let dst = &mut pixels[y * stride + x];
-                *dst = mix(*dst, color, rgb);
+                *dst = mix(*dst, color, rgb, 255);
             }
         });
     }
@@ -360,7 +372,7 @@ impl Layer {
             let over =
                 |c: u8, shift: u32| u32::from(c) + (((background >> shift) & 255) * a + 127) / 255;
             let dst = (over(px[0], 16) << 16) | (over(px[1], 8) << 8) | over(px[2], 0);
-            let [_, r, g, b] = mix(dst, color, rgb).to_be_bytes();
+            let [_, r, g, b] = mix(dst, color, rgb, 255).to_be_bytes();
             px.copy_from_slice(&[r, g, b, 255]);
         });
     }
@@ -388,12 +400,15 @@ impl Layer {
     }
 }
 
-fn mix(dst: u32, color: u32, rgb: [u8; 3]) -> u32 {
+fn mix(dst: u32, color: u32, rgb: [u8; 3], opacity: u8) -> u32 {
+    let opacity = u32::from(opacity);
     let mut out = 0;
     for (a, shift) in rgb.into_iter().zip([16, 8, 0]) {
-        let a = u32::from(a);
-        // Round both normalized products before adding the two contributions.
-        let src = (((color >> shift) & 255) * a + 127) / 255;
+        // Apply subpixel coverage to premultiplied color and alpha separately.
+        let mask = u32::from(a);
+        let a = (mask * opacity + 127) / 255;
+        let premul = (((color >> shift) & 255) * opacity + 127) / 255;
+        let src = (premul * mask + 127) / 255;
         let back = (((dst >> shift) & 255) * (255 - a) + 127) / 255;
         out |= (src + back) << shift;
     }
@@ -401,12 +416,18 @@ fn mix(dst: u32, color: u32, rgb: [u8; 3]) -> u32 {
 }
 
 impl Node {
-    pub(super) fn lcd_offset(&self, scale: f32) -> f32 {
+    pub(super) fn lcd_offset(&self, scale: f32) -> [f32; 2] {
         // Resolve the inline start on the same 1/64 logical grid as intrinsic widths.
         let start = self.layout_bounds[0] + self.text_insets[0];
         // The layer already follows its snapped box. Only the logical fraction
         // within that box belongs to the glyph phase, independent of device DPI.
         let box_start = (self.layout_bounds[0] + 0.5).floor();
-        ((start * 64.).floor() / 64. - box_start) * scale - (self.text_insets[0] * scale).round()
+        let x = ((start * 64.).floor() / 64. - box_start) * scale
+            - (self.text_insets[0] * scale).round();
+        // Retain the vertical device-pixel phase until the combined baseline
+        // is snapped. A cached layer must follow both axes when moved.
+        let top = (self.layout_bounds[1] + 0.5).floor() * scale;
+        let inset = self.text_insets[1] * scale;
+        [x, top - top.round() + inset - inset.round()]
     }
 }

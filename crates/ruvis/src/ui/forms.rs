@@ -32,6 +32,7 @@ impl Scene {
         if node.native != enabled {
             node.clear_layer();
             node.native = enabled;
+            self.dirty = true;
             if enabled {
                 self.input.native_controls.insert(h);
             } else {
@@ -148,6 +149,7 @@ fn panel(map: &mut Pixmap, rect: [f32; 4], radius: f32, rgb: u32) {
 }
 pub(super) fn draw(
     map: &mut Pixmap,
+    geometry: ([f32; 2], [f32; 4]),
     role: &Role,
     state: ControlState,
     p: Option<&Progress>,
@@ -155,6 +157,7 @@ pub(super) fn draw(
     dark: bool,
 ) {
     let (w, h) = (map.width() as f32, map.height() as f32);
+    const NORMAL_EDGE: u32 = 0x767676;
     let (paper, edge, accent) = if state.disabled {
         if dark {
             (0x363636, 0x626262, 0x626262)
@@ -168,7 +171,7 @@ pub(super) fn draw(
     } else if state.hover {
         (0xffffff, 0x4f4f4f, 0x005cc8)
     } else {
-        (0xffffff, 0x767676, 0x0075ff)
+        (0xffffff, NORMAL_EDGE, 0x0075ff)
     };
     if *role == Role::ProgressBar {
         let bar = h * 0.5;
@@ -195,7 +198,7 @@ pub(super) fn draw(
                 let dx = ((px - w * 0.5).abs() - (w * 0.5 - radius).max(0.)).max(0.);
                 let dy = ((py - h * 0.5).abs() - (bar * 0.5 - radius)).max(0.);
                 let distance = dx.hypot(dy) - radius;
-                let coverage = (0.5 - distance).clamp(0., 1.);
+                let coverage = coverage::edge(distance);
                 if coverage == 0. {
                     continue;
                 }
@@ -209,12 +212,17 @@ pub(super) fn draw(
                     let r = radius.min(len * 0.5);
                     let u = ((px - x - len * 0.5).abs() - (len * 0.5 - r)).max(0.);
                     let v = ((py - h * 0.5).abs() - (bar * 0.5 - r)).max(0.);
-                    (r + 0.5 - u.hypot(v)).clamp(0., 1.)
+                    coverage::edge(u.hypot(v) - r)
                 };
-                let stroke =
-                    (coverage - (0.5 - distance - scale).clamp(0., 1.)) * clip * (128. / 255.);
-                let a = (stroke + (1. - stroke) * (value + (1. - value) * coverage)) * 255.;
-                let alpha = a.round() as u8;
+                let stroke = coverage::band(distance, distance + scale) * clip * (128. / 255.);
+                // Match the 8-bit hairline passes. Wider outlines retain
+                // fractional alpha until the final composite.
+                let fill_alpha = (value + (1. - value) * coverage) * 255.;
+                let alpha = if scale <= 1. {
+                    (stroke * 255.).round() + ((1. - stroke) * fill_alpha.round()).round()
+                } else {
+                    (stroke * 255. + (1. - stroke) * fill_alpha).round()
+                } as u8;
                 let mix = |shift: u32| {
                     let base = ((track >> shift) & 255) as f32 * coverage;
                     let filled = base * (1. - value) + ((accent >> shift) & 255) as f32 * value;
@@ -229,9 +237,16 @@ pub(super) fn draw(
         }
         return;
     }
-    let side = w.min(h);
+    let (origin, [l, t, r, b]) = geometry;
+    let side = (r - l).min(b - t);
+    if side <= 0. {
+        return;
+    }
     let unit = side / 13.;
-    let (x, y) = ((w - side) * 0.5, (h - side) * 0.5);
+    let (x, y) = (
+        l - origin[0] + (r - l - side) * 0.5,
+        t - origin[1] + (b - t - side) * 0.5,
+    );
     let radio = matches!(role, Role::Radio(_));
     let checked = matches!(
         role,
@@ -244,35 +259,62 @@ pub(super) fn draw(
     } else {
         (2. * scale + if filled { 0. } else { stroke * 0.5 }).min(side * 0.5)
     };
-    let border = if checked { accent } else { edge };
+    let border: u32 = if checked { accent } else { edge };
     let width = map.width();
     for (index, pixel) in map.pixels_mut().iter_mut().enumerate() {
-        let dx = (index as u32 % width) as f32 + 0.5 - w * 0.5;
-        let dy = (index as u32 / width) as f32 + 0.5 - h * 0.5;
-        let corner = side * 0.5 - radius;
-        let distance = (dx.abs() - corner)
-            .max(0.)
-            .hypot((dy.abs() - corner).max(0.))
-            - radius;
-        let outer = (0.5 - distance).clamp(0., 1.);
+        let px = (index as u32 % width) as f32 + 0.5;
+        let py = (index as u32 / width) as f32 + 0.5;
+        let distance = coverage::distance_edges([x, y, x + side, y + side], [radius; 4], px, py);
+        let outer = coverage::edge(distance);
         if outer == 0. {
             continue;
         }
-        let inside = if filled {
-            0.
-        } else {
-            (0.5 - distance - stroke).clamp(0., 1.)
-        };
+        if filled {
+            // Resolve premultiplied coverage before quantizing the alpha byte.
+            let [_, r, g, b] = border.to_be_bytes();
+            let cov = |c: u8| (f32::from(c) * outer).round() as u8;
+            *pixel = sk::PremultipliedColorU8::from_rgba(cov(r), cov(g), cov(b), cov(255)).unwrap();
+            continue;
+        }
+        let inside = coverage::edge(distance + stroke);
         let dot = if radio && checked {
-            (side * 0.3 + 0.5 - dx.hypot(dy)).clamp(0., 1.)
+            coverage::edge((px - x - side * 0.5).hypot(py - y - side * 0.5) - side * 0.3)
         } else {
             0.
         };
         let background = inside * (1. - dot);
+        if state.disabled && !dark && !checked {
+            // Native disabled controls have a translucent backing, a white
+            // face and a stroked rim. The backing and face share an inset
+            // path to keep both layers from bleeding past the outer edge.
+            let inset = stroke * 0.2;
+            let face_radius = (radius - stroke * 0.5).max(0.);
+            let face = coverage::edge(coverage::distance_edges(
+                [x + inset, y + inset, x + side - inset, y + side - inset],
+                [face_radius; 4],
+                px,
+                py,
+            ));
+            *pixel = coverage::gray_layers(&[
+                (169, 51, face),
+                (255, 153, face),
+                ((NORMAL_EDGE & 255) as u8, 77, outer - background),
+            ]);
+            continue;
+        }
         let channel = |shift: u32| {
             let bg = ((paper >> shift) & 255) as f32;
             let fg = ((border >> shift) & 255) as f32;
-            ((bg * background + fg * (outer - background)) / outer).round() as u8
+            if outer == 1. && !radio {
+                // Quantize the border coverage first, then use its complement for the face.
+                let mask = (255. - ((1. - background) * 255.).round()) / 255.;
+                return ((bg * mask).round() + (fg * (1. - mask)).round()) as u8;
+            }
+            if radio && outer == 1. {
+                let mask = (background * 255.).round() / 255.;
+                return ((bg * mask).round() + (fg * (1. - mask)).round()) as u8;
+            }
+            ((bg * background + fg * (outer - background)) / outer).round_ties_even() as u8
         };
         *pixel = sk::ColorU8::from_rgba(
             channel(16),
@@ -300,23 +342,37 @@ pub(super) fn draw(
             mark,
         );
     } else {
-        let mut path = sk::PathBuilder::new();
-        path.move_to(0.2, 0.5);
-        path.line_to(0.4, 0.7);
-        path.line_to(0.8, 0.2);
-        let stroke = sk::Stroke {
-            width: 0.16,
-            ..Default::default()
-        };
-        let mut paint = sk::Paint::default();
-        paint.set_color(color(mark));
-        map.stroke_path(
-            &path.finish().unwrap(),
-            &paint,
-            &stroke,
-            sk::Transform::from_row(side, 0., 0., side, x, y),
-            None,
-        );
+        let l = origin[0] + x;
+        let t = origin[1] + y;
+        let inset = 0.2 * side;
+        let start = [l + inset, t + side * 0.5];
+        let points = [
+            start,
+            [start[0] + inset, start[1] + inset],
+            [l + side - inset, t + inset],
+        ];
+        let width = 0.16 * side;
+        if coverage::stroke_join(map, origin, points, width, mark).is_none() {
+            let points = points.map(|[a, b]| [a - origin[0], b - origin[1]]);
+            let mut path = sk::PathBuilder::new();
+            path.move_to(points[0][0], points[0][1]);
+            for [a, b] in &points[1..] {
+                path.line_to(*a, *b);
+            }
+            let mut paint = sk::Paint::default();
+            paint.set_color(color(mark));
+            let stroke = sk::Stroke {
+                width,
+                ..Default::default()
+            };
+            map.stroke_path(
+                &path.finish().unwrap(),
+                &paint,
+                &stroke,
+                sk::Transform::identity(),
+                None,
+            );
+        }
     }
 }
 
@@ -395,43 +451,19 @@ pub(super) fn chevron(side: u32, rgb: u32, alpha: u8) -> Option<Pixmap> {
     if side > 4096 {
         return None;
     }
-    // Resolve the small diagonal vector mark over a finer square sample grid.
-    let samples = if side <= 128 { 4 } else { 1 };
-    let extent = side * samples;
-    let mut p = Pixmap::new(extent, extent)?;
-    let mut path = sk::PathBuilder::new();
-    path.move_to(2., 4.);
-    path.line_to(6., 8.);
-    path.line_to(10., 4.);
-    let mut brush = sk::Paint::default();
-    let [_, r, g, b] = rgb.to_be_bytes();
-    brush.set_color_rgba8(r, g, b, alpha);
-    let scale = extent as f32 / 12.;
-    p.stroke_path(
-        &path.finish()?,
-        &brush,
-        &sk::Stroke {
-            width: 2.,
-            ..Default::default()
-        },
-        sk::Transform::from_scale(scale, scale),
-        None,
-    );
-    if samples == 1 {
-        return Some(p);
-    }
     let mut out = Pixmap::new(side, side)?;
-    let count = samples * samples;
-    for y in 0..side {
-        for x in 0..side {
-            let mut sum = 0;
-            for j in y * samples..(y + 1) * samples {
-                for i in x * samples..(x + 1) * samples {
-                    sum += p.pixels()[(j * extent + i) as usize].alpha() as u32;
-                }
-            }
-            out.pixels_mut()[(y * side + x) as usize] =
-                sk::ColorU8::from_rgba(r, g, b, ((sum + count / 2) / count) as u8).premultiply();
+    let unit = side as f32 / 12.;
+    let points = [[2., 4.], [6., 8.], [10., 4.]].map(|[x, y]| [x * unit, y * unit]);
+    coverage::stroke_join(&mut out, [0.; 2], points, 2. * unit, rgb)?;
+    if alpha != 255 {
+        for px in out.pixels_mut() {
+            let scale = |v: u8| ((v as u32 * alpha as u32 + 127) / 255) as u8;
+            *px = sk::PremultipliedColorU8::from_rgba(
+                scale(px.red()),
+                scale(px.green()),
+                scale(px.blue()),
+                scale(px.alpha()),
+            )?;
         }
     }
     Some(out)

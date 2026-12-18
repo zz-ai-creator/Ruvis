@@ -71,7 +71,13 @@ impl Scene {
 }
 
 #[derive(PartialEq)]
-pub(super) struct Key(pub LinearGradient, pub u32, pub usize, pub usize);
+pub(super) struct Key(
+    pub LinearGradient,
+    pub u32,
+    pub usize,
+    pub usize,
+    pub [i32; 3],
+);
 
 pub(super) struct Software {
     layers: VecDeque<(Key, Box<[u32]>)>,
