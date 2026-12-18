@@ -1789,3 +1789,64 @@ fn hidden_label_bindings_survive_layout_changes() {
     assert_eq!(s.dispatch(Input::Up(12, 12)), Some(second));
     assert_eq!(s.focused(), Some(second));
 }
+
+#[test]
+fn anchored_height_updates_preserve_subtrees_and_recompute_placement() {
+    for z in [1, 2] {
+        for independent in [false, true] {
+            let mut s = Scene::new(240 * z, 160 * z, z as f32).unwrap();
+            let owner = s.append(s.root(), at(20., 90., 80., 20.), panel()).unwrap();
+            s.control(owner, "Open", Role::Button).unwrap();
+            s.render().unwrap();
+            s.dispatch(Input::Focus(owner));
+            let root = if independent {
+                s.anchored_overlay(owner, 100., 30., 6., panel(), false, false)
+                    .unwrap()
+            } else {
+                s.anchored_popup(owner, 30., panel()).unwrap()
+            };
+            let width = if independent { 100. } else { 80. };
+            let gap = if independent { 6. } else { 4. };
+            let item = s.append(root, at(0., 0., 60., 18.), panel()).unwrap();
+            s.control(item, "Action", Role::Button).unwrap();
+            s.set_controls(owner, Some(root)).unwrap();
+            s.render().unwrap();
+            if independent {
+                s.dispatch(Input::Focus(item));
+            }
+            let focus = if independent { item } else { owner };
+            for bad in [0., -1., f32::NAN, f32::INFINITY] {
+                assert!(s.set_anchored_height(root, bad).is_err());
+            }
+            assert!(s.set_anchored_height(owner, 10.).is_err());
+            for (height, y) in [(30., 110. + gap), (70., 90. - gap - 70.), (24., 110. + gap)] {
+                s.set_anchored_height(root, height).unwrap();
+                s.render().unwrap();
+                assert_eq!(s.active_popup(), Some(root));
+                assert_eq!(s.controls(owner), Some(root));
+                assert_eq!(s.focused(), Some(focus));
+                assert_eq!(
+                    s.layout_bounds(root).unwrap(),
+                    Some([20., y, width, height])
+                );
+                assert_eq!(s.layout_bounds(item).unwrap().unwrap()[1], y);
+                s.set_anchored_height(root, height).unwrap();
+                assert!(s.render().unwrap().damage.is_none());
+            }
+            s.set_anchored_height(root, 200.).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(root).unwrap().unwrap()[3], 160.);
+            s.resize(240 * z, 340 * z, z as f32).unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_bounds(root).unwrap(),
+                Some([20., 110. + gap, width, 200.])
+            );
+            assert!(s.dismiss());
+            assert_eq!(s.focused(), Some(owner));
+            assert!(s.set_anchored_height(root, 10.).is_err());
+            let plain = s.popup(owner, 60., 20., panel()).unwrap();
+            assert!(s.set_anchored_height(plain, 10.).is_err());
+        }
+    }
+}

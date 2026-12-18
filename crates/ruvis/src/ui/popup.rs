@@ -68,6 +68,35 @@ impl Scene {
         self.popup.last_mut().unwrap().independent = Some([width, height, gap]);
         Ok(root)
     }
+    /// Change the requested logical height of an open anchored popup or overlay.
+    /// Pass the returned popup root. Layout applies viewport limits and placement
+    /// without replacing the subtree or transferring focus.
+    pub fn set_anchored_height(&mut self, h: Handle, height: f32) -> Result<(), Error> {
+        self.check(h)?;
+        if !height.is_finite() || height <= 0. {
+            return Err(Error::Invalid);
+        }
+        let limit = self.logical_size()[1];
+        let popup = self
+            .popup
+            .iter_mut()
+            .find(|p| p.root == h)
+            .ok_or(Error::Invalid)?;
+        let requested = if let Some([_, stored, _]) = &mut popup.independent {
+            stored
+        } else {
+            popup.anchored_height.as_mut().ok_or(Error::Invalid)?
+        };
+        if *requested != height {
+            *requested = height;
+            // Make the new viewport available to the first scroll layout pass.
+            let mut style = self.layout.style(h.1).unwrap().clone();
+            style.size.height = length(height.min(limit));
+            self.layout.set_style(h.1, style).unwrap();
+            self.dirty = true;
+        }
+        Ok(())
+    }
     /// Enclosing overlay of the top anchor, independent of stacking order.
     pub fn popup_parent(&self) -> Option<Handle> {
         let mut id = Some(self.popup.last()?.owner.1);
