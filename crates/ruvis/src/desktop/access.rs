@@ -37,7 +37,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::MenuItemCheckbox(_) => accesskit::Role::MenuItemCheckBox,
             Role::MenuItemRadio(_) => accesskit::Role::MenuItemRadio,
             Role::Separator => accesskit::Role::Splitter,
-            Role::Tab(_) => accesskit::Role::Tab,
+            Role::Tab(_) | Role::TabUnspecified => accesskit::Role::Tab,
             Role::TabList => accesskit::Role::TabList,
             Role::RadioGroup => accesskit::Role::RadioGroup,
             Role::ProgressBar => accesskit::Role::ProgressIndicator,
@@ -219,6 +219,60 @@ mod tests {
     }
     fn text(value: &str) -> Visual {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
+    }
+
+    #[test]
+    fn tab_selection_can_be_omitted_without_changing_activation() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        for (role, selected) in [
+            (Role::TabUnspecified, None),
+            (Role::Tab(false), Some(false)),
+            (Role::Tab(true), Some(true)),
+            (Role::TabUnspecified, None),
+        ] {
+            s.control(h, "Details", role).unwrap();
+            s.render().unwrap();
+            if s.focused().is_none() {
+                s.dispatch(Input::Tab(false));
+            }
+            let t = tree(&s, "Test");
+            let tab = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(t.focus, h.access_id());
+            assert_eq!(tab.role(), accesskit::Role::Tab);
+            assert_eq!(tab.is_selected(), selected);
+            assert!(tab.supports_action(Action::Focus));
+            assert!(tab.supports_action(Action::Click));
+            for (key, pressed, activate) in [
+                ("Enter", true, true),
+                ("Enter", false, false),
+                ("Space", true, false),
+                ("Space", false, true),
+            ] {
+                assert_eq!(
+                    s.button_key(&crate::ui::KeyInput {
+                        key: key.into(),
+                        pressed,
+                        ..Default::default()
+                    }),
+                    Some(activate)
+                );
+                if activate {
+                    assert_eq!(s.dispatch(Input::Activate), Some(h));
+                }
+            }
+        }
+        s.set_tab_stop(h, false).unwrap();
+        s.dispatch(Input::Blur);
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), None);
+        s.dispatch(Input::Focus(h));
+        assert_eq!(s.focused(), Some(h));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub enum Role {
     CheckboxMixed,
     /// A tab with its selected state.
     Tab(bool),
+    /// A tab whose selection state is omitted by the host.
+    TabUnspecified,
     /// Semantic group of tabs.
     TabList,
     /// Semantic group of radio buttons.
@@ -791,6 +793,7 @@ impl Scene {
             }
             Role::Button
             | Role::Tab(_)
+            | Role::TabUnspecified
             | Role::MenuItem
             | Role::MenuItemCheckbox(_)
             | Role::MenuItemRadio(_) => true,
