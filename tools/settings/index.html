@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Ruvis Settings</title>
+<style>
+  body {
+    margin: 0;
+    background: #ececf5;
+    font: 14px system-ui;
+    color: #24213b;
+  }
+  main {
+    margin: 2vh auto;
+    width: min(96vw, 1100px);
+  }
+  canvas {
+    width: 100%;
+    display: block;
+    touch-action: none;
+  }
+  textarea {
+    position: fixed;
+    opacity: 0;
+    pointer-events: none;
+    /* Keep native preedit on one line and its whole horizontal extent
+       within a CSS pixel of the painted caret. */
+    width: 512px;
+    transform: scaleX(0.001);
+    transform-origin: left top;
+    margin: 0;
+    overflow: hidden;
+    white-space: pre;
+    padding: 0;
+    border: 0;
+    resize: none;
+  }
+  output {
+    display: block;
+    padding: 12px 0;
+  }
+</style>
+<main>
+  <canvas width="880" height="566" tabindex="0"></canvas>
+  <textarea
+    wrap="off"
+    rows="1"
+    tabindex="-1"
+    aria-label="Text input"
+    spellcheck="false"
+  ></textarea>
+  <output>Loading…</output>
+  <label>Optional fallback font family <input id="family" /></label>
+  <input type="file" accept=".ttf,.otf" id="font" />
+  <button id="reload">Restart with font</button>
+</main>
+<script type="module" src="host.js"></script>

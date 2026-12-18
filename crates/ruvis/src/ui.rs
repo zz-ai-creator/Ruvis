@@ -58,11 +58,16 @@ mod input;
 pub use edit::{Edit, Editor};
 mod backend;
 mod flow;
-#[cfg(all(
-    feature = "gles",
-    any(windows, target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(feature = "webgl2", target_arch = "wasm32"),
+    all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    )
 ))]
 pub(crate) mod gpu;
+#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
+pub use gpu::WebGlRenderer;
 #[cfg(windows)]
 mod lcd;
 mod paint;
@@ -199,22 +204,22 @@ pub struct Stats {
     /// Software label and editor content work, nested in paint time.
     pub text_paint_time: std::time::Duration,
     /// Active hardware renderer string for a successful GLES presentation.
-    #[cfg(feature = "gles")]
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_renderer: Option<String>,
     /// Instanced draw calls issued by the GPU backend.
-    #[cfg(feature = "gles")]
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_batches: usize,
     /// Allocated RGBA8 glyph and image atlas payload.
-    #[cfg(feature = "gles")]
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_atlas_bytes: usize,
     /// Whether the window uses a preserved EGL color buffer and partial posts.
-    #[cfg(feature = "gles")]
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_partial: bool,
     /// Number of atlas uploads in this frame.
-    #[cfg(feature = "gles")]
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_uploads: usize,
     /// Reason for software fallback, if requested hardware presentation failed.
-    #[cfg(feature = "gles")]
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_fallback: Option<String>,
     /// Peak bytes of simultaneous opacity snapshots.
     pub composition_bytes: usize,
@@ -1136,7 +1141,7 @@ impl Scene {
     }
     /// Enable optional per-render wall times. Disabled by default.
     pub fn set_render_timing(&mut self, enabled: bool) {
-        self.render_timing = enabled;
+        self.render_timing = enabled && !cfg!(target_arch = "wasm32");
     }
     /// Flush layout and paint once. Clean frames perform neither pass.
     pub fn render(&mut self) -> Result<Stats, Error> {

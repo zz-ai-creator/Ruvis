@@ -1,8 +1,23 @@
 use super::*;
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+#[cfg(target_arch = "wasm32")]
+pub(super) use std::time::Duration as Instant;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use std::time::Instant;
+use std::{collections::BTreeMap, time::Duration};
+#[cfg(target_arch = "wasm32")]
+pub(super) fn now() -> Instant {
+    Instant::ZERO
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn now() -> Instant {
+    Instant::now()
+}
+pub(super) fn since(now: Instant, start: Instant) -> Duration {
+    #[cfg(target_arch = "wasm32")]
+    return now.saturating_sub(start);
+    #[cfg(not(target_arch = "wasm32"))]
+    return now.saturating_duration_since(start);
+}
 /// Scene-scoped identity of a scheduled callback.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ClockId(u64, u64);
@@ -24,7 +39,7 @@ enum Mode {
 }
 #[derive(Default)]
 pub(super) struct Clocks {
-    time: Option<Instant>,
+    pub(super) time: Option<Instant>,
     next: u64,
     jobs: BTreeMap<ClockId, Job>,
 }
@@ -34,6 +49,7 @@ impl Clocks {
     }
 }
 impl Scene {
+    /// On WebAssembly, supply monotonic time since the host started as a Duration.
     /// Override the start time for newly scheduled timers and animations.
     pub fn set_clock_time(&mut self, time: Option<Instant>) {
         self.clocks.time = time;
@@ -49,7 +65,7 @@ impl Scene {
         if duration.is_zero() {
             return Err(Error::Invalid);
         }
-        let start = self.clocks.time.unwrap_or_else(Instant::now);
+        let start = self.clocks.time.unwrap_or_else(now);
         let end = start.checked_add(duration).ok_or(Error::Invalid)?;
         let due = if matches!(mode, Mode::Animation | Mode::Loop(_)) {
             start
@@ -202,12 +218,11 @@ impl Scene {
             let progress = if matches!(j.mode, Mode::Loop(_)) {
                 j.mode = Mode::Loop(Some(now));
                 let period = j.duration.as_nanos();
-                ((now.saturating_duration_since(j.start).as_nanos() % period) as f64
-                    / period as f64) as f32
+                ((since(now, j.start).as_nanos() % period) as f64 / period as f64) as f32
             } else if now >= end {
                 1.
             } else {
-                now.saturating_duration_since(j.start).as_secs_f32() / j.duration.as_secs_f32()
+                since(now, j.start).as_secs_f32() / j.duration.as_secs_f32()
             };
             let next = match j.mode {
                 Mode::Once => None,

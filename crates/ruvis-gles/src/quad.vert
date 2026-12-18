@@ -19,8 +19,15 @@ flat out vec4 radii;
 flat out vec4 border;
 flat out vec4 mode;
 flat out vec4 data;
+#ifdef RUVIS_WEBGL
+layout(location=9) in vec2 corner;
+#endif
 void main() {
+#ifdef RUVIS_WEBGL
+    vec2 t = corner;
+#else
     vec2 t = vec2(float(gl_VertexID & 1),float(gl_VertexID >> 1));
+#endif
     pixel = mix(clipBox.xy,clipBox.zw,t);
     gl_Position = vec4(pixel / viewport * vec2(2.,-2.) + vec2(-1.,sign(viewport.y)),0.,1.);
     box=bounds; c0=first; c1=last; axis=gradient;

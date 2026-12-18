@@ -1,5 +1,6 @@
+use super::clock::Instant;
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 /// Higher-level actions delivered to the target then ancestors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gesture {
@@ -234,7 +235,7 @@ impl Scene {
                     self.router.press = Some((h, x, y, false));
                     if self.router.last.is_some_and(|(last, time, a, b)| {
                         last == h
-                            && now.saturating_duration_since(time) <= Duration::from_millis(450)
+                            && clock::since(now, time) <= Duration::from_millis(450)
                             && x.abs_diff(a).max(y.abs_diff(b)) <= 4
                     }) {
                         self.router.last = None;

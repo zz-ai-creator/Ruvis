@@ -1,9 +1,10 @@
 //! Desktop host adapter. The software path remains available on every frame.
-#[cfg(windows)]
+#[cfg(any(windows, target_arch = "wasm32"))]
 use super::text::{CacheKey, Color, GlyphCache};
 use super::*;
 use backend::{Backend, Frame};
 use ruvis_gles::{Driver, Instance, SIDE};
+#[cfg(not(target_arch = "wasm32"))]
 use winit::window::Window;
 
 impl Scene {
@@ -29,22 +30,26 @@ impl Scene {
     /// Prefer an ANGLE desktop surface for this scene. Headless render()
     /// produces software pixels unless an active texture requires hardware.
     /// See Stats for the active path.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn prefer_angle(&mut self, enabled: bool) {
         self.angle = enabled
     }
     /// Select a DXGI adapter by its current 64-bit LUID. None uses the ANGLE default.
     /// Re-query the identifier after reboot. This does not enable GPU rendering.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_angle_adapter(&mut self, luid: Option<u64>) {
         self.angle_adapter = luid
     }
     /// Copy each presented GLES frame into pixels() for diagnostics.
     /// Disabled by default because this synchronizes CPU and GPU.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_angle_readback(&mut self, enabled: bool) {
         self.readback = enabled
     }
     /// Render a complete offscreen GLES frame into pixels(). This diagnostic
     /// creates a fresh ANGLE context and synchronously reads back its canvas.
     /// No software fallback is attempted.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn render_angle(&mut self) -> Result<Stats, String> {
         let mut gpu = Graphics {
             driver: Driver::offscreen(self.angle_adapter)?,
@@ -78,6 +83,7 @@ impl Scene {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct Slot {
     gpu: Option<Graphics>,
@@ -87,6 +93,7 @@ pub(crate) struct Slot {
     #[cfg(test)]
     fail_swaps: u8,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Slot {
     pub(crate) fn draw(
         &mut self,
@@ -200,7 +207,7 @@ impl Slot {
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Resource {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_arch = "wasm32"))]
     Glyph(CacheKey, u32),
     #[cfg(windows)]
     Lcd(CacheKey, u32),
@@ -263,6 +270,7 @@ fn quad(local: Rect, clip: Rect, kind: f32, opacity: f32) -> Instance {
     q
 }
 impl Graphics {
+    #[cfg(not(target_arch = "wasm32"))]
     fn open(window: Arc<Window>, adapter: Option<u64>) -> Result<Self, String> {
         Ok(Self {
             driver: Driver::open(window, adapter)?,
@@ -311,7 +319,7 @@ impl Graphics {
             self.driver.add(q)
         }
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_arch = "wasm32"))]
     fn glyph(
         &mut self,
         fonts: &mut paint::Fonts,
@@ -429,6 +437,24 @@ impl Graphics {
                     }
                 }
                 self.driver.add(q)
+            }
+            #[cfg(target_arch = "wasm32")]
+            Visual::Text(_, _, _, ink) if n.editor.is_none() => {
+                let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
+                let buffer = n.label_buffer(&mut s.fonts, s.scale, n.label_width(s.scale));
+                for run in paint::aligned_runs(&buffer, s.scale) {
+                    let origin = n.text_origin(run.line_i, s.scale, run.line_y);
+                    for glyph in &run.glyphs {
+                        let color = glyph.ink.as_ref().unwrap_or(ink);
+                        let rgba =
+                            (paint::solid(*color, s.accent) << 8) | u32::from(paint::alpha(*color));
+                        let g = glyph.physical(origin);
+                        if let Some(entry) = self.glyph(&mut s.fonts, g.cache_key, rgba, stats)? {
+                            self.sprite(entry, x + left + g.x, y + top + g.y, clip, opacity)
+                        }
+                    }
+                }
+                return Ok(());
             }
             #[cfg(windows)]
             Visual::Text(_, _, _, ink) if n.editor.is_none() => {
@@ -1491,5 +1517,46 @@ mod tests {
         s.set_opacity(label, 0.5).unwrap();
         assert!(host.draw(&mut s, &window, &mut frame).is_none());
         assert_eq!(frame.take().unwrap().gpu_uploads, 0);
+    }
+}
+
+/// Retained WebGL2 instance stream for a single scene and browser context.
+#[cfg(target_arch = "wasm32")]
+pub struct WebGlRenderer(Graphics, Option<u64>);
+#[cfg(target_arch = "wasm32")]
+impl WebGlRenderer {
+    /// Start with an empty atlas. Recreate after a context loss.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self(
+            Graphics {
+                driver: Driver::offscreen(None).map_err(|_| Error::Surface)?,
+                atlas: Atlas::default(),
+            },
+            None,
+        ))
+    }
+    /// Invalidate the retained target before switching to software.
+    pub fn detach(self, scene: &mut Scene) {
+        scene.redraw_all();
+    }
+    /// Submit dirty regions without reading back the canvas.
+    pub fn render(&mut self, s: &mut Scene) -> Result<Stats, Error> {
+        if self.1 != Some(s.id) {
+            self.0.atlas = Atlas::default();
+            s.redraw_all();
+            self.1 = Some(s.id);
+        }
+        self.0
+            .driver
+            .begin([s.width as i32, s.height as i32])
+            .map_err(|_| Error::Surface)?;
+        let result = s.render_to(|scene, parts, stats| {
+            if scene.list.iter().any(|d| scene.unsupported_transform(d)) {
+                return Err(Error::Surface);
+            }
+            scene.dispatch_frame(&mut self.0, parts, stats)
+        });
+        self.0.driver.flush();
+        result
     }
 }

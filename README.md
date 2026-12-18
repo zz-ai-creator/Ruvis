@@ -75,3 +75,5 @@ whole surface before presenting.
 ## License
 
 MIT
+
+[Browser Settings example and input tests](docs/web-settings.md)

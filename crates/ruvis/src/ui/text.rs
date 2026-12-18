@@ -112,6 +112,8 @@ impl Face {
 #[derive(Default)]
 pub(super) struct FontSystem {
     pub context: FontContext,
+    #[cfg(target_arch = "wasm32")]
+    fallback: String,
     layout: LayoutContext<()>,
     pub faces: Vec<Face>,
     #[cfg(windows)]
@@ -224,6 +226,13 @@ impl FontSystem {
             .map(|r| self.resolve_weight(style, r.weight, r.italic))
             .collect();
         let mut stack = style.families.join(", ");
+        #[cfg(target_arch = "wasm32")]
+        if !self.fallback.is_empty() {
+            if !stack.is_empty() {
+                stack.push_str(", ");
+            }
+            stack.push_str(&self.fallback);
+        }
         if stack.is_empty() {
             stack.push_str("sans-serif");
         }
@@ -608,5 +617,30 @@ mod tests {
         let glyphs = &buffer.lines[0].glyphs;
         assert!(glyphs.iter().all(|g| g.glyph_id != 0));
         assert!(glyphs.iter().any(|g| g.font_id != glyphs[0].font_id));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl super::Scene {
+    /// Register browser-supplied font bytes before the first layout.
+    pub fn register_web_font(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
+        let fs = self.fonts.system.get_or_insert_with(FontSystem::new);
+        if family.trim().is_empty()
+            || fs
+                .context
+                .collection
+                .register_fonts(
+                    parley::fontique::Blob::new(std::sync::Arc::new(bytes)),
+                    None,
+                )
+                .is_empty()
+        {
+            return Err(super::Error::Invalid);
+        }
+        if !fs.fallback.is_empty() {
+            fs.fallback.push_str(", ");
+        }
+        fs.fallback.push_str(family);
+        Ok(())
     }
 }

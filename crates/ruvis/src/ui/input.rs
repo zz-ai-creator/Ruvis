@@ -1025,10 +1025,14 @@ impl Scene {
     }
     /// Route one event against rendered geometry. Returns an activation exactly once.
     pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
-        self.dispatch_at(event, std::time::Instant::now())
+        #[cfg(target_arch = "wasm32")]
+        let now = self.clocks.time.unwrap_or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let now = clock::now();
+        self.dispatch_at(event, now)
     }
     /// Route an event at a specified time for deterministic double-click tests.
-    pub fn dispatch_at(&mut self, event: Input, now: std::time::Instant) -> Option<Handle> {
+    pub fn dispatch_at(&mut self, event: Input, now: clock::Instant) -> Option<Handle> {
         self.clear_on_dismiss = None;
         match event {
             Input::Cancel if self.dismiss_hint() => return None,
