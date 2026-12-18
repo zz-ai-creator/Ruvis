@@ -545,6 +545,9 @@ impl Scene {
     /// accessors and undo history still hold the original text in memory.
     pub fn set_password(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
+        if enabled && self.spin_value(h).is_some() {
+            return Err(Error::Invalid);
+        }
         let e = self
             .nodes
             .get_mut(&h.1)

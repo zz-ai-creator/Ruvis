@@ -58,6 +58,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 accesskit::Role::PasswordInput
             }
             Role::TextInput => accesskit::Role::TextInput,
+            Role::SpinButton => accesskit::Role::SpinButton,
             Role::ScrollArea => accesskit::Role::ScrollView,
             Role::Button => accesskit::Role::Button,
             Role::Radio(_) => accesskit::Role::RadioButton,
@@ -68,6 +69,17 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         if let Role::Heading(level) = role {
             n.set_level((*level).into());
+        }
+        if let Some(v) = scene.spin_value(d.node) {
+            if let Some(min) = v.min {
+                n.set_min_numeric_value(min);
+            }
+            if let Some(max) = v.max {
+                n.set_max_numeric_value(max);
+            }
+            if let Some(now) = v.now {
+                n.set_numeric_value(now);
+            }
         }
         if let Role::ProgressBar = role
             && let Some((value, max)) = scene.progress(d.node)
@@ -207,6 +219,87 @@ mod tests {
     }
     fn text(value: &str) -> Visual {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
+    }
+
+    #[test]
+    fn spin_button_preserves_editor_and_exposes_optional_range() {
+        use crate::ui::{Edit, KeyInput};
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        assert!(s.control(h, "Count", Role::SpinButton).is_err());
+        s.text_field(h, "Count", "1").unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(h));
+        s.edit(Edit::Type("2".into()));
+        s.control(h, "Count", Role::SpinButton).unwrap();
+        s.set_spin_value(h, Some(-0.5), Some(20.), Some(12.), Some("12 units".into()))
+            .unwrap();
+        assert!(
+            s.set_spin_value(h, None, None, Some(f64::NAN), None)
+                .is_err()
+        );
+        assert!(s.set_spin_value(h, Some(2.), Some(1.), None, None).is_err());
+        assert!(s.set_password(h, true).is_err());
+        s.render().unwrap();
+        let t = tree(&s, "Test");
+        assert_eq!(t.focus, h.access_id());
+        let node = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(node.role(), accesskit::Role::SpinButton);
+        assert_eq!(node.min_numeric_value(), Some(-0.5));
+        assert_eq!(node.max_numeric_value(), Some(20.));
+        assert_eq!(node.numeric_value(), Some(12.));
+        assert_eq!(node.value(), Some("12 units"));
+        assert!(node.supports_action(Action::Focus));
+        assert_eq!(s.editor(h).unwrap().text(), "12");
+        let snap = s.snapshot().unwrap();
+        let view = snap.views.iter().find(|v| v.draw.node == h).unwrap();
+        assert_eq!(view.spin_value.as_ref(), s.spin_value(h));
+        assert_eq!(view.value.as_deref(), Some("12 units"));
+        s.on_key(h, |_, key| key.pressed && key.key == "ArrowUp")
+            .unwrap();
+        let up = KeyInput {
+            key: "ArrowUp".into(),
+            pressed: true,
+            ..Default::default()
+        };
+        assert!(s.route_key(&up));
+        s.edit(Edit::Preedit("3".into(), None));
+        assert!(!s.route_key(&up));
+        s.edit(Edit::Cancel);
+        s.edit(Edit::Undo);
+        assert_eq!(s.editor(h).unwrap().text(), "1");
+        s.set_spin_value(h, None, None, None, None).unwrap();
+        let t = tree(&s, "Test");
+        let node = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(node.value(), Some("1"));
+        assert_eq!(
+            (
+                node.min_numeric_value(),
+                node.max_numeric_value(),
+                node.numeric_value()
+            ),
+            (None, None, None)
+        );
+        s.control(h, "Count", Role::TextInput).unwrap();
+        assert!(s.spin_value(h).is_none());
+        assert_eq!(s.focused(), Some(h));
+        s.edit(Edit::Redo);
+        assert_eq!(s.editor(h).unwrap().text(), "12");
+        s.set_password(h, true).unwrap();
+        assert!(s.control(h, "Count", Role::SpinButton).is_err());
+        assert_eq!(s.accessible_value(h), None);
+        s.text_area(h, "Notes", "A").unwrap();
+        assert!(s.control(h, "Count", Role::SpinButton).is_err());
     }
 
     #[test]

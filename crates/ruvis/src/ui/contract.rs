@@ -130,6 +130,8 @@ pub struct View {
     pub description: Option<String>,
     /// Accessible value or committed editor text, excluding composition.
     pub value: Option<String>,
+    /// Optional numeric metadata of a spin button.
+    pub spin_value: Option<super::SpinValue>,
     /// Hint text, independent of the accessible value.
     pub placeholder: Option<String>,
     /// Text is selectable but user edits are blocked.
@@ -219,6 +221,7 @@ impl Scene {
                     required: self.required(draw.node),
                     description: self.accessible_description(draw.node).map(str::to_owned),
                     value: self.accessible_value(draw.node).map(str::to_owned),
+                    spin_value: self.spin_value(draw.node).cloned(),
                     placeholder: self
                         .editor(draw.node)
                         .and_then(Editor::placeholder)

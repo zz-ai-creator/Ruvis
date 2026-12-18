@@ -7,6 +7,8 @@ pub enum Role {
     ScrollArea,
     /// Editable text field or area.
     TextInput,
+    /// A single-line numeric editor with application-defined stepping.
+    SpinButton,
     /// A document heading with a level from one through six.
     Heading(u8),
     /// A navigation action. The host owns the destination.
@@ -72,6 +74,19 @@ impl Role {
         )
     }
 }
+/// Optional numeric semantics, separate from the editable text buffer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpinValue {
+    /// Inclusive lower limit, if specified.
+    pub min: Option<f64>,
+    /// Inclusive upper limit, if specified.
+    pub max: Option<f64>,
+    /// Current numeric value, if available.
+    pub now: Option<f64>,
+    /// Accessible representation, including units or localized values.
+    pub value_text: Option<String>,
+}
+
 /// Most recent navigation source, independent of focus visibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputModality {
@@ -113,6 +128,7 @@ pub(super) struct Interaction {
     required: std::collections::HashSet<Handle>,
     descriptions: HashMap<Handle, String>,
     values: HashMap<Handle, String>,
+    spin: HashMap<Handle, SpinValue>,
     labels: HashMap<Handle, Handle>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
@@ -144,7 +160,18 @@ impl Scene {
         if h == self.root() || label.trim().is_empty() || matches!(role, Role::Heading(0 | 7..)) {
             return Err(Error::Invalid);
         }
-        if role != Role::TextInput && self.editor(h).is_some() {
+        if role == Role::SpinButton {
+            if !self
+                .editor(h)
+                .is_some_and(|e| !e.is_multiline() && !e.is_password())
+            {
+                return Err(Error::Invalid);
+            }
+            self.input.spin.entry(h).or_default();
+        } else {
+            self.input.spin.remove(&h);
+        }
+        if !matches!(role, Role::TextInput | Role::SpinButton) && self.editor(h).is_some() {
             self.nodes.get_mut(&h.1).unwrap().editor = None;
             self.refresh_field(h);
         }
@@ -287,10 +314,50 @@ impl Scene {
     pub fn accessible_description(&self, h: Handle) -> Option<&str> {
         self.input.descriptions.get(&h).map(String::as_str)
     }
+    /// Replace spin button semantics without editing, parsing or clamping text.
+    /// Register a single-line field, then assign Role::SpinButton before calling.
+    pub fn set_spin_value(
+        &mut self,
+        h: Handle,
+        min: Option<f64>,
+        max: Option<f64>,
+        now: Option<f64>,
+        value_text: Option<String>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if [min, max, now]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite())
+            || min.zip(max).is_some_and(|(a, b)| a > b)
+        {
+            return Err(Error::Invalid);
+        }
+        let slot = self.input.spin.get_mut(&h).ok_or(Error::Invalid)?;
+        let next = SpinValue {
+            min,
+            max,
+            now,
+            value_text,
+        };
+        if *slot != next {
+            *slot = next;
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// Numeric metadata of a registered spin button, independent of visibility.
+    pub fn spin_value(&self, h: Handle) -> Option<&SpinValue> {
+        self.input.spin.get(&h)
+    }
     /// Read the semantic value. Protected editors expose no value.
     pub fn accessible_value(&self, h: Handle) -> Option<&str> {
         if let Some(e) = self.editor(h) {
-            return (!e.is_password()).then(|| e.text());
+            return (!e.is_password()).then(|| {
+                self.spin_value(h)
+                    .and_then(|v| v.value_text.as_deref())
+                    .unwrap_or_else(|| e.text())
+            });
         }
         self.input.values.get(&h).map(String::as_str)
     }
@@ -603,6 +670,7 @@ impl Scene {
         self.input.native_controls.remove(&h);
         self.input.descriptions.remove(&h);
         self.input.controls.remove(&h);
+        self.input.spin.remove(&h);
         self.input.skip_tab.remove(&h);
         self.input.vertical.remove(&h);
         self.input.aria_pressed.remove(&h);
