@@ -91,6 +91,7 @@ pub struct Editor {
     #[cfg(windows)]
     pub(super) lcd_clip: Option<crate::Rect>,
     pub(super) layout_padding: bool,
+    pub(super) stretched: bool,
     pub(super) insets: [f32; 4],
     pub(super) multi: bool,
     pub(super) resize: ResizeMode,

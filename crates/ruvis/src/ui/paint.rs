@@ -2146,8 +2146,8 @@ impl Fonts {
         } else {
             (buf, left, e.ink)
         };
-        // A single-line field centers its font box directly. Centering a
-        // CSS line box and then splitting odd leading rounds twice.
+        // A stretched flex item centers its intrinsic line box after layout.
+        // Definite-height fields center the font box directly.
         let baseline_shift = if e.multi {
             0.
         } else {
@@ -2157,7 +2157,14 @@ impl Fonts {
                 .map_or(0., |(metrics, run)| {
                     let ascent = (metrics.max_ascent / scale).round();
                     let descent = (metrics.max_descent / scale).round();
-                    let baseline = (((pt + bottom) / scale + ascent - descent) * 0.5).round();
+                    let baseline = if e.stretched && style.line_height.is_some() {
+                        let height = line / scale;
+                        (((pt + bottom) / scale - height) * 0.5 + 0.5).floor()
+                            + ((height - ascent - descent) * 0.5).floor()
+                            + ascent
+                    } else {
+                        (((pt + bottom) / scale + ascent - descent) * 0.5).round()
+                    };
                     (baseline * scale).round() - top - run.line_y
                 })
         };

@@ -854,7 +854,27 @@ impl Scene {
                 pad.right + border.right,
                 pad.bottom + border.bottom,
             ];
-            if e.layout_padding && e.insets != insets {
+            let style = self.layout.style(key).unwrap();
+            let stretched = !e.multi
+                && e.layout_padding
+                && style.position != taffy::Position::Absolute
+                && style.size.height.is_auto()
+                && !style.margin.top.is_auto()
+                && !style.margin.bottom.is_auto()
+                && self.layout.parent(key).is_some_and(|id| {
+                    let parent = self.layout.style(id).unwrap();
+                    parent.display == taffy::Display::Flex
+                        && matches!(
+                            parent.flex_direction,
+                            taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
+                        )
+                        && matches!(
+                            style.align_self.unwrap_or(parent.align_items),
+                            taffy::AlignItems::NORMAL | taffy::AlignItems::STRETCH
+                        )
+                });
+            if e.stretched != stretched || (e.layout_padding && e.insets != insets) {
+                e.stretched = stretched;
                 n.layer = None;
                 e.stops.clear();
                 if let Some(d) = draw {

@@ -397,3 +397,60 @@ fn typing_history_breaks_on_focus_change_and_deletion() {
     s.edit(Undo);
     assert_eq!(s.editor(h).unwrap().text(), "AB");
 }
+
+#[cfg(windows)]
+#[test]
+fn stretched_field_recomputes_baseline_at_unchanged_bounds() {
+    use ruvis::ui::{Change, TextStyle};
+    for z in [1, 2] {
+        let mut s = Scene::new(128 * z, 30 * z, z as f32).unwrap();
+        let style = |height| Style {
+            size: Size {
+                width: length(128.),
+                height,
+            },
+            align_self: Some(AlignSelf::STRETCH),
+            ..Default::default()
+        };
+        let h = s
+            .append(
+                s.root(),
+                style(auto()),
+                Visual::Panel(Ink::Rgb(0xffffff), 0.),
+            )
+            .unwrap();
+        s.text_field(h, "Field", "HHHH").unwrap();
+        s.set_editor_layout_padding(h, true).unwrap();
+        s.set_editor_font(h, 14., 400).unwrap();
+        s.set_editor_subpixel(h, true).unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                families: vec!["Segoe UI".into()],
+                line_height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let bounds = s.layout_bounds(h).unwrap();
+        assert_eq!(bounds, Some([0., 0., 128., 30.]));
+        let line = |s: &Scene| {
+            s.pixels()
+                .chunks_exact(128 * z as usize)
+                .position(|row| row.iter().any(|p| *p != 0xffffff))
+                .unwrap()
+        };
+        assert_eq!(line(&s), 10 * z as usize);
+        let before = s.pixels().to_vec();
+        s.apply(vec![Change::Layout(h, Box::new(style(length(30.))))])
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(h).unwrap(), bounds);
+        assert_eq!(line(&s), 11 * z as usize);
+        s.apply(vec![Change::Layout(h, Box::new(style(auto())))])
+            .unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == before);
+    }
+}
