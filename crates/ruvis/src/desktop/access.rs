@@ -239,6 +239,52 @@ mod tests {
     }
 
     #[test]
+    fn anonymous_pointer_groups_do_not_expose_button_actions() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let nav = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let group = s.append(nav, box_style(), Visual::Empty).unwrap();
+        let leaf = s.append(group, box_style(), text("Message")).unwrap();
+        s.control(nav, "", Role::Navigation).unwrap();
+        s.control(group, "", Role::Group).unwrap();
+        s.set_pointer_click(group, true).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Test");
+        for (h, role) in [
+            (nav, accesskit::Role::Navigation),
+            (group, accesskit::Role::Group),
+        ] {
+            let n = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(n.role(), role);
+            assert_eq!(n.label(), None);
+            for action in [Action::Click, Action::Focus] {
+                assert!(!n.supports_action(action));
+                assert!(
+                    input(
+                        &s,
+                        ActionRequest {
+                            action,
+                            target_node: h.access_id(),
+                            target_tree: TreeId::ROOT,
+                            data: None
+                        }
+                    )
+                    .is_none()
+                );
+            }
+        }
+        assert!(
+            t.nodes
+                .iter()
+                .any(|(id, n)| *id == leaf.access_id() && n.value() == Some("Message"))
+        );
+    }
+
+    #[test]
     fn navigation_preserves_list_children_and_current_state() {
         use crate::ui::AriaCurrent as Current;
         use accesskit::AriaCurrent as Native;

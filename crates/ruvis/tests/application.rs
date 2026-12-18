@@ -1850,3 +1850,76 @@ fn anchored_height_updates_preserve_subtrees_and_recompute_placement() {
         }
     }
 }
+
+#[test]
+fn pointer_group_is_not_a_button_and_respects_nested_controls() {
+    let mut s = Scene::new(240, 100, 1.).unwrap();
+    let group = s.append(s.root(), at(0., 0., 200., 80.), panel()).unwrap();
+    let label = s
+        .append(
+            group,
+            at(4., 4., 72., 22.),
+            Visual::Text("Message".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    let child = s.append(group, at(100., 4., 80., 30.), panel()).unwrap();
+    s.control(group, "", Role::Group).unwrap();
+    s.control(child, "Action", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(10, 10), None);
+    assert!(s.set_pointer_click(child, true).is_err());
+    assert!(s.set_pointer_click(label, true).is_err());
+    s.set_pointer_click(group, true).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(child));
+    s.dispatch(Input::Down(10, 10));
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.pressed_node(), Some(label));
+    assert_eq!(s.captured(), Some(group));
+    s.apply(vec![Change::Visual(group, panel())]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.dispatch(Input::Up(10, 50)), Some(group));
+    assert_eq!(s.dispatch(Input::Up(10, 50)), None);
+    assert_eq!(s.dispatch(Input::Click(group)), None);
+    s.dispatch(Input::Focus(group));
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.dispatch(Input::Activate), None);
+    for key in ["Enter", "Space"] {
+        assert_eq!(
+            s.button_key(&KeyInput {
+                key: key.into(),
+                pressed: true,
+                ..Default::default()
+            }),
+            None
+        );
+    }
+    for end in [
+        Input::Cancel,
+        Input::Blur,
+        Input::Up(220, 90),
+        Input::Up(125, 15),
+    ] {
+        s.dispatch(Input::Down(15, 45));
+        assert_eq!(s.dispatch(end), None);
+        assert_eq!(s.dispatch(Input::Up(15, 45)), None);
+    }
+    s.dispatch(Input::Down(125, 15));
+    assert_eq!(s.dispatch(Input::Up(125, 15)), Some(child));
+    assert_eq!(s.focused(), Some(child));
+    s.set_disabled(child, true).unwrap();
+    assert_eq!(s.hit_test(125, 15), None);
+    s.dispatch(Input::Down(125, 15));
+    assert_eq!(s.dispatch(Input::Up(125, 15)), None);
+    s.dispatch(Input::Down(10, 10));
+    s.set_pointer_click(group, false).unwrap();
+    assert_eq!(s.captured(), None);
+    s.set_pointer_click(group, true).unwrap();
+    assert_eq!(s.dispatch(Input::Up(10, 10)), None);
+    s.set_disabled(group, true).unwrap();
+    assert_eq!(s.hit_test(10, 10), None);
+    s.set_disabled(group, false).unwrap();
+    s.control(group, "", Role::Navigation).unwrap();
+    assert!(s.set_pointer_click(group, true).is_err());
+    assert_eq!(s.hit_test(10, 10), None);
+}

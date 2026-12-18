@@ -13,7 +13,7 @@ pub enum Role {
     Heading(u8),
     /// A navigation action. The host owns the destination.
     Link,
-    /// A named navigation landmark.
+    /// A navigation landmark with an optional name.
     Navigation,
     /// A non-interactive list with an optional name.
     List,
@@ -57,7 +57,7 @@ pub enum Role {
     Select(bool),
     /// A selectable option with selected state.
     Option(bool),
-    /// Semantic container excluded from tab order.
+    /// Optionally named semantic container excluded from tab order.
     Group,
     /// Static text excluded from tab order.
     Label,
@@ -168,6 +168,7 @@ pub(super) struct Interaction {
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
     skip_tab: std::collections::HashSet<Handle>,
+    pointer_click: std::collections::HashSet<Handle>,
     controls: HashMap<Handle, (String, Role)>,
     focus: Option<Handle>,
     capture: Option<Handle>,
@@ -189,7 +190,11 @@ impl Scene {
         self.check(h)?;
         let label = label.into();
         if h == self.root()
-            || (label.trim().is_empty() && !matches!(role, Role::List | Role::ListItem))
+            || (label.trim().is_empty()
+                && !matches!(
+                    role,
+                    Role::Group | Role::Navigation | Role::List | Role::ListItem
+                ))
             || matches!(role, Role::Heading(0 | 7..))
         {
             return Err(Error::Invalid);
@@ -229,6 +234,9 @@ impl Scene {
             .get(&h)
             .is_some_and(|(_, previous)| previous != &role)
         {
+            if self.input.pointer_click.remove(&h) && self.captured() == Some(h) {
+                self.capture_control(None);
+            }
             self.input.vertical.remove(&h);
             self.input.aria_pressed.remove(&h);
         }
@@ -604,8 +612,50 @@ impl Scene {
     pub(crate) fn focusable_disabled(&self, h: Handle) -> bool {
         self.input.focusable_disabled.contains(&h)
     }
+    /// Enable primary pointer clicks on a registered group without granting it
+    /// focus, keyboard activation or accessibility actions.
+    pub fn set_pointer_click(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if enabled {
+            if !matches!(self.input.controls.get(&h), Some((_, Role::Group))) {
+                return Err(Error::Invalid);
+            }
+            self.input.pointer_click.insert(h);
+        } else if self.input.pointer_click.remove(&h) && self.captured() == Some(h) {
+            self.capture_control(None);
+        }
+        Ok(())
+    }
+    fn pointer_group(&self, h: Handle) -> bool {
+        self.input.pointer_click.contains(&h)
+            && self.in_scope(h)
+            && !self.hidden(h)
+            && self.nodes[&h.1].draw.is_some()
+    }
+    fn blocks_group_click(&self, h: Handle) -> bool {
+        if self.input.pointer_click.is_empty()
+            || !self.nodes.get(&h.1).is_some_and(|n| n.disabled)
+            || !self
+                .input
+                .controls
+                .get(&h)
+                .is_some_and(|(_, role)| role.interactive())
+            || !self.in_scope(h)
+            || self.hidden(h)
+        {
+            return false;
+        }
+        let mut id = self.layout.parent(h.1);
+        while let Some(key) = id {
+            if self.input.pointer_click.contains(&Handle(self.id, key)) {
+                return true;
+            }
+            id = self.layout.parent(key);
+        }
+        false
+    }
     fn activatable(&self, h: Handle) -> bool {
-        self.eligible(h) && !self.nodes[&h.1].disabled
+        (self.eligible(h) || self.pointer_group(h)) && !self.nodes[&h.1].disabled
     }
     /// Exclude a control from sequential navigation without disabling focus or clicks.
     pub fn set_tab_stop(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
@@ -635,12 +685,14 @@ impl Scene {
     pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
         let hit = self.hit_where(x, y, |h| {
             self.eligible(h)
+                || self.pointer_group(h)
+                || self.blocks_group_click(h)
                 || (self.input.labels.contains_key(&h) && self.in_scope(h) && !self.hidden(h))
         })?;
         if let Some(&target) = self.input.labels.get(&hit) {
             return (!self.nodes[&hit.1].disabled && self.eligible(target)).then_some(target);
         }
-        Some(hit)
+        (!self.nodes[&hit.1].disabled || self.eligible(hit)).then_some(hit)
     }
     fn hit_where(&self, x: i32, y: i32, accept: impl Fn(Handle) -> bool) -> Option<Handle> {
         self.list
@@ -727,6 +779,7 @@ impl Scene {
         self.input.spin.remove(&h);
         self.input.current.remove(&h);
         self.input.skip_tab.remove(&h);
+        self.input.pointer_click.remove(&h);
         self.input.vertical.remove(&h);
         self.input.aria_pressed.remove(&h);
         self.input.expanded.remove(&h);
@@ -753,7 +806,7 @@ impl Scene {
     pub(super) fn reconcile(&mut self) {
         self.sync_native_hover();
         self.input.pressed_node = self.pressed_node();
-        if self.captured().is_some_and(|h| !self.eligible(h)) {
+        if self.captured().is_some_and(|h| !self.activatable(h)) {
             self.capture_control(None)
         }
         if self.focused().is_some_and(|h| !self.eligible(h))
@@ -937,7 +990,10 @@ impl Scene {
             self.invalidate_control(self.focused());
         }
         self.record(Event::Input(event));
-        let action = self.route_input(event).filter(|&h| self.activatable(h));
+        let action = self.route_input(event).filter(|&h| {
+            self.activatable(h)
+                && (matches!(event, Input::Up(..)) || !self.input.pointer_click.contains(&h))
+        });
         if let Some(h) = action {
             self.record(Event::Activate(h));
         }
@@ -987,7 +1043,7 @@ impl Scene {
                 if let Some(owner) = self.anchored_trigger(x, y) {
                     self.focus_control(Some(owner));
                 } else {
-                    self.focus_control(h);
+                    self.focus_control(h.filter(|v| !self.input.pointer_click.contains(v)));
                     self.place_caret_at(x, y, false);
                 }
                 self.capture_control(h.filter(|&v| self.activatable(v)));
