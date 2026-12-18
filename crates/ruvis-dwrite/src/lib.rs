@@ -68,6 +68,13 @@ impl Rasterizer {
                 .0
                 .GetRecommendedRenderingMode(size, 1., DWRITE_MEASURING_MODE_NATURAL, &self.1)
                 .ok()?;
+            // Outline mode has no alpha texture. Keep large glyphs on the
+            // bitmap path with symmetric horizontal and vertical smoothing.
+            let mode = if mode == DWRITE_RENDERING_MODE_OUTLINE {
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC
+            } else {
+                mode
+            };
             let mut run = DWRITE_GLYPH_RUN {
                 fontFace: ManuallyDrop::new(Some(face.0.clone())),
                 fontEmSize: size,
@@ -105,6 +112,33 @@ impl Rasterizer {
                 height,
                 pixels,
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_outline_glyphs_still_produce_coverage() {
+        let rasterizer = Rasterizer::new().unwrap();
+        let root = std::env::var_os("WINDIR").unwrap();
+        let face = rasterizer
+            .face(&Path::new(&root).join("Fonts/segoeui.ttf"), 0)
+            .unwrap();
+        let mut glyph = 0;
+        // SAFETY: both single-element buffers live through the lookup.
+        unsafe {
+            face.0
+                .GetGlyphIndices(&u32::from('D'), 1, &mut glyph)
+                .unwrap();
+        }
+        assert_ne!(glyph, 0);
+        for size in [68., 136., 256.] {
+            let mask = rasterizer.mask(&face, glyph, size, 0.25).unwrap();
+            assert_eq!(mask.pixels.len(), mask.width * mask.height * 3);
+            assert!(mask.pixels.iter().any(|&v| v > 0 && v < 255));
         }
     }
 }
