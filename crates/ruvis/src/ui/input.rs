@@ -194,7 +194,8 @@ impl Scene {
     /// Register the label first. The target can be registered later.
     pub fn set_label_target(&mut self, label: Handle, target: Option<Handle>) -> Result<(), Error> {
         self.check(label)?;
-        if !matches!(self.semantics(label), Some((_, Role::Label))) {
+        // Registration survives display changes; visibility gates input routing.
+        if !matches!(self.input.controls.get(&label), Some((_, Role::Label))) {
             return Err(Error::Invalid);
         }
         if let Some(target) = target {
@@ -512,7 +513,8 @@ impl Scene {
     /// Topmost registered control under the pointer, respecting ancestor clips.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
         let hit = self.hit_where(x, y, |h| {
-            self.eligible(h) || (self.input.labels.contains_key(&h) && self.in_scope(h))
+            self.eligible(h)
+                || (self.input.labels.contains_key(&h) && self.in_scope(h) && !self.hidden(h))
         })?;
         if let Some(&target) = self.input.labels.get(&hit) {
             return (!self.nodes[&hit.1].disabled && self.eligible(target)).then_some(target);

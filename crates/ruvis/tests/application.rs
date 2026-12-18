@@ -1745,3 +1745,47 @@ fn navigation_source_and_focus_visibility_are_independent() {
     s.dispatch(Input::Activate);
     assert_eq!(s.last_input_modality(), Some(Keyboard));
 }
+
+#[test]
+fn hidden_label_bindings_survive_layout_changes() {
+    let mut s = Scene::new(200, 80, 1.).unwrap();
+    let shown = at(0., 0., 80., 30.);
+    let hidden = Style {
+        display: Display::None,
+        ..shown.clone()
+    };
+    let parent = s.append(s.root(), hidden.clone(), panel()).unwrap();
+    let label = s.append(parent, shown.clone(), panel()).unwrap();
+    let first = s.append(s.root(), at(100., 0., 40., 30.), panel()).unwrap();
+    let second = s.append(s.root(), at(150., 0., 40., 30.), panel()).unwrap();
+    s.control(label, "Choice", Role::Label).unwrap();
+    assert_eq!(s.semantics(label), None);
+    s.set_label_target(label, Some(first)).unwrap();
+    s.control(first, "First", Role::Button).unwrap();
+    s.control(second, "Second", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(12, 12), None);
+    s.apply(vec![Change::Layout(parent, Box::new(shown.clone()))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(12, 12), Some(first));
+    s.apply(vec![Change::Layout(parent, Box::new(hidden))])
+        .unwrap();
+    s.set_label_target(label, None).unwrap();
+    s.set_label_target(label, Some(second)).unwrap();
+    assert!(s.set_label_target(label, Some(label)).is_err());
+    assert!(s.set_label_target(first, Some(second)).is_err());
+    let other = Scene::new(100, 60, 1.).unwrap();
+    assert!(s.set_label_target(label, Some(other.root())).is_err());
+    assert_eq!(s.hit_test(12, 12), None);
+    s.render().unwrap();
+    s.dispatch(Input::Down(12, 12));
+    assert_eq!(s.dispatch(Input::Up(12, 12)), None);
+    s.apply(vec![Change::Layout(parent, Box::new(shown))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.semantics(label), Some(("Choice", &Role::Label)));
+    s.dispatch(Input::Down(12, 12));
+    assert_eq!(s.dispatch(Input::Up(12, 12)), Some(second));
+    assert_eq!(s.focused(), Some(second));
+}
