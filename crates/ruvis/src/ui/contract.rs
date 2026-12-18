@@ -120,6 +120,8 @@ pub struct View {
     pub control: Option<(String, Role)>,
     /// Expanded state, when applicable.
     pub expanded: Option<bool>,
+    /// Current-item state, if specified.
+    pub aria_current: Option<super::AriaCurrent>,
     /// Controlled node in the same scene.
     pub controls: Option<Handle>,
     /// Indicates a menu trigger.
@@ -216,6 +218,7 @@ impl Scene {
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
                     expanded: self.expanded(draw.node),
+                    aria_current: self.aria_current(draw.node),
                     controls: self.controls(draw.node),
                     has_popup: self.has_popup(draw.node),
                     required: self.required(draw.node),

@@ -48,6 +48,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Label => accesskit::Role::Label,
             Role::Heading(_) => accesskit::Role::Heading,
             Role::Link => accesskit::Role::Link,
+            Role::Navigation => accesskit::Role::Navigation,
+            Role::List => accesskit::Role::List,
+            Role::ListItem => accesskit::Role::ListItem,
             Role::Form => accesskit::Role::Form,
             Role::Alert => accesskit::Role::Alert,
             Role::Image => accesskit::Role::Image,
@@ -141,7 +144,21 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         {
             n.set_toggled((*v).into())
         }
-        n.set_label(label);
+        if !label.trim().is_empty() {
+            n.set_label(label);
+        }
+        if let Some(current) = scene.aria_current(d.node) {
+            use crate::ui::AriaCurrent;
+            n.set_aria_current(match current {
+                AriaCurrent::Page => accesskit::AriaCurrent::Page,
+                AriaCurrent::Step => accesskit::AriaCurrent::Step,
+                AriaCurrent::Location => accesskit::AriaCurrent::Location,
+                AriaCurrent::Date => accesskit::AriaCurrent::Date,
+                AriaCurrent::Time => accesskit::AriaCurrent::Time,
+                AriaCurrent::True => accesskit::AriaCurrent::True,
+                AriaCurrent::False => accesskit::AriaCurrent::False,
+            });
+        }
         if let Some(e) = scene.editor(d.node) {
             if let Some(hint) = e.placeholder() {
                 n.set_placeholder(hint);
@@ -219,6 +236,97 @@ mod tests {
     }
     fn text(value: &str) -> Visual {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
+    }
+
+    #[test]
+    fn navigation_preserves_list_children_and_current_state() {
+        use crate::ui::AriaCurrent as Current;
+        use accesskit::AriaCurrent as Native;
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let nav = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let list = s.append(nav, box_style(), Visual::Empty).unwrap();
+        let item = s.append(list, box_style(), Visual::Empty).unwrap();
+        let link = s.append(item, box_style(), Visual::Empty).unwrap();
+        let leaf = s.append(item, box_style(), text("Section")).unwrap();
+        s.control(nav, "Contents", Role::Navigation).unwrap();
+        s.control(list, "", Role::List).unwrap();
+        s.control(item, "", Role::ListItem).unwrap();
+        assert!(s.control(link, "", Role::Link).is_err());
+        s.control(link, "Index", Role::Link).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(link));
+        let t = tree(&s, "Test");
+        let find = |h: crate::ui::Handle| {
+            &t.nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1
+        };
+        for (h, role, child) in [
+            (nav, accesskit::Role::Navigation, list),
+            (list, accesskit::Role::List, item),
+            (item, accesskit::Role::ListItem, link),
+        ] {
+            let node = find(h);
+            assert_eq!(node.role(), role);
+            assert!(node.children().contains(&child.access_id()));
+            assert!(!node.supports_action(Action::Focus));
+            assert!(!node.supports_action(Action::Click));
+        }
+        assert_eq!(find(nav).label(), Some("Contents"));
+        assert_eq!(find(list).label(), None);
+        assert_eq!(find(item).label(), None);
+        assert!(find(item).children().contains(&leaf.access_id()));
+        assert_eq!(find(leaf).value(), Some("Section"));
+        assert_eq!(find(link).aria_current(), None);
+        for (v, expected) in [
+            (Current::Page, Native::Page),
+            (Current::Step, Native::Step),
+            (Current::Location, Native::Location),
+            (Current::Date, Native::Date),
+            (Current::Time, Native::Time),
+            (Current::True, Native::True),
+            (Current::False, Native::False),
+        ] {
+            s.set_aria_current(link, Some(v)).unwrap();
+            s.render().unwrap();
+            let t = tree(&s, "Test");
+            let node = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == link.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(node.aria_current(), Some(expected));
+            assert_eq!(node.is_selected(), None);
+            assert_eq!(t.focus, link.access_id());
+            let snap = s.snapshot().unwrap();
+            assert_eq!(
+                snap.views
+                    .iter()
+                    .find(|v| v.draw.node == link)
+                    .unwrap()
+                    .aria_current,
+                Some(v)
+            );
+        }
+        s.set_aria_current(link, None).unwrap();
+        assert_eq!(
+            tree(&s, "Test")
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == link.access_id())
+                .unwrap()
+                .1
+                .aria_current(),
+            None
+        );
+        s.set_aria_current(item, Some(Current::Page)).unwrap();
+        s.remove(item).unwrap();
+        assert_eq!(s.aria_current(item), None);
+        assert!(s.set_aria_current(item, None).is_err());
     }
 
     #[test]

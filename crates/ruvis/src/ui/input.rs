@@ -13,6 +13,12 @@ pub enum Role {
     Heading(u8),
     /// A navigation action. The host owns the destination.
     Link,
+    /// A named navigation landmark.
+    Navigation,
+    /// A non-interactive list with an optional name.
+    List,
+    /// A list entry that may contain interactive descendants.
+    ListItem,
     /// A named form landmark.
     Form,
     /// An assertive, non-interactive message named by its visible text.
@@ -64,6 +70,9 @@ impl Role {
             self,
             Self::Group
                 | Self::Heading(_)
+                | Self::Navigation
+                | Self::List
+                | Self::ListItem
                 | Self::Form
                 | Self::Alert
                 | Self::Label
@@ -76,6 +85,25 @@ impl Role {
         )
     }
 }
+/// The current item in a related set, independent of selection and focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AriaCurrent {
+    /// Current page.
+    Page,
+    /// Current step in a sequence.
+    Step,
+    /// Current location in a context.
+    Location,
+    /// Current date.
+    Date,
+    /// Current time.
+    Time,
+    /// Current item without a more specific kind.
+    True,
+    /// Explicitly not current.
+    False,
+}
+
 /// Optional numeric semantics, separate from the editable text buffer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpinValue {
@@ -135,6 +163,7 @@ pub(super) struct Interaction {
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
     aria_pressed: HashMap<Handle, bool>,
+    current: HashMap<Handle, AriaCurrent>,
     relations: HashMap<Handle, Handle>,
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
@@ -159,7 +188,10 @@ impl Scene {
     ) -> Result<(), Error> {
         self.check(h)?;
         let label = label.into();
-        if h == self.root() || label.trim().is_empty() || matches!(role, Role::Heading(0 | 7..)) {
+        if h == self.root()
+            || (label.trim().is_empty() && !matches!(role, Role::List | Role::ListItem))
+            || matches!(role, Role::Heading(0 | 7..))
+        {
             return Err(Error::Invalid);
         }
         if role == Role::SpinButton {
@@ -393,6 +425,9 @@ impl Scene {
                 && (!matches!(
                     role,
                     Role::Group
+                        | Role::Navigation
+                        | Role::List
+                        | Role::ListItem
                         | Role::Form
                         | Role::ScrollArea
                         | Role::RadioGroup
@@ -453,6 +488,23 @@ impl Scene {
     /// The persistent button state, independent of the transient pressed style.
     pub fn aria_pressed(&self, h: Handle) -> Option<bool> {
         self.input.aria_pressed.get(&h).copied()
+    }
+
+    /// Set the current-item state. None omits the attribute entirely.
+    pub fn set_aria_current(&mut self, h: Handle, value: Option<AriaCurrent>) -> Result<(), Error> {
+        self.check(h)?;
+        let old = match value {
+            Some(v) => self.input.current.insert(h, v),
+            None => self.input.current.remove(&h),
+        };
+        if old != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// Current-item state, preserving an explicit false value.
+    pub fn aria_current(&self, h: Handle) -> Option<AriaCurrent> {
+        self.input.current.get(&h).copied()
     }
 
     /// Set the accessibility orientation after registering a separator, tab list
@@ -673,6 +725,7 @@ impl Scene {
         self.input.descriptions.remove(&h);
         self.input.controls.remove(&h);
         self.input.spin.remove(&h);
+        self.input.current.remove(&h);
         self.input.skip_tab.remove(&h);
         self.input.vertical.remove(&h);
         self.input.aria_pressed.remove(&h);
