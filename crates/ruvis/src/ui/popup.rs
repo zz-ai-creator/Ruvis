@@ -1,5 +1,35 @@
 use super::*;
 use taffy::{Position, style_helpers::length};
+/// Preferred anchor edge and cross-axis alignment before viewport collision handling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayPlacement {
+    /// Above the anchor, centered horizontally.
+    TopCenter,
+    /// Below the anchor, aligned to its inline start.
+    #[default]
+    BottomStart,
+    /// To the right of the anchor, aligned to its top.
+    RightStart,
+}
+
+/// Geometry and dismissal behavior for an anchored overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OverlayOptions {
+    /// Logical width, or intrinsic content width if omitted.
+    pub width: Option<f32>,
+    /// Logical height, or intrinsic content height if omitted.
+    pub height: Option<f32>,
+    /// Non-negative logical distance from the anchor.
+    pub gap: f32,
+    /// Restrict input to the overlay while open.
+    pub modal: bool,
+    /// Preferred position, defaulting to below the anchor.
+    pub placement: OverlayPlacement,
+    /// Restore the prior focus before routing an outside press.
+    /// Modeless overlays default to letting the press choose focus directly.
+    pub restore_on_outside: bool,
+}
+
 pub(super) struct Popup {
     pub root: Handle,
     pub owner: Handle,
@@ -7,7 +37,7 @@ pub(super) struct Popup {
     pub modal: bool,
     side: bool,
     anchored_height: Option<f32>,
-    independent: Option<[f32; 3]>,
+    independent: Option<OverlayOptions>,
 }
 impl Scene {
     /// Open a modal overlay below the anchor, flipping above it if needed.
@@ -61,12 +91,64 @@ impl Scene {
         modal: bool,
         side: bool,
     ) -> Result<Handle, Error> {
-        if gap < 0. || !gap.is_finite() {
+        self.anchored_overlay_with(
+            owner,
+            visual,
+            OverlayOptions {
+                width: Some(width),
+                height: Some(height),
+                gap,
+                modal,
+                placement: if side {
+                    OverlayPlacement::RightStart
+                } else {
+                    OverlayPlacement::BottomStart
+                },
+                restore_on_outside: true,
+            },
+        )
+    }
+    /// Open an anchored overlay. Each unspecified axis follows its in-flow children.
+    pub fn anchored_overlay_with(
+        &mut self,
+        owner: Handle,
+        visual: Visual,
+        options: OverlayOptions,
+    ) -> Result<Handle, Error> {
+        if !options.gap.is_finite() || options.gap < 0. {
             return Err(Error::Invalid);
         }
-        let root = self.overlay(owner, width, height, visual, modal, side)?;
-        self.popup.last_mut().unwrap().independent = Some([width, height, gap]);
+        let [w, h] = self.logical_size();
+        let root = self.overlay(
+            owner,
+            options.width.unwrap_or(w),
+            options.height.unwrap_or(h),
+            visual,
+            options.modal,
+            false,
+        )?;
+        self.popup.last_mut().unwrap().independent = Some(options);
+        self.sync_anchored_popups();
         Ok(root)
+    }
+    /// Reposition an open independent overlay without rebuilding its contents.
+    pub fn set_overlay_placement(
+        &mut self,
+        h: Handle,
+        placement: OverlayPlacement,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let options = self
+            .popup
+            .iter_mut()
+            .find(|p| p.root == h)
+            .and_then(|p| p.independent.as_mut())
+            .ok_or(Error::Invalid)?;
+        if options.placement != placement {
+            options.placement = placement;
+            self.dirty = true;
+        }
+        Ok(())
     }
     /// Change the requested logical height of an open anchored popup or overlay.
     /// Pass the returned popup root. Layout applies viewport limits and placement
@@ -82,15 +164,21 @@ impl Scene {
             .iter_mut()
             .find(|p| p.root == h)
             .ok_or(Error::Invalid)?;
-        let requested = if let Some([_, stored, _]) = &mut popup.independent {
-            stored
+        let requested = if let Some(options) = &mut popup.independent {
+            &mut options.height
+        } else if popup.anchored_height.is_some() {
+            &mut popup.anchored_height
         } else {
-            popup.anchored_height.as_mut().ok_or(Error::Invalid)?
+            return Err(Error::Invalid);
         };
-        if *requested != height {
-            *requested = height;
+        if *requested != Some(height) {
+            let was_intrinsic = requested.is_none();
+            *requested = Some(height);
             // Make the new viewport available to the first scroll layout pass.
             let mut style = self.layout.style(h.1).unwrap().clone();
+            if was_intrinsic {
+                style.max_size.height = taffy::style_helpers::auto();
+            }
             style.size.height = length(height.min(limit));
             self.layout.set_style(h.1, style).unwrap();
             self.dirty = true;
@@ -134,20 +222,31 @@ impl Scene {
                 continue;
             };
             let [l, _, r, _] = owner.bounds.edges();
-            let (width, height) = if let Some([width, height, _]) = p.independent {
-                (width, height)
+            let (width, height) = if let Some(options) = p.independent {
+                (options.width, options.height)
             } else if let Some(height) = p.anchored_height {
-                (r.abs_diff(l) as f32 / self.scale, height)
+                (Some(r.abs_diff(l) as f32 / self.scale), Some(height))
             } else {
                 continue;
             };
             let mut style = self.layout.style(p.root.1).unwrap().clone();
-            let size = Size {
-                width: length(width.min(w)),
-                height: length(height.min(h)),
+            let axis = |v: Option<f32>, limit: f32| {
+                v.map_or_else(taffy::style_helpers::auto, |v| length(v.min(limit)))
             };
-            if style.size != size {
+            let size = Size {
+                width: axis(width, w),
+                height: axis(height, h),
+            };
+            let mut max_size = style.max_size;
+            if width.is_none() {
+                max_size.width = length(w);
+            }
+            if height.is_none() {
+                max_size.height = length(h);
+            }
+            if style.size != size || style.max_size != max_size {
                 style.size = size;
+                style.max_size = max_size;
                 self.layout.set_style(p.root.1, style).unwrap();
                 changed = true;
             }
@@ -196,7 +295,7 @@ impl Scene {
             side,
             root,
             owner,
-            restore: self.focused(),
+            restore: Some(self.focused().unwrap_or(owner)),
             anchored_height: None,
             independent: None,
         });
@@ -218,22 +317,37 @@ impl Scene {
         }
         let [l, t, r, b] = self.nodes[&p.owner.1].draw?.clip.edges();
         let [w, h] = self.logical_size();
-        if let Some([_, _, gap]) = p.independent {
+        if let Some(options) = p.independent {
             let [l, t, r, b] = [l, t, r, b].map(|x| x as f32 / self.scale);
-            let place = |a: f32, b: f32, size: f32, limit: f32| {
+            let gap = options.gap;
+            let place = |a: f32, b: f32, size: f32, limit: f32, prefer_before: bool| {
                 let after = limit - b - gap;
                 let before = a - gap;
-                let start = if after >= size || after >= before {
-                    b + gap
+                let use_before = if prefer_before {
+                    before >= size || before >= after
                 } else {
-                    before - size
+                    after < size && before > after
                 };
+                let start = if use_before { before - size } else { b + gap };
                 start.clamp(0., (limit - size).max(0.))
             };
-            return Some(if p.side {
-                (place(l, r, width, w), t.clamp(0., (h - height).max(0.)))
-            } else {
-                (l.clamp(0., (w - width).max(0.)), place(t, b, height, h))
+            let max_x = (w - width).max(0.);
+            return Some(match options.placement {
+                OverlayPlacement::RightStart => (
+                    place(l, r, width, w, false),
+                    t.clamp(0., (h - height).max(0.)),
+                ),
+                OverlayPlacement::TopCenter => (
+                    ((l + r - width) * 0.5).clamp(0., max_x),
+                    place(t, b, height, h, true),
+                ),
+                OverlayPlacement::BottomStart => {
+                    let rtl = self.layout.style(p.owner.1).ok()?.direction.is_rtl();
+                    (
+                        (if rtl { r - width } else { l }).clamp(0., max_x),
+                        place(t, b, height, h, false),
+                    )
+                }
             });
         }
         if p.side {
@@ -252,6 +366,17 @@ impl Scene {
             (t as f32 / self.scale - height - 4.).max(0.)
         };
         Some(((l as f32 / self.scale).min(w - width).max(0.), y))
+    }
+    pub(super) fn dismiss_outside(&mut self) -> bool {
+        let Some(p) = self.popup.last_mut() else {
+            return false;
+        };
+        let restore = p.modal || p.independent.is_none_or(|o| o.restore_on_outside);
+        if !restore {
+            p.restore = None;
+        }
+        self.dismiss();
+        restore
     }
     /// Topmost overlay.
     pub fn active_popup(&self) -> Option<Handle> {
@@ -312,10 +437,11 @@ impl Scene {
                 return;
             }
             self.capture_control(None);
-            let focus = p
-                .restore
-                .filter(|h| self.eligible(*h))
-                .or_else(|| self.eligible(p.owner).then_some(p.owner));
+            let focus = p.restore.and_then(|h| {
+                self.eligible(h)
+                    .then_some(h)
+                    .or_else(|| self.eligible(p.owner).then_some(p.owner))
+            });
             self.focus_control(focus)
         }
     }

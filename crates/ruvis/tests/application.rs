@@ -1923,3 +1923,174 @@ fn pointer_group_is_not_a_button_and_respects_nested_controls() {
     assert!(s.set_pointer_click(group, true).is_err());
     assert_eq!(s.hit_test(10, 10), None);
 }
+
+#[test]
+fn intrinsic_overlay_repositions_without_replacing_focus() {
+    for z in [1, 2] {
+        let mut s = Scene::new(400 * z, 320 * z, z as f32).unwrap();
+        let owner = s
+            .append(s.root(), at(160., 128., 80., 32.), panel())
+            .unwrap();
+        s.control(owner, "Open", Role::Button).unwrap();
+        let after = s
+            .append(s.root(), at(300., 270., 60., 32.), panel())
+            .unwrap();
+        s.control(after, "Other", Role::Button).unwrap();
+        s.render().unwrap();
+        for restore in [false, true] {
+            for exit in [
+                Input::Cancel,
+                Input::Down(1, 1),
+                Input::Down(310 * z as i32, 280 * z as i32),
+            ] {
+                s.dispatch(Input::Tab(false));
+                s.dispatch(Input::Focus(owner));
+                let h = s
+                    .anchored_overlay_with(
+                        owner,
+                        panel(),
+                        OverlayOptions {
+                            placement: OverlayPlacement::TopCenter,
+                            restore_on_outside: restore,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                let body = s
+                    .append(
+                        h,
+                        Style {
+                            flex_direction: FlexDirection::Column,
+                            padding: Rect::length(12.),
+                            gap: Size {
+                                width: length(8.),
+                                height: length(8.),
+                            },
+                            ..Default::default()
+                        },
+                        Visual::Empty,
+                    )
+                    .unwrap();
+                let item = |width| Style {
+                    size: Size {
+                        width: length(width),
+                        height: length(32.),
+                    },
+                    ..Default::default()
+                };
+                let skip = s.append(body, item(60.), panel()).unwrap();
+                s.control(skip, "Unavailable", Role::Button).unwrap();
+                s.set_disabled(skip, true).unwrap();
+                s.set_focusable_disabled(skip, true).unwrap();
+                assert_eq!(s.focus_first_descendant(h).unwrap(), None);
+                assert_eq!(s.focused(), Some(owner));
+                let review = s.append(body, item(80.), panel()).unwrap();
+                s.control(review, "Review", Role::Button).unwrap();
+                assert_eq!(s.focus_first_descendant(h).unwrap(), Some(review));
+                assert_eq!(s.layout_bounds(h).unwrap(), Some([148., 32., 104., 96.]));
+                s.set_overlay_placement(h, OverlayPlacement::BottomStart)
+                    .unwrap();
+                s.render().unwrap();
+                assert_eq!(s.layout_bounds(h).unwrap(), Some([160., 160., 104., 96.]));
+                assert_eq!(s.focused(), Some(review));
+                s.apply(vec![Change::Layout(review, Box::new(item(100.)))])
+                    .unwrap();
+                s.render().unwrap();
+                assert_eq!(s.layout_bounds(h).unwrap(), Some([160., 160., 124., 96.]));
+                s.trace(32);
+                s.dispatch(exit);
+                assert_eq!(s.active_popup(), None);
+                match exit {
+                    Input::Cancel => assert_eq!(s.focused(), Some(owner)),
+                    Input::Down(1, 1) => assert_eq!(s.focused(), restore.then_some(owner)),
+                    Input::Down(x, y) => {
+                        assert_eq!(s.focused(), Some(after));
+                        assert_eq!(s.dispatch(Input::Up(x, y)), Some(after));
+                        if !restore {
+                            assert!(!s.records().any(|r| r.event == Event::Focus(Some(owner))));
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                assert!(
+                    s.set_overlay_placement(h, OverlayPlacement::TopCenter)
+                        .is_err()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn overlay_preference_flips_and_clamps_intrinsic_axes() {
+    let mut s = Scene::new(200, 120, 1.).unwrap();
+    let owner = s.append(s.root(), at(160., 4., 32., 20.), panel()).unwrap();
+    s.control(owner, "Anchor", Role::Button).unwrap();
+    s.render().unwrap();
+    let h = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                placement: OverlayPlacement::TopCenter,
+                gap: 4.,
+                height: Some(40.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let body = s
+        .append(
+            h,
+            Style {
+                size: Size {
+                    width: length(100.),
+                    height: length(20.),
+                },
+                ..Default::default()
+            },
+            panel(),
+        )
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap(), Some([100., 28., 100., 40.]));
+    s.set_overlay_placement(h, OverlayPlacement::RightStart)
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap(), Some([56., 4., 100., 40.]));
+    let mut rtl = at(100., 90., 32., 20.);
+    rtl.direction = taffy::Direction::Rtl;
+    s.apply(vec![Change::Layout(owner, Box::new(rtl))]).unwrap();
+    s.set_overlay_placement(h, OverlayPlacement::BottomStart)
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap(), Some([32., 46., 100., 40.]));
+    s.apply(vec![Change::Layout(
+        body,
+        Box::new(Style {
+            size: Size {
+                width: length(350.),
+                height: length(20.),
+            },
+            ..Default::default()
+        }),
+    )])
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap(), Some([0., 46., 200., 40.]));
+    let popup = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(60.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.render().unwrap();
+    s.set_anchored_height(popup, 180.).unwrap();
+    s.resize(300, 240, 1.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(popup).unwrap().unwrap()[3], 180.);
+}

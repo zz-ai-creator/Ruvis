@@ -21,6 +21,7 @@ mod forms;
 pub use contract::*;
 mod clock;
 mod popup;
+pub use popup::{OverlayOptions, OverlayPlacement};
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;

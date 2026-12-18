@@ -723,6 +723,24 @@ impl Scene {
         self.input.modality
     }
 
+    /// Focus the first enabled sequential descendant in display order.
+    /// Returns None without changing focus when no candidate is available.
+    pub fn focus_first_descendant(&mut self, root: Handle) -> Result<Option<Handle>, Error> {
+        self.check(root)?;
+        self.resolve_layout(&mut Stats::default())?;
+        let Some(index) = self.list.iter().position(|d| d.node == root) else {
+            return Ok(None);
+        };
+        let end = self.nodes[&root.1].end;
+        let first = self.list[index + 1..end]
+            .iter()
+            .map(|d| d.node)
+            .find(|&h| self.sequential(h) && !self.nodes[&h.1].disabled);
+        if let Some(h) = first {
+            self.focus_preserving_modality(h)?;
+        }
+        Ok(first)
+    }
     /// Focus a newly mounted control while keeping pointer or keyboard modality.
     pub fn focus_preserving_modality(&mut self, h: Handle) -> Result<(), Error> {
         self.check(h)?;
@@ -1011,11 +1029,11 @@ impl Scene {
                 }
                 Input::Blur => while self.dismiss() {},
                 Input::Down(x, y) if self.outside(x, y) => {
-                    let independent = self.dismiss_on_tab();
+                    let mut restore_blank = self.dismiss_on_tab();
                     loop {
                         let modal = self.popup.last().unwrap().modal;
                         let parent = self.popup_parent();
-                        self.dismiss();
+                        restore_blank &= self.dismiss_outside();
                         if modal {
                             return None;
                         }
@@ -1024,7 +1042,7 @@ impl Scene {
                             break;
                         }
                     }
-                    if independent && self.hit_test(x, y).is_none() {
+                    if restore_blank && self.hit_test(x, y).is_none() {
                         return None;
                     }
                 }
