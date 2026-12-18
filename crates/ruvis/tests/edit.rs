@@ -295,3 +295,105 @@ fn selection_composites_over_the_current_surface_and_preserves_unselected_ink() 
         assert!(s.pixels().contains(&0xff0000));
     }
 }
+
+#[test]
+fn keyboard_history_groups_typing_until_navigation_or_replacement() {
+    let mut e = Editor::new("");
+    for op in [Type("A".into()), Type("B".into()), Right(false)] {
+        e.apply(op);
+    }
+    e.apply(Undo);
+    assert_eq!(e.text(), "");
+    e.apply(Redo);
+    assert_eq!(e.text(), "AB");
+    e.apply(Left(false));
+    e.apply(Type("é".into()));
+    e.apply(Type("🙂".into()));
+    assert_eq!(e.text(), "Aé🙂B");
+    e.apply(Undo);
+    assert_eq!(e.text(), "AB");
+    e.apply(All);
+    e.apply(Type("C".into()));
+    e.apply(Type("D".into()));
+    e.apply(Redo);
+    assert_eq!(e.text(), "CD");
+    e.apply(Undo);
+    assert_eq!(e.selected(), "AB");
+    e.apply(Undo);
+    assert_eq!(e.text(), "");
+    e.apply(Redo);
+    e.apply(Redo);
+    assert_eq!(e.text(), "CD");
+    e.apply(Type("E".into()));
+    e.apply(Undo);
+    assert_eq!(e.text(), "CD");
+}
+
+#[test]
+fn clipboard_and_composition_have_independent_history() {
+    let mut e = Editor::new("");
+    for op in [
+        Type("a".into()),
+        Paste("b".into()),
+        Type("c".into()),
+        Preedit("ni".into(), None),
+        Commit("你".into()),
+        Type("x".into()),
+        Left(true),
+        Cut,
+        Type("y".into()),
+    ] {
+        e.apply(op);
+    }
+    assert_eq!(e.text(), "abc你y");
+    for expected in ["abc你", "abc你x", "abc你", "abc", "ab", "a", ""] {
+        e.apply(Undo);
+        assert_eq!(e.text(), expected);
+    }
+    for expected in ["a", "ab", "abc", "abc你", "abc你x", "abc你", "abc你y"] {
+        e.apply(Redo);
+        assert_eq!(e.text(), expected);
+    }
+}
+
+#[test]
+fn typing_history_breaks_on_focus_change_and_deletion() {
+    let mut s = Scene::new(160, 60, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(140.),
+                    height: length(32.),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    s.text_field(h, "Name", "").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    s.edit(Type("A".into()));
+    s.edit(Type("B".into()));
+    s.dispatch(Input::Activate);
+    s.edit(Undo);
+    assert_eq!(s.editor(h).unwrap().text(), "");
+    s.edit(Redo);
+    assert_eq!(s.editor(h).unwrap().text(), "AB");
+    s.edit(Type("C".into()));
+    s.dispatch(Input::Blur);
+    s.dispatch(Input::Focus(h));
+    s.edit(Type("D".into()));
+    s.edit(Undo);
+    assert_eq!(s.editor(h).unwrap().text(), "ABC");
+    s.edit(Backspace);
+    s.edit(Backspace);
+    s.edit(Type("E".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "AE");
+    s.edit(Undo);
+    assert_eq!(s.editor(h).unwrap().text(), "ABC");
+    s.edit(Undo);
+    assert_eq!(s.editor(h).unwrap().text(), "AB");
+}

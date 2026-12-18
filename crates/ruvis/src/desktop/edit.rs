@@ -166,7 +166,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                         }
                         if let Some(cb) = &mut self.clipboard {
                             if cb.set_text(selected).is_ok() && c.eq_ignore_ascii_case("x") {
-                                self.edit(Edit::Delete)
+                                self.edit(Edit::Cut)
                             }
                         }
                     }
@@ -176,7 +176,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                         }
                         if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok())
                         {
-                            self.edit(Edit::Commit(text))
+                            self.edit(Edit::Paste(text))
                         }
                     }
                     _ => {}
@@ -192,7 +192,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 self.edit(Edit::Down(shift))
             }
             Key::Named(NamedKey::Enter) if editor.is_multiline() => {
-                self.edit(Edit::Commit("\n".into()))
+                self.edit(Edit::Type("\n".into()))
             }
             Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left(shift)),
             Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right(shift)),
@@ -202,7 +202,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
             _ => {
                 if let Some(text) = event.text {
-                    self.edit(Edit::Commit(text.to_string()))
+                    self.edit(Edit::Type(text.to_string()))
                 }
             }
         }

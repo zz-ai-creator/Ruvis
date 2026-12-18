@@ -5,8 +5,14 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Text editing commands. Movement is by extended grapheme cluster.
 #[derive(Debug)]
 pub enum Edit {
-    /// Insert text or commit the current composition.
+    /// Insert ordinary keyboard text, grouping consecutive edits for undo.
+    Type(String),
+    /// Insert text or commit the current composition as one independent step.
     Commit(String),
+    /// Insert clipboard text as an independent undo step.
+    Paste(String),
+    /// Remove the selection after a successful clipboard copy.
+    Cut,
     /// Temporary composition and optional UTF-8 cursor range.
     Preedit(String, Option<(usize, usize)>),
     /// Discard the composition without modifying the backing text.
@@ -64,6 +70,13 @@ impl State {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Typing {
+    Insert,
+    Backward,
+    Forward,
+}
+
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
@@ -86,6 +99,7 @@ pub struct Editor {
     pub(super) origin: [f32; 2],
 
     state: State,
+    typing: Option<Typing>,
     undo: Vec<State>,
     redo: Vec<State>,
     composition: Option<(String, Option<(usize, usize)>)>,
@@ -328,16 +342,31 @@ impl Editor {
             .take_while(|j| *j <= i)
             .last()
             .unwrap_or(0);
+        self.typing = None;
         self.state.mov(at, extend)
     }
-    fn replace(&mut self, range: Range<usize>, v: &str) {
+    fn replace(&mut self, range: Range<usize>, v: &str, next: Option<Typing>) {
         if range.is_empty() && v.is_empty() {
             return;
         }
-        if self.undo.len() == 100 {
-            self.undo.remove(0);
+        // Deleting and typing a replacement form one edit. Starting a
+        // deletion after insertion preserves the just-typed text for undo.
+        let extend = matches!(
+            (self.typing, next),
+            (Some(_), Some(Typing::Insert))
+                | (
+                    Some(Typing::Backward),
+                    Some(Typing::Backward | Typing::Forward)
+                )
+                | (Some(Typing::Forward), Some(Typing::Forward))
+        );
+        if !extend {
+            if self.undo.len() == 100 {
+                self.undo.remove(0);
+            }
+            self.undo.push(self.state.clone());
         }
-        self.undo.push(self.state.clone());
+        self.typing = next;
         self.redo.clear();
         let pos = range.start + v.len();
         self.state.text.replace_range(range, v);
@@ -355,7 +384,15 @@ impl Editor {
         if self.read_only
             && matches!(
                 cmd,
-                Commit(..) | Preedit(..) | Backspace | Delete | Undo | Redo
+                Type(..)
+                    | Commit(..)
+                    | Paste(..)
+                    | Cut
+                    | Preedit(..)
+                    | Backspace
+                    | Delete
+                    | Undo
+                    | Redo
             )
         {
             return;
@@ -363,8 +400,29 @@ impl Editor {
         if self.composition.take().is_some() {
             self.stops.clear()
         }
-        if !self.password && self.navigate(&cmd) {
+        if !matches!(
+            cmd,
+            Left(_) | Right(_) | Home(_) | End(_) | Up(_) | Down(_) | All
+        ) {
+            self.apply_command(cmd);
             return;
+        }
+        let before = (self.state.anchor, self.state.pos);
+        if self.password || !self.navigate(&cmd) {
+            self.apply_command(cmd);
+        }
+        if before != (self.state.anchor, self.state.pos) {
+            self.typing = None;
+        }
+    }
+    fn apply_command(&mut self, cmd: Edit) {
+        use Edit::*;
+        let typing = matches!(cmd, Type(_));
+        if matches!(
+            cmd,
+            Preedit(..) | Cancel | Commit(_) | Paste(_) | Cut | Undo | Redo
+        ) {
+            self.typing = None;
         }
         if !matches!(cmd, Edit::Cancel | Edit::All) {
             self.stops.clear()
@@ -378,10 +436,15 @@ impl Editor {
                 self.composition = Some((v, cursor));
             }
             Preedit(..) => {}
-            Commit(v) => {
+            Type(v) | Commit(v) | Paste(v) => {
                 let v = if self.multi { lines(&v) } else { clean(&v) };
                 if !v.is_empty() {
-                    self.replace(r, &v)
+                    self.replace(r, &v, typing.then_some(Typing::Insert))
+                }
+            }
+            Cut => {
+                if !self.password {
+                    self.replace(r, "", None);
                 }
             }
             Backspace | Delete => {
@@ -392,7 +455,15 @@ impl Editor {
                 } else {
                     s.pos..s.next()
                 };
-                self.replace(r, "")
+                self.replace(
+                    r,
+                    "",
+                    Some(if matches!(cmd, Backspace) {
+                        Typing::Backward
+                    } else {
+                        Typing::Forward
+                    }),
+                )
             }
             Left(e) => s.mov(
                 if !e && !r.is_empty() {
