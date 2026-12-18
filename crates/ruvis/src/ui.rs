@@ -229,7 +229,7 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
-    tracks: [Option<ClockId>; 4],
+    tracks: [Option<ClockId>; 5],
     layer_density: u32,
     fit: ImageFit,
     image_box: Option<Box<[[f32; 4]; 2]>>,
@@ -321,7 +321,7 @@ impl Node {
     }
     fn new(visual: Visual) -> Self {
         Self {
-            tracks: [None; 4],
+            tracks: [None; 5],
             layer_density: 1,
             fit: Default::default(),
             image_box: None,
@@ -997,6 +997,41 @@ impl Scene {
             return Err(Error::Surface);
         }
         self.render_to(Self::submit)
+    }
+    /// Resolve pending layout without consuming damage or painting. Returns
+    /// the logical border-box width even for clipped and zero-width boxes.
+    pub fn resolved_width(&mut self, h: Handle) -> Result<f32, Error> {
+        self.check(h)?;
+        self.resolve_layout(&mut Stats::default())?;
+        self.check(h)?;
+        Ok(self.layout.layout(h.1).unwrap().size.width)
+    }
+    /// Current absolute width track value, or last layout width for automatic sizes.
+    pub fn sampled_width(&self, h: Handle) -> Option<f32> {
+        self.check(h).ok()?;
+        let width = self.layout.style(h.1).ok()?.size.width;
+        if width.tag() == taffy::Dimension::length(0.).tag() {
+            Some(width.value())
+        } else {
+            Some(self.width_dimension(h))
+        }
+    }
+    fn width_dimension(&self, h: Handle) -> f32 {
+        let layout = self.layout.layout(h.1).unwrap();
+        let size = layout.size.width;
+        if self.layout.style(h.1).unwrap().box_sizing == taffy::BoxSizing::ContentBox {
+            let edges = layout.padding + layout.border;
+            (size - edges.left - edges.right).max(0.)
+        } else {
+            size
+        }
+    }
+    /// Current percentage track as a fraction of the containing block.
+    /// Unlike sampled_width, this needs no layout pass after a clock tick.
+    pub fn sampled_width_percent(&self, h: Handle) -> Option<f32> {
+        self.check(h).ok()?;
+        let w = self.layout.style(h.1).ok()?.size.width;
+        (w.tag() == taffy::Dimension::percent(0.).tag()).then(|| w.value())
     }
     /// Resolve pending layout without consuming damage or painting. Returns
     /// the logical border-box height even for clipped and zero-height boxes.

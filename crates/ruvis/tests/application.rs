@@ -1581,3 +1581,108 @@ fn required_description_is_distinct_from_name_and_value() {
     assert_eq!(s.accessible_description(h), None);
     assert!(s.set_required(h, true).is_err());
 }
+
+#[test]
+fn percentage_width_track_follows_resize_and_restarts_from_current_fraction() {
+    let mut s = Scene::new(600, 120, 1.).unwrap();
+    let parent = s
+        .append(s.root(), at(0., 0., 200., 80.), Visual::Empty)
+        .unwrap();
+    let bar = |fraction| {
+        let mut style = at(0., 0., 0., 20.);
+        style.size.width = percent(fraction);
+        style
+    };
+    let h = s.append(parent, bar(0.75), panel()).unwrap();
+    let ms = Duration::from_millis;
+    let start = Instant::now();
+    s.set_clock_time(Some(start));
+    let old = s
+        .transition_width_percent(h, 0.25, ms(100), Easing::Linear)
+        .unwrap();
+    assert_eq!(s.sampled_width_percent(h), Some(0.25));
+    assert_eq!(s.resolved_width(h).unwrap(), 50.);
+    s.tick(start + ms(50));
+    assert_eq!(s.sampled_width_percent(h), Some(0.5));
+    s.apply(vec![Change::Layout(
+        parent,
+        Box::new(at(0., 0., 400., 80.)),
+    )])
+    .unwrap();
+    assert_eq!(s.resolved_width(h).unwrap(), 200.);
+    let from = s.sampled_width_percent(h).unwrap();
+    s.apply(vec![Change::Layout(h, Box::new(bar(0.)))]).unwrap();
+    s.set_clock_time(Some(start + ms(50)));
+    s.transition_width_percent(h, from, ms(100), Easing::Linear)
+        .unwrap();
+    assert!(!s.stop(old));
+    s.tick(start + ms(100));
+    assert_eq!(s.resolved_width(h).unwrap(), 100.);
+    s.tick(start + ms(150));
+    assert_eq!(s.sampled_width_percent(h), Some(0.));
+    assert_eq!(s.resolved_width(h).unwrap(), 0.);
+    assert!(s.snapshot().is_none());
+}
+
+#[test]
+fn width_track_restores_percentage_and_respects_box_sizing() {
+    let ms = Duration::from_millis;
+    for sizing in [BoxSizing::ContentBox, BoxSizing::BorderBox] {
+        let mut s = Scene::new(500, 200, 1.).unwrap();
+        let p = s
+            .append(s.root(), at(0., 0., 200., 100.), Visual::Empty)
+            .unwrap();
+        let mut style = at(0., 0., 0., 40.);
+        style.size.width = percent(0.5);
+        style.box_sizing = sizing;
+        style.padding = Rect::length(5.);
+        style.border = Rect::length(2.);
+        let h = s.append(p, style, panel()).unwrap();
+        let extra = if sizing == BoxSizing::ContentBox {
+            14.
+        } else {
+            0.
+        };
+        let start = Instant::now();
+        s.set_clock_time(Some(start));
+        s.transition_width(h, 20., ms(100), Easing::Linear).unwrap();
+        s.transition_height(h, 20., ms(100), Easing::Linear)
+            .unwrap();
+        assert_eq!(s.sampled_width(h), Some(20.));
+        s.tick(start + ms(50));
+        assert_eq!(s.sampled_width(h), Some(60.));
+        assert_eq!(s.resolved_width(h).unwrap(), 60. + extra);
+        assert_eq!(s.sampled_height(h), Some(30.));
+        s.tick(start + ms(100));
+        assert_eq!(s.sampled_width_percent(h), Some(0.5));
+        s.apply(vec![Change::Layout(p, Box::new(at(0., 0., 400., 100.)))])
+            .unwrap();
+        assert_eq!(s.resolved_width(h).unwrap(), 200. + extra);
+        assert_eq!(s.sampled_width(h), Some(200.));
+    }
+}
+
+#[test]
+fn width_track_cancellation_preserves_new_layout() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 100., 30.), panel()).unwrap();
+    let ms = Duration::from_millis;
+    let start = Instant::now();
+    s.set_clock_time(Some(start));
+    assert!(
+        s.transition_width_percent(h, 0., ms(100), Easing::Linear)
+            .is_err()
+    );
+    assert!(
+        s.transition_width(h, f32::NAN, ms(100), Easing::Linear)
+            .is_err()
+    );
+    let clock = s.transition_width(h, 0., ms(100), Easing::In).unwrap();
+    s.tick(start + ms(50));
+    assert_eq!(s.sampled_width(h), Some(25.));
+    assert!(s.stop(clock));
+    s.apply(vec![Change::Layout(h, Box::new(at(0., 0., 77., 30.)))])
+        .unwrap();
+    s.tick(start + ms(100));
+    assert_eq!(s.resolved_width(h).unwrap(), 77.);
+}

@@ -108,3 +108,9 @@ Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会�
 `Scene::set_radial_mask(handle, Some(mask))` 在边框盒内对整个绘制子树应用遮罩。传入 `None` 可清除遮罩。布局和命中测试保持不变。软件和 GLES 合成器将遮罩与圆角裁剪覆盖率、组透明度相乘。原生子窗口不参与合成。
 
 `RadialMask` 的 `center` 以边框盒左上角为原点，按宽高比例定位，再加上带符号的逻辑像素偏移 `offset`。`radii` 是两个非负且严格递增的逻辑像素半径。`alpha` 的两个值均在 [0, 1] 内。透明度在两个停点之间线性变化，范围外保持端点值。要从右下角向内定位透明圆心，可用 `center: [1., 1.]`、负偏移和 `alpha: [0., 1.]`。
+
+## 宽度过渡
+
+应用新目标样式前先读取当前宽度。两端均为百分比时，用 `sampled_width_percent(h)` 取得当前比例，应用目标后调用 `transition_width_percent(h, from, duration, ease)`。比例 0.25 表示 25%。每一帧都按当前包含块计算，父级改变尺寸时会同步调整。
+
+其他单位先调用 `resolved_width(h)` 更新布局，无需绘制，再用 `sampled_width(h)` 读取符合盒模型的起始值。应用目标样式后调用 `transition_width(h, from, duration, ease)`。动画期间使用测量时的终点宽度，最后一帧恢复原目标单位。两种接口都会替换当前宽度时钟，保留高度动画。若只取消过渡，请先调用 `stop(clock)`，再应用新样式。

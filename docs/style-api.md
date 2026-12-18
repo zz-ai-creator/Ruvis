@@ -137,3 +137,9 @@ See the [software benchmark](baseline.md).
 `Scene::set_radial_mask(handle, Some(mask))` masks the whole painted subtree within its border box. Use `None` to clear it. Layout and hit testing stay unchanged. The software and GLES compositors multiply the mask by the rounded clip and group opacity. Native child windows do not participate.
 
 `RadialMask` uses a fractional border-box `center` measured from the top left plus signed logical pixel `offset`. The two `radii` must be nonnegative and strictly increasing in logical pixels. The two `alpha` values are in [0, 1]. Alpha varies linearly between stops and stays constant outside them. For a transparent center inset from the bottom right, use `center: [1., 1.]`, negative offsets and `alpha: [0., 1.]`.
+
+## Width transitions
+
+Read the current width before applying a new target style. When both endpoints are percentages, use `sampled_width_percent(h)` and pass the fraction to `transition_width_percent(h, from, duration, ease)` after applying the target. A fraction of 0.25 means 25%. Each frame uses the current containing block, even after a resize.
+
+For other units, call `resolved_width(h)` to refresh layout without painting, then read `sampled_width(h)` for the box-sizing-aware starting value. Apply the target style and call `transition_width(h, from, duration, ease)`. The measured endpoint stays fixed until the last sample restores the target dimension. Both methods replace the current width clock without interrupting height. To cancel without starting a replacement, call `stop(clock)` before applying the new style.

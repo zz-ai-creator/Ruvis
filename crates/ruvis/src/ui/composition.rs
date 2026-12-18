@@ -200,6 +200,82 @@ impl Scene {
     ) -> Result<ClockId, Error> {
         self.transition_eased(h, target, duration, Easing::Linear)
     }
+    /// Animate from a logical width to the applied style. The last sample
+    /// restores the original dimension, including auto and percentage widths.
+    pub fn transition_width(
+        &mut self,
+        h: Handle,
+        from: f32,
+        duration: Duration,
+        ease: Easing,
+    ) -> Result<ClockId, Error> {
+        self.width_track(h, from, duration, ease, false)
+    }
+
+    /// Interpolate fractions against the current containing block. Apply a
+    /// percentage width first. A start of 0.25 represents 25 percent.
+    pub fn transition_width_percent(
+        &mut self,
+        h: Handle,
+        from: f32,
+        duration: Duration,
+        ease: Easing,
+    ) -> Result<ClockId, Error> {
+        self.width_track(h, from, duration, ease, true)
+    }
+
+    fn width_track(
+        &mut self,
+        h: Handle,
+        from: f32,
+        duration: Duration,
+        ease: Easing,
+        relative: bool,
+    ) -> Result<ClockId, Error> {
+        if !ease.valid() || !from.is_finite() || from < 0. || duration.is_zero() {
+            return Err(Error::Invalid);
+        }
+        self.check(h)?;
+        let end = if relative {
+            self.sampled_width_percent(h)
+                .filter(|v| v.is_finite() && *v >= 0.)
+                .ok_or(Error::Invalid)?
+        } else {
+            self.resolved_width(h)?;
+            self.width_dimension(h)
+        };
+        let target = self.layout.style(h.1).unwrap().size.width;
+        let dimension = if relative {
+            taffy::Dimension::percent
+        } else {
+            taffy::Dimension::length
+        };
+        let next = self.animate(h, duration, move |s, h, t| {
+            let width = if t >= 1. {
+                target
+            } else {
+                let v = ease.sample(t);
+                dimension((from * (1. - v) + end * v).max(0.))
+            };
+            let _ = s.apply_width_sample(h, width);
+        })?;
+        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[4].replace(next) {
+            self.stop(old);
+        }
+        self.apply_width_sample(h, dimension(from))?;
+        Ok(next)
+    }
+
+    fn apply_width_sample(&mut self, h: Handle, width: taffy::Dimension) -> Result<(), Error> {
+        let mut style = self.layout.style(h.1).unwrap().clone();
+        if let Some((replaced, ratio)) = self.nodes[&h.1].picture_style {
+            style.item_is_replaced = replaced;
+            style.aspect_ratio = ratio;
+        }
+        style.size.width = width;
+        self.apply(vec![Change::Layout(h, Box::new(style))])
+    }
+
     /// Measure the current target style without painting, animate from a
     /// logical height, and restore the target dimension on the last frame.
     pub fn transition_height(
