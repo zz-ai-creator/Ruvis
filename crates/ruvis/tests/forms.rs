@@ -187,3 +187,45 @@ fn controls_angle() {
         );
     }
 }
+
+#[test]
+fn disabled_button_solid_rim_keeps_its_border_color() {
+    for scale in [1, 2] {
+        let width = 80 * scale;
+        let mut s = Scene::new(width, 32 * scale, scale as f32).unwrap();
+        s.apply(vec![Change::Visual(
+            s.root(),
+            Visual::Panel(Ink::Rgb(0), 0.),
+        )])
+        .unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(80.),
+                        height: length(32.),
+                    },
+                    border: Rect::length(1.),
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xeeeeee), 2.),
+            )
+            .unwrap();
+        s.control(h, "Continue", Role::Button).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0xd0d0d0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_disabled(h, true).unwrap();
+        s.render().unwrap();
+        for y in 0..scale {
+            assert_eq!(s.pixels()[(16 * scale * width + y) as usize], 0xd0d0d0);
+            assert_eq!(s.pixels()[(y * width + width / 2) as usize], 0xd0d0d0);
+        }
+    }
+}

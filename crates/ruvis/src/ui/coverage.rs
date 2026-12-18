@@ -176,7 +176,7 @@ fn wedge([l, r]: Point, inv: f32, x: f32, full: i32, right: bool, overlap: bool)
                 // When both boundary wedges touch the same column, remove
                 // each excluded area from the full mask before accumulation.
                 if overlap {
-                    return full - (((1. - extent) * 256.) as i32 * full >> 8);
+                    return full - ((((1. - extent) * 256.) as i32 * full) >> 8);
                 }
                 return ((extent * 256.) as i32 * if full == 255 { 256 } else { full }) >> 8;
             }

@@ -2000,7 +2000,9 @@ impl Scene {
                             let face = coverage::edge(d + stroke * 0.5);
                             let rim = coverage::band(d, d + stroke);
                             let border = n.decoration.border.unwrap();
-                            if n.disabled
+                            if rim >= 1. {
+                                *dst = solid(border, accent);
+                            } else if n.disabled
                                 && ink == Ink::Rgb(0xeeeeee)
                                 && border == Ink::Rgb(0xd0d0d0)
                             {

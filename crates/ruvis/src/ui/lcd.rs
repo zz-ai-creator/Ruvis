@@ -145,9 +145,81 @@ pub(super) struct Layer {
     colors: Vec<(usize, u32)>,
     rules: Vec<([i32; 4], [u8; 4])>,
 }
-/// Emit solid rectangles and fractional horizontal edge coverage for a rule.
-/// The middle subpixel represents the pixel center. Exclude glyphs crossing
-/// the rule, with one stroke width of clearance on either side.
+// Measure the ink crossing the underline in font space. RGB filtering can
+// extend into a neighboring pixel, especially for slanted descenders.
+fn ink_span(
+    system: &FontSystem,
+    cache: &mut swash::scale::ScaleContext,
+    key: CacheKey,
+    top: f32,
+    bottom: f32,
+) -> Option<(f32, f32)> {
+    use swash::zeno::{Command, PathData, Point};
+    let face = system.faces.get(key.font_id)?;
+    let mut scaler = cache
+        .builder(face.font())
+        .size(f32::from_bits(key.font_size_bits))
+        .normalized_coords(&face.coords)
+        .build();
+    let outline = scaler.scale_outline(key.glyph_id)?;
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut segment = |a: Point, b: Point| {
+        let (a, b) = if a.y < b.y { (a, b) } else { (b, a) };
+        if a.y > top || b.y < bottom {
+            return;
+        }
+        if a.y == b.y {
+            lo = lo.min(a.x.min(b.x));
+            hi = hi.max(a.x.max(b.x));
+            return;
+        }
+        for y in [bottom.max(a.y), top.min(b.y)] {
+            let x = a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y));
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+    };
+    let mut start = Point::new(0., 0.);
+    let mut prev = start;
+    for op in outline.path().commands() {
+        let anchor = prev;
+        let mut line = |p| {
+            segment(prev, p);
+            prev = p;
+        };
+        match op {
+            Command::MoveTo(p) => {
+                start = p;
+                prev = p;
+            }
+            Command::LineTo(p) => line(p),
+            Command::Close => line(start),
+            Command::QuadTo(a, b) => {
+                for i in 1..=16 {
+                    let t = i as f32 / 16.;
+                    let u = 1. - t;
+                    line(anchor * (u * u) + a * (2. * t * u) + b * (t * t));
+                }
+            }
+            Command::CurveTo(a, b, c) => {
+                for i in 1..=24 {
+                    let t = i as f32 / 24.;
+                    let u = 1. - t;
+                    line(
+                        anchor * (u * u * u)
+                            + a * (3. * t * u * u)
+                            + b * (3. * t * t * u)
+                            + c * (t * t * t),
+                    );
+                }
+            }
+        }
+    }
+    (lo < hi).then_some((lo, hi))
+}
+
+/// Emit rule rectangles with fractional edge coverage. Leave one stroke
+/// width of clearance on either side of intersecting glyphs.
 pub(super) fn underline(
     rule: &text::Underline,
     line: &text::Line,
@@ -158,6 +230,7 @@ pub(super) fn underline(
     let [_, t, _, b] = rule.bounds(origin);
     let (start, end) = (origin.0 + rule.x, origin.0 + rule.end);
     let mut gaps = Vec::new();
+    let mut outlines = None;
     for glyph in &line.glyphs {
         let Some(g) = cache.glyph(system, glyph.physical(origin)) else {
             continue;
@@ -175,6 +248,21 @@ pub(super) fn underline(
             }
         }
         if left < right {
+            // Include the adjacent raster rows when testing the unhinted path.
+            let base = origin.1 + glyph.y;
+            let scaler = outlines.get_or_insert_with(swash::scale::ScaleContext::new);
+            if let Some((l, r)) = ink_span(
+                system,
+                scaler,
+                g.key,
+                base - t as f32 + 0.5,
+                base - b as f32 - 0.5,
+            ) {
+                // Each horizontal RGB sample spans one third of a pixel.
+                const HALF_SAMPLE: f32 = 0.5 / 3.;
+                left = (origin.0 + glyph.x + l - HALF_SAMPLE).floor() as i32;
+                right = (origin.0 + glyph.x + r + HALF_SAMPLE).ceil() as i32;
+            }
             gaps.push((left - (b - t), right + (b - t)));
         }
     }

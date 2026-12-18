@@ -26,8 +26,8 @@ pub(super) struct Glyph {
     pub font_id: usize,
     pub glyph_id: u16,
     size: f32,
-    x: f32,
-    y: f32,
+    pub(super) x: f32,
+    pub(super) y: f32,
 }
 impl Glyph {
     pub fn physical(&self, origin: (f32, f32)) -> PhysicalGlyph {
@@ -91,7 +91,7 @@ impl Buffer {
 }
 pub(super) struct Face {
     pub data: FontData,
-    coords: Vec<i16>,
+    pub(super) coords: Vec<i16>,
     key: swash::CacheKey,
     offset: u32,
     #[cfg(windows)]
