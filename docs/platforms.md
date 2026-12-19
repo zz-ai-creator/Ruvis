@@ -1,4 +1,4 @@
-# Platform rendering probes
+# Platform backends and runtime checks
 
 [Documentation](README.md) · [简体中文](platforms.zh-CN.md)
 
@@ -44,3 +44,5 @@ python tools/platform/browser.py /path/to/chrome target/wasm32-unknown-unknown/d
 The runner embeds WebAssembly and the existing GLES fill shaders in a local page. Canvas 2D displays a reference raster computed by the WebAssembly fixture. WebGL2 draws commands exported from that same fixture and validates RGBA readback with the row order reversed. The browser owns the graphics implementation and may use software. Even a renderer string mentioning ANGLE does not qualify as a native ANGLE result.
 
 This probe covers geometry, opaque fills and readback. For retained scenes, editing, text, SVG, scrolling and context loss, run [Browser Settings](web-settings.md). Browser accessibility and system IME candidate placement need separate verification.
+
+[WebAssembly and browser input](web-settings.md) · [Windows GLES and ANGLE D3D11](gles.md) · [Unsupported and unverified capabilities](limitations.md)

@@ -1,23 +1,50 @@
-# Ruvis 文档
+# Ruvis 技术文档
 
-[项目概览](../README.zh-CN.md) · [English](README.md)
+[项目首页](../README.zh-CN.md) · [English](README.md)
 
-| 目标 | 文档 |
-| --- | --- |
-| 打开原生窗口或离屏运行 | [设置示例与 trace](../README.zh-CN.md) |
-| 在浏览器中运行和测试输入 | [WebAssembly 设置示例](web-settings.zh-CN.md) |
-| 接入场景、输入和外部帧 | [集成契约](integration.zh-CN.md) |
-| 查找布局、文字和绘制能力 | [样式接口](style-api.zh-CN.md) · [能力矩阵](style-capabilities.zh-CN.md) |
-| 检查实际渲染器和运行库 | [平台验证](platforms.zh-CN.md) · [Windows ANGLE](gles.zh-CN.md) |
-| 测量渲染及呈现开销 | [基准工况](baseline.zh-CN.md) · [测量方法](measurements.zh-CN.md) · [纹理对比](../tools/texture-bench/README.md) |
-| 修改引擎 | [贡献指南](../CONTRIBUTING.md) · [Agent 指南](../AGENTS.md) |
+按应用中需要解决的问题选择章节。示例使用当前源码提供的 Rust 接口。
 
-## 一帧如何到达屏幕
+## 入门与集成
 
-宿主通过 [Scene](../crates/ruvis/src/ui.rs) 更新保留的节点。布局阶段计算逻辑边界。渲染阶段将变化映射为物理像素损伤，准备字形和图像，重绘受影响的区域。最后由桌面窗口或浏览器画布呈现。[能力清单](../crates/ruvis/src/ui/contract.rs)描述编译进场景的接口，设备可用性需要在运行时另行确认。
+- [第一个场景](start.zh-CN.md)
+- [场景所有权与帧生命周期](architecture.zh-CN.md)
+- [宿主集成与能力查询](integration.zh-CN.md)
 
-## 设计沿革
+## 几何与文字
 
-[M9 基础架构](m9.zh-CN.md) · [M9 性能优化](performance.zh-CN.md) · [M10 桌面能力](m10.zh-CN.md)
+- [布局、尺寸与溢出](layout.zh-CN.md)
+- [滚动与虚拟列表](lists.zh-CN.md)
+- [文字排版与字形绘制](text.zh-CN.md)
 
-里程碑文档保留各阶段的设计背景。当前功能与部署方式以上面的使用指南为准。
+## 交互
+
+- [指针、键盘与焦点](input.zh-CN.md)
+- [文本编辑与输入法](editor.zh-CN.md)
+- [无障碍与辅助技术](accessibility.zh-CN.md)
+- [弹层、对话框与提示](overlays.zh-CN.md)
+
+## 图像与外部内容
+
+- [图像与资源加载](images.zh-CN.md)
+- [外部窗口与位图表面](surfaces.zh-CN.md)
+- [共享纹理与同步](textures.zh-CN.md)
+
+## 渲染
+
+- [绘制、裁剪与效果](style-api.zh-CN.md)
+- [过渡与动画时钟](motion.zh-CN.md)
+- [损伤、缓存与呈现](rendering.zh-CN.md)
+
+## 宿主与部署
+
+- [桌面事件循环与窗口](desktop.zh-CN.md)
+- [平台后端与运行检查](platforms.zh-CN.md)
+- [Windows GLES 与 ANGLE D3D11](gles.zh-CN.md)
+- [WebAssembly 与浏览器输入](web-settings.zh-CN.md)
+
+## 诊断与能力边界
+
+- [性能分析与基准测试](profiling.zh-CN.md)
+- [未实现与未验证能力](limitations.zh-CN.md)
+
+[贡献指南](../CONTRIBUTING.md)

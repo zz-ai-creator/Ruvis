@@ -1,25 +1,50 @@
 # Ruvis documentation
 
-[Project overview](../README.md) · [简体中文](README.zh-CN.md)
+[Project home](../README.md) · [简体中文](README.zh-CN.md)
 
-## Start here
+Choose a guide by the part of the application you are building. Examples use the Rust API in this source tree.
 
-| Goal | Guide |
-| --- | --- |
-| Open a native window or run offscreen | [Settings and trace](../README.md#run-settings) |
-| Run in a browser and test text input | [WebAssembly Settings](web-settings.md) |
-| Embed a scene, route input or present external frames | [Integration contract](integration.md) |
-| Choose layout, text and paint behavior | [Style API](style-api.md) · [Capability matrix](style-capabilities.md) |
-| Check a renderer and its runtime dependencies | [Platform probes](platforms.md) · [Windows ANGLE](gles.md) |
-| Measure rendering and presentation | [Software and desktop workloads](baseline.md) · [Measurement protocol](measurements.md) · [Texture comparison](../tools/texture-bench/README.md) |
-| Change the engine | [Contributing](../CONTRIBUTING.md) · [Agent guide](../AGENTS.md) |
+## Getting started
 
-## How a frame reaches the screen
+- [Your first scene](start.md)
+- [Scene ownership and frame lifecycle](architecture.md)
+- [Embedding and capability discovery](integration.md)
 
-A host updates retained nodes through [Scene](../crates/ruvis/src/ui.rs). Layout resolves logical bounds. Rendering maps changes to physical damage, prepares glyphs and images, and repaints affected regions. A desktop window or browser canvas presents the result. The [capability list](../crates/ruvis/src/ui/contract.rs) describes the compiled scene interface. Runtime device availability is checked separately.
+## Geometry and text
 
-## Design history
+- [Layout, sizing and overflow](layout.md)
+- [Scrolling and virtual lists](lists.md)
+- [Text layout and glyph rendering](text.md)
 
-[M9 foundations](m9.md) · [M9 performance work](performance.md) · [M10 desktop infrastructure](m10.md)
+## Interaction
 
-These records describe milestones. Use the guides above for current features and deployment.
+- [Pointer, keyboard and focus](input.md)
+- [Text editing and IME](editor.md)
+- [Accessibility and assistive technology](accessibility.md)
+- [Popups, dialogs and tooltips](overlays.md)
+
+## Images and external content
+
+- [Images and resource loading](images.md)
+- [External windows and bitmap surfaces](surfaces.md)
+- [Shared textures and synchronization](textures.md)
+
+## Rendering
+
+- [Painting, clipping and effects](style-api.md)
+- [Transitions and animation clocks](motion.md)
+- [Damage, caches and presentation](rendering.md)
+
+## Hosts and deployment
+
+- [Desktop event loop and windows](desktop.md)
+- [Platform backends and runtime checks](platforms.md)
+- [Windows GLES and ANGLE D3D11](gles.md)
+- [WebAssembly and browser input](web-settings.md)
+
+## Diagnostics and limitations
+
+- [Profiling and benchmarks](profiling.md)
+- [Unsupported and unverified capabilities](limitations.md)
+
+[Contributing](../CONTRIBUTING.md)

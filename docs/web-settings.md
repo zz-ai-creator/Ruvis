@@ -1,4 +1,4 @@
-# Browser Settings
+# WebAssembly and browser input
 
 [Documentation](README.md) · [简体中文](web-settings.zh-CN.md)
 
@@ -37,3 +37,5 @@ and exercises fallback. Clipboard events and IME composition are simulated.
 Verify OS candidate placement separately by moving the caret in both fields,
 starting composition, wrapping a line and scrolling at different browser zoom
 levels. Confirm the popup tracks the insertion point without covering the line.
+
+[Platform backends and runtime checks](platforms.md) · [Text editing and IME](editor.md)

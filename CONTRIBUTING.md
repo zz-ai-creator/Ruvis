@@ -22,6 +22,6 @@ Use the [platform probes](docs/platforms.md) for runtime checks. Hardware tests 
 
 ## Submit a change
 
-Keep changes focused. Include a regression test and the commands used to run it. For rendering changes, attach a small reproducible comparison with the scale and renderer. For performance claims, include a [baseline](docs/baseline.md), workload, warm-up and sample counts. Keep generated output out of source control.
+Keep changes focused. Include a regression test and the commands used to run it. For rendering changes, attach a small reproducible comparison with the scale and renderer. For performance claims, include a [baseline](docs/profiling.md), workload, warm-up and sample counts. Keep generated output out of source control.
 
 The project uses the [MIT license](LICENSE). Preserve third-party notices when changing vendored code, fonts or runtime dependencies.

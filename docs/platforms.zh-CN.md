@@ -1,4 +1,4 @@
-# 平台渲染验证
+# 平台后端与运行检查
 
 [文档导航](README.zh-CN.md) · [English](platforms.md)
 
@@ -29,6 +29,8 @@ cargo run --locked -p ruvis --example platform_probe --features gles -- --window
 
 两种模式都逐像素检查 160 × 96 的非对称场景。窗口模式等待呈现回调，并在 GLES 路径进行诊断读回。结果不包含桌面合成器的最终画面。
 
-[平台工作流](../.github/workflows/platforms.yml) 使用测试浏览器中的配套库。Linux 还在程序旁提供系统 Vulkan 加载器的 `libvulkan.so.1` 和 `libvulkan.so` 链接。独立的 Lavapipe 任务只验证 CPU Vulkan。严格任务拒绝软件设备与回退。Apple 虚拟化设备的结果仅代表该设备。发布应用时另行准备运行库、许可声明和必要的签名。
+[平台工作流](../.github/workflows/platforms.yml) 使用测试浏览器中的配套库。Linux 还在程序旁提供系统 Vulkan 加载器的 `libvulkan.so.1` 和 `libvulkan.so` 链接。独立的 Lavapipe 检查只验证 CPU Vulkan。严格检查拒绝软件设备与回退。Apple 虚拟化设备的结果仅代表该设备。发布应用时另行准备运行库、许可声明和必要的签名。
 
 浏览器基础探针只验证矩形绘制和读回。真实场景、输入、字体和回退见 [WebAssembly 设置示例](web-settings.zh-CN.md)。
+
+[WebAssembly 与浏览器输入](web-settings.zh-CN.md) · [Windows GLES 与 ANGLE D3D11](gles.zh-CN.md) · [未实现与未验证能力](limitations.zh-CN.md)

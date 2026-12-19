@@ -1,6 +1,8 @@
-# Software rendering baseline
+# Profiling and benchmarks
 
-[Documentation](README.md) · [简体中文](baseline.zh-CN.md)
+[Documentation](README.md) · [简体中文](profiling.zh-CN.md)
+
+## Offscreen workload
 
 ```sh
 cargo run --locked --release -p ruvis --features ui --example baseline
@@ -43,7 +45,7 @@ The panel sweep isolates solid fill, square borders, rounded borders, rounded ch
 
 Opaque uniform panels fill the constant interior of each scanline while retaining scalar edge coverage. Transforms, gradients and independent edge colors retain the general path. No previous-frame pixels are copied. The per-scene text metric cache retains at most 1,024 numerical results. Each key admits up to 128 text bytes and 512 bytes of family names and string descriptors. Wrapping and ellipsis retain their width constraint. Cached glyph buffers have a separate 32-entry limit.
 
-## M10-8C desktop baseline
+## Desktop workload
 
 The Windows desktop probe reuses the software fixture without a preliminary offscreen render. It runs in a visible native window. Build with Rust and run the optional matrix driver with Python 3.10 or newer. Install the matched [ANGLE libraries](gles.md) beside the release executable. Replace the sample variables with current decimal DXGI LUIDs and distinct renderer substrings. Omit both GPU arguments for software only.
 
@@ -61,3 +63,18 @@ Use a new output directory. Run on an idle desktop and keep the client unobscure
 - Each run requires 369 acknowledgements. The first frame precedes 166 scroll steps, one queued focus input, 100 single-character commits, 100 full label changes and one recovery edit after a 100 ms UI-thread sleep. Each operation waits for the previous presentation. Scroll and edit operations use the scene API in the frame hook. This measures synthetic updates through a real presentation path.
 - Every frame checks the backend, including renderer identity, D3D11 and fallback status. GPU readback is off. Missing libraries, mismatched devices, fallback, unfinished runs and extra presentations invalidate the matrix.
 - `callback_us` spans dispatch to callback entry, including accessibility and IME synchronization. The first timer starts before scene construction. `interval_us` measures consecutive callback entries and includes the block on recovery. `present_us` covers desktop draw entry through present or swap return, including resizing, frame-hook work, rendering and any synchronous waiting. `queued_us` covers the focus event from Wake::input enqueue to present return. These CPU wall times cannot establish GPU execution time, displayed FPS or input-to-photon latency.
+
+## Measuring Windows processes
+
+Run from the workspace root on an interactive Windows desktop with PowerShell.
+
+```powershell
+./tools/measure.ps1 -Runs 5
+./tools/measure.ps1 -Runs 1 -IdleMs 15000
+```
+
+The runner builds the locked Release settings example, opens one window at a time and closes each automatically. Leave the windows unobstructed and avoid input. Each run starts a new process for the empty host, settings and offscreen scrolling. The Rust workloads can also be run with `cargo run --locked --release --features desktop --example settings -- --measure`, substituting `--empty` or `--scroll`. CPU and memory sampling use the Windows runner.
+
+Divide process CPU time by elapsed time. A value of 100% represents one logical core. Record the renderer, build profile, scale, warm-up, sample count and percentile method. Keep verification readback outside timing loops.
+
+[Damage, caches and presentation](rendering.md) · [Platform backends and runtime checks](platforms.md)

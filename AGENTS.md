@@ -1,6 +1,6 @@
 # Working on Ruvis
 
-Read [the feature table](README.md#choose-a-feature) and [the integration contract](docs/integration.md) before changing public behavior. Use the source and tests for current behavior. M9 and M10 describe earlier design decisions.
+Read [the feature table](README.md#choose-a-feature) and [the integration contract](docs/integration.md) before changing public behavior. Use the source and tests for current behavior. Use [the architecture guide](docs/architecture.md) to trace a frame and [capability boundaries](docs/limitations.md) to identify unsupported configurations.
 
 ## Locate the change
 

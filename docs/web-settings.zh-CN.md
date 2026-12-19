@@ -1,4 +1,4 @@
-# WebAssembly 设置示例
+# WebAssembly 与浏览器输入
 
 [文档导航](README.zh-CN.md) · [English](web-settings.md)
 
@@ -25,3 +25,5 @@ WebGL2 复用 GLES 批次、图集更新和局部重绘。正常呈现无需逐�
 ## 自动化验证
 
 安装 Playwright 和 Pillow 后运行 `python tools/settings/test.py /path/to/chrome`，还可依次追加字体家族名和文件路径。测试记录整图差异，检查文字与 SVG 区域、输入、滚动和回退。组合事件和剪贴板事件由测试模拟，系统候选窗仍需单独验证。
+
+[平台后端与运行检查](platforms.zh-CN.md) · [文本编辑与输入法](editor.zh-CN.md)

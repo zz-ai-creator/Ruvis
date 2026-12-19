@@ -1,6 +1,8 @@
-# 软件渲染基准
+# 性能分析与基准测试
 
-[文档导航](README.zh-CN.md) · [English](baseline.md)
+[文档导航](README.zh-CN.md) · [English](profiling.md)
+
+## 离屏工况
 
 ```sh
 cargo run --locked --release -p ruvis --features ui --example baseline
@@ -23,7 +25,7 @@ cargo run --locked --release -p ruvis --features ui --example baseline
 
 ## 场景计时与面板诊断
 
-渲染前调用 `scene.set_render_timing(true)`，即可从每次返回的 `Stats` 读取墙钟耗时。默认关闭，关闭时各项时长为零。正式性能验收使用关闭计时的结果。
+渲染前调用 `scene.set_render_timing(true)`，即可从每次返回的 `Stats` 读取墙钟耗时。默认关闭，关闭时各项时长为零。基准测试使用关闭计时的结果。
 
 | 字段 | 范围 |
 | --- | --- |
@@ -43,7 +45,7 @@ cargo run --locked --release -p ruvis --features ui --example baseline -- --veri
 
 不透明且边框均匀的面板按扫描线填充覆盖率恒定的中间部分，边缘保留逐像素计算。变换、渐变和独立边色保留通用路径。没有复制上一帧像素。每个场景最多缓存 1,024 份文字数值度量，每个键允许 128 字节文本，字体名与字符串描述符合计最多 512 字节。换行和省略号仍保留宽度约束。字形排版缓冲区独立限制为 32 项。
 
-## M10-8C 桌面窗口基准
+## 桌面窗口工况
 
 Windows 桌面基准复用软件场景，直接在可见原生窗口中绘制首帧。使用 Rust 构建，可选的矩阵脚本需要 Python 3.10 或更高版本。将配套的 [ANGLE 动态库](gles.zh-CN.md) 放在 Release 可执行文件旁。示例中的变量应替换为当前 DXGI 适配器的十进制 LUID，名称使用可区分适配器的渲染器子串。仅测软件时省略两个 GPU 参数。
 
@@ -59,5 +61,20 @@ python tools/desktop_baseline.py $exe target/desktop-results --gpu $integratedLu
 
 - `run_with_frame_at_scale` 将内容缩放固定为 1，要求逻辑和物理尺寸均为 800 × 600。普通窗口继续跟随显示器 DPI。输入法光标位置和无障碍边界均使用客户区物理像素。
 - 每次运行核验 369 次呈现回调，依次为首帧、166 步滚动、一次排队聚焦、100 次单字符提交、100 次整表更新、界面线程休眠 100 ms 后的一次恢复编辑。每步等待上一次呈现完成。滚动与编辑通过帧回调调用场景接口，使用合成操作驱动真实窗口呈现。
-- 逐帧检查后端、渲染器身份、D3D11 和回退状态。关闭 GPU 回读。缺少动态库、设备不匹配、回退、运行不完整或额外呈现均使矩阵验收失败。
+- 逐帧检查后端、渲染器身份、D3D11 和回退状态。关闭 GPU 回读。缺少动态库、设备不匹配、回退、运行不完整或额外呈现均使矩阵检查失败。
 - `callback_us` 从调度到呈现回调入口，包含无障碍和输入法同步，首帧从构建场景前开始。`interval_us` 为相邻回调入口间隔，恢复帧包含阻塞时间。`present_us` 从桌面绘制入口到呈现或交换返回，包含尺寸同步、帧回调、绘制及同步等待。`queued_us` 仅测聚焦事件从 Wake::input 入队到呈现返回。这些 CPU 墙钟时间无法直接推算 GPU 执行时间、实际显示帧率或输入至屏幕可见的延迟。
+
+## Windows 进程测量
+
+在 Windows 交互桌面中从工作区根目录运行 PowerShell。保持窗口可见，测量期间避免输入。
+
+```powershell
+./tools/measure.ps1 -Runs 5
+./tools/measure.ps1 -Runs 1 -IdleMs 15000
+```
+
+脚本使用锁定依赖构建 Release 示例，每轮依次启动空宿主、设置窗口和离屏滚动三个进程，窗口自动关闭。也可分别运行 `cargo run --locked --release --features desktop --example settings -- --measure`，将参数换成 `--empty` 或 `--scroll`。CPU 和内存由 Windows 脚本采样。
+
+进程 CPU 时间除以实际经过时间，100% 对应一个逻辑核心。记录渲染器、构建配置、缩放、预热、样本数量和分位数算法。校验读回放在计时循环之外。
+
+[损伤、缓存与呈现](rendering.zh-CN.md) · [平台后端与运行检查](platforms.zh-CN.md)

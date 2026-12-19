@@ -6,11 +6,11 @@
 
 Build a scene once, update individual nodes and redraw the regions that changed. Ruvis handles layout, text, input, accessibility and rendering. Use it from Rust directly or connect a framework through the [scene API](docs/integration.md).
 
-[简体中文](README.zh-CN.md) · [Documentation](docs/README.md) · [Platform support](docs/platforms.md) · [Examples](crates/ruvis/examples) · [MIT license](LICENSE)
+[简体中文](README.zh-CN.md) · [Documentation](docs/README.md) · [Platform support](docs/platforms.md) · [Examples](crates/ruvis/examples) · [First scene](docs/start.md) · [Limitations](docs/limitations.md) · [MIT license](LICENSE)
 
 ## Run Settings
 
-The [published 0.1.0-alpha.1](https://crates.io/crates/ruvis/0.1.0-alpha.1) provides `Rect` and `Damage`. The UI features below are available from source on `main`. Use a recent stable Rust toolchain (1.96 or later for these examples) and installed system fonts. Linux desktop builds also need a window system and Fontconfig.
+Build the UI examples from the repository with a recent stable Rust toolchain (1.96 or later for these examples) and installed system fonts. Linux desktop builds also need a window system and Fontconfig.
 
 ```sh
 git clone https://github.com/zz-ai-creator/Ruvis.git

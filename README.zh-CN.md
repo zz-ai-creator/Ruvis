@@ -6,11 +6,11 @@
 
 应用创建场景后，可以单独更新节点。Ruvis 负责布局、文字、输入、无障碍和绘制，并根据变化区域局部重绘。可以直接使用 Rust，也可以通过[场景接口](docs/integration.zh-CN.md)接入框架。
 
-[English](README.md) · [文档导航](docs/README.zh-CN.md) · [平台支持](docs/platforms.zh-CN.md) · [MIT 许可](LICENSE)
+[English](README.md) · [文档导航](docs/README.zh-CN.md) · [平台支持](docs/platforms.zh-CN.md) · [第一个场景](docs/start.zh-CN.md) · [能力边界](docs/limitations.zh-CN.md) · [MIT 许可](LICENSE)
 
 ## 运行设置示例
 
-[crates.io 的 0.1.0-alpha.1](https://crates.io/crates/ruvis/0.1.0-alpha.1) 仅提供 `Rect` 和 `Damage`。以下 UI 功能需要从 `main` 源码构建。示例建议使用 Rust 1.96 或更新的稳定版，并安装系统字体。Linux 桌面还需要窗口系统和 Fontconfig。
+从仓库源码构建 UI 示例，建议使用 Rust 1.96 或更新的稳定版，并安装系统字体。Linux 桌面还需要窗口系统和 Fontconfig。
 
 ```sh
 git clone https://github.com/zz-ai-creator/Ruvis.git

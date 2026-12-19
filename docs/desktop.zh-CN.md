@@ -1,0 +1,15 @@
+# 桌面事件循环与窗口
+
+[文档导航](README.zh-CN.md) · [English](desktop.md)
+
+`desktop::run_interactive` 提供激活和呈现回调。使用 `run_with_frame` 可在绘制前接收应用更新。阻塞 I/O 和解码放在后台线程，通过 `Wake::update` 发送有界批次。返回成功只代表入队，观察呈现场景才能确认结果。
+
+`desktop::run_with_frame` 在窗口尺寸同步之后、布局和绘制之前执行 `before_render: impl FnMut(&mut Scene) + 'static`。回调可以读取输入和外观并更新当前帧。此时几何来自上次布局。回调本身不请求下一帧。成功提交后才调用 `on_present`。运行 `cargo run --features desktop --example frame` 验证鼠标与键盘之间的焦点指示切换。
+
+## 多窗口
+
+窗口列表在启动时确定，父窗口索引必须在子窗口之前。每个窗口有独立的唤醒目标，关闭拥有者会关闭子窗口。Windows 使用系统拥有者关系，其他平台使用宿主管理生命周期与模态输入。透明标志向系统请求透明窗口，当前软件表面仅提供 RGB，不能保证逐像素桌面透明。拖动必须在有效按压期间发起。AccessKit 提供嵌套语义、值、禁用、展开和选择状态，支持聚焦与激活操作。读屏软件的逐字符编辑操作仍需额外接入。
+
+参见[窗口所有权示例](../crates/ruvis/examples/windows.rs)和[帧回调](../crates/ruvis/examples/frame.rs)。
+
+[平台后端与运行检查](platforms.zh-CN.md) · [指针、键盘与焦点](input.zh-CN.md) · [损伤、缓存与呈现](rendering.zh-CN.md)
