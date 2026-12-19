@@ -196,6 +196,7 @@ impl Scene {
         }
     }
     pub(super) fn invalidate_style(&mut self, h: Handle) {
+        self.wake_branch(h.1);
         self.dirty = true;
         self.invalidate_paint(h);
     }

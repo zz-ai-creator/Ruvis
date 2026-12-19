@@ -10,6 +10,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 |---|---:|---|---|
 | text-metrics | 1 | `text_metrics(h, width)` | First baseline, width and height in logical pixels. |
 | multiline | 1 | `text_area`, `Edit::Up/Down`, `place_caret_at` | Wrapped rows, selection, IME and history. |
+| scene-collection | 1 | `set_paint_only_updates`, `set_collection_pruning`, both enabled by default | Skip layout for paint-only changes and descendants of persistently empty hard clips. Retain node identity and layout. See `Stats::collected` and `Stats::culled_roots` with render timing enabled. |
 | scroll-xy | 1 | `scroll_axes`, `scroll_xy`, `wheel_xy`, `reveal` | `horizontal_range`, `scrollbars`. |
 | keyed-list | 1 | `keyed_list`, `update_keyed` | `keyed_row` returns mounted identities. |
 | overlay-stack | 1 | `overlay(owner, w, h, visual, modal, side)` | `active_popup`, `dismiss`. |

@@ -668,6 +668,7 @@ impl Scene {
     /// Attach a single-line editor to a panel. The editor owns the panel contents.
     pub fn text_field(&mut self, h: Handle, label: &str, value: &str) -> Result<(), Error> {
         self.control(h, label, Role::TextInput)?;
+        self.wake_branch(h.1);
         self.nodes.get_mut(&h.1).unwrap().editor = Some(Editor::new(value));
         self.record(Event::SetText(h));
         self.refresh_field(h);

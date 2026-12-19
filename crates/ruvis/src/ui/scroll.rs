@@ -199,6 +199,7 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
+        self.wake_branch(h.1);
         self.scrolls.insert(
             h,
             Scroll {

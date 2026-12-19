@@ -317,3 +317,261 @@ fn keyboard_focus_wrap_and_hidden_recovery() {
     s.dispatch(Input::Tab(true));
     assert_eq!(s.focused(), None);
 }
+
+#[test]
+fn clipped_subtree_reentry_matches_full_collection() {
+    use ruvis::ui::{Handle, Input, Role};
+    fn sample(prune: bool) -> Vec<SceneFrame> {
+        let mut s = Scene::new(128, 72, 1.).unwrap();
+        s.set_render_timing(true);
+        s.set_collection_pruning(prune);
+        let view = s.root();
+        s.set_scroll_y(view, true).unwrap();
+        let mut col = Style {
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        };
+        col.overflow.y = taffy::Overflow::Hidden;
+        s.apply(vec![Change::Layout(view, Box::new(col))]).unwrap();
+        let mut handles = vec![view];
+        let mut buttons = vec![];
+        for i in 0..20 {
+            let mut row = Style {
+                flex_shrink: 0.,
+                ..Default::default()
+            };
+            row.size.height = length(24.);
+            let h = s.append(view, row, Visual::Empty).unwrap();
+            let mut style = Style::default();
+            style.size.width = percent(1.);
+            let b = s
+                .append(h, style, Visual::Panel(Ink::Rgb(i * 1024), 0.))
+                .unwrap();
+            s.control(b, format!("Button {i}"), Role::Button).unwrap();
+            let t = s
+                .append(
+                    b,
+                    Style::default(),
+                    Visual::Text(format!("Row {i}"), 12., 400, Ink::Rgb(0xffffff)),
+                )
+                .unwrap();
+            handles.extend([h, b, t]);
+            buttons.push(b);
+        }
+        let mut frames = vec![];
+        for (i, offset) in [0., 1., 24., 25., 408., 407., 408., 0., 1., 0.]
+            .into_iter()
+            .enumerate()
+        {
+            match i {
+                1 => {
+                    s.dispatch(Input::Down(12, 12));
+                }
+                3 => {
+                    s.dispatch(Input::Up(12, 12));
+                    s.dispatch(Input::Tab(false));
+                }
+                4 => {
+                    s.anchored_popup(buttons[1], 12., red()).unwrap();
+                }
+                5 => {
+                    let t = handles[3];
+                    s.apply(vec![Change::Visual(
+                        t,
+                        Visual::Text("Edited".into(), 13., 600, Ink::Rgb(0xffffff)),
+                    )])
+                    .unwrap();
+                    s.resize(160, 90, 1.25).unwrap();
+                }
+                6 => {
+                    s.set_outer_outline(buttons[0], Some((2., Ink::Rgb(0xff0000))))
+                        .unwrap();
+                }
+                7 => {
+                    s.resize(240, 144, 2.).unwrap();
+                }
+                8 => {
+                    s.dispatch(Input::Tab(true));
+                }
+                _ => {}
+            }
+            s.scroll_to(view, offset).unwrap();
+            let stats = s.render().unwrap();
+            if prune && i == 1 {
+                assert_eq!(stats.culled_roots, 16);
+                assert_eq!(stats.collected, 1 + 20 + 4 * 2);
+            }
+            if i >= 4 {
+                assert!(s.active_popup().is_none());
+            }
+            if i == 4 {
+                assert_eq!(s.scroll_range(view).unwrap().1, 408.);
+            }
+            let id = |h: Handle| handles.iter().position(|v| *v == h).unwrap();
+            let snapshot = SceneFrame {
+                draws: s
+                    .display_list()
+                    .iter()
+                    .map(|d| (id(d.node), d.bounds, d.clip))
+                    .collect(),
+                geometry: handles
+                    .iter()
+                    .map(|&h| (s.bounds(h).unwrap(), s.layout_bounds(h).unwrap()))
+                    .collect(),
+                hit: s.hit_test(8, 12).map(id),
+                focus: s.focused().map(id),
+                capture: s.captured().map(id),
+                scroll: s.scroll_range(view).unwrap(),
+                regions: stats.regions,
+                pixels: s.pixels().to_vec(),
+            };
+            s.apply(vec![
+                Change::Visual(view, red()),
+                Change::Visual(view, Visual::Empty),
+            ])
+            .unwrap();
+            s.render().unwrap();
+            assert!(s.pixels() == snapshot.pixels, "damage step {i}");
+            frames.push(snapshot);
+        }
+        frames
+    }
+    assert!(sample(false) == sample(true));
+}
+
+#[derive(PartialEq)]
+struct SceneFrame {
+    draws: Vec<(usize, ruvis::Rect, ruvis::Rect)>,
+    geometry: Vec<(Option<ruvis::Rect>, Option<[f32; 4]>)>,
+    hit: Option<usize>,
+    focus: Option<usize>,
+    capture: Option<usize>,
+    scroll: (f64, f64),
+    regions: Vec<ruvis::Rect>,
+    pixels: Vec<u32>,
+}
+
+#[test]
+fn clipped_branches_revalidate_when_paint_and_geometry_change() {
+    use ruvis::ui::{Affine, Shadow};
+    let mut s = Scene::new(120, 60, 1.).unwrap();
+    s.set_render_timing(true);
+    let parent = s.append(s.root(), at(130., 40.), Visual::Empty).unwrap();
+    let mut position = at(-120., 30.);
+    position.inset.top = length(0.);
+    let leaf = s.append(parent, position.clone(), red()).unwrap();
+    s.render().unwrap();
+    let step = |s: &mut Scene, x: f32| {
+        s.apply(vec![Change::Layout(parent, Box::new(at(x, 40.)))])
+            .unwrap();
+        s.render().unwrap()
+    };
+    s.resize(120, 61, 1.).unwrap();
+    assert_eq!(s.render().unwrap().culled_roots, 1);
+    s.set_overflow_visible(parent, true, true).unwrap();
+    step(&mut s, 132.);
+    assert_eq!(s.pixels()[15 * 120 + 17], 0xff0000);
+    s.set_overflow_visible(parent, false, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[15 * 120 + 17], 0xffffff);
+    s.resize(120, 62, 1.).unwrap();
+    assert_eq!(s.render().unwrap().culled_roots, 1);
+    s.set_transform(
+        leaf,
+        Affine {
+            translate: [8., 0.],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(s.render().unwrap().collected, 3);
+    s.set_transform(leaf, Affine::default()).unwrap();
+    s.set_box_shadows(
+        leaf,
+        &[Shadow {
+            x: 3.,
+            color: Ink::Rgb(0x00ff00),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    s.set_outer_outline(leaf, Some((1., Ink::Rgb(0)))).unwrap();
+    s.render().unwrap();
+    s.resize(120, 63, 1.).unwrap();
+    assert_eq!(s.render().unwrap().culled_roots, 0);
+    position.inset.left = length(1.);
+    s.apply(vec![Change::Layout(leaf, Box::new(position))])
+        .unwrap();
+    step(&mut s, 0.);
+    assert_eq!(s.pixels()[14 * 120 + 4], 0xff0000);
+    let old = s.pixels().to_vec();
+    s.apply(vec![
+        Change::Visual(s.root(), red()),
+        Change::Visual(s.root(), Visual::Empty),
+    ])
+    .unwrap();
+    s.render().unwrap();
+    assert!(old == s.pixels());
+    let mut hidden = at(0., 40.);
+    hidden.display = Display::None;
+    s.apply(vec![Change::Layout(parent, Box::new(hidden))])
+        .unwrap();
+    s.render().unwrap();
+    assert!(s.bounds(leaf).unwrap().is_none());
+    step(&mut s, 0.);
+    assert!(old == s.pixels());
+}
+
+#[test]
+fn clipped_nested_scroll_keeps_its_own_geometry_and_offset() {
+    let mut s = Scene::new(180, 80, 1.).unwrap();
+    s.set_render_timing(true);
+    let root = s.root();
+    s.scroll_area(root, 300.).unwrap();
+    let mut style = at(0., 100.);
+    style.inset.top = length(90.);
+    style.size.height = length(60.);
+    let row = s.append(root, style, Visual::Empty).unwrap();
+    let inner = s.append(row, at(0., 90.), Visual::Empty).unwrap();
+    let label = s.append(inner, at(0., 90.), red()).unwrap();
+    s.render().unwrap();
+    s.scroll_to(root, 1.).unwrap();
+    assert_eq!(s.render().unwrap().culled_roots, 1);
+    s.scroll_area(inner, 100.).unwrap();
+    s.scroll_axes(inner, false, true).unwrap();
+    s.render().unwrap();
+    let bar = s.scrollbars(inner)[1].unwrap();
+    s.scroll_to(root, 2.).unwrap();
+    s.scroll_to(inner, 40.).unwrap();
+    assert_eq!(s.render().unwrap().collected, 4);
+    assert_ne!(s.scrollbars(inner)[1], Some(bar));
+    s.scroll_to(inner, 10.).unwrap();
+    s.scroll_to(root, 90.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_range(inner), Some((10., 80.)));
+    assert_eq!(s.layout_bounds(label).unwrap().unwrap()[1], 10.);
+    assert_eq!(s.pixels()[15 * 180 + 15], 0xff0000);
+}
+
+#[test]
+fn clipped_structure_and_editor_registration_reopen_the_path() {
+    let mut s = Scene::new(100, 50, 1.).unwrap();
+    s.set_render_timing(true);
+    let parent = s.append(s.root(), at(120., 40.), Visual::Empty).unwrap();
+    let row = s.append(parent, at(0., 30.), Visual::Empty).unwrap();
+    let child = s.append(row, at(0., 16.), red()).unwrap();
+    s.render().unwrap();
+    s.resize(101, 50, 1.).unwrap();
+    assert_eq!(s.render().unwrap().collected, 2);
+    let extra = s.append(row, at(12., 10.), red()).unwrap();
+    assert_eq!(s.render().unwrap().collected, 5);
+    s.reorder_children(row, &[extra, child]).unwrap();
+    assert_eq!(s.render().unwrap().collected, 5);
+    s.remove(extra).unwrap();
+    assert_eq!(s.render().unwrap().collected, 4);
+    s.text_field(child, "Entry", "sample").unwrap();
+    for w in [102, 103] {
+        s.resize(w, 50, 1.).unwrap();
+        assert_eq!(s.render().unwrap().collected, 4);
+    }
+}
