@@ -7,7 +7,7 @@
 > [!TIP]
 > **Building a native application? Start with [Ruvue](https://github.com/zz-ai-creator/Ruvue).**
 >
-> Write app logic in **Rust or JavaScript** and build cross-platform native interfaces with Vue-inspired templates and CSS.
+> Write app logic in **Rust or JavaScript** and design your UI with Vue-inspired templates and CSS. Ruvue compiles supported **HTML tags and CSS** into native UI elements and styles rendered by Ruvis in Rust. Desktop apps run without a WebView.
 >
 > **UI hot reload** lets you edit templates and styles in a running Rust app. Save to see changes without recompiling Rust or losing your Rust application state.
 >

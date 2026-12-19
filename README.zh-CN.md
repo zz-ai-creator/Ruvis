@@ -7,7 +7,7 @@
 > [!TIP]
 > **正在开发原生应用？推荐从 [Ruvue](https://github.com/zz-ai-creator/Ruvue) 开始。**
 >
-> 用 **Rust 或 JavaScript** 编写应用逻辑，结合 Vue 风格的模板和 CSS 构建跨平台原生界面。
+> 用 **Rust 或 JavaScript** 编写应用逻辑，用 Vue 风格的模板和 CSS 设计界面。Ruvue 将支持的 **HTML 标签和 CSS** 编译为原生界面元素和样式，由 Ruvis 用 Rust 直接渲染。桌面应用无需 WebView。
 >
 > **UI 热重载**让你在 Rust 应用运行时修改模板和样式。保存后即可看到变化，无需重新编译 Rust，并保留 Rust 应用状态。
 >
