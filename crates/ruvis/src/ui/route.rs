@@ -41,10 +41,10 @@ type Listener = Box<dyn FnMut(Handle, &Gesture) -> bool>;
 #[derive(Default)]
 pub(super) struct Router {
     resizing: Option<resize::Drag>,
-    listeners: HashMap<Handle, Listener>,
-    keys: HashMap<Handle, KeyListener>,
+    listeners: HashMap<Handle, (ListenerId, Listener)>,
+    keys: HashMap<Handle, (ListenerId, KeyListener)>,
     last: Option<(Handle, Instant, i32, i32)>,
-    press: Option<(Handle, i32, i32, bool)>,
+    press: Option<(Handle, i32, i32, Option<Handle>)>,
     bar: Option<(Handle, usize, f32, f64)>,
 }
 impl Scene {
@@ -55,9 +55,17 @@ impl Scene {
         h: Handle,
         f: impl FnMut(Handle, &KeyInput) -> bool + 'static,
     ) -> Result<(), Error> {
-        self.check(h)?;
-        self.router.keys.insert(h, Box::new(f));
-        Ok(())
+        self.listen_key(h, f).map(|_| ())
+    }
+    /// Like [`Self::on_key`], returning a token for [`Self::unlisten`].
+    pub fn listen_key(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(Handle, &KeyInput) -> bool + 'static,
+    ) -> Result<ListenerId, Error> {
+        let id = self.next_listener(h)?;
+        self.router.keys.insert(h, (id, Box::new(f)));
+        Ok(id)
     }
     /// Offer an event to the focused target and its ancestors. Returns whether
     /// consumed. IME composition keeps ownership of its keys. The caller runs
@@ -104,7 +112,7 @@ impl Scene {
             if !self.input_scope(h) {
                 break;
             }
-            if let Some(f) = self.router.keys.get_mut(&h)
+            if let Some((_, f)) = self.router.keys.get_mut(&h)
                 && f(target, event)
             {
                 if matches!(event.key.as_str(), "Space" | " ") && !event.pressed {
@@ -125,14 +133,26 @@ impl Scene {
         h: Handle,
         f: impl FnMut(Handle, &Gesture) -> bool + 'static,
     ) -> Result<(), Error> {
-        self.check(h)?;
-        self.router.listeners.insert(h, Box::new(f));
-        Ok(())
+        self.listen_gesture(h, f).map(|_| ())
+    }
+    /// Like [`Self::on_gesture`], returning a token for [`Self::unlisten`].
+    pub fn listen_gesture(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(Handle, &Gesture) -> bool + 'static,
+    ) -> Result<ListenerId, Error> {
+        let id = self.next_listener(h)?;
+        self.remove_gesture(h);
+        self.router.listeners.insert(h, (id, Box::new(f)));
+        Ok(id)
     }
     /// Bubble an action through the current modal scope.
     pub fn gesture(&mut self, target: Handle, event: Gesture) -> bool {
+        self.gesture_owner(target, event).is_some()
+    }
+    fn gesture_owner(&mut self, target: Handle, event: Gesture) -> Option<Handle> {
         if target != self.root() && (!self.eligible(target) || self.nodes[&target.1].disabled) {
-            return false;
+            return None;
         }
         let mut id = Some(target.1);
         while let Some(k) = id {
@@ -140,20 +160,41 @@ impl Scene {
             if !self.input_scope(h) {
                 break;
             }
-            if let Some(listener) = self.router.listeners.get_mut(&h)
+            if let Some((_, listener)) = self.router.listeners.get_mut(&h)
                 && listener(target, &event)
             {
-                return true;
+                return Some(h);
             }
             id = self.layout.parent(k);
         }
-        false
+        None
+    }
+    fn remove_gesture(&mut self, h: Handle) {
+        if let Some((_, mut listener)) = self.router.listeners.remove(&h)
+            && let Some((target, _, _, Some(owner))) = self.router.press
+            && owner == h
+        {
+            self.router.press = None;
+            self.cancel_pointer_press();
+            listener(target, &Gesture::Cancel);
+        }
+    }
+    pub(super) fn remove_route_listener(&mut self, id: ListenerId) -> bool {
+        let h = id.owner;
+        if self.router.keys.get(&h).is_some_and(|v| v.0 == id) {
+            self.router.keys.remove(&h);
+        } else if self.router.listeners.get(&h).is_some_and(|v| v.0 == id) {
+            self.remove_gesture(h);
+        } else {
+            return false;
+        }
+        true
     }
     pub(super) fn clear_route(&mut self, h: Handle) {
         if self.router.resizing.is_some_and(|drag| drag.node == h) {
             self.router.resizing = None;
         }
-        self.router.listeners.remove(&h);
+        self.remove_gesture(h);
         self.router.keys.remove(&h);
         if self.router.last.is_some_and(|v| v.0 == h) {
             self.router.last = None
@@ -199,10 +240,10 @@ impl Scene {
         {
             let dx = x.saturating_sub(a);
             let dy = y.saturating_sub(b);
-            if drag || dx.unsigned_abs().max(dy.unsigned_abs()) >= 4 {
-                let handled = self.gesture(h, Gesture::Drag(dx, dy));
-                if drag || handled {
-                    self.router.press = Some((h, a, b, true));
+            if drag.is_some() || dx.unsigned_abs().max(dy.unsigned_abs()) >= 4 {
+                let handled = self.gesture_owner(h, Gesture::Drag(dx, dy));
+                if let Some(owner) = handled.or(drag) {
+                    self.router.press = Some((h, a, b, Some(owner)));
                     self.router.last = None;
                     return true;
                 }
@@ -258,7 +299,7 @@ impl Scene {
                         self.router.press = None;
                         return true;
                     }
-                    self.router.press = Some((h, x, y, false));
+                    self.router.press = Some((h, x, y, None));
                     if self.router.last.is_some_and(|(last, time, a, b)| {
                         last == h
                             && clock::since(now, time) <= Duration::from_millis(450)
@@ -279,7 +320,7 @@ impl Scene {
                 if self.router.bar.take().is_some() {
                     return true;
                 }
-                if let Some((h, _, _, true)) = self.router.press.take()
+                if let Some((h, _, _, Some(_))) = self.router.press.take()
                     && self.captured() == Some(h)
                 {
                     self.capture_control(None);
@@ -291,7 +332,7 @@ impl Scene {
                 self.router.resizing = None;
                 self.router.bar = None;
                 self.router.last = None;
-                if let Some((h, _, _, true)) = self.router.press.take() {
+                if let Some((h, _, _, Some(_))) = self.router.press.take() {
                     self.gesture(h, Gesture::Cancel);
                 }
             }

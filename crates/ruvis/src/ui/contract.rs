@@ -20,6 +20,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     #[cfg(feature = "desktop")]
     ("system-clipboard", 1),
     ("input-devices", 1),
+    ("listener-lifecycle", 1),
     ("drag-transfer", 1),
     ("text-selection", 1),
     ("auto-scroll", 1),

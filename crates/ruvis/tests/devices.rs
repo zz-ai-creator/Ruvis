@@ -395,3 +395,240 @@ fn drag_rejection_and_escape_do_not_activate() {
     assert!(s.drag_offer().is_none());
     assert_eq!(s.dispatch(Input::Up(12, 5)), None);
 }
+
+#[test]
+fn listener_tokens_are_independent_and_scoped() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let chord = |k: &str| Shortcut {
+        key: KeyMatch::Logical(k.into()),
+        ctrl: true,
+        alt: false,
+        shift: false,
+        meta: false,
+        repeat: false,
+    };
+    let key = |k: &str| KeyInput {
+        key: k.into(),
+        ctrl: true,
+        pressed: true,
+        ..Default::default()
+    };
+    let old = s.listen_shortcut(h, chord("a"), |_| panic!()).unwrap();
+    let a = s.listen_shortcut(h, chord("a"), |_| {}).unwrap();
+    let b = s.listen_shortcut(h, chord("b"), |_| {}).unwrap();
+    let mut other = Scene::new(200, 100, 1.).unwrap();
+    assert!(!other.unlisten(a));
+    assert!(!s.unlisten(old));
+    assert!(s.route_key(&key("a")));
+    assert!(s.unlisten(a));
+    assert!(!s.unlisten(a));
+    assert!(!s.route_key(&key("a")));
+    assert!(s.route_key(&key("b")));
+    let k = s.listen_key(h, |_, _| true).unwrap();
+    s.clear_shortcuts(h);
+    assert!(!s.unlisten(b));
+    assert!(s.route_key(&key("a")));
+    assert!(s.unlisten(k));
+    assert!(!s.route_key(&key("a")));
+    let g = s.listen_gesture(h, |_, _| true).unwrap();
+    assert!(s.gesture(h, Gesture::Context(1, 1)));
+    assert!(s.unlisten(g));
+    assert!(!s.gesture(h, Gesture::Context(1, 1)));
+    let stale = s.listen_key(h, |_, _| true).unwrap();
+    s.remove(h).unwrap();
+    assert!(!s.unlisten(stale));
+}
+
+#[test]
+fn contact_and_arena_have_separate_capture_lifetimes() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let raw = events.clone();
+    let pointer = s
+        .listen_contact(h, move |c| raw.borrow_mut().push(c.phase))
+        .unwrap();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let out = actions.clone();
+    let arena = s
+        .listen_touch_gesture(
+            h,
+            TouchArena::new(2., Duration::from_secs(2)).unwrap(),
+            move |a| out.borrow_mut().push(a),
+        )
+        .unwrap();
+    let c = Contact {
+        id: 42,
+        device: PointerDevice::Touch,
+        phase: PointerPhase::Start,
+        position: [8., 8.],
+        pressure: None,
+        tilt: None,
+    };
+    s.dispatch_contact(c).unwrap();
+    assert!(s.unlisten(pointer));
+    assert_eq!(
+        *events.borrow(),
+        [PointerPhase::Start, PointerPhase::Cancel]
+    );
+    let new = s
+        .listen_contact(h, |_| panic!("received a previous contact"))
+        .unwrap();
+    s.dispatch_contact(Contact {
+        phase: PointerPhase::Move,
+        position: [16., 8.],
+        ..c
+    })
+    .unwrap();
+    assert!(s.unlisten(arena));
+    assert!(matches!(
+        actions.borrow().as_slice(),
+        [TouchAction::Pan(_), TouchAction::Cancel]
+    ));
+    assert!(s.contact(42).is_none());
+    assert!(s.unlisten(new));
+    s.dispatch_contact(c).unwrap();
+    assert_eq!(
+        s.dispatch_contact(Contact {
+            phase: PointerPhase::End,
+            ..c
+        })
+        .unwrap(),
+        Some(h)
+    );
+}
+#[test]
+fn removed_gesture_cancels_claimed_drag_without_clicking() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let out = events.clone();
+    let id = s
+        .listen_gesture(s.root(), move |_, g| {
+            out.borrow_mut().push(g.clone());
+            true
+        })
+        .unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(25, 5);
+    assert_eq!(s.captured(), Some(h));
+    assert!(s.unlisten(id));
+    assert_eq!(s.captured(), None);
+    assert_eq!(*events.borrow(), [Gesture::Drag(20, 0), Gesture::Cancel]);
+    assert_eq!(s.dispatch(Input::Up(25, 5)), None);
+}
+#[test]
+fn detached_drop_receiver_leaves_once_and_parent_takes_over() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let offer = DragOffer::new(Transfer::Text("data".into()), None).unwrap();
+    let source = s.listen_drag_source(h, offer.clone()).unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let a = events.clone();
+    let receiver = s
+        .listen_drop(h, move |p, _, _| {
+            a.borrow_mut().push(p);
+            true
+        })
+        .unwrap();
+    let b = events.clone();
+    let parent = s
+        .listen_drop(s.root(), move |p, _, _| {
+            b.borrow_mut().push(p);
+            true
+        })
+        .unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(25, 5);
+    assert!(s.unlisten(receiver));
+    assert!(!s.unlisten(receiver));
+    assert_eq!(s.drag_offer(), Some(&offer));
+    s.dispatch(Input::Up(25, 5));
+    assert_eq!(
+        *events.borrow(),
+        [
+            DropPhase::Enter,
+            DropPhase::Leave,
+            DropPhase::Enter,
+            DropPhase::Drop
+        ]
+    );
+    assert!(s.unlisten(parent));
+    s.dispatch(Input::Down(5, 5));
+    assert!(s.unlisten(source));
+    s.set_drag_source(h, Some(offer)).unwrap();
+    s.pointer_move(25, 5);
+    assert!(s.drag_offer().is_none());
+}
+
+#[test]
+fn touch_unsubscribe_preserves_raw_stream_and_cancels_hold() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let a = phases.clone();
+    let raw = s
+        .listen_contact(h, move |c| a.borrow_mut().push(c.phase))
+        .unwrap();
+    let arena = || TouchArena::new(2., Duration::from_millis(100)).unwrap();
+    let touch = s
+        .listen_touch_gesture(h, arena(), |_| panic!("hold after removal"))
+        .unwrap();
+    let c = Contact {
+        id: 3,
+        device: PointerDevice::Touch,
+        phase: PointerPhase::Start,
+        position: [5., 5.],
+        pressure: None,
+        tilt: None,
+    };
+    s.dispatch_contact(c).unwrap();
+    assert!(s.deadline().is_some());
+    assert!(s.unlisten(touch));
+    assert!(s.deadline().is_none());
+    s.dispatch_contact(Contact {
+        phase: PointerPhase::End,
+        ..c
+    })
+    .unwrap();
+    assert_eq!(*phases.borrow(), [PointerPhase::Start, PointerPhase::End]);
+    s.on_touch_gesture(h, arena(), |_| panic!("hold after blur"))
+        .unwrap();
+    s.dispatch_contact(c).unwrap();
+    s.dispatch(Input::Blur);
+    assert!(s.deadline().is_none());
+    assert!(s.unlisten(raw));
+    assert_eq!(phases.borrow().last(), Some(&PointerPhase::Cancel));
+}
+
+#[test]
+fn replacing_legacy_listener_drops_resources_and_invalidates_token() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let resource = Rc::new(());
+    let weak = Rc::downgrade(&resource);
+    let token = s
+        .listen_contact(h, move |_| {
+            let _ = &resource;
+        })
+        .unwrap();
+    s.on_contact(h, |_| {}).unwrap();
+    assert!(weak.upgrade().is_none());
+    assert!(!s.unlisten(token));
+    let offer = DragOffer::new(Transfer::Text("data".into()), None).unwrap();
+    let source = s.listen_drag_source(h, offer).unwrap();
+    s.dispatch(Input::Down(4, 4));
+    s.pointer_move(30, 4);
+    assert!(s.drag_offer().is_some());
+    assert!(s.unlisten(source));
+    assert!(s.drag_offer().is_none());
+    assert_eq!(s.dispatch(Input::Up(30, 4)), None);
+}

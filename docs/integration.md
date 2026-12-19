@@ -10,6 +10,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 
 | Capability | Revision | Inputs and defaults | Readback and events |
 |---|---:|---|---|
+| listener-lifecycle | 1 | [Scoped listener tokens](input.md#listener-lifetime) | `unlisten(id)` removes one current registration. |
 | text-metrics | 1 | `text_metrics(h, width)` | First baseline, width and height in logical pixels. |
 | multiline | 1 | `text_area`, `Edit::Up/Down`, `place_caret_at` | Wrapped rows, selection, IME and history. |
 | scene-collection | 1 | `set_paint_only_updates`, `set_collection_pruning`, both enabled by default | Skip layout for paint-only changes and descendants of persistently empty hard clips. Retain node identity and layout. See `Stats::collected` and `Stats::culled_roots` with render timing enabled. |

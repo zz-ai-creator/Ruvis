@@ -217,9 +217,24 @@ pub struct Shortcut {
     /// Fire again on repeated key presses.
     pub repeat: bool,
 }
+/// Opaque identity of one scene listener. Copying or dropping it has no side effects.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ListenerId {
+    pub(super) owner: Handle,
+    serial: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ContactRoute {
+    target: Option<Handle>,
+    pointer: bool,
+    touch: bool,
+}
+
 type Command = Box<dyn FnMut(Handle)>;
 type Receiver = Box<dyn FnMut(DropPhase, [i32; 2], &Transfer) -> bool>;
 struct Arena {
+    id: ListenerId,
     input: TouchArena,
     origin: clock::Instant,
     emit: Box<dyn FnMut(TouchAction)>,
@@ -227,14 +242,15 @@ struct Arena {
 type ContactHandler = Box<dyn FnMut(Contact)>;
 #[derive(Default)]
 pub(super) struct Devices {
-    shortcuts: HashMap<Handle, Vec<(Shortcut, Command)>>,
+    serial: u64,
+    shortcuts: HashMap<Handle, Vec<(Shortcut, ListenerId, Command)>>,
     cursors: HashMap<Handle, Cursor>,
-    pointers: HashMap<Handle, ContactHandler>,
+    pointers: HashMap<Handle, (ListenerId, ContactHandler)>,
     arenas: HashMap<Handle, Arena>,
-    active: HashMap<u64, (Contact, Option<Handle>)>,
+    active: HashMap<u64, (Contact, ContactRoute)>,
     primary: Option<u64>,
-    sources: HashMap<Handle, DragOffer>,
-    receivers: HashMap<Handle, Receiver>,
+    sources: HashMap<Handle, (ListenerId, DragOffer)>,
+    receivers: HashMap<Handle, (ListenerId, Receiver)>,
     pending: Option<(Handle, [i32; 2])>,
     dragging: Option<(Handle, DragOffer)>,
     target: Option<(Handle, DragOffer, [i32; 2], bool)>,
@@ -245,43 +261,105 @@ pub(super) struct Devices {
 impl Scene {
     pub(super) fn retire_devices(&mut self, h: Handle) {
         self.clear_text_owner(h);
-        if self.devices.dragging.as_ref().is_some_and(|v| v.0 == h) {
-            self.cancel_drag();
-        }
-        if self.devices.target.as_ref().is_some_and(|v| v.0 == h) {
-            self.drag_leave();
-        }
+        self.remove_source(h);
+        self.remove_receiver(h);
         let d = &mut self.devices;
-        if d.pending.is_some_and(|v| v.0 == h) {
-            d.pending = None
-        }
         if d.edge.is_some_and(|v| v.0 == h) {
             d.edge = None
         }
         d.shortcuts.remove(&h);
         d.cursors.remove(&h);
-        d.sources.remove(&h);
-        d.receivers.remove(&h);
-        d.active.retain(|id, (c, target)| {
-            if *target != Some(h) {
+        self.remove_contact(h);
+        self.remove_arena(h);
+    }
+
+    pub(super) fn next_listener(&mut self, h: Handle) -> Result<ListenerId, Error> {
+        self.check(h)?;
+        let serial = self.devices.serial.checked_add(1).ok_or(Error::Invalid)?;
+        self.devices.serial = serial;
+        Ok(ListenerId { owner: h, serial })
+    }
+
+    /// Remove exactly this registration. Stale, foreign and already removed IDs return false.
+    /// An active receiver gets Leave and captured contacts get Cancel before release.
+    pub fn unlisten(&mut self, id: ListenerId) -> bool {
+        let h = id.owner;
+        if h.0 != self.id {
+            return false;
+        }
+        let d = &mut self.devices;
+        if let Some(list) = d.shortcuts.get_mut(&h)
+            && let Some(i) = list.iter().position(|v| v.1 == id)
+        {
+            drop(list.remove(i));
+            if list.is_empty() {
+                d.shortcuts.remove(&h);
+            }
+            return true;
+        }
+        if d.pointers.get(&h).is_some_and(|v| v.0 == id) {
+            self.remove_contact(h);
+        } else if d.arenas.get(&h).is_some_and(|v| v.id == id) {
+            self.remove_arena(h);
+        } else if d.receivers.get(&h).is_some_and(|v| v.0 == id) {
+            self.remove_receiver(h);
+        } else if d.sources.get(&h).is_some_and(|v| v.0 == id) {
+            self.remove_source(h);
+        } else {
+            return self.remove_route_listener(id);
+        }
+        true
+    }
+
+    fn remove_contact(&mut self, h: Handle) {
+        let d = &mut self.devices;
+        let Some((_, mut f)) = d.pointers.remove(&h) else {
+            return;
+        };
+        d.active.retain(|_, (c, route)| {
+            if route.target != Some(h) || !route.pointer {
                 return true;
             }
-            if let Some(f) = d.pointers.get_mut(&h) {
-                f(Contact {
-                    phase: PointerPhase::Cancel,
-                    ..*c
-                })
-            }
-            if d.primary == Some(*id) {
-                d.primary = None
-            }
-            false
+            route.pointer = false;
+            f(Contact {
+                phase: PointerPhase::Cancel,
+                ..*c
+            });
+            route.touch
         });
-        d.pointers.remove(&h);
-        if let Some(mut arena) = d.arenas.remove(&h)
-            && arena.input.claimed()
-        {
+    }
+
+    fn remove_arena(&mut self, h: Handle) {
+        let d = &mut self.devices;
+        let Some(mut arena) = d.arenas.remove(&h) else {
+            return;
+        };
+        d.active.retain(|_, (_, route)| {
+            if route.target != Some(h) || !route.touch {
+                return true;
+            }
+            route.touch = false;
+            route.pointer
+        });
+        if arena.input.claimed() {
             (arena.emit)(TouchAction::Cancel);
+        }
+    }
+
+    fn remove_receiver(&mut self, h: Handle) {
+        if self.devices.target.as_ref().is_some_and(|v| v.0 == h) {
+            self.drag_leave();
+        }
+        self.devices.receivers.remove(&h);
+    }
+
+    fn remove_source(&mut self, h: Handle) {
+        self.devices.sources.remove(&h);
+        if self.devices.pending.is_some_and(|v| v.0 == h) {
+            self.devices.pending = None;
+        }
+        if self.devices.dragging.as_ref().is_some_and(|v| v.0 == h) {
+            self.cancel_drag();
         }
     }
     pub(super) fn device_hit(&self, p: [i32; 2]) -> Option<Handle> {
@@ -305,11 +383,20 @@ impl Scene {
         chord: Shortcut,
         f: impl FnMut(Handle) + 'static,
     ) -> Result<(), Error> {
-        self.check(h)?;
+        self.listen_shortcut(h, chord, f).map(|_| ())
+    }
+    /// Like [`Self::on_shortcut`], returning a token for [`Self::unlisten`].
+    pub fn listen_shortcut(
+        &mut self,
+        h: Handle,
+        chord: Shortcut,
+        f: impl FnMut(Handle) + 'static,
+    ) -> Result<ListenerId, Error> {
+        let id = self.next_listener(h)?;
         let a = self.devices.shortcuts.entry(h).or_default();
-        a.retain(|(c, _)| c != &chord);
-        a.push((chord, Box::new(f)));
-        Ok(())
+        a.retain(|(c, _, _)| c != &chord);
+        a.push((chord, id, Box::new(f)));
+        Ok(id)
     }
     /// Remove all shortcuts owned by a scope.
     pub fn clear_shortcuts(&mut self, h: Handle) {
@@ -326,7 +413,7 @@ impl Scene {
             return false;
         }
         if let Some(list) = self.devices.shortcuts.get_mut(&h) {
-            for (c, f) in list {
+            for (c, _, f) in list {
                 if (c.ctrl, c.alt, c.shift, c.meta) != (e.ctrl, e.alt, e.shift, e.meta) {
                     continue;
                 }
@@ -345,9 +432,18 @@ impl Scene {
     }
     /// Register a contact handler. Contacts stay with their initial handler until release.
     pub fn on_contact(&mut self, h: Handle, f: impl FnMut(Contact) + 'static) -> Result<(), Error> {
-        self.check(h)?;
-        self.devices.pointers.insert(h, Box::new(f));
-        Ok(())
+        self.listen_contact(h, f).map(|_| ())
+    }
+    /// Like [`Self::on_contact`], returning a token for [`Self::unlisten`].
+    pub fn listen_contact(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(Contact) + 'static,
+    ) -> Result<ListenerId, Error> {
+        let id = self.next_listener(h)?;
+        self.remove_contact(h);
+        self.devices.pointers.insert(h, (id, Box::new(f)));
+        Ok(id)
     }
     #[cfg(feature = "desktop")]
     pub(crate) fn desktop_mouse(&mut self, phase: PointerPhase, x: i32, y: i32) -> bool {
@@ -386,17 +482,28 @@ impl Scene {
         arena: TouchArena,
         emit: impl FnMut(TouchAction) + 'static,
     ) -> Result<(), Error> {
-        self.check(h)?;
+        self.listen_touch_gesture(h, arena, emit).map(|_| ())
+    }
+    /// Like [`Self::on_touch_gesture`], returning a token for [`Self::unlisten`].
+    pub fn listen_touch_gesture(
+        &mut self,
+        h: Handle,
+        arena: TouchArena,
+        emit: impl FnMut(TouchAction) + 'static,
+    ) -> Result<ListenerId, Error> {
+        let id = self.next_listener(h)?;
         let origin = self.clock_now();
+        self.remove_arena(h);
         self.devices.arenas.insert(
             h,
             Arena {
+                id,
                 input: arena,
                 origin,
                 emit: Box::new(emit),
             },
         );
-        Ok(())
+        Ok(id)
     }
     pub(super) fn gesture_deadline(&self) -> Option<clock::Instant> {
         self.devices
@@ -430,7 +537,7 @@ impl Scene {
             return Err(Error::Invalid);
         }
         let [x, y] = c.position.map(|v| v.floor() as i32);
-        let target = if c.phase == Start {
+        let route = if c.phase == Start {
             if self.contact(c.id).is_some() {
                 return Err(Error::Invalid);
             }
@@ -444,7 +551,12 @@ impl Scene {
             if t.is_none() && self.devices.active.is_empty() {
                 self.devices.primary = Some(c.id)
             }
-            t
+            ContactRoute {
+                target: t,
+                pointer: t.is_some_and(|h| self.devices.pointers.contains_key(&h)),
+                touch: c.device == PointerDevice::Touch
+                    && t.is_some_and(|h| self.devices.arenas.contains_key(&h)),
+            }
         } else {
             let (old, t) = self.devices.active.get(&c.id).ok_or(Error::Invalid)?;
             if old.device != c.device {
@@ -459,10 +571,10 @@ impl Scene {
                 self.devices.primary = None
             }
         } else {
-            self.devices.active.insert(c.id, (c, target));
+            self.devices.active.insert(c.id, (c, route));
         }
-        if c.device == PointerDevice::Touch
-            && let Some(h) = target
+        if route.touch
+            && let Some(h) = route.target
         {
             let now = self.clock_now();
             if let Some(a) = self.devices.arenas.get_mut(&h)
@@ -471,7 +583,9 @@ impl Scene {
                 (a.emit)(event);
             }
         }
-        if let Some(f) = target.and_then(|h| self.devices.pointers.get_mut(&h)) {
+        if route.pointer
+            && let Some((_, f)) = route.target.and_then(|h| self.devices.pointers.get_mut(&h))
+        {
             f(c)
         }
         Ok(if primary {
@@ -563,17 +677,21 @@ impl Scene {
 impl Scene {
     /// Arm a source for primary-pointer drags. Remove it with None.
     pub fn set_drag_source(&mut self, h: Handle, offer: Option<DragOffer>) -> Result<(), Error> {
-        self.check(h)?;
         if let Some(o) = offer {
-            o.data.validate()?;
-            self.devices.sources.insert(h, o);
+            self.listen_drag_source(h, o)?;
         } else {
-            self.devices.sources.remove(&h);
-            if self.devices.dragging.as_ref().is_some_and(|v| v.0 == h) {
-                self.cancel_drag();
-            }
+            self.check(h)?;
+            self.remove_source(h);
         }
         Ok(())
+    }
+    /// Arm a drag source and return a token for [`Self::unlisten`].
+    pub fn listen_drag_source(&mut self, h: Handle, offer: DragOffer) -> Result<ListenerId, Error> {
+        offer.data.validate()?;
+        let id = self.next_listener(h)?;
+        self.remove_source(h);
+        self.devices.sources.insert(h, (id, offer));
+        Ok(id)
     }
     /// Receive physical client points. Rejecting an offer prevents Drop.
     pub fn on_drop(
@@ -581,9 +699,18 @@ impl Scene {
         h: Handle,
         f: impl FnMut(DropPhase, [i32; 2], &Transfer) -> bool + 'static,
     ) -> Result<(), Error> {
-        self.check(h)?;
-        self.devices.receivers.insert(h, Box::new(f));
-        Ok(())
+        self.listen_drop(h, f).map(|_| ())
+    }
+    /// Like [`Self::on_drop`], returning a token for [`Self::unlisten`].
+    pub fn listen_drop(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(DropPhase, [i32; 2], &Transfer) -> bool + 'static,
+    ) -> Result<ListenerId, Error> {
+        let id = self.next_listener(h)?;
+        self.remove_receiver(h);
+        self.devices.receivers.insert(h, (id, Box::new(f)));
+        Ok(id)
     }
     /// Current outbound offer. A second window can consume a clone.
     pub fn drag_offer(&self) -> Option<&DragOffer> {
@@ -592,7 +719,7 @@ impl Scene {
     /// End hover in this window, retaining the source session.
     pub fn drag_leave(&mut self) {
         if let Some((h, o, p, _)) = self.devices.target.take() {
-            if let Some(f) = self.devices.receivers.get_mut(&h) {
+            if let Some((_, f)) = self.devices.receivers.get_mut(&h) {
                 f(DropPhase::Leave, p, &o.data);
             }
             self.dirty = true;
@@ -618,7 +745,7 @@ impl Scene {
         }
         self.track_edge(hit, p);
         let Some(h) = dest else { return false };
-        let ok = self.devices.receivers.get_mut(&h).unwrap()(
+        let ok = (self.devices.receivers.get_mut(&h).unwrap().1)(
             if same {
                 DropPhase::Over
             } else {
@@ -639,7 +766,7 @@ impl Scene {
         }
         let (h, _, _, _) = self.devices.target.take().unwrap();
         self.devices.edge = None;
-        self.devices.receivers.get_mut(&h).unwrap()(DropPhase::Drop, p, &o.data)
+        (self.devices.receivers.get_mut(&h).unwrap().1)(DropPhase::Drop, p, &o.data)
     }
     /// End a source session without synthesizing an activation.
     pub fn cancel_drag(&mut self) {
@@ -656,7 +783,16 @@ impl Scene {
                 if e == Input::Blur {
                     for (_, (mut c, t)) in self.devices.active.drain() {
                         c.phase = PointerPhase::Cancel;
-                        if let Some(f) = t.and_then(|h| self.devices.pointers.get_mut(&h)) {
+                        if t.touch
+                            && let Some(a) = t.target.and_then(|h| self.devices.arenas.get_mut(&h))
+                            && let Some(event) = a.input.feed(c, clock::since(now, a.origin))
+                        {
+                            (a.emit)(event);
+                        }
+                        if t.pointer
+                            && let Some((_, f)) =
+                                t.target.and_then(|h| self.devices.pointers.get_mut(&h))
+                        {
                             f(c)
                         }
                     }
@@ -696,7 +832,7 @@ impl Scene {
     pub(super) fn devices_move(&mut self, p: [i32; 2]) -> bool {
         if let Some((h, start)) = self.devices.pending
             && (0..2).any(|i| p[i].abs_diff(start[i]) as f32 >= 4. * self.scale)
-            && let Some(o) = self.devices.sources.get(&h).cloned()
+            && let Some((_, o)) = self.devices.sources.get(&h).cloned()
         {
             self.devices.pending = None;
             self.cancel_pointer_press();
