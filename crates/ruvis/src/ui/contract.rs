@@ -18,6 +18,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     #[cfg(feature = "desktop")]
     ("dynamic-windows", 1),
     #[cfg(feature = "desktop")]
+    ("desktop-events", 1),
+    #[cfg(feature = "desktop")]
     ("system-clipboard", 1),
     ("input-devices", 1),
     ("listener-lifecycle", 1),

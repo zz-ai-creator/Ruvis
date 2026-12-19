@@ -10,6 +10,7 @@
 
 | 能力 | 版本 | 输入与默认值 | 读取与事件 |
 |---|---:|---|---|
+| desktop-events | 1 | [原生状态与关闭决策](desktop.zh-CN.md#原生状态与关闭决策)，需 desktop 特性 | 独立窗口快照、显示器枚举与延迟关闭确认。 |
 | listener-lifecycle | 1 | [监听器生命周期](input.zh-CN.md#监听器生命周期) | `unlisten(id)` 仅卸载指定的有效注册。 |
 | text-metrics | 1 | `text_metrics(h, width)` | 逻辑像素下的首行基线、宽度和高度 |
 | multiline | 1 | `text_area`、`Edit::Up/Down`、`place_caret_at` | 折行、选区、组合输入与历史 |

@@ -12,6 +12,16 @@ Declare windows in owner-first order at startup. Wake handles address individual
 
 See [window ownership](../crates/ruvis/examples/windows.rs) and [frame callbacks](../crates/ruvis/examples/frame.rs).
 
+## Native state and close decisions
+
+Use `run_windows_with_events(specs, handler)` for one or more windows. The handler receives `(&Wake, DesktopEvent)` on the UI thread. Store a cloned wake by `window_index()`. Indices are stable for this run and never recycled. A dynamic window created by `open_window` gets its own wake. `Opened` precedes the first presentation. Use the window's `presented` callback to confirm a successful frame.
+
+`Changed` reports observed state changes on native move, resize, focus, scale, theme and occlusion events or window commands. A command can complete asynchronously. Call `query_window()` for a fresh `Snapshot` even when hidden or minimized. Queue acceptance does not guarantee a reply after destruction. A monitor hot-plug alone may require another query. Positions are physical desktop coordinates of the outer frame. Sizes are physical client pixels. Minimized coordinates and zero dimensions should not be saved as restore bounds. A missing platform value stays `None`. Monitor indices describe one enumeration and can change. `WindowCommand::Monitor` takes a logical offset from the selected monitor's physical origin.
+
+Native close requests and `request_close()` deliver `CloseRequested(id)`. Return `Allow`, `Cancel` or `Defer`. For a deferred decision, call `resolve_close(id, allow)` on the same wake. Repeated requests coalesce until resolved. Foreign, repeated and stale replies have no effect. A blocked owner ignores close requests. Direct `close()`, native destruction and owner shutdown bypass this veto. Owned descendants receive `Closed` before their owner. Independent windows keep the loop alive.
+
+Run `cargo run -p ruvis --features desktop --example window_events` for the [window lifecycle check](../crates/ruvis/examples/window_events.rs). Add `-- --native-close` and close the first window once to exercise the platform request.
+
 ## Minimized windows
 
 The desktop host stops presenting and scheduling visual ticks while a window is minimized or reported occluded. Application timers still run. On return, animations sample elapsed time without replaying skipped frames. Other windows keep their own schedules.

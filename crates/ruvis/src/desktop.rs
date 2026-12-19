@@ -9,7 +9,10 @@ use win_access as platform_access;
 #[cfg(windows)]
 mod targets;
 mod windows;
-pub use windows::{WindowCommand, WindowSpec, run_windows};
+pub use windows::{
+    CloseDecision, DesktopEvent, MonitorInfo, WindowCommand, WindowSpec, WindowState, run_windows,
+    run_windows_with_events,
+};
 mod devices;
 mod edit;
 use crate::ui::{Change, Handle, Input, Scene, Stats};
@@ -39,6 +42,9 @@ enum Message {
     Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
     Target(usize, Box<Message>),
     Command(WindowCommand),
+    QueryWindow,
+    RequestClose,
+    ResolveClose(u64, bool),
     Input(Instant, Input),
     Access(platform_access::Event),
     Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
@@ -77,6 +83,23 @@ impl Wake {
             && (owned || !modal)
             && self.send(Message::Open(Box::new(make), owned, modal))
     }
+    /// Stable index in the multi-window loop, never reused during this run.
+    pub fn window_index(&self) -> Option<usize> {
+        self.1
+    }
+    /// Queue a physical state snapshot for the event-aware multi-window loop.
+    pub fn query_window(&self) -> bool {
+        self.1.is_some() && self.send(Message::QueryWindow)
+    }
+    /// Ask the multi-window host to close, allowing interception like a native close request.
+    pub fn request_close(&self) -> bool {
+        self.1.is_some() && self.send(Message::RequestClose)
+    }
+    /// Reply to a deferred request. Stale and foreign replies are ignored.
+    /// The result only acknowledges enqueueing.
+    pub fn resolve_close(&self, request: u64, allow: bool) -> bool {
+        self.1.is_some() && self.send(Message::ResolveClose(request, allow))
+    }
     /// Request a native window operation.
     pub fn command(&self, op: WindowCommand) -> bool {
         self.send(Message::Command(op))
@@ -98,7 +121,7 @@ impl Wake {
     pub fn set_update_interval(&self, interval: Duration) -> bool {
         self.send(Message::Pace(interval))
     }
-    /// Request clean shutdown.
+    /// Directly close this window and its owned descendants without close interception.
     pub fn close(&self) -> bool {
         self.send(Message::Close)
     }
@@ -538,7 +561,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     w.request_redraw();
                 }
             }
-            Message::Target(..) | Message::Open(..) => {}
+            Message::Target(..)
+            | Message::Open(..)
+            | Message::QueryWindow
+            | Message::RequestClose
+            | Message::ResolveClose(..) => {}
             Message::Command(op) => {
                 if let Some(w) = &self.window {
                     #[cfg(windows)]

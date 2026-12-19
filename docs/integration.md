@@ -10,6 +10,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 
 | Capability | Revision | Inputs and defaults | Readback and events |
 |---|---:|---|---|
+| desktop-events | 1 | [Native state and close decisions](desktop.md#native-state-and-close-decisions), desktop feature | Per-window snapshots, display enumeration and deferred close replies. |
 | listener-lifecycle | 1 | [Scoped listener tokens](input.md#listener-lifetime) | `unlisten(id)` removes one current registration. |
 | text-metrics | 1 | `text_metrics(h, width)` | First baseline, width and height in logical pixels. |
 | multiline | 1 | `text_area`, `Edit::Up/Down`, `place_caret_at` | Wrapped rows, selection, IME and history. |

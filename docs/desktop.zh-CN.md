@@ -12,6 +12,16 @@
 
 参见[窗口所有权示例](../crates/ruvis/examples/windows.rs)和[帧回调](../crates/ruvis/examples/frame.rs)。
 
+## 原生状态与关闭决策
+
+使用 `run_windows_with_events(specs, handler)` 管理一个或多个窗口。处理器在 UI 线程接收 `(&Wake, DesktopEvent)`。按 `window_index()` 保存克隆的唤醒句柄，索引在本次运行中固定且不会复用。`open_window` 动态创建的窗口拥有独立句柄。`Opened` 在首次呈现前送达，成功呈现一帧由该窗口的 `presented` 回调确认。
+
+移动、调整大小、焦点、缩放、主题、遮挡事件或窗口命令引起的可观测状态变化通过 `Changed` 通知。命令可能异步完成。即使隐藏或最小化，也可以调用 `query_window()` 获取新的 `Snapshot`。入队成功后如果窗口已销毁，可能收不到回复。仅发生显示器热插拔时可能需要主动查询。位置是外框在桌面上的物理坐标，尺寸是客户区物理像素。最小化坐标和零尺寸不应保存为还原位置。平台未提供的可选值保留为 `None`。显示器索引仅对应一次枚举，之后可能变化。`WindowCommand::Monitor` 使用相对目标显示器物理原点的逻辑偏移。
+
+系统关闭请求和 `request_close()` 都会触发 `CloseRequested(id)`。处理器返回 `Allow`、`Cancel` 或 `Defer`。延迟确认时，在同一窗口句柄上调用 `resolve_close(id, allow)`。等待期间合并重复请求，跨窗、重复或过期的回复无效。被模态窗口阻塞的所有者忽略关闭请求。直接调用 `close()`、原生窗口已销毁或随所有者关闭时不再拦截。所属子窗口先于所有者收到 `Closed`。独立窗口可继续运行。
+
+执行 `cargo run -p ruvis --features desktop --example window_events` 运行[窗口生命周期检查](../crates/ruvis/examples/window_events.rs)。追加 `-- --native-close` 后关闭首个窗口一次，可验证系统关闭请求。
+
 ## 窗口最小化
 
 桌面宿主在窗口最小化或系统报告遮挡时暂停呈现和动画刷新。应用定时器仍会运行。恢复时动画按已过时间采样，跳过中间帧。其他窗口独立调度。

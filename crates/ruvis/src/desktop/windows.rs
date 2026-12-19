@@ -123,7 +123,10 @@ impl WindowSpec {
         }
     }
 }
+mod events;
+pub use events::{CloseDecision, DesktopEvent, MonitorInfo, WindowState};
 struct Windows {
+    events: events::Events,
     // Source, destination and the last destination-local physical point.
     transfer: Option<(usize, usize, [i32; 2])>,
     clients: Vec<Option<Client>>,
@@ -239,8 +242,13 @@ impl Windows {
         }
         if let Some(c) = self.clients[i].take() {
             let parent = c.owner;
+            let wake = c.wake.clone();
             drop(c);
+            self.events.closed(i, &wake);
             self.modality();
+            if let Some(k) = parent {
+                self.observe(k, false);
+            }
             if let Some(k) = parent
                 && !self.blocked(k)
                 && let Some(w) = self.clients[k].as_ref().and_then(|p| p.window.as_ref())
@@ -272,7 +280,12 @@ impl ApplicationHandler<Message> for Windows {
                 }
             }
         }
-        self.modality()
+        self.modality();
+        if self.events.handler.is_some() {
+            for i in 0..self.clients.len() {
+                self.observe(i, false);
+            }
+        }
     }
     fn suspended(&mut self, e: &ActiveEventLoop) {
         for c in self.clients.iter_mut().rev().flatten() {
@@ -307,10 +320,30 @@ impl ApplicationHandler<Message> for Windows {
             self.resumed(e);
             return;
         }
-        if matches!(msg, Message::Close) {
-            self.close(i);
-            return;
+        match msg {
+            Message::Close => {
+                self.close(i);
+                return;
+            }
+            Message::RequestClose => {
+                if !self.blocked(i) {
+                    self.intercept(i);
+                }
+                return;
+            }
+            Message::ResolveClose(request, allow) => {
+                if self.events.resolve(i, request) && allow {
+                    self.close(i);
+                }
+                return;
+            }
+            Message::QueryWindow => {
+                self.observe(i, true);
+                return;
+            }
+            _ => {}
         }
+        let observe = matches!(msg, Message::Command(_) | Message::Resize(..));
         if self.blocked(i)
             && matches!(
                 msg,
@@ -325,6 +358,9 @@ impl ApplicationHandler<Message> for Windows {
         }
         if let Some(c) = &mut self.clients[i] {
             c.user_event(e, msg)
+        }
+        if observe {
+            self.observe(i, false)
         }
     }
     fn window_event(&mut self, e: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -344,7 +380,11 @@ impl ApplicationHandler<Message> for Windows {
         {
             return;
         }
-        if matches!(event, WindowEvent::CloseRequested | WindowEvent::Destroyed) {
+        if matches!(event, WindowEvent::CloseRequested) {
+            self.intercept(i);
+            return;
+        }
+        if matches!(event, WindowEvent::Destroyed) {
             self.close(i);
             return;
         }
@@ -380,6 +420,15 @@ impl ApplicationHandler<Message> for Windows {
             }
             return;
         }
+        let observe = matches!(
+            event,
+            WindowEvent::Moved(..)
+                | WindowEvent::Resized(..)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::Focused(_)
+                | WindowEvent::ThemeChanged(_)
+                | WindowEvent::Occluded(_)
+        );
         let movement = match &event {
             WindowEvent::CursorMoved { position, .. } => Some(*position),
             _ => None,
@@ -409,6 +458,9 @@ impl ApplicationHandler<Message> for Windows {
                 .is_none_or(|c| c.scene.drag_offer().is_none())
         }) {
             self.clear_transfer()
+        }
+        if observe {
+            self.observe(i, false)
         }
     }
     fn memory_warning(&mut self, e: &ActiveEventLoop) {
@@ -479,6 +531,17 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
 }
 /// Run an initial set of independent and owned windows on the main thread.
 pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
+    run(specs, Default::default())
+}
+/// Run desktop windows with event-loop state notifications and close interception.
+/// Only the return value for CloseRequested is used. Window indices are run-local.
+pub fn run_windows_with_events(
+    specs: Vec<WindowSpec>,
+    handler: impl FnMut(&Wake, DesktopEvent) -> CloseDecision + 'static,
+) -> Result<(), String> {
+    run(specs, events::Events::new(handler))
+}
+fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
     if specs.is_empty()
         || specs
             .iter()
@@ -496,6 +559,7 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
         .map(|(i, s)| Some(make_client(i, s, events.create_proxy())))
         .collect();
     let mut windows = Windows {
+        events: observer,
         transfer: None,
         clients,
         error: None,
