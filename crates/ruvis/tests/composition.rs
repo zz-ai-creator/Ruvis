@@ -648,6 +648,73 @@ fn clipped_axis_stops_at_padding_edge_and_diagonals_mix_both_sides() {
     }
 }
 
+#[test]
+fn border_fan_diagonal_coverage() {
+    // Independent Chrome captures. Each bit selects the upper or lower
+    // adjacent blue code at half coverage, from the outer corner inward.
+    for (scale, width, patterns) in [
+        (1, 3, ["001", "001", "001", "001"]),
+        (1, 4, ["0000", "0010", "0011", "0011"]),
+        (1, 5, ["01000"; 4]),
+        (2, 3, ["111101", "110111", "110111", "110111"]),
+        (2, 4, ["00001000"; 4]),
+        (2, 5, ["0100100000"; 4]),
+    ] {
+        let mut scene = Scene::new(448 * scale, 120 * scale, scale as f32).unwrap();
+        let positions = [16, 128, 240, 352];
+        for x in positions {
+            let mut style = at(x as f32, 16., 64., 64.);
+            style.border = Rect::length(width as f32);
+            let h = scene.append(scene.root(), style, panel(0xffffff)).unwrap();
+            scene
+                .set_border_colors(
+                    h,
+                    Some([0xff0000, 0x008000, 0x0000ff, 0xff00ff].map(Ink::Rgb)),
+                )
+                .unwrap();
+        }
+        scene.render().unwrap();
+        for (x, pattern) in positions.into_iter().zip(patterns) {
+            for (i, c) in pattern.bytes().enumerate() {
+                let i = i as u32 + 1;
+                let pixel = |x, y| scene.pixels()[(y * 448 * scale + x) as usize];
+                let r = (x + 64) * scale - i;
+                assert_eq!(
+                    pixel(r, 80 * scale - i),
+                    0x00407f + u32::from(c - b'0'),
+                    "x={x} scale={scale} width={width} i={i}"
+                );
+                assert_eq!(pixel(r, 16 * scale + i - 1), 0x7f4000);
+            }
+        }
+    }
+}
+#[test]
+fn opaque_border_joins_quantize_before_compositing() {
+    let mut s = Scene::new(100, 100, 1.).unwrap();
+    let mut style = at(16., 16., 64., 64.);
+    style.border = Rect::length(4.);
+    let h = s.append(s.root(), style, panel(0xffffff)).unwrap();
+    s.set_border_colors(
+        h,
+        Some([0x3170ab, 0x512193, 0xab5826, 0x332244].map(Ink::Rgb)),
+    )
+    .unwrap();
+    s.render().unwrap();
+    for (x, y, color) in [
+        (16, 16, 0x314977),
+        (79, 16, 0x40489e),
+        (16, 79, 0x6e3d35),
+        (79, 79, 0x7d3c5c),
+    ] {
+        assert_eq!(s.pixels()[y * 100 + x], color);
+    }
+    s.set_border_colors(h, Some([Ink::Rgb(0x3170ab); 4]))
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[79 * 100 + 79], 0x3170ab);
+}
+
 fn radial_subtree(mut draw: impl FnMut(&mut Scene)) {
     for d in [1, 2] {
         let mut s = Scene::new(48 * d, 48 * d, d as f32).unwrap();

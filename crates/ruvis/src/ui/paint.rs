@@ -218,7 +218,14 @@ pub(super) fn widths(b: taffy::Rect<f32>, scale: f32) -> [f32; 4] {
     [b.left, b.top, b.right, b.bottom].map(|w| w * scale)
 }
 
-fn border_ink(colors: [Ink; 4], local: Rect, widths: [f32; 4], p: sk::Point, accent: u32) -> Ink {
+fn border_ink(
+    colors: [Ink; 4],
+    local: Rect,
+    widths: [f32; 4],
+    p: sk::Point,
+    accent: u32,
+    mesh: bool,
+) -> Ink {
     let [l, t, r, b] = local.edges().map(|v| v as f32);
     let [left, top, right, bottom] = widths;
     let dist = [p.y - t, r - p.x, b - p.y, p.x - l];
@@ -252,17 +259,46 @@ fn border_ink(colors: [Ink; 4], local: Rect, widths: [f32; 4], p: sk::Point, acc
     }
     // Horizontal borders are painted first. Composite the vertical side
     // over them with independently quantized premultiplied channels.
-    let (base, over, t) = if side % 2 == 1 {
+    let (base, over, weight) = if side % 2 == 1 {
         (second, side, 0.5 + delta)
     } else {
         (side, second, 0.5 - delta)
     };
     if alpha(colors[base]) == 255 && alpha(colors[over]) == 255 {
+        if solid(colors[base], accent) == solid(colors[over], accent) {
+            return colors[base];
+        }
         let mut rgb = solid(colors[base], accent);
-        blend_single(&mut rgb, premultiplied(colors[over], accent, 1.), t);
+        // Match the native opaque border mesh. Rounded, translucent and
+        // transformed boxes retain the analytic coverage path.
+        let src = premultiplied(colors[over], accent, 1.);
+        if mesh
+            && left + right < r - l
+            && top + bottom < b - t
+            && widths.iter().all(|w| *w >= 1. && w.fract() == 0.)
+            && colors.iter().all(|&ink| alpha(ink) == 255)
+        {
+            let poly = if over == 1 {
+                [
+                    [r - right, t + top],
+                    [r - right, b - bottom],
+                    [r, b],
+                    [r, t],
+                ]
+            } else {
+                [[l, t], [l, b], [l + left, b - bottom], [l + left, t + top]]
+            };
+            let coverage =
+                primitives::strips::fan_edge(poly, if base == 0 { 3 } else { 1 }, [p.x, p.y])
+                    .unwrap_or(weight);
+            let src = mesh_source(src, coverage);
+            blend_premul(&mut rgb, src, 1., 255 - u32::from(src[3]));
+        } else {
+            blend_single(&mut rgb, src, weight);
+        }
         Ink::Rgb(rgb)
     } else {
-        mix_ink(colors[base], colors[over], t, accent)
+        mix_ink(colors[base], colors[over], weight, accent)
     }
 }
 // Fold opacity into a single solid paint before quantizing the source.
@@ -1215,6 +1251,7 @@ impl Fonts {
                                 widths,
                                 sk::Point::from_xy(col as f32 + 0.5, y),
                                 accent,
+                                false,
                             );
                             let [r, g, b] = rgb(&ink);
                             let src = sk::ColorU8::from_rgba(r, g, b, alpha(ink)).premultiply();
@@ -2187,7 +2224,16 @@ impl Scene {
                             && coverage > 0.
                             && let Some(color) = n
                                 .border_colors
-                                .map(|colors| border_ink(colors, local, widths, p, self.accent))
+                                .map(|colors| {
+                                    border_ink(
+                                        colors,
+                                        local,
+                                        widths,
+                                        p,
+                                        self.accent,
+                                        !transformed && radii == [0.; 4],
+                                    )
+                                })
                                 .or(n.decoration.border)
                         {
                             if alpha(ink) == 0 && n.border_colors.is_none() && coverage < 1. {

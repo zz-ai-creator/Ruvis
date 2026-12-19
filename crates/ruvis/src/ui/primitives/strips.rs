@@ -339,6 +339,61 @@ fn barycentric(w: P, weights: [f32; 4]) -> P {
         |l: f32, h: f32| (f64::from(l) * f64::from(w[0]) + f64::from(h) * f64::from(w[1])) as f32;
     [plane(weights[0], weights[1]), plane(weights[2], weights[3])]
 }
+// Interior half of a convex antialiased edge. As in the GLES side mesh,
+// the centroid carries its distance to the edge. Snap positions only
+// after computing that attribute. The outer half uses a linear fringe.
+pub(in crate::ui) fn fan_edge(poly: [P; 4], edge: usize, p: P) -> Option<f32> {
+    let a = poly[edge];
+    let b = poly[(edge + 1) % 4];
+    let v = sub(b, a);
+    let side = det(sub(p, a), v);
+    // A shared edge belongs to the top-left triangle in scan order.
+    if side < 0. || (side == 0. && v[1] < 0.) {
+        return None;
+    }
+    let origin = poly[1];
+    let mut center = [0.; 2];
+    let mut area = 0.;
+    for j in 2..4 {
+        let u = sub(poly[j], origin);
+        let w = sub(poly[(j + 1) % 4], origin);
+        let weight = det(u, w);
+        area += weight;
+        for i in 0..2 {
+            center[i] += (u[i] + w[i]) * weight;
+        }
+    }
+    if area == 0. {
+        return None;
+    }
+    for i in 0..2 {
+        center[i] = origin[i] + center[i] / (3. * area);
+    }
+    let distance = (det(sub(center, a), v).powi(2) / (v[0] * v[0] + v[1] * v[1])).sqrt();
+    let center = center.map(|x| (x * 256.).round_ties_even() / 256.);
+    let weights = planes(center, b, a);
+    if weights == [0.; 4] {
+        return None;
+    }
+    let [s, t] = barycentric(sub(p, center), weights);
+    if s < 0. || t < 0. {
+        return None;
+    }
+    let sample = |p| {
+        interpolate(
+            p,
+            [center[0], center[1], distance, 0.],
+            [b[0], b[1], 0., 0.],
+            [a[0], a[1], 0., 0.],
+            weights,
+        )[0]
+    };
+    let d = sample(p);
+    let dx = sample([p[0] + 1., p[1]]) - d;
+    let dy = sample([p[0], p[1] + 1.]) - d;
+    let slope = dx.hypot(dy);
+    (slope > 0.).then(|| (0.5 + d / slope).clamp(0., 1.))
+}
 fn triangle(p: P, a: P, b: P, c: P, alpha: f32, weights: [f32; 4]) -> Option<f32> {
     let [a, b, c] = ordered(a, b, c, alpha);
     let u = sub(b.0, a.0);
