@@ -469,6 +469,37 @@ fn invisible_parent_prunes_visible_overflow_leaf() {
 }
 
 #[test]
+fn visible_overflow_rechecks_negative_extent_on_resize() {
+    for scale in [1., 1.25, 2.] {
+        let render = |prune| {
+            let mut s = Scene::new(120, 60, scale).unwrap();
+            s.set_render_timing(true);
+            s.set_collection_pruning(prune);
+            let parent = s.append(s.root(), at(130., 40.), Visual::Empty).unwrap();
+            let inner = s.append(parent, at(2., 20.), Visual::Empty).unwrap();
+            s.set_overflow_visible(parent, true, true).unwrap();
+            s.set_overflow_visible(inner, true, true).unwrap();
+            s.append(inner, at(-10., 20.), red()).unwrap();
+            let mut frames = Vec::new();
+            for w in [120, 119, 128, 160, 120, 119] {
+                let px = (w as f32 * scale).round() as u32;
+                s.resize(px, (60. * scale) as u32, scale).unwrap();
+                let stats = s.render().unwrap();
+                if prune && w == 119 {
+                    assert_eq!(stats.culled_roots, 1);
+                }
+                if w == 128 {
+                    assert!(s.pixels().contains(&0xff0000));
+                }
+                frames.push(s.pixels().to_vec());
+            }
+            frames
+        };
+        assert_eq!(render(true), render(false));
+    }
+}
+
+#[test]
 fn clipped_branches_revalidate_when_paint_and_geometry_change() {
     use ruvis::ui::{Affine, Shadow};
     let mut s = Scene::new(120, 60, 1.).unwrap();

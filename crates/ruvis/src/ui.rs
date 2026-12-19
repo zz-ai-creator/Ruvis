@@ -1450,12 +1450,16 @@ impl Scene {
         let mut clipped = self.prune_clipped
             && key != self.root
             && draw.is_none()
-            && child_clip.is_none()
             && !transformed
             && paint_shift == 0.
-            // A descendant with visible overflow still cannot escape an
-            // empty ancestor clip. Recheck its own axes if the clip reopens.
-            && (parent.is_none() || axes == [false; 2])
+            && node.grid_box.is_none()
+            && (axes == [false; 2] || self.layout.child_count(key) == 0 || {
+                // Only certify overflow that Taffy propagates to ancestors.
+                let style = self.layout.style(key).unwrap();
+                style.overflow.x == taffy::Overflow::Visible
+                    && style.overflow.y == taffy::Overflow::Visible
+                    && !style.contain.contains_scrollable_overflow()
+            })
             && node.editor.is_none()
             && node.outer_outline.is_none()
             && node.shadows().is_empty()
@@ -1466,7 +1470,25 @@ impl Scene {
         {
             clipped &= !self.textures.contains_key(&h);
         }
-        if clipped && node.clipped_branch && self.layout.child_count(key) > 0 {
+        // The previous walk retired every descendant. Recheck the current
+        // layout because an ancestor resize can bring protruding children
+        // into view without any local mutation. Include negative overflow
+        // and bound both logical snapping and subpixel hairline coverage.
+        let outside = |clip: Rect| {
+            let [a, b, c, d] = clip.edges();
+            let rect = l.scrollable_overflow_rect.rect();
+            let left = x + l.border.left;
+            let top = y + l.border.top;
+            ((left + rect.right + 0.5) * s).ceil() <= a as f32
+                || ((top + rect.bottom + 0.5) * s).ceil() <= b as f32
+                || ((left + rect.left - 0.5) * s).floor() >= c as f32
+                || ((top + rect.top - 0.5) * s).floor() >= d as f32
+        };
+        if clipped
+            && node.clipped_branch
+            && self.layout.child_count(key) > 0
+            && child_clip.is_none_or(outside)
+        {
             if self.render_timing {
                 self.culled += 1;
             }
