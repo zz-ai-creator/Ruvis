@@ -9,13 +9,17 @@
 > [!TIP]
 > **Building a native application? Start with [Ruvue](https://github.com/zz-ai-creator/Ruvue).**
 >
-> Write app logic in **Rust or JavaScript** and design your UI with Vue-inspired templates and CSS. Ruvue compiles supported **HTML tags and CSS** into native UI elements and styles rendered by Ruvis in Rust. Desktop apps run without a WebView.
+> Write app logic in **Rust or JavaScript** and design your UI with Vue-inspired templates and CSS. Ruvue compiles supported **HTML tags and CSS** into native UI elements and styles that Ruvis renders in Rust, without a desktop WebView.
+>
+> Our goal is for the same HTML tags and CSS to produce **the same look in Ruvue as in Chrome**, from text wrapping and spacing to borders and shadows.
 >
 > **UI hot reload** lets you edit templates and styles in a running Rust app. Save to see changes without recompiling Rust or losing your Rust application state.
 >
 > [Explore Ruvue →](https://github.com/zz-ai-creator/Ruvue)
 
 Build native apps, interactive graphics and editors, or use Ruvis as the rendering and input layer of a UI framework. Combine a retained UI tree, indexed vector objects and immediate drawing in one application.
+
+**Our long-term goal is [visual parity with Chrome](docs/architecture.md#visual-parity-with-chrome).** We aim to match Chrome’s layout, text and 2D graphics pixel for pixel under equivalent rendering conditions.
 
 [简体中文](README.zh-CN.md) · [Quick start](#run-settings) · [Guides](docs/README.md) · [Examples](crates/ruvis/examples) · [crates.io](https://crates.io/crates/ruvis) · [Published API](https://docs.rs/ruvis/latest/ruvis/)
 

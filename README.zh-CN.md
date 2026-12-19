@@ -11,11 +11,15 @@
 >
 > 用 **Rust 或 JavaScript** 编写应用逻辑，用 Vue 风格的模板和 CSS 设计界面。Ruvue 将支持的 **HTML 标签和 CSS** 编译为原生界面元素和样式，由 Ruvis 用 Rust 直接渲染。桌面应用无需 WebView。
 >
+> 我们的目标是让同样的 HTML 标签和 CSS 在 Ruvue 原生界面中呈现**与 Chrome 一致的视觉效果**，从文字换行、元素间距到边框和阴影。
+>
 > **UI 热重载**让你在 Rust 应用运行时修改模板和样式。保存后即可看到变化，无需重新编译 Rust，并保留 Rust 应用状态。
 >
 > [了解 Ruvue →](https://github.com/zz-ai-creator/Ruvue)
 
 用 Ruvis 开发原生应用、交互式图形和专业编辑器，也可以把它接入 UI 框架，负责渲染和输入。同一个应用可以组合使用保留式 UI 树、带空间索引的矢量对象和即时绘图。
+
+**长期目标是[与 Chrome 实现视觉对齐](docs/architecture.zh-CN.md#与-chrome-实现视觉对齐)。** 在同等渲染条件下，Ruvis 致力于让布局、文字和二维图形的渲染结果与 Chrome 逐像素一致。
 
 [English](README.md) · [快速开始](#运行设置示例) · [技术文档](docs/README.zh-CN.md) · [示例源码](crates/ruvis/examples) · [crates.io](https://crates.io/crates/ruvis) · [已发布版本的 API](https://docs.rs/ruvis/latest/ruvis/)
 
