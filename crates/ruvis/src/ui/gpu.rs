@@ -59,31 +59,7 @@ impl Scene {
     /// No software fallback is attempted.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render_angle(&mut self) -> Result<Stats, String> {
-        let mut gpu = Graphics {
-            driver: Driver::offscreen(self.angle_adapter)?,
-            atlas: Atlas::default(),
-        };
-        gpu.driver.begin([self.width as i32, self.height as i32])?;
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        self.sync_textures(&mut gpu.driver)?;
-        self.redraw_all();
-        let frame = self.render_to(|s, parts, stats| {
-            if s.list.iter().any(|d| s.unsupported_transform(d)) {
-                return Err(Error::Surface);
-            }
-            s.dispatch_frame(&mut gpu, parts, stats)
-        });
-        // Keep the completed frame observable until another backing store takes over.
-        self.offscreen_frame = true;
-        let mut stats = frame.map_err(|e| format!("Offscreen rendering failed: {e:?}"))?;
-        if let Err(reason) = gpu.driver.read_rgb(&mut self.pixels) {
-            self.redraw_all();
-            return Err(reason);
-        }
-        stats.gpu_renderer = Some(gpu.driver.renderer.clone());
-        stats.gpu_batches = gpu.driver.calls;
-        stats.gpu_atlas_bytes = gpu.driver.atlas_bytes();
-        Ok(stats)
+        AngleRenderer::new(self.angle_adapter)?.render(self, true)
     }
     pub(super) fn redraw_all(&mut self) {
         self.damage
@@ -171,6 +147,7 @@ impl Slot {
                         .map_err(|_| "Unsupported scene or GPU resource limit".to_string())?;
                     if scene.readback {
                         gpu.driver.read_rgb(&mut scene.pixels)?;
+                        stats.gpu_readback_bytes = scene.pixels.len() * 4;
                     }
                     #[cfg(test)]
                     if self.fail_swaps > 0 {
@@ -335,6 +312,10 @@ impl Graphics {
         let entry = Entry { pos, size, offset };
         self.atlas.slots.insert(key, entry);
         stats.gpu_uploads += 1;
+        stats.gpu_upload_bytes += data.len();
+        if matches!(key, Resource::Layer(_)) {
+            stats.gpu_layer_bytes += data.len();
+        }
         Ok(entry)
     }
     fn sprite(&mut self, e: Entry, x: i32, y: i32, clip: Rect, opacity: f32) {
@@ -410,12 +391,12 @@ impl Graphics {
         };
         match &n.visual {
             Visual::Vector(v) if n.editor.is_none() => {
-                for shape in v.shapes() {
+                for (shape, placement) in v.instances() {
                     if shape.edges.is_empty() || paint::alpha(shape.ink) == 0 {
                         continue;
                     }
                     let Some(region) = shape
-                        .screen_bounds(n, s.scale)
+                        .screen_bounds(n, s.scale, placement)
                         .and_then(|bounds| bounds.intersection(clip))
                     else {
                         continue;
@@ -447,6 +428,12 @@ impl Graphics {
                     let m = n.inverse;
                     q[3] = [m.sx, m.kx, m.tx - n.shift_phase() - x as f32, 0.];
                     q[4] = [m.ky, m.sy, m.ty - y as f32, 0.];
+                    let Some(inv) = placement.invert() else {
+                        continue;
+                    };
+                    q[5] = [inv.sx, inv.kx, inv.tx, 0.];
+                    q[6] = [inv.ky, inv.sy, inv.ty, 0.];
+                    stats.gpu_paths += 1;
                     q[7][2] = s.scale;
                     q[7][3] = if matches!(shape.rule, resvg::tiny_skia::FillRule::EvenOdd) {
                         1.
@@ -1655,6 +1642,73 @@ impl WebGlRenderer {
             scene.dispatch_frame(&mut self.0, parts, stats)
         });
         self.0.driver.flush();
-        result
+        result.map(|mut stats| {
+            stats.gpu_batches = self.0.driver.calls;
+            stats.gpu_atlas_bytes = (self.0.atlas.side as usize).pow(2) * 4;
+            stats
+        })
+    }
+}
+
+/// Persistent offscreen GLES renderer. Frames keep GPU resources and pixels
+/// between calls. Keep it on the creating thread and request readback only
+/// when a CPU snapshot of the entire framebuffer is required.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct AngleRenderer {
+    gpu: Graphics,
+    token: u64,
+    scene: Option<u64>,
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl AngleRenderer {
+    /// Create a retained offscreen context, optionally selecting a DXGI adapter.
+    pub fn new(adapter: Option<u64>) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Ok(Self {
+            gpu: Graphics {
+                driver: Driver::offscreen(adapter)?,
+                atlas: Atlas::default(),
+            },
+            token: NEXT.fetch_add(1, Ordering::Relaxed),
+            scene: None,
+        })
+    }
+    /// Render dirty regions without software fallback. When readback is false,
+    /// Scene::pixels continues to hold the last CPU-visible image.
+    pub fn render(&mut self, s: &mut Scene, readback: bool) -> Result<Stats, String> {
+        let gpu = &mut self.gpu;
+        if self.scene != Some(s.id) {
+            gpu.atlas = Atlas::default();
+            self.scene = Some(s.id);
+            s.redraw_all()
+        }
+        gpu.driver.begin([s.width as i32, s.height as i32])?;
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        s.sync_textures(&mut gpu.driver)?;
+        if s.offscreen_frame == self.token {
+            s.offscreen_frame = 0
+        } else {
+            s.redraw_all()
+        }
+        let frame = s.render_to(|s, parts, stats| {
+            if s.list.iter().any(|d| s.unsupported_transform(d)) {
+                return Err(Error::Surface);
+            }
+            s.dispatch_frame(gpu, parts, stats)
+        });
+        s.offscreen_frame = self.token;
+        let mut stats = frame.map_err(|e| {
+            s.redraw_all();
+            format!("Offscreen rendering failed: {e:?}")
+        })?;
+        gpu.driver.flush();
+        if readback {
+            gpu.driver.read_rgb(&mut s.pixels)?;
+            stats.gpu_readback_bytes = s.pixels.len() * 4
+        }
+        stats.gpu_renderer = Some(gpu.driver.renderer.clone());
+        stats.gpu_batches = gpu.driver.calls;
+        stats.gpu_atlas_bytes = gpu.driver.atlas_bytes();
+        Ok(stats)
     }
 }

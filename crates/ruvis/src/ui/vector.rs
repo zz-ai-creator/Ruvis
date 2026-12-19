@@ -1,4 +1,5 @@
 //! Immutable geometry shared by the software renderer, input and GPU.
+use super::primitives::Geometry;
 use super::*;
 use resvg::tiny_skia::{self as sk, FillRule, Path, PathBuilder, PathSegment, Point};
 
@@ -16,7 +17,7 @@ use resvg::tiny_skia::{self as sk, FillRule, Path, PathBuilder, PathSegment, Poi
 /// let visual = Visual::Vector(line);
 /// ```
 #[derive(Clone)]
-pub struct Vector(Arc<Vec<Shape>>);
+pub struct Vector(pub(super) Arc<Geometry>);
 
 impl PartialEq for Vector {
     fn eq(&self, other: &Self) -> bool {
@@ -107,29 +108,16 @@ impl Vector {
         if shapes.is_empty() {
             return Err(Error::Invalid);
         }
-        Ok(Self(Arc::new(shapes)))
+        Ok(Self(Arc::new(Geometry::Path(shapes))))
     }
     pub(super) fn shapes(&self) -> &[Shape] {
-        &self.0
+        match self.0.as_ref() {
+            Geometry::Path(shapes) => shapes,
+            Geometry::Packet(_) => &[],
+        }
     }
     pub(super) fn paint(&self, layer: &mut Pixmap, scale: f32, accent: u32) {
-        for s in self.shapes() {
-            let c = paint::solid(s.ink, accent);
-            let mut p = sk::Paint::default();
-            p.set_color_rgba8(
-                (c >> 16) as u8,
-                (c >> 8) as u8,
-                c as u8,
-                paint::alpha(s.ink),
-            );
-            layer.fill_path(
-                &s.path,
-                &p,
-                s.rule,
-                Transform::from_scale(scale, scale),
-                None,
-            );
-        }
+        self.paint_at(layer, Matrix::from_scale(scale, scale), accent)
     }
     /// Test the painted shape at a local logical point, before scene clipping.
     pub fn contains(&self, [x, y]: [f32; 2]) -> bool {
@@ -159,9 +147,9 @@ impl Shape {
         ),
         all(feature = "webgl2", target_arch = "wasm32")
     ))]
-    pub(super) fn screen_bounds(&self, n: &Node, scale: f32) -> Option<Rect> {
+    pub(super) fn screen_bounds(&self, n: &Node, scale: f32, placement: Matrix) -> Option<Rect> {
         let [l, t, _, _] = n.local?.edges();
-        let b = self.path.bounds();
+        let b = self.path.bounds().transform(placement)?;
         let x = l as f32 + n.shift_phase();
         let y = t as f32;
         let bounds = Rect::new(

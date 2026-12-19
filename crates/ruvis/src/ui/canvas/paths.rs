@@ -236,6 +236,10 @@ impl Canvas2D {
             && self.state.shadow.is_none()
             && self.state.alpha == 1.
         {
+            if self.state.clip.is_none() && self.record_path(&p, rule, [r, g, b, a]) {
+                return;
+            }
+            self.materialize();
             let mut paint = sk::Paint::default();
             paint.set_color_rgba8(r, g, b, a);
             self.pixels.fill_path(
@@ -291,6 +295,18 @@ impl Canvas2D {
         let Some(p) = rect_path(r).and_then(|p| p.transform(self.state.transform)) else {
             return;
         };
+        let bounds = p.bounds();
+        if self.state.transform.is_identity()
+            && self.state.clip.is_none()
+            && bounds.left() <= 0.
+            && bounds.top() <= 0.
+            && bounds.right() >= self.size()[0] as f32
+            && bounds.bottom() >= self.size()[1] as f32
+        {
+            self.clear_storage();
+            return;
+        }
+        self.materialize();
         self.pixels.fill_path(
             &p,
             &sk::Paint {

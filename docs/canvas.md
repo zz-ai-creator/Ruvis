@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](canvas.zh-CN.md) · [Rust API](../crates/ruvis/src/ui/canvas.rs) · [Tests](../crates/ruvis/tests/canvas.rs)
 
-Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 1. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
+Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 2. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
 
 ## Draw once and present
 
@@ -76,4 +76,4 @@ Use `canvas::filters` for brightness, contrast, grayscale, hue rotation, inversi
 
 Run `cargo test --locked -p ruvis --features ui --test canvas`. The cross-model fixture compares premultiplied bytes after a transform, clip, blur and shadow. On Windows with ANGLE available and `RUVIS_TEST_LUID` set to a decimal adapter LUID, run `cargo test --locked -p ruvis --features desktop,gles --test canvas canvas_angle -- --ignored --nocapture`. This checks hardware selection, rejects fallback and compares the entire RGB output at three scales.
 
-CPU drawing feeds the existing software, GLES and WebGL2 picture paths. The ANGLE test measures image presentation. Direct GPU command execution, browser DOM bindings, worker scheduling and browser-wide conformance have separate integration requirements. This API does not implement the JavaScript CanvasRenderingContext2D contract.
+Use `Canvas2D::recording` and `sync` to submit compatible paths to the scene renderer. The regular `new`, `snapshot` and `finish` APIs use software bitmaps. Browser DOM bindings and full JavaScript CanvasRenderingContext2D compatibility are outside the Rust API. See [Drawing models and renderers](path-submission.md).

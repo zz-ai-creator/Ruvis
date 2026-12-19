@@ -86,9 +86,10 @@ highp float componentAt(highp ivec2 pos) {
 float pathCoverage() {
     vec2 local=vec2(dot(c1.xyz,vec3(pixel,1.)),dot(axis.xyz,vec3(pixel,1.)));
     if(any(lessThan(local,vec2(0)))||any(greaterThanEqual(local,box.zw-box.xy))) return 0.;
-    vec2 p=local/mode.z;
-    vec2 dx=vec2(c1.x,axis.x)/mode.z;
-    vec2 dy=vec2(c1.y,axis.y)/mode.z;
+    mat2 basis=mat2(radii.x,border.x,radii.y,border.y);
+    vec2 p=basis*(local/mode.z)+vec2(radii.z,border.z);
+    vec2 dx=basis*(vec2(c1.x,axis.x)/mode.z);
+    vec2 dy=basis*(vec2(c1.y,axis.y)/mode.z);
     vec4 jitter=vec4(-.375,-.125,.125,.375);
     vec4 counts[4];
     for(int j=0;j<4;j++) counts[j]=vec4(0);

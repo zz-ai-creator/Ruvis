@@ -29,3 +29,7 @@ A 1,100 × 708 pixel window at scale 1.25 spans 880 × 566.4 logical units. Keep
 See the [Rust declarations](../crates/ruvis/src/ui.rs) for the exact variants. Bind the action to a stable model key when nodes may be replaced between dispatch and completion.
 
 [Embedding and capability discovery](integration.md) · [Damage, caches and presentation](rendering.md)
+
+## Drawing responsibilities
+
+Scene owns UI layout, events and damage. Drawing owns graphics, camera, index and tiles. Canvas2D owns command order, paths and state. Each uses shared primitives directly. UI nodes need no second object tree. See [Drawing models and renderers](path-submission.md).

@@ -254,6 +254,7 @@ impl Scene {
     pub(super) fn contains_pixel(&self, h: Handle, x: i32, y: i32) -> bool {
         if let Some(n) = self.nodes.get(&h.1)
             && let Visual::Vector(v) = &n.visual
+            && matches!(v.0.as_ref(), primitives::Geometry::Path(_))
             && let Some(local) = n.local
         {
             let p = self.unmap_pixel(h, x, y);

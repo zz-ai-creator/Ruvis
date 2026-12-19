@@ -28,6 +28,7 @@ pub mod canvas;
 /// Indexed vector scenes, cameras and transparent region rendering.
 pub mod drawing;
 pub use canvas::Canvas2D;
+mod primitives;
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
@@ -80,6 +81,11 @@ mod flow;
     )
 ))]
 pub(crate) mod gpu;
+#[cfg(all(
+    feature = "gles",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+pub use gpu::AngleRenderer;
 #[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
 pub use gpu::WebGlRenderer;
 #[cfg(windows)]
@@ -172,7 +178,7 @@ impl Visual {
     }
     fn accent(&self) -> bool {
         if let Self::Vector(v) = self {
-            return v.shapes().iter().any(|s| s.ink == Ink::Accent);
+            return v.instances().any(|(s, _)| s.ink == Ink::Accent);
         }
         matches!(
             self,
@@ -265,6 +271,18 @@ pub struct Stats {
     /// Number of atlas uploads in this frame.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_uploads: usize,
+    /// Number of direct path instances, including repeated damage passes.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_paths: usize,
+    /// Bytes uploaded into the atlas, including geometry and sprites.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_upload_bytes: usize,
+    /// Bytes uploaded for CPU-rasterized scene layers.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_layer_bytes: usize,
+    /// Diagnostic framebuffer transfer bytes, independent of atlas uploads.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_readback_bytes: usize,
     /// Reason for software fallback, if requested hardware presentation failed.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_fallback: Option<String>,
@@ -569,7 +587,7 @@ pub struct Scene {
         feature = "gles",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
-    offscreen_frame: bool,
+    offscreen_frame: u64,
     fonts: paint::Fonts,
 }
 impl Scene {
@@ -637,7 +655,7 @@ impl Scene {
                 feature = "gles",
                 any(windows, target_os = "macos", target_os = "linux")
             ))]
-            offscreen_frame: false,
+            offscreen_frame: 0,
             fonts: Default::default(),
         };
         scene.resize(width, height, scale)?;
@@ -1740,7 +1758,7 @@ impl Scene {
             feature = "gles",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
-        if std::mem::take(&mut self.offscreen_frame) {
+        if std::mem::take(&mut self.offscreen_frame) != 0 {
             self.redraw_all();
         }
         let mut stats = Stats::default();

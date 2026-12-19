@@ -29,3 +29,7 @@
 具体变体见 [Rust 定义](../crates/ruvis/src/ui.rs)。如果操作发出后节点可能被替换，使用稳定的数据键关联完成事件。
 
 [宿主集成与能力查询](integration.zh-CN.md) · [损伤、缓存与呈现](rendering.zh-CN.md)
+
+## 绘制职责
+
+Scene 管理 UI 树、布局、事件和损伤。Drawing 管理图形、相机、索引与瓦片。Canvas2D 管理命令顺序、路径和状态栈。三者直接复用基础绘制能力，普通 UI 节点无需维护第二套图形对象。参见[绘制模式和渲染后端](path-submission.zh-CN.md)。

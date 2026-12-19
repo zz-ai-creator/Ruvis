@@ -16,8 +16,10 @@ mod brush;
 pub mod filters;
 mod lettering;
 mod paths;
+mod recording;
 pub use brush::{Brush, Gradient, Repeat};
 pub use lettering::{Baseline, Font, Metrics};
+pub use recording::CanvasSubmission;
 type P = [f32; 2];
 type Box4 = [f32; 4];
 type Rgba = [u8; 4];
@@ -84,6 +86,7 @@ impl Default for State {
 /// Immediate software context. Snapshot or finish to present as a scene picture.
 pub struct Canvas2D {
     pixels: Pixmap,
+    recording: Option<recording::Recording>,
     /// Currently active drawing properties.
     pub state: State,
     stack: Vec<State>,
@@ -97,6 +100,7 @@ impl Canvas2D {
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
         valid_size([width, height])?;
         Ok(Self {
+            recording: None,
             pixels: Pixmap::new(width, height).ok_or(Error::Surface)?,
             state: State::default(),
             stack: Vec::new(),
@@ -112,7 +116,7 @@ impl Canvas2D {
     }
     /// Clear pixels, stack, path and properties.
     pub fn reset(&mut self) {
-        self.pixels.data_mut().fill(0);
+        self.clear_storage();
         self.state = State::default();
         self.stack.clear();
         self.begin_path()
@@ -173,17 +177,19 @@ impl Canvas2D {
     }
     /// Copy the current pixels into an immutable image.
     pub fn snapshot(&self) -> Image {
-        Image(Arc::new(Source::Bitmap(self.pixels.clone())))
+        Image(Arc::new(Source::Bitmap(self.read_pixels().into_owned())))
     }
     /// Transfer pixels without copying.
-    pub fn finish(self) -> Image {
+    pub fn finish(mut self) -> Image {
+        self.materialize();
         Image(Arc::new(Source::Bitmap(self.pixels)))
     }
     /// Read straight RGBA8, with transparent black outside the bitmap.
     pub fn get_image_data(&self, at: [i32; 2], size: [u32; 2]) -> Result<Vec<u8>, Error> {
         let mut data = std::vec![0;valid_size(size)?];
+        let pixels = self.read_pixels();
         transfer(at, size, self.size(), |i, j| {
-            let p = self.pixels.pixels()[j].demultiply();
+            let p = pixels.pixels()[j].demultiply();
             data[i..i + 4].copy_from_slice(&[p.red(), p.green(), p.blue(), p.alpha()]);
         });
         Ok(data)
@@ -198,6 +204,7 @@ impl Canvas2D {
         if valid_size(size)? != data.len() {
             return Err(Error::Invalid);
         }
+        self.materialize();
         transfer(at, size, self.size(), |i, j| {
             self.pixels.pixels_mut()[j] =
                 sk::ColorU8::from_rgba(data[i], data[i + 1], data[i + 2], data[i + 3]).premultiply()
@@ -228,6 +235,7 @@ impl Canvas2D {
         }
     }
     fn composite(&mut self, mut layer: Pixmap) {
+        self.materialize();
         let pad = ((layer.width() - self.pixels.width()) / 2) as i32;
         let s = &self.state;
         if !s.alpha.is_finite() {
@@ -241,7 +249,7 @@ impl Canvas2D {
                 Effect::Blur(r) | Effect::Shadow(_, r, _) if !(0.0..=4096.).contains(r) => continue,
                 Effect::Shadow([x, y], _, _) if !(x.abs() <= 1e8 && y.abs() <= 1e8) => continue,
                 Effect::ColorMatrix(m) if m.iter().any(|v| !v.is_finite()) => continue,
-                _ => drawing::effects::apply(&mut layer, fx, 1., s.accent),
+                _ => primitives::apply(&mut layer, fx, 1., s.accent),
             }
         }
         if let Some(([x, y], r, ink)) = s.shadow
@@ -249,7 +257,7 @@ impl Canvas2D {
             && y.abs() <= 1e8
             && (0.0..=4096.).contains(&r)
         {
-            drawing::effects::apply(&mut layer, &Effect::Shadow([x, y], r, ink), 1., s.accent)
+            primitives::apply(&mut layer, &Effect::Shadow([x, y], r, ink), 1., s.accent)
         }
         let before = s.clip.as_ref().map(|_| self.pixels.clone());
         self.pixels.draw_pixmap(

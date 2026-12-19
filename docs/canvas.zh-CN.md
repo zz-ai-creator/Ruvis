@@ -2,7 +2,7 @@
 
 [文档索引](README.zh-CN.md) · [English](canvas.md) · [Rust 接口](../crates/ruvis/src/ui/canvas.rs) · [测试](../crates/ruvis/tests/canvas.rs)
 
-`ui::Canvas2D` 适合在位图上逐笔绘制草图、图表或生成纹理。启用 `ui` 特性，检查 `canvas2d` 能力版本 1。默认核心保持零依赖。绘图上下文拥有像素缓冲区，无需窗口和事件循环。
+`ui::Canvas2D` 适合在位图上逐笔绘制草图、图表或生成纹理。启用 `ui` 特性，检查 `canvas2d` 能力版本 2。默认核心保持零依赖。绘图上下文拥有像素缓冲区，无需窗口和事件循环。
 
 ## 绘制并显示
 
@@ -76,4 +76,4 @@ Parley 负责单行整形。可选择系统字体，也可在测量前用 `regis
 
 运行 `cargo test --locked -p ruvis --features ui --test canvas`。跨模式测试对变换、裁剪、模糊和阴影组合后的预乘像素逐字节比较。Windows 上准备好 ANGLE 并将 `RUVIS_TEST_LUID` 设为目标适配器的十进制 LUID 后，运行 `cargo test --locked -p ruvis --features desktop,gles --test canvas canvas_angle -- --ignored --nocapture`。测试要求指定硬件，拒绝回退，在三档缩放下比较整幅 RGB 图像。
 
-CPU 绘制结果通过已有的软件、GLES 和 WebGL2 图片路径呈现。ANGLE 测试验证图片合成。GPU 直接执行绘图命令、浏览器 DOM 绑定、工作线程调度和浏览器全量一致性需要独立接入。当前 Rust 接口不提供完整的 JavaScript CanvasRenderingContext2D 契约。
+使用 `Canvas2D::recording` 与 `sync` 可让兼容路径直接交给场景后端。普通 `new`、`snapshot` 和 `finish` 使用软件位图。浏览器 DOM 绑定和 JavaScript CanvasRenderingContext2D 完整兼容性不在此 Rust 接口范围内。详见[绘制模式和渲染后端](path-submission.zh-CN.md)。

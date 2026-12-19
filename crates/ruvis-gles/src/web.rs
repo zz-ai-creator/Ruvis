@@ -9,12 +9,19 @@ unsafe extern "C" {
     fn save_box(l: i32, t: i32, r: i32, b: i32);
     fn restore_box(q: *const Instance);
 }
-pub struct Driver(Vec<Instance>);
+pub struct Driver {
+    pending: Vec<Instance>,
+    pub calls: usize,
+}
 impl Driver {
     pub fn offscreen(_: Option<u64>) -> Result<Self, String> {
-        Ok(Self(vec![]))
+        Ok(Self {
+            pending: vec![],
+            calls: 0,
+        })
     }
     pub fn begin(&mut self, _: [i32; 2]) -> Result<(), String> {
+        self.calls = 0;
         Ok(())
     }
     pub fn clear(&mut self, [l, t, r, b]: [i32; 4], c: [f32; 4]) {
@@ -22,12 +29,13 @@ impl Driver {
         unsafe { clear_box(l, t, r, b, c.as_ptr()) }
     }
     pub fn add(&mut self, q: Instance) {
-        self.0.push(q)
+        self.pending.push(q)
     }
     pub fn flush(&mut self) {
-        if !self.0.is_empty() {
-            unsafe { batch(self.0.as_ptr(), self.0.len()) };
-            self.0.clear()
+        if !self.pending.is_empty() {
+            unsafe { batch(self.pending.as_ptr(), self.pending.len()) };
+            self.calls += 1;
+            self.pending.clear()
         }
     }
     pub fn reset_atlas(&mut self, n: i32) {

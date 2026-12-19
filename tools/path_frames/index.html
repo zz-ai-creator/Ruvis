@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ruvis animated path chart</title>
+<canvas width="640" height="360"></canvas>
+<p><output></output></p>
+<script type="module">
+import { connect } from "./webgl.js";
+const q = new URLSearchParams(location.search);
+const c = document.querySelector("canvas");
+let api;
+const gpu = q.has("gpu") ? await connect(c, () => api.memory) : null;
+const sw = gpu ? null : c.getContext("2d");
+const bytes = await (await fetch(gpu ? "webgl2.wasm" : "ui.wasm")).arrayBuffer();
+api = (await WebAssembly.instantiate(bytes, {env: gpu?.env ?? {}})).instance.exports;
+api.start(q.has("canvas"));
+const renderer = gpu?.renderer ?? "Software";
+document.querySelector("output").value = (q.has("canvas") ? "Canvas2D" : "Drawing") + " · " + renderer;
+const image = sw?.createImageData(c.width, c.height);
+function frame(i) {
+  const n = api.frame(i);
+  if (gpu) {
+    if (n === 0) throw Error("Missing direct paths");
+    gpu.present();
+  } else {
+    const a = new Uint8Array(api.memory.buffer, n, image.data.length);
+    for (let k=0; k<a.length; k+=4) {
+      image.data[k] = a[k+2];
+      image.data[k+1] = a[k+1];
+      image.data[k+2] = a[k];
+      image.data[k+3] = 255;
+    }
+    sw.putImageData(image, 0, 0);
+  }
+}
+if (q.has("test")) {
+  window.run = () => {
+    let t = [], start;
+    for (let i=0; i<210; i++) {
+      if (i===30) start = gpu?.stats.bytes ?? 0;
+      const a = performance.now();
+      frame(i);
+      if (i>=30) t.push(performance.now()-a);
+    }
+    gpu?.check();
+    t.sort((a,b)=>a-b);
+    return {renderer,meanMs:t.reduce((a,b)=>a+b,0)/t.length,p50:t[89],p95:t[170],wasmBytes:api.memory.buffer.byteLength,
+      atlasBytesUploaded:(gpu?.stats.bytes??0)-start, calls:gpu?.stats.calls??0};
+  };
+  window.sample = i => {
+    frame(i);
+    if (gpu) gpu.check();
+  };
+} else {
+  let i = 0;
+  function animate(){frame(i++); requestAnimationFrame(animate)}
+  requestAnimationFrame(animate);
+}
+</script>

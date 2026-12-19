@@ -45,7 +45,7 @@ A viewport uses 128 logical pixel tiles with shared snapped edges. An edit inval
 
 Each graphic composites its parts in order into a transparent layer. Effects use the previous output. Blur uses three separable box passes with an integer physical radius. Shadow copies the input alpha, offsets it to the nearest pixel, applies blur and draws the input on top. Color matrices have four rows of five coefficients acting on normalized straight RGBA and a constant. Positive alpha bias is rejected to keep the transparent exterior empty. The local clip paths intersect after filtering. Group opacity and the blend mode apply once to the result. Modes include source-over, plus, multiply, screen, overlay, darken, lighten, difference, exclusion, hard and soft light, color dodge and burn, hue, saturation, color and luminosity.
 
-Software rasterizes drawing tiles. GLES and WebGL2 composite the retained tile images. Filters execute on the CPU. A plain `Visual::Vector` with a matrix can use the direct GPU geometry path under the [vector restrictions](vectors.md). Inspect the renderer and fallback fields in frame statistics when checking acceleration.
+Use `sync_paths` to submit reusable paths for dirty tiles. Tiles requiring isolated composition use software images. The regular `sync` method always rasterizes tiles on the CPU. See [Drawing models and renderers](path-submission.md).
 
 ## Allocation and export
 

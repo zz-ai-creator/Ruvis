@@ -4,7 +4,7 @@ use super::*;
 use resvg::tiny_skia as sk;
 pub use sk::{BlendMode, Transform as Matrix};
 use std::collections::{BTreeMap, BTreeSet};
-pub(super) mod effects;
+mod effects;
 mod spatial;
 use spatial::{Box2, Index};
 type P = [f32; 2];
@@ -115,16 +115,7 @@ impl Camera {
         Ok(())
     }
 }
-/// Effects execute in order on premultiplied pixels. Spatial parameters are in world units.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Effect {
-    /// Three box passes per axis with a transparent exterior.
-    Blur(f32),
-    /// Offset, blur radius and ink applied behind the previous result.
-    Shadow(P, f32, Ink),
-    /// Row-major 4 by 5 matrix on straight normalized RGBA with a bias column.
-    ColorMatrix([f32; 20]),
-}
+pub use super::primitives::Effect;
 /// One independently editable object. Parts paint in order into one transparent group.
 #[derive(Clone, PartialEq)]
 pub struct Graphic {
@@ -240,6 +231,7 @@ pub struct Drawing {
     view: Option<View>,
 }
 struct View {
+    direct: bool,
     parent: Handle,
     size: [u32; 2],
     scale: f32,
@@ -255,6 +247,16 @@ pub struct DrawingFrame {
     pub tiles: usize,
     /// Number of graphic submissions summed over the rebuilt tiles.
     pub submissions: usize,
+}
+/// Submission decisions for dirty tiles. The scene chooses the actual renderer.
+#[derive(Default, Debug)]
+pub struct PathFrame {
+    /// Updated tiles and submitted graphics.
+    pub frame: DrawingFrame,
+    /// Tiles queued as direct vector packets.
+    pub vector_tiles: usize,
+    /// Tiles isolated into software images to preserve composition.
+    pub bitmap_tiles: usize,
 }
 impl Drawing {
     /// Create an empty world.
@@ -339,6 +341,79 @@ impl Drawing {
         size: [u32; 2],
         camera: Camera,
     ) -> Result<DrawingFrame, Error> {
+        Ok(self.sync_impl(scene, parent, size, camera, false)?.frame)
+    }
+    /// Submit simple graphics as reusable paths to software, ANGLE or WebGL2.
+    /// A tile containing isolated effects, clips, non-default blend or opacity
+    /// uses the same CPU rasterizer as sync to preserve stacking order.
+    pub fn sync_paths(
+        &mut self,
+        scene: &mut Scene,
+        parent: Handle,
+        size: [u32; 2],
+        camera: Camera,
+    ) -> Result<PathFrame, Error> {
+        self.sync_impl(scene, parent, size, camera, true)
+    }
+    /// Resolve an empty, explicitly sized viewport and submit its dirty tiles.
+    /// Use a clipped inner container without padding, borders or scrollbars.
+    /// Hidden or fully clipped views retain their pending changes until visible.
+    pub fn sync_viewport(
+        &mut self,
+        scene: &mut Scene,
+        parent: Handle,
+        camera: Camera,
+    ) -> Result<Option<PathFrame>, Error> {
+        scene.check(parent)?;
+        if self.view.as_ref().is_some_and(|v| v.parent != parent)
+            || scene.surfaces.contains_key(&parent)
+            || scene.nodes[&parent.1].surface_base.is_some()
+        {
+            return Err(Error::Invalid);
+        }
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        if scene.textures.contains_key(&parent) {
+            return Err(Error::Invalid);
+        }
+        scene.resolve_layout(&mut Stats::default())?;
+        let Some([_, _, w, h]) = scene.layout_bounds(parent)? else {
+            return Ok(None);
+        };
+        if w <= 0. || h <= 0. {
+            return Ok(None);
+        }
+        let layout = scene.layout.layout(parent.1).map_err(|_| Error::Stale)?;
+        if layout.padding != Default::default()
+            || layout.border != Default::default()
+            || layout.scrollbar_size != Default::default()
+        {
+            return Err(Error::Invalid);
+        }
+        self.sync_paths(scene, parent, [w.ceil() as u32, h.ceil() as u32], camera)
+            .map(Some)
+    }
+    /// Map a logical scene point into the last synchronized drawing's world.
+    /// Checks clipping, but leaves event routing and occlusion to the host.
+    pub fn viewport_point(&self, scene: &Scene, point: [f32; 2]) -> Option<[f32; 2]> {
+        let view = self.view.as_ref()?;
+        scene.check(view.parent).ok()?;
+        let [x, y] = point.map(|v| (v * scene.scale).floor() as i32);
+        if !finite(point) || !scene.inside_clip(view.parent, x, y) {
+            return None;
+        }
+        Some(
+            view.camera
+                .unproject(scene.world_to_local(view.parent, point)?),
+        )
+    }
+    fn sync_impl(
+        &mut self,
+        scene: &mut Scene,
+        parent: Handle,
+        size: [u32; 2],
+        camera: Camera,
+        direct: bool,
+    ) -> Result<PathFrame, Error> {
         scene.check(parent)?;
         let scale = scene.scale;
         let [w, h] = size;
@@ -366,6 +441,7 @@ impl Drawing {
                 return Err(Error::Invalid);
             }
             let mut v = View {
+                direct,
                 parent,
                 size,
                 scale,
@@ -378,13 +454,15 @@ impl Drawing {
             self.view = Some(v);
         }
         let view = self.view.as_mut().unwrap();
-        if view.camera != camera || view.accent != scene.accent {
+        if view.camera != camera || view.accent != scene.accent || view.direct != direct {
+            view.direct = direct;
             view.camera = camera;
             view.accent = scene.accent;
             view.mark([0., 0., w as f32, h as f32])
         }
         let mut cache = effects::LayerCache::default();
-        let mut frame = DrawingFrame::default();
+        let mut result = PathFrame::default();
+        let frame = &mut result.frame;
         let pending: Vec<_> = view.dirty.iter().copied().collect();
         for key in pending {
             let [x, y] = key.map(|v| v * TILE);
@@ -399,9 +477,40 @@ impl Drawing {
                 .matrix()
                 .post_scale(scale, scale)
                 .post_translate(-px(x), -px(y));
-            let (layer, count) = self.render_tile(m, pixels, scene.accent, &mut cache)?;
+            let packet = if direct {
+                let ids = self.tile_ids(m, pixels)?;
+                if ids.iter().all(|id| {
+                    let g = &self.items[id].g;
+                    g.opacity == 1.
+                        && g.blend == BlendMode::SourceOver
+                        && g.effects.is_empty()
+                        && g.clips.is_empty()
+                }) {
+                    let mut packet = primitives::Packet::default();
+                    for id in &ids {
+                        let g = &self.items[id].g;
+                        let t = m.pre_concat(g.transform).post_scale(1. / scale, 1. / scale);
+                        packet.0.extend(g.parts.iter().map(|v| (v.clone(), t)));
+                    }
+                    Some((packet.visual(), ids.len()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let (visual, count) = if let Some(v) = packet {
+                result.vector_tiles += 1;
+                v
+            } else {
+                result.bitmap_tiles += 1;
+                let (layer, count) = self.render_tile(m, pixels, scene.accent, &mut cache)?;
+                (
+                    Visual::Picture(Image(Arc::new(Source::Bitmap(layer)))),
+                    count,
+                )
+            };
             let v = self.view.as_mut().unwrap();
-            let visual = Visual::Picture(Image(Arc::new(Source::Bitmap(layer))));
             if let Some(&tile) = v.tiles.get(&key) {
                 // Size and layout are fixed for the lifetime of a tile.
                 scene.check(tile)?;
@@ -431,7 +540,7 @@ impl Drawing {
             frame.tiles += 1;
             frame.submissions += count;
         }
-        Ok(frame)
+        Ok(result)
     }
     /// Render a world-space rectangle [x, y, width, height] into a transparent
     /// bitmap, independent of the current camera. The scale is pixels per world unit.
