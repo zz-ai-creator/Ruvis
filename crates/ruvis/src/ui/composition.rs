@@ -149,7 +149,20 @@ impl Scene {
         }
         self.update_gradient(h, value.map(GradientFill::Background))
     }
-    fn update_gradient(&mut self, h: Handle, value: Option<GradientFill>) -> Result<(), Error> {
+    /// Enable ordered RGB dithering for three-stop backgrounds. Disabled by default.
+    pub fn set_gradient_dither(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].gradient_dither != enabled {
+            self.nodes.get_mut(&h.1).unwrap().gradient_dither = enabled;
+            self.invalidate_paint(h);
+        }
+        Ok(())
+    }
+    pub(super) fn update_gradient(
+        &mut self,
+        h: Handle,
+        value: Option<GradientFill>,
+    ) -> Result<(), Error> {
         if self.nodes[&h.1].gradient != value {
             self.invalidate_paint(h);
             self.nodes.get_mut(&h.1).unwrap().gradient = value;
@@ -161,6 +174,9 @@ impl Scene {
         self.check(h)?;
         if !(0.0..=1.).contains(&value) {
             return Err(Error::Invalid);
+        }
+        if self.motions.opacity(h, value) {
+            return Ok(());
         }
         if self.nodes[&h.1].opacity != value {
             self.invalidate_overflow(h);

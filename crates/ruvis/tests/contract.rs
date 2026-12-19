@@ -9,6 +9,7 @@ fn tile(color: u32) -> Visual {
 #[test]
 fn versioned_scene_and_pixel_snapshot() {
     assert_eq!(CONTRACT_VERSION, 1);
+    assert!(CAPABILITIES.contains(&("motion-tracks", 1)));
     assert_eq!(
         CAPABILITIES.contains(&("frame-hook", 1)),
         cfg!(feature = "desktop")

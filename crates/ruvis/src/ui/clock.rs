@@ -49,6 +49,10 @@ pub(super) struct Clocks {
     jobs: BTreeMap<ClockId, Job>,
 }
 impl Clocks {
+    pub(super) fn allocate(&mut self, id: u64) -> ClockId {
+        self.next += 1;
+        ClockId(id, self.next)
+    }
     pub(super) fn retire(&mut self, h: Handle) {
         self.jobs.retain(|_, j| j.owner != h);
     }
@@ -58,6 +62,12 @@ impl Scene {
     /// Override the start time for newly scheduled timers and animations.
     pub fn set_clock_time(&mut self, time: Option<Instant>) {
         self.clocks.time = time;
+    }
+    /// Read the explicit clock override without sampling the live clock.
+    /// Returns None in live mode. Save this value before pinning a batch
+    /// of animations to one instant and restore it after the batch.
+    pub fn clock_time(&self) -> Option<Instant> {
+        self.clocks.time
     }
     pub(super) fn clock_now(&self) -> Instant {
         self.clocks.time.unwrap_or_else(now)
@@ -83,8 +93,7 @@ impl Scene {
         } else {
             end
         };
-        self.clocks.next += 1;
-        let id = ClockId(self.id, self.clocks.next);
+        let id = self.clocks.allocate(self.id);
         self.clocks.jobs.insert(
             id,
             Job {
@@ -235,7 +244,7 @@ impl Scene {
     }
     /// Stop a timer or animation, including from inside its own callback.
     pub fn stop(&mut self, id: ClockId) -> bool {
-        self.clocks.jobs.remove(&id).is_some()
+        self.clocks.jobs.remove(&id).is_some() || self.cancel_motion(id, MotionCancel::Freeze)
     }
     /// First deadline or None when the host may sleep indefinitely.
     pub fn deadline(&self) -> Option<Instant> {
@@ -244,11 +253,12 @@ impl Scene {
             .values()
             .filter(|j| j.run.is_some() && !matches!(j.mode, Mode::Timeline { paused: true, .. }))
             .map(|j| j.due)
+            .chain(self.motions.deadline())
             .chain(self.edge_deadline())
             .chain(self.gesture_deadline())
             .min()
     }
-    /// Dispatch due callbacks once each. Return the number invoked.
+    /// Dispatch due callbacks and sample motion groups. Return the combined count.
     pub fn tick(&mut self, now: Instant) -> usize {
         let mut due: Vec<_> = self
             .clocks
@@ -265,7 +275,11 @@ impl Scene {
             .map(|(&id, j)| (j.due, id))
             .collect();
         due.sort_unstable();
-        let mut count = usize::from(self.tick_edge(now)) + self.tick_gestures(now);
+        if self.clocks.time.is_some() {
+            self.clocks.time = Some(now)
+        }
+        let mut count =
+            self.tick_motion(now) + usize::from(self.tick_edge(now)) + self.tick_gestures(now);
         for (_, id) in due {
             let Some(j) = self.clocks.jobs.get_mut(&id) else {
                 continue;

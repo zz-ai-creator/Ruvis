@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::ui) enum Boundary {
     Circle([f32; 2], f32),
+    Triangle([[f32; 2]; 3]),
     Box([f32; 2], [f32; 2], [f32; 2]),
     Quadratic([f32; 2], [f32; 2], [f32; 2]),
 }
@@ -10,6 +11,60 @@ fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
     a[0] * b[0] + a[1] * b[1]
 }
 impl Boundary {
+    // Recover straight edges after degree elevation to cubic interpolation keys.
+    // A control outside the chord can create a reversal and must stay a curve.
+    pub(super) fn triangle(path: &sk::Path, m: Matrix) -> Option<Self> {
+        use sk::PathSegment::*;
+        let mut it = path.segments();
+        let MoveTo(a) = it.next()? else { return None };
+        let mut points = [[0.; 2]; 3];
+        let mut last = a;
+        for (i, point) in points.iter_mut().enumerate() {
+            let mut p = last;
+            m.map_point(&mut p);
+            *point = [p.x, p.y];
+            if i == 2 {
+                break;
+            }
+            last = match it.next()? {
+                LineTo(end) => end,
+                CubicTo(b, c, end) => {
+                    let dir = [end.x - last.x, end.y - last.y];
+                    let len = dot(dir, dir);
+                    for q in [b, c] {
+                        let v = [q.x - last.x, q.y - last.y];
+                        let cross = dir[0] * v[1] - dir[1] * v[0];
+                        if !(0.0..=len).contains(&dot(dir, v))
+                            || cross.abs() > 8. * f32::EPSILON * len
+                        {
+                            return None;
+                        }
+                    }
+                    end
+                }
+                _ => return None,
+            };
+        }
+        if !matches!(it.next(), None | Some(Close)) || it.next().is_some() {
+            return None;
+        }
+        let [a, b, c] = points;
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        let perimeter = (0..3)
+            .map(|i| {
+                let p = points[i];
+                let q = points[(i + 1) % 3];
+                (p[0] - q[0]).hypot(p[1] - q[1])
+            })
+            .sum::<f32>();
+        if area.abs() <= 0.5 * perimeter {
+            return None;
+        }
+        if area < 0. {
+            points.swap(1, 2);
+        }
+        Some(Self::Triangle(points))
+    }
     pub(in crate::ui) fn circle(m: Matrix, [x, y]: [f32; 2], radius: f32) -> Option<Self> {
         let scale = m.sx.hypot(m.ky);
         let r = radius * scale;
@@ -80,6 +135,45 @@ impl Boundary {
     }
     pub(in crate::ui) fn records(self) -> Vec<[f32; 4]> {
         let (kind, p, u, v) = match self {
+            Self::Triangle(points) => {
+                // The inner fan and each outer strip have independent distance
+                // gradients after vertex snapping. Share their planes with GLES.
+                let snap = |x: f32| (x * 256.).round_ties_even() / 256.;
+                let center = points
+                    .into_iter()
+                    .fold([0.; 2], |[x, y], [u, v]| [x + u, y + v])
+                    .map(|v| snap(v / 3.));
+                let mut records = std::vec![[4., center[0], center[1], 0.]];
+                let normal = |[x, y]: [f32; 2], [u, v]: [f32; 2]| {
+                    let len = (u - x).hypot(v - y);
+                    [(y - v) / len, (u - x) / len]
+                };
+                for i in 0..3 {
+                    let a = points[i];
+                    let b = points[(i + 1) % 3];
+                    let [nx, ny] = normal(a, b);
+                    let outer = |[x, y]: [f32; 2]| [snap(x - nx), snap(y - ny)];
+                    let c = outer(a);
+                    let e = outer(b);
+                    let [x, y] = a.map(snap);
+                    let [u, v] = b.map(snap);
+                    let [dx, dy] = normal([x, y], [u, v]);
+                    let [ox, oy] = normal(c, e);
+                    records.push([x, y, dx, dy]);
+                    records.push([c[0], c[1], ox, oy]);
+                    records.push([u, v, e[0], e[1]]);
+                    // Bridge consecutive outer normals with two bevel triangles.
+                    let [px, py] = normal(points[(i + 2) % 3], a);
+                    let len = (px + nx).hypot(py + ny);
+                    let prev = [snap(a[0] - px), snap(a[1] - py)];
+                    let mid = [snap(a[0] - (px + nx) / len), snap(a[1] - (py + ny) / len)];
+                    records.push([prev[0], prev[1], mid[0], mid[1]]);
+                    let [ix, iy] = normal(prev, mid);
+                    let [jx, jy] = normal(mid, c);
+                    records.push([ix, iy, jx, jy]);
+                }
+                return records;
+            }
             Self::Circle(p, r) => (1., p, [r, 0.], [0.; 2]),
             Self::Box(p, u, v) => (2., p, u, v),
             Self::Quadratic(p, u, v) => (3., p, u, v),
@@ -89,6 +183,7 @@ impl Boundary {
         // the distance attributes remain in the original coordinate system.
         let snap = |x: f32| (x * 256.).round_ties_even() / 256.;
         match self {
+            Self::Triangle(_) => unreachable!(),
             Self::Circle(_, radius) => {
                 let a = 1.;
                 let b = (std::f64::consts::SQRT_2 - 1.) as f32;
@@ -168,6 +263,43 @@ impl Boundary {
         let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
         let sub = |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]];
         let d = match self {
+            Self::Triangle(_) => {
+                let [_, cx, cy, _] = records[0];
+                let f = local([cx, cy]);
+                for edge in records[1..].as_chunks::<5>().0 {
+                    let [x, y, nx, ny] = edge[0];
+                    let [u, v, ex, ey] = edge[2];
+                    let [cx, cy, ox, oy] = edge[1];
+                    let a = local([x, y]);
+                    let b = local([u, v]);
+                    let c = local([cx, cy]);
+                    let [px, py, mx, my] = edge[3];
+                    let prev = local([px, py]);
+                    let mid = local([mx, my]);
+                    let [ix, iy, jx, jy] = edge[4];
+                    if cross(a, prev) >= 0. && cross(c, a) >= 0. {
+                        let n = if cross(mid, a) >= 0. {
+                            [ix, iy]
+                        } else {
+                            [jx, jy]
+                        };
+                        return (0.5 + dot(a, n)).clamp(0., 1.);
+                    }
+                    let d = dot(a, [nx, ny]);
+                    if d >= 0. {
+                        if cross(b, f) >= 0. && cross(f, a) >= 0. {
+                            return (0.5 + d).min(1.);
+                        }
+                    } else if cross(c, b) >= 0. {
+                        if cross(a, c) >= 0. {
+                            return (0.5 + d).max(0.);
+                        }
+                    } else if cross(local([ex, ey]), b) >= 0. && cross(c, local([ex, ey])) >= 0. {
+                        return (0.5 + dot(b, [ox, oy])).clamp(0., 1.);
+                    }
+                }
+                return 0.;
+            }
             Self::Circle(p, r) => {
                 let m = p.map(|v| (v * 256.).round_ties_even() / 256.);
                 let q = local(m);

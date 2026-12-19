@@ -55,6 +55,11 @@ impl Shape {
         if self.path.len() > 5 {
             return None;
         }
+        if self.raster.is_none()
+            && let Some(triangle) = Boundary::triangle(&self.path, m)
+        {
+            return Some(triangle);
+        }
         Boundary::mapped(&self.path, m)
     }
 }

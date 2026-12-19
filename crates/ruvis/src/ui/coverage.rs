@@ -1122,6 +1122,23 @@ pub(super) struct Quad {
     inner: [Point; 4],
 }
 impl Quad {
+    /// A translated edge between device pixels also has a coverage fringe.
+    pub(super) fn fractional_translation(m: sk::Transform) -> bool {
+        m.is_translate() && (m.tx.fract() != 0. || m.ty.fract() != 0.)
+    }
+
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub(super) fn vertices(&self) -> [[f32; 4]; 4] {
+        core::array::from_fn(|i| {
+            [
+                self.outer[i][0],
+                self.outer[i][1],
+                self.inner[i][0],
+                self.inner[i][1],
+            ]
+        })
+    }
+
     pub(super) fn new(world: sk::Transform, [l, t, r, b]: [f32; 4], scale: Point) -> Option<Self> {
         if r - l <= scale[0] || b - t <= scale[1] {
             return None;

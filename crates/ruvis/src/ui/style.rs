@@ -205,7 +205,7 @@ impl Node {
     }
 }
 impl Shadow {
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         self.blur >= 0.
             && [self.x, self.y, self.blur, self.spread]
                 .iter()

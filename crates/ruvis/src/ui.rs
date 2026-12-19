@@ -21,6 +21,8 @@ mod coverage;
 mod forms;
 pub use contract::*;
 mod clock;
+mod motion;
+pub use motion::*;
 mod layers;
 pub use layers::*;
 mod foundation;
@@ -371,6 +373,8 @@ struct Node {
     radial_mask: Option<RadialMask>,
     clip_radius: f32,
     gradient: Option<GradientFill>,
+    gradient_dither: bool,
+    compositor_opacity: bool,
     opacity: f32,
     translate_fraction: f32,
     paint_shift: f32,
@@ -424,7 +428,37 @@ struct Node {
 impl Node {
     // The top-left fill convention includes centers on the leading edge
     // of the expanded AA mesh. Keep overflow separate from hit testing.
+    fn vector_fringe(&self) -> Option<Rect> {
+        if self.transformed || self.native || self.editor.is_some() || self.clip_radius > 0. {
+            return None;
+        }
+        let Visual::Vector(v) = &self.visual else {
+            return None;
+        };
+        let primitives::Geometry::Path(shapes) = v.0.as_ref() else {
+            return None;
+        };
+        // Only the AA fringe of contained paths can extend beyond the box.
+        // An explicitly oversized path still clips at the viewport.
+        let [_, _, width, height] = self.layout_bounds;
+        if !shapes.iter().all(|shape| {
+            let b = shape.path.bounds();
+            b.left() >= 0. && b.top() >= 0. && b.right() <= width && b.bottom() <= height
+        }) {
+            return None;
+        }
+        let [l, t, r, b] = self.local?.edges();
+        Rect::new(
+            l.saturating_sub(1),
+            t.saturating_sub(1),
+            r.saturating_add(1),
+            b.saturating_add(1),
+        )
+    }
     fn arc_bounds(&self) -> Option<Rect> {
+        if let Some(rect) = self.vector_fringe() {
+            return Some(rect);
+        }
         let radii = self.decoration.radii;
         if self.native
             || self.transformed
@@ -520,6 +554,8 @@ impl Node {
             radial_mask: None,
             clip_radius: 0.,
             gradient: None,
+            gradient_dither: false,
+            compositor_opacity: false,
             opacity: 1.,
             translate_fraction: 0.,
             paint_shift: 0.,
@@ -589,6 +625,7 @@ pub struct Scene {
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
     clocks: clock::Clocks,
+    motions: motion::Motions,
     popup: Vec<popup::Popup>,
     hint: Option<popup::Popup>,
     hint_closed: Option<Box<dyn FnMut(Handle)>>,
@@ -670,6 +707,7 @@ impl Scene {
             input: Default::default(),
             effects: Default::default(),
             clocks: Default::default(),
+            motions: Default::default(),
             popup: Vec::new(),
             hint: None,
             hint_closed: None,
@@ -880,6 +918,7 @@ impl Scene {
             self.invalidate_layers();
         }
         self.clocks.retire(h);
+        self.motions.retire(h);
         #[cfg(all(feature = "texture-d3d11", windows))]
         self.textures.remove(&h);
         self.surfaces.remove(&h);
@@ -996,7 +1035,16 @@ impl Scene {
                     {
                         n.runs.clear();
                     }
+                    let previous_fringe = n.vector_fringe();
                     n.visual = v;
+                    if previous_fringe != n.vector_fringe() {
+                        self.dirty = true;
+                    }
+                    if previous_fringe.is_some()
+                        && let Some(clip) = n.shadow_clip
+                    {
+                        self.damage.invalidate(clip);
+                    }
                     if n.picture_style.is_some() || matches!(n.visual, Visual::Picture(_)) {
                         let mut style = self.layout.style(h.1).unwrap().clone();
                         n.refresh_picture_layout(&mut style);
@@ -1143,13 +1191,16 @@ impl Scene {
         let p = self.layout.parent(key).map(|id| &self.nodes[&id]);
         let affine = self.nodes[&key].affine;
         let matrix = self.nodes[&key].matrix;
+        let geometry = self.motions.geometry(Handle(self.id, key));
         // Translate paint and hit geometry together, without feeding the shift
         // into the next layout pass or forcing a transformed GPU subtree.
         let shift = self.nodes[&key].translate_fraction * l.size.width * s;
         let paint_shift = p.map_or(0., |node| node.paint_shift) + shift;
         let dx = Node::shift_pixels(paint_shift) as i32;
-        let transformed =
-            p.is_some_and(|v| v.transformed) || affine != Affine::default() || matrix.is_some();
+        let transformed = p.is_some_and(|v| v.transformed)
+            || affine != Affine::default()
+            || matrix.is_some()
+            || geometry.is_some();
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
         let edges = |start: f32, size: f32| {
@@ -1174,14 +1225,15 @@ impl Scene {
         let world = p
             .map_or(Transform::identity(), |p| p.world)
             .pre_concat(bounds.map_or(Transform::identity(), |b| {
-                if let Some(mut m) = matrix {
+                let base = if let Some(mut m) = matrix {
                     let [x, y, ..] = b.edges().map(|v| v as f32);
                     m.tx *= s;
                     m.ty *= s;
                     m.pre_translate(-x, -y).post_translate(x, y)
                 } else {
                     affine.matrix(b, s)
-                }
+                };
+                geometry.map_or(base, |g| motion::compose(g, l.size, s, b, base))
             }));
         let inverse = world.invert();
         let draw = bounds

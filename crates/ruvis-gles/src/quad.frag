@@ -200,6 +200,26 @@ float implicitCoverage(int i,vec2 p){
     vec4 b=recordAt(i+1);
     {
         vec2 q=p-b.yz;
+        if(b.x==4.) {
+            vec2 f=p-b.yz;
+            for(int edge=0;edge<3;edge++){
+                int j=i+2+5*edge;
+                vec4 inner=recordAt(j),outer=recordAt(j+1),endpoints=recordAt(j+2);
+                vec4 corner=recordAt(j+3),normals=recordAt(j+4);
+                vec2 a=p-inner.xy,z=p-endpoints.xy,c=p-outer.xy,e=p-endpoints.zw;
+                vec2 prev=p-corner.xy,mid=p-corner.zw;
+                if(cross2(a,prev)>=0. && cross2(c,a)>=0.)
+                    return clamp(.5+dot(a,cross2(mid,a)>=0.?normals.xy:normals.zw),0.,1.);
+                float dist=dot(a,inner.zw);
+                if(dist>=0.){
+                    if(cross2(z,f)>=0. && cross2(f,a)>=0.)return min(1.,.5+dist);
+                }else if(cross2(c,z)>=0.){
+                    if(cross2(a,c)>=0.)return max(0.,.5+dist);
+                }else if(cross2(e,z)>=0. && cross2(c,e)>=0.)
+                    return clamp(.5+dot(z,outer.zw),0.,1.);
+            }
+            return 0.;
+        }
         vec4 basis=recordAt(i+2);
         float d;
         if(b.x==1.){
@@ -272,6 +292,7 @@ vec4 meshPixel(vec4 v,bool guard){
     return vec4(meshChannel(v.r,guard),meshChannel(v.g,guard),meshChannel(v.b,guard),meshChannel(v.a,guard));
 }
 vec4 meshPixel(vec4 v){return meshPixel(v,true);}
+int orderedBits(int n){return ((n&1)<<4)|((n&2)<<1)|((n&4)>>2);}
 #ifdef RUVIS_CANVAS
 float coverageAt(int i,vec2 p){
     vec4 b=recordAt(i+1);
@@ -316,7 +337,6 @@ vec4 bitmapAt(vec4 b,float tiling,vec2 p){
     if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,b.yz)))return vec4(0.);
     return texelFetch(source,addressOf(int(b.x)*4+int(p.x)+int(p.y)*int(b.y)),0);
 }
-int orderedBits(int n){return ((n&1)<<4)|((n&2)<<1)|((n&4)>>2);}
 vec4 gradientPixel(vec4 v,vec2 p,float coverage){
     ivec2 cell=ivec2(floor(p));
     int order=orderedBits(cell.x)|(orderedBits(cell.y)<<1);
@@ -589,18 +609,46 @@ void main(){
         // Evaluate transforms at the framebuffer sample center.
         vec3 center=vec3(floor(pixel)+.5,1.);
         vec2 p=vec2(dot(c1.xyz,center),dot(axis.xyz,center));
-        if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy)))discard;
+        if(axis.w==0. && (any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy))))discard;
         color=canvasAt(p)*mode.y;
         return;
     }
 }
 #else
 void main(){
+    if(mode.x==9.) {
+        vec2 samplePos=floor(pixel)+.5;
+        float cov=1.;
+        if(mode.z>0.) {
+            // Same snapped vertices and strip diagonal as the software rasterizer.
+            vec4 ring[4]=vec4[4](c1,axis,radii,border);
+            for(int k=0;k<4;k++) {
+                int i=k==1?2:k;
+                int j=k==1?1:(k+1)%4;
+                vec2 a=ring[i].xy,b=ring[j].xy,c=ring[i].zw,d=ring[j].zw;
+                float w=area2(a,b,c),h=area2(c,d,b);
+                if(w!=0. && h!=0.) cov=min(cov,area2(c,b,samplePos)*w<0.?
+                    area2(a,b,samplePos)/w:1.-area2(c,d,samplePos)/h);
+            }
+        } else {
+            vec3 p=vec3(samplePos,1.);
+            vec2 local=vec2(dot(c1.xyz,p),dot(axis.xyz,p));
+            if(data.x>0.) {
+                vec2 gaps=min(local-box.xy,box.zw-local)/data.xy;
+                cov=.5+min(gaps.x,gaps.y);
+            } else {
+                if(any(lessThan(local,box.xy))||any(greaterThanEqual(local,box.zw))) discard;
+                if(any(greaterThan(radii,vec4(0.))))cov=.5-distanceToBox(local);
+            }
+        }
+        color=c0*(mode.y*clamp(cov,0.,1.));
+        return;
+    }
     if(mode.x==8.) {
         if(c1.w>0.){
             vec3 pos=vec3(floor(pixel)+.5,1.);
             vec2 p=vec2(dot(c1.xyz,pos),dot(axis.xyz,pos));
-            if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy)))discard;
+            if(axis.w==0. && (any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy))))discard;
             float coverage=c1.w==2.?stripCoverage(p+vec2(radii.z,border.z)):implicitCoverage(-1,p);
             color=meshPixel(c0*coverage,false)*mode.y;
         }else color=c0*(mode.y*pathCoverage());
@@ -692,8 +740,17 @@ void main(){
     vec2 v=(axis.zw-axis.xy)*size;
     float t=clamp(dot(pixel-box.xy-axis.xy*size,v)/max(dot(v,v),1.e-20),0.,1.);
     if(mode.x==7.) {
+        // Ganesh linear layout resolves ties before stop selection.
+        if(data.w>0.)t+=0.00001;
         vec4 gradient=t<data.y ? mix(c0,c1,clamp((t-data.x)/(data.y-data.x),0.,1.))
             : mix(c1,border,clamp((t-data.y)/(data.z-data.y),0.,1.));
+        ivec2 cell=ivec2(floor(pixel));
+        int tile=clamp(int(ceil(abs(viewport.y)/128.))*32,256,512);
+        cell.y%=tile-2;
+        if(cell.y==tile-3)cell.y+=2;
+        int order=orderedBits(cell.x)|(orderedBits(cell.y)<<1);
+        float threshold=floor((float(order)+.5)*255./64.+.5)/255.;
+        if(data.w>0. && gradient.a>0.)gradient.rgb=meshPixel(vec4(gradient.rgb/gradient.a+(threshold-.5)/255.,1.)).rgb*gradient.a;
         color=gradient*(coverage*opacity);
         return;
     }

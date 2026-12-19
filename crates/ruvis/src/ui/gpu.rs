@@ -59,6 +59,28 @@ impl Scene {
             return true;
         }
         let n = &self.nodes[&d.node.1];
+        // A solid leaf needs only the inverse map and its local shape.
+        if n.transformed
+            && matches!(n.visual, Visual::Panel(..))
+            && self.layout.children(d.node.1).is_ok_and(|c| c.is_empty())
+            && n.gradient.is_none()
+            && n.decoration.border.is_none()
+            && n.border_colors.is_none()
+            && n.editor.is_none()
+            && !n.native
+            && n.indicator.is_none()
+            && n.inset_outline.is_none()
+            && n.outer_outline.is_none()
+            && !self.draws_focus_ring(d.node)
+            && n.radial_mask.is_none()
+            && n.clip_radius == 0.
+            && n.shadows().is_empty()
+            && n.inset_shadows.is_empty()
+            && !self.scrolls.contains_key(&d.node)
+            && !self.texture_node(d.node)
+        {
+            return false;
+        }
         // Translation keeps the text raster at device density. Reserve a
         // padded row and column so the filtered quad fits one atlas entry.
         if n.transformed
@@ -185,8 +207,7 @@ impl Slot {
                 }
             }
         }
-        // An affine transform needs the software inverse sampler.
-        // Keep software presentation until the transformed subtree retires.
+        // Unsupported effects must fall back as a whole before any GPU submission.
         let mut unsupported = false;
         for attempt in 0..2 {
             let gpu = self.gpu.as_mut().unwrap();
@@ -726,6 +747,7 @@ impl Graphics {
             stats.gpu_paths += 1;
             if boundary.is_some() {
                 q[3][3] = 1.;
+                q[4][3] = f32::from(n.vector_fringe().is_some());
             }
             q[7][2] = s.scale;
             if uniform && entry.offset[1] == 2 && device.tx.fract() == 0. && device.ty.fract() == 0.
@@ -772,6 +794,36 @@ impl Graphics {
                 rgba(i, s.accent)
             }
         };
+        if n.transformed
+            && let Visual::Panel(ink, radius) = n.visual
+        {
+            let m = n.inverse;
+            let mut q = quad(local, clip, 9., n.opacity);
+            q[1] = n.paint_edges();
+            q[2] = rgba(ink, s.accent);
+            q[3] = [m.sx, m.kx, m.tx, 0.];
+            q[4] = [m.ky, m.sy, m.ty, 0.];
+            q[5] = if n.decoration.radii == [0.; 4] {
+                [radius * s.scale; 4]
+            } else {
+                n.decoration.radii.map(|v| v * s.scale)
+            };
+            if q[5] == [0.; 4]
+                && (m.kx.abs() > 0.0001
+                    || m.ky.abs() > 0.0001
+                    || coverage::Quad::fractional_translation(m))
+            {
+                let footprint = [m.sx.hypot(m.kx).max(0.001), m.ky.hypot(m.sy).max(0.001)];
+                if let Some(strip) = coverage::Quad::new(n.world, q[1], footprint) {
+                    q[7][2] = 1.;
+                    q[3..7].copy_from_slice(&strip.vertices());
+                } else {
+                    q[8] = [footprint[0], footprint[1], 0., 0.];
+                }
+            }
+            self.driver.add(q);
+            return Ok(());
+        }
         let translated_text = n.transformed && matches!(n.visual, Visual::Text(..));
         let translation = [n.world.tx, n.world.ty];
         let mut panel = |ink: &Ink, radius: &f32| {
@@ -800,7 +852,12 @@ impl Graphics {
                 fill[7][0] = 7.;
                 [fill[2], fill[3], fill[6]] = g.colors(*ink, s.accent).map(|c| c.map(|v| v / 255.));
                 fill[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
-                fill[8] = [g.stops[0].0, g.stops[1].0, g.stops[2].0, 0.];
+                fill[8] = [
+                    g.stops[0].0,
+                    g.stops[1].0,
+                    g.stops[2].0,
+                    f32::from(n.gradient_dither),
+                ];
                 self.driver.add(fill);
                 if n.border_colors.is_none() && n.decoration.border.is_none() {
                     return;
@@ -1279,7 +1336,11 @@ impl Backend for Graphics {
                 let Some(region) = region.intersection(area) else {
                     continue;
                 };
-                let clip = cmd.clip.intersection(area);
+                let clip = n
+                    .vector_fringe()
+                    .and_then(|r| r.intersection(n.shadow_clip?))
+                    .map_or(cmd.clip, |r| r.bounding_box(cmd.clip))
+                    .intersection(area);
                 let [l, t, _, _] = local.edges();
                 let bars: Vec<_> = s
                     .scrollbars(cmd.node)

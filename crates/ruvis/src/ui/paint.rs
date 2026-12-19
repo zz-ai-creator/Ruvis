@@ -83,13 +83,23 @@ impl BackgroundGradient {
             std::array::from_fn(|i| fg[i] + bg[i] * (1. - fg[3] / 255.))
         })
     }
-    fn sample(self, rect: Rect, x: f32, y: f32, colors: &[[f32; 4]; 3]) -> Ink {
+    fn sample(
+        self,
+        rect: Rect,
+        x: f32,
+        y: f32,
+        colors: &[[f32; 4]; 3],
+        threshold: Option<f32>,
+    ) -> Ink {
         let [l, t, r, b] = rect.edges().map(|v| v as f32);
         let (w, h) = (r - l, b - t);
         let dx = (self.end[0] - self.start[0]) * w;
         let dy = (self.end[1] - self.start[1]) * h;
         let u = ((x - l - self.start[0] * w) * dx + (y - t - self.start[1] * h) * dy)
             / (dx * dx + dy * dy);
+        // Ganesh MakeLinear (crbug.com/938592) resolves pixel-center ties
+        // toward the next stop before evaluating the colorizer.
+        let u = if threshold.is_some() { u + 0.00001 } else { u };
         let i = usize::from(u >= self.stops[1].0);
         let v = ((u - self.stops[i].0) / (self.stops[i + 1].0 - self.stops[i].0)).clamp(0., 1.);
         let ch = |k: usize| colors[i][k] + (colors[i + 1][k] - colors[i][k]) * v;
@@ -97,7 +107,12 @@ impl BackgroundGradient {
         if a <= 0. {
             return Ink::Rgba(0);
         }
-        let rgb = |k| (ch(k) * 255. / a).round() as u8;
+        let rgb = |k| {
+            threshold.map_or_else(
+                || (ch(k) * 255. / a).round() as u8,
+                |t| super::primitives::mesh_unorm8((ch(k) / a + (t - 0.5) / 255.).clamp(0., 1.)),
+            )
+        };
         Ink::Rgba(u32::from_be_bytes([
             rgb(0),
             rgb(1),
@@ -1038,6 +1053,11 @@ impl Fonts {
         let w = width as f32;
         let h = height as f32;
         match v {
+            Visual::Vector(vector) if node.vector_fringe().is_some() => vector.paint_at(
+                &mut layer,
+                Matrix::from_scale(scale, scale).post_translate(1., 1.),
+                accent,
+            ),
             Visual::Vector(vector) => vector.paint(&mut layer, scale, accent),
             Visual::Empty => {}
             Visual::Panel(ink, r) => {
@@ -1870,9 +1890,9 @@ impl Scene {
             };
             let [ll, tt, rr, bb] = local.edges().map(|x| x as f32);
             let phase = node.shift_phase();
-            // A rotated solid panel can partially cover a pixel even when
+            // A rotated or translated solid panel can partially cover a pixel even when
             // its center falls outside. Ancestor clips still apply.
-            let aa_rect = rotated
+            let aa_rect = (rotated || coverage::Quad::fractional_translation(inverse))
                 && matches!(node.visual, Visual::Panel(_, 0.))
                 && node.decoration == Decoration::default()
                 && node.border_colors.is_none()
@@ -1908,7 +1928,7 @@ impl Scene {
                     let radii = node.decoration.radii.map(|v| v * self.scale);
                     let blur = sh.blur * self.scale;
                     let profile = ShadowProfile::new(local, radii, blur);
-                    let rect = (radii == [0.; 4] && blur >= 1.)
+                    let rect = (radii == [0.; 4] && blur > 0.)
                         .then(|| RectShadow::new([ll, tt, rr, bb], blur, sh.spread * self.scale));
                     let shadow_color = premultiplied(sh.color, self.accent, 1.);
                     let [l, t, r, b] = region.edges();
@@ -2139,7 +2159,13 @@ impl Scene {
                             continue;
                         }
                         let ink = if let Some((g, colors)) = &background {
-                            g.sample(local, p.x, p.y, colors)
+                            g.sample(
+                                local,
+                                p.x,
+                                p.y,
+                                colors,
+                                n.gradient_dither.then(|| gradient_threshold(x, y, tile)),
+                            )
                         } else if let Some(GradientFill::Linear(g)) = n.gradient {
                             g.sample(local, p.x, p.y, self.accent, gradient_threshold(x, y, tile))
                         } else {
@@ -2151,7 +2177,7 @@ impl Scene {
                         {
                             let coverage = if let Some(quad) = &fringe {
                                 quad.coverage([x as f32 + 0.5, y as f32 + 0.5])
-                            } else if rotated {
+                            } else if rotated || aa_rect {
                                 let horizontal = (p.x - ll).min(rr - p.x) / footprint[0];
                                 let vertical = (p.y - tt).min(bb - p.y) / footprint[1];
                                 (0.5 + horizontal.min(vertical)).clamp(0., 1.)
@@ -2308,8 +2334,11 @@ impl Scene {
             }
             // A fallback pixmap is limited to its own box even when the LCD
             // glyphs would have covered a fractional edge outside that box.
+            let fringe = self.nodes[&cmd.node.1].vector_fringe();
+            let local = fringe.unwrap_or(local);
+            let [x, y, _, _] = local.edges();
             #[cfg(windows)]
-            let Some(clip) = clip.intersection(cmd.bounds) else {
+            let Some(clip) = clip.intersection(fringe.unwrap_or(cmd.bounds)) else {
                 continue;
             };
             let density = self.prepare_layer(cmd, local, transformed, focused, stats, true)?;

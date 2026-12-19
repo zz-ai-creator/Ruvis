@@ -1,0 +1,772 @@
+#![cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+use MotionProperty as P;
+use MotionValue as V;
+use ruvis::ui::{taffy::prelude::*, *};
+use std::time::{Duration, Instant};
+fn fixture() -> (Scene, Handle, Instant) {
+    let mut s = Scene::new(160, 80, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(40.),
+                    height: length(20.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xff0000), 0.),
+        )
+        .unwrap();
+    s.control(h, "Move", Role::Button).unwrap();
+    let start = Instant::now();
+    s.set_clock_time(Some(start));
+    (s, h, start)
+}
+fn timing(ms: u64) -> MotionTiming {
+    MotionTiming {
+        duration: Duration::from_millis(ms),
+        ..Default::default()
+    }
+}
+fn key(offset: f64, value: V) -> MotionKey {
+    MotionKey {
+        offset,
+        value,
+        easing: Easing::Linear,
+    }
+}
+fn track(property: P, a: V, b: V) -> MotionTrack {
+    MotionTrack {
+        property,
+        frames: vec![key(0., a), key(1., b)],
+    }
+}
+fn fade() -> MotionTrack {
+    track(P::Opacity, V::Scalar(0.), V::Scalar(1.))
+}
+fn x(n: f32) -> V {
+    V::Position([MotionLength::px(n), MotionLength::default()])
+}
+fn at(s: &mut Scene, t: Instant, ms: u64) {
+    s.tick(t + Duration::from_millis(ms));
+    s.render().unwrap();
+}
+#[test]
+fn rotation_pulse_and_nanosecond_boundaries() {
+    let (mut s, h, t) = fixture();
+    let mut pulse = fade();
+    pulse.frames.insert(1, key(0.3, V::Scalar(1.)));
+    pulse.frames[2].value = V::Scalar(0.);
+    let id = s
+        .play_motion(
+            h,
+            &[
+                track(P::Rotate, V::Scalar(0.), V::Scalar(std::f32::consts::TAU)),
+                pulse,
+            ],
+            timing(1000),
+        )
+        .unwrap();
+    for (ms, value) in [
+        (150, 0.5),
+        (250, 0.8333333),
+        (300, 1.),
+        (650, 0.5),
+        (1000, 0.),
+    ] {
+        at(&mut s, t, ms);
+        let a = s.sample_motion(id).unwrap();
+        if ms == 250 {
+            assert_eq!(a.tracks[0].value, V::Scalar(std::f32::consts::FRAC_PI_2));
+            assert_eq!(s.hit_test(20, 25), Some(h));
+        }
+        if ms == 1000 {
+            assert_eq!(a.tracks[0].value, V::Scalar(std::f32::consts::TAU));
+            assert_eq!(a.phase, MotionPhase::After)
+        }
+        let V::Scalar(actual) = a.tracks[1].value else {
+            panic!()
+        };
+        assert!((actual - value).abs() < 1e-6);
+    }
+    assert!(s.deadline().is_none());
+    let id = s
+        .play_motion(
+            h,
+            &[MotionTrack {
+                property: P::Opacity,
+                frames: vec![
+                    key(0., V::Scalar(0.)),
+                    key(0.3, V::Scalar(1.)),
+                    key(1., V::Scalar(0.)),
+                ],
+            }],
+            timing(1000),
+        )
+        .unwrap();
+    for ns in [
+        299999999, 300000000, 300000001, 999999999, 1000000000, 1000000001,
+    ] {
+        s.set_clock_time(Some(t + Duration::from_nanos(1000000000 + ns)));
+        let a = s.sample_motion(id).unwrap();
+        let k = &a.tracks[0];
+        assert_eq!(k.segment, usize::from(ns >= 300000000));
+        assert_eq!(k.linear == 0., ns == 300000000);
+        assert_eq!(k.linear == 1., ns >= 1000000000);
+    }
+}
+#[test]
+fn interruption_partial_replacement_and_atomic_failure() {
+    let (mut s, h, t) = fixture();
+    let id = s
+        .play_motion(
+            h,
+            &[track(P::Scale, V::Pair([0.8; 2]), V::Pair([1.; 2])), fade()],
+            timing(200),
+        )
+        .unwrap();
+    at(&mut s, t, 100);
+    let a = s.sample_motion(id).unwrap();
+    assert_eq!(a.tracks[0].value, V::Pair([0.9; 2]));
+    assert_eq!(a.tracks[1].value, V::Scalar(0.5));
+    assert!(s.play_motion(h, &[fade(), fade()], timing(200)).is_err());
+    assert!(
+        s.update_motion(
+            id,
+            &[track(P::Scale, V::Scalar(0.), V::Scalar(1.))],
+            timing(0)
+        )
+        .is_err()
+    );
+    assert_eq!(s.sample_motion(id).unwrap().tracks.len(), 2);
+    let f = s.play_motion(h, &[fade()], timing(0)).unwrap();
+    assert_eq!(s.sample_motion(id).unwrap().tracks.len(), 1);
+    assert!(s.cancel_motion(f, MotionCancel::Freeze));
+    assert!(s.sample_motion(f).is_none());
+    let forward = s
+        .play_motion(h, &[track(P::Translate, x(0.), x(20.))], timing(200))
+        .unwrap();
+    at(&mut s, t, 180);
+    let a = s.sample_motion(forward).unwrap();
+    assert_eq!(a.tracks[0].eased, 0.4);
+    assert_eq!(a.tracks[0].value, x(8.));
+    let back = s
+        .play_motion(
+            h,
+            &[track(P::Translate, a.tracks[0].value.clone(), x(0.))],
+            timing(80),
+        )
+        .unwrap();
+    assert!(s.sample_motion(forward).is_none());
+    for (ms, v) in [(220, 4.), (260, 0.)] {
+        at(&mut s, t, ms);
+        assert_eq!(s.sample_motion(back).unwrap().tracks[0].value, x(v));
+    }
+    s.remove(h).unwrap();
+    assert!(s.sample_motion(back).is_none());
+    assert!(s.deadline().is_none());
+}
+#[test]
+fn fill_pause_layers_and_restore() {
+    let (mut s, h, t) = fixture();
+    let id = s
+        .play_motion(
+            h,
+            &[fade()],
+            MotionTiming {
+                delay_ns: 10000000,
+                iterations: 2.5,
+                direction: MotionDirection::Alternate,
+                fill: MotionFill::None,
+                ..timing(100)
+            },
+        )
+        .unwrap();
+    at(&mut s, t, 5);
+    assert_eq!(s.sample_motion(id).unwrap().phase, MotionPhase::Before);
+    assert_eq!(s.pixels()[1] & 0xffffff, 0xff0000);
+    at(&mut s, t, 60);
+    s.pause_motion(id, true).unwrap();
+    assert!(s.deadline().is_none());
+    at(&mut s, t, 160);
+    assert_eq!(
+        s.sample_motion(id).unwrap().elapsed,
+        Duration::from_millis(60)
+    );
+    s.pause_motion(id, false).unwrap();
+    s.set_opacity(h, 0.).unwrap();
+    let top = s
+        .play_motion(
+            h,
+            &[fade()],
+            MotionTiming {
+                layer: 1,
+                ..timing(0)
+            },
+        )
+        .unwrap();
+    at(&mut s, t, 235);
+    assert_eq!(s.pixels()[1] & 0xffffff, 0xff0000);
+    assert!(s.cancel_motion(top, MotionCancel::Restore));
+    at(&mut s, t, 235);
+    assert_eq!(
+        s.sample_motion(id).unwrap().tracks[0].value,
+        V::Scalar(0.75)
+    );
+    let middle = s.pixels()[1];
+    at(&mut s, t, 360);
+    let end = s.pixels()[1];
+    assert_ne!(middle, end);
+    assert_eq!(s.sample_motion(id).unwrap().tracks[0].value, V::Scalar(0.5));
+    s.cancel_motion(id, MotionCancel::Restore);
+    s.render().unwrap();
+    assert_eq!(end, s.pixels()[1]);
+}
+#[test]
+fn responsive_motion_and_damage() {
+    let (mut s, h, t) = fixture();
+    let rel = V::Position([MotionLength::fraction(1.), MotionLength::default()]);
+    let id = s
+        .play_motion(
+            h,
+            &[
+                track(P::Translate, x(0.), rel),
+                track(
+                    P::Width,
+                    V::Length(MotionLength::px(40.)),
+                    V::Length(MotionLength::px(80.)),
+                ),
+                track(
+                    P::Background,
+                    V::Ink(Ink::Rgb(0xff0000)),
+                    V::Ink(Ink::Rgb(0xff)),
+                ),
+            ],
+            timing(100),
+        )
+        .unwrap();
+    at(&mut s, t, 0);
+    at(&mut s, t, 50);
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2], 60.);
+    assert_eq!(s.hit_test(31, 8), Some(h));
+    assert_ne!(s.hit_test(29, 8), Some(h));
+    at(&mut s, t, 100);
+    assert_eq!(s.pixels()[81] & 0xffffff, 0xff);
+    assert_ne!(s.pixels()[31] & 0xffffff, 0xff);
+    s.cancel_motion(id, MotionCancel::Restore);
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2], 40.);
+    assert_eq!(s.pixels()[1] & 0xffffff, 0xff0000);
+    assert_ne!(s.pixels()[81] & 0xffffff, 0xff);
+}
+#[test]
+fn path_shape_validation_and_travel() {
+    let (mut s, h, t) = fixture();
+    let path = MotionPath {
+        start: [0., 0.],
+        cubics: vec![[0., 0., 100., 0., 100., 0.]],
+        closed: false,
+    };
+    let offset = |n| V::OffsetPath(path.clone(), n, true);
+    s.play_motion(
+        h,
+        &[track(P::OffsetPath, offset(0.), offset(1.))],
+        timing(100),
+    )
+    .unwrap();
+    at(&mut s, t, 50);
+    assert_eq!(s.hit_test(51, 10), Some(h));
+    assert_ne!(s.hit_test(49, 10), Some(h));
+    let v = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(40.),
+                    height: length(40.),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let shape = |w| {
+        V::Path(
+            vec![MotionPath {
+                start: [0., 0.],
+                cubics: vec![[w, 0., w, 0., w, 0.], [w, 30., w, 30., w, 30.]],
+                closed: true,
+            }],
+            Ink::Rgb(0x00ff00),
+        )
+    };
+    s.play_motion(v, &[track(P::Path, shape(10.), shape(30.))], timing(100))
+        .unwrap();
+    assert!(
+        s.play_motion(
+            v,
+            &[track(P::Path, shape(10.), V::Path(vec![path], Ink::Accent))],
+            timing(100)
+        )
+        .is_err()
+    );
+    at(&mut s, t, 100);
+    assert_eq!(s.pixels()[160 * 3 + 56] & 0xffffff, 0x00ff00);
+}
+
+#[test]
+fn nonlinear_retarget_and_live_base() {
+    let (mut s, h, t) = fixture();
+    let mut f = fade();
+    f.frames[0].easing = Easing::CubicBezier(0.42, 0., 1., 1.);
+    let id = s.play_motion(h, &[f.clone()], timing(200)).unwrap();
+    at(&mut s, t, 100);
+    let a = s.sample_motion(id).unwrap();
+    let k = &a.tracks[0];
+    assert!((k.eased - 0.315357).abs() < 0.00001);
+    s.update_motion(id, &[f], timing(400)).unwrap();
+    assert_eq!(s.sample_motion(id).unwrap().tracks[0].linear, 0.25);
+    let back = s
+        .play_motion(
+            h,
+            &[track(P::Opacity, k.value.clone(), V::Scalar(0.))],
+            MotionTiming {
+                duration: Duration::from_secs_f64(0.2 * k.eased),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    at(&mut s, t, 163);
+    assert_eq!(s.sample_motion(back).unwrap().phase, MotionPhase::Active);
+    at(&mut s, t, 164);
+    assert_eq!(s.sample_motion(back).unwrap().phase, MotionPhase::After);
+    s.set_motion_base(h, P::Opacity, V::Scalar(1.)).unwrap();
+    s.cancel_motion(back, MotionCancel::Restore);
+    s.render().unwrap();
+    assert_eq!(s.pixels()[0] & 0xffffff, 0xff0000);
+}
+#[test]
+fn discrete_images_and_compositor_precision() {
+    let (mut s, h, t) = fixture();
+    let fill = |ink| BackgroundGradient {
+        start: [0., 0.],
+        end: [1., 0.],
+        stops: [(0., ink), (0.5, ink), (1., ink)],
+    };
+    let left = V::Gradient(fill(Ink::Rgb(0xffffff)));
+    let right = V::DiscreteGradient(fill(Ink::Rgb(0)));
+    let id = s
+        .play_motion(
+            h,
+            &[track(P::Gradient, left.clone(), right.clone()), fade()],
+            timing(1000),
+        )
+        .unwrap();
+    at(&mut s, t, 499);
+    assert_eq!(s.sample_motion(id).unwrap().tracks[0].value, left);
+    at(&mut s, t, 500);
+    assert_eq!(s.sample_motion(id).unwrap().tracks[0].value, right);
+    let original = s.pixels()[5];
+    s.set_compositor_opacity(h, true).unwrap();
+    s.render().unwrap();
+    assert_ne!(original, s.pixels()[5]);
+    assert_eq!(s.sample_motion(id).unwrap().tracks[1].value, V::Scalar(0.5));
+    s.set_compositor_opacity(h, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(original, s.pixels()[5]);
+}
+
+#[test]
+fn gradient_shadows_border_and_spacing() {
+    let (mut s, h, t) = fixture();
+    let gradient = |i| {
+        V::Gradient(BackgroundGradient {
+            start: [0., 0.],
+            end: [1., 0.],
+            stops: [(0., i), (0.5, i), (1., i)],
+        })
+    };
+    let a = Ink::Rgb(0);
+    let b = Ink::Rgb(0xffffff);
+    let len = |n| V::Length(MotionLength::px(n));
+    let id = s
+        .play_motion(
+            h,
+            &[
+                track(P::Gradient, gradient(a), gradient(b)),
+                track(
+                    P::BorderColor,
+                    V::BorderColors([a, b, a, b]),
+                    V::BorderColors([b, a, b, a]),
+                ),
+                track(
+                    P::Shadow,
+                    V::Shadows(vec![]),
+                    V::Shadows(vec![Shadow {
+                        x: 4.,
+                        y: 6.,
+                        blur: 2.,
+                        spread: 1.,
+                        color: a,
+                    }]),
+                ),
+                track(P::MarginLeft, len(0.), len(20.)),
+                track(P::PaddingRight, len(0.), len(4.)),
+                track(P::Radius, V::Scalar(0.), V::Scalar(4.)),
+            ],
+            timing(200),
+        )
+        .unwrap();
+    at(&mut s, t, 100);
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[0], 10.);
+    let k = s.sample_motion(id).unwrap();
+    let V::Shadows(v) = &k.tracks[2].value else {
+        panic!()
+    };
+    assert_eq!((v[0].x, v[0].blur), (2., 1.));
+    let V::BorderColors(c) = k.tracks[1].value else {
+        panic!()
+    };
+    assert_eq!(c[0], c[1]);
+    at(&mut s, t, 200);
+    assert_eq!(s.pixels()[160 * 10 + 40] & 0xffffff, 0xffffff);
+    s.cancel_motion(id, MotionCancel::Restore);
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[0], 0.);
+    assert_eq!(s.pixels()[160 * 10 + 20] & 0xffffff, 0xff0000);
+}
+#[test]
+fn hidden_resume_and_percent_resize() {
+    let (mut s, h, t) = fixture();
+    let style = |display| {
+        Change::Layout(
+            h,
+            Box::new(Style {
+                display,
+                size: Size {
+                    width: percent(0.25),
+                    height: length(20.),
+                },
+                ..Default::default()
+            }),
+        )
+    };
+    s.apply(vec![style(Display::None)]).unwrap();
+    let a = V::Transform(vec![
+        MotionTransform::Translate([MotionLength::fraction(1.), MotionLength::px(0.)]),
+        MotionTransform::Scale([1., 1.]),
+    ]);
+    let id = s
+        .play_motion(
+            h,
+            &[track(P::Transform, a.clone(), a)],
+            MotionTiming {
+                iterations: f64::INFINITY,
+                delay_ns: -50000000,
+                ..timing(100)
+            },
+        )
+        .unwrap();
+    at(&mut s, t, 100);
+    assert_ne!(s.hit_test(45, 5), Some(h));
+    assert_eq!(s.sample_motion(id).unwrap().tracks[0].linear, 0.5);
+    s.apply(vec![style(Display::Flex)]).unwrap();
+    at(&mut s, t, 200);
+    assert_eq!(s.hit_test(45, 5), Some(h));
+    s.resize(320, 80, 1.).unwrap();
+    at(&mut s, t, 300);
+    assert_ne!(s.hit_test(45, 5), Some(h));
+    assert_eq!(s.hit_test(85, 5), Some(h));
+    s.set_transform(
+        h,
+        Affine {
+            translate: [10., 0.],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.cancel_motion(id, MotionCancel::Restore);
+    s.render().unwrap();
+    assert_eq!(s.hit_test(11, 5), Some(h));
+    assert_ne!(s.hit_test(9, 5), Some(h));
+}
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires a hardware ANGLE adapter"]
+fn angle_motion_frames() {
+    let mut gpu = AngleRenderer::new(
+        std::env::var("RUVIS_TEST_LUID")
+            .ok()
+            .map(|v| v.parse().unwrap()),
+    )
+    .unwrap();
+    let make = || {
+        let (mut s, h, t) = fixture();
+        s.play_motion(
+            h,
+            &[
+                track(P::Translate, x(0.), x(60.)),
+                track(P::Scale, V::Pair([1.; 2]), V::Pair([2.; 2])),
+                track(P::Rotate, V::Scalar(0.), V::Scalar(std::f32::consts::PI)),
+                fade(),
+            ],
+            timing(200),
+        )
+        .unwrap();
+        (s, t)
+    };
+    let (mut s, t) = make();
+    let (mut reference, start) = make();
+    for ms in [0, 50, 100, 150, 200] {
+        s.tick(t + Duration::from_millis(ms));
+        at(&mut reference, start, ms);
+        let cpu = reference.pixels();
+        let stats = gpu.render(&mut s, true).unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        let mut count = 0;
+        let mut peak = 0;
+        for (l, r) in cpu.iter().zip(s.pixels()) {
+            if (l ^ r) & 0xffffff != 0 {
+                count += 1;
+                for shift in [0, 8, 16] {
+                    peak = peak.max(((l >> shift) & 255u32).abs_diff((r >> shift) & 255u32));
+                }
+            }
+        }
+        println!(
+            "{} {ms}ms diff={count} peak={peak}",
+            stats.gpu_renderer.unwrap()
+        );
+        assert_eq!(
+            s.pixels()[160 * 10 + 20 + ms as usize * 60 / 200] & 0xffffff,
+            cpu[160 * 10 + 20 + ms as usize * 60 / 200] & 0xffffff
+        );
+        assert_eq!(count, 0);
+    }
+    check_edge_coverage(|s| {
+        let stats = gpu.render(s, true).unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        println!("{}", stats.gpu_renderer.unwrap());
+    });
+}
+
+#[test]
+fn underlying_values_survive_retarget_and_clear() {
+    let (mut s, h, t) = fixture();
+    assert_eq!(
+        s.motion_base(h, P::Width),
+        Some(V::Length(MotionLength::px(40.)))
+    );
+    s.set_motion_base(h, P::Translate, x(15.)).unwrap();
+    let id = s
+        .play_motion(h, &[track(P::Translate, x(0.), x(60.))], timing(100))
+        .unwrap();
+    at(&mut s, t, 50);
+    assert_eq!(s.motion_base(h, P::Translate), Some(x(15.)));
+    s.clear_motion_transform(h, P::Translate).unwrap();
+    assert_eq!(s.motion_base(h, P::Translate), None);
+    assert_eq!(s.hit_test(55, 5), Some(h));
+    s.cancel_motion(id, MotionCancel::Restore);
+    s.render().unwrap();
+    assert_eq!(s.hit_test(5, 5), Some(h));
+    let mut a = fade();
+    a.frames[0].easing = Easing::CubicBezier(1.5, 0., 1., 1.);
+    assert_eq!(s.play_motion(h, &[a], timing(100)), Err(Error::Invalid));
+}
+
+#[test]
+fn synchronized_starts_preserve_live_and_virtual_time() {
+    let (mut s, h, t) = fixture();
+    for saved in [None, Some(t + Duration::from_secs(3))] {
+        s.set_clock_time(saved);
+        let previous = s.clock_time();
+        assert_eq!(previous, saved);
+        if previous.is_none() {
+            s.set_clock_time(Some(t));
+        }
+        let start = s.clock_time().unwrap();
+        assert_eq!(start, saved.unwrap_or(t));
+        let ids = [
+            fade(),
+            track(P::Translate, x(0.), x(20.)),
+            track(P::Rotate, V::Scalar(0.), V::Scalar(1.)),
+        ]
+        .map(|tr| s.play_motion(h, &[tr], timing(1000)).unwrap());
+        s.set_clock_time(previous);
+        assert_eq!(s.clock_time(), saved);
+        let elapsed = Duration::from_nanos(123_456_789);
+        s.tick(start + elapsed);
+        for id in ids {
+            assert_eq!(s.presented_motion(id).unwrap().elapsed, elapsed);
+        }
+        for id in ids {
+            assert!(s.cancel_motion(id, MotionCancel::Restore));
+        }
+        assert_eq!(s.clock_time(), saved.map(|instant| instant + elapsed));
+    }
+}
+
+#[test]
+fn short_deadline_samples_other_owners_on_the_same_frame() {
+    let (mut scene, short, start) = fixture();
+    let long = scene
+        .append(scene.root(), Style::default(), Visual::Empty)
+        .unwrap();
+    let zoom = scene.play_motion(short, &[fade()], timing(200)).unwrap();
+    let spin = scene
+        .play_motion(
+            long,
+            &[track(P::Rotate, V::Scalar(0.), V::Scalar(1.))],
+            timing(1000),
+        )
+        .unwrap();
+    scene.set_clock_time(None);
+    let first = Duration::from_nanos(185_928_600);
+    let end = Duration::from_nanos(200_016_500);
+    scene.tick(start + first);
+    assert_eq!(scene.tick(start + first + Duration::from_millis(1)), 0);
+    scene.tick(start + end);
+    for id in [zoom, spin] {
+        assert_eq!(scene.presented_motion(id).unwrap().elapsed, end);
+    }
+    assert_eq!(
+        scene.presented_motion(zoom).unwrap().phase,
+        MotionPhase::After
+    );
+    assert_eq!(
+        scene.presented_motion(spin).unwrap().phase,
+        MotionPhase::Active
+    );
+    scene.tick(start + Duration::from_millis(235));
+    assert_eq!(scene.presented_motion(zoom).unwrap().elapsed, end);
+    assert_eq!(
+        scene.presented_motion(spin).unwrap().elapsed,
+        Duration::from_millis(235)
+    );
+}
+
+fn check_edge_coverage(mut render: impl FnMut(&mut Scene)) {
+    let mut s = Scene::new(128, 96, 1.).unwrap();
+    let mut add = |width, height, visual| {
+        s.append(
+            s.root(),
+            Style {
+                position: Position::Absolute,
+                size: Size {
+                    width: length(width),
+                    height: length(height),
+                },
+                inset: Rect {
+                    left: length(0.),
+                    top: length(0.),
+                    right: auto(),
+                    bottom: auto(),
+                },
+                ..Default::default()
+            },
+            visual,
+        )
+        .unwrap()
+    };
+    add(128., 96., Visual::Panel(Ink::Rgb(0xffffff), 0.));
+    let h = add(20., 12., Visual::Panel(Ink::Rgb(0), 0.));
+    let triangle = add(64., 24., Visual::Empty);
+    let p = MotionPath {
+        start: [0., 0.],
+        cubics: vec![[0., 0., 64., 0., 64., 0.], [64., 0., 32., 24., 32., 24.]],
+        closed: true,
+    };
+    s.set_motion_base(triangle, P::Path, V::Path(vec![p], Ink::Rgb(0)))
+        .unwrap();
+    s.set_transform(
+        h,
+        Affine {
+            translate: [10.25, 40.75],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    render(&mut s);
+    let pixel = |x: usize, y: usize| s.pixels()[y * 128 + x] & 0xffffff;
+    assert_eq!(pixel(10, 45), 0x404040);
+    assert_eq!(pixel(30, 45), 0xbfbfbf);
+    assert_eq!(pixel(15, 40), 0xbfbfbf);
+    assert_eq!(pixel(15, 52), 0x404040);
+    assert_eq!(pixel(1, 1), 0xcccccc);
+    assert_eq!(pixel(2, 1), 0x333333);
+    assert_eq!(pixel(62, 1), 0xcccccc);
+    // The two outer normals meet outside the layout box. The old fringe
+    // must be invalidated when the visual is replaced, without moving hits.
+    let mut style = Style {
+        position: Position::Absolute,
+        size: Size {
+            width: length(64.),
+            height: length(24.),
+        },
+        ..Default::default()
+    };
+    style.inset.left = length(16.);
+    style.inset.top = length(60.);
+    let tip = s.append(s.root(), style, Visual::Empty).unwrap();
+    let path = MotionPath {
+        start: [0., 14.4],
+        cubics: vec![
+            [0., 14.4, 44.8, 0., 44.8, 0.],
+            [44.8, 0., 51.2, 24., 51.2, 24.],
+        ],
+        closed: true,
+    };
+    s.set_motion_base(tip, P::Path, V::Path(vec![path], Ink::Rgb(0x0044dd)))
+        .unwrap();
+    render(&mut s);
+    assert_eq!(s.pixels()[74 * 128 + 15] & 0xffffff, 0xf0f4fd);
+    s.apply(vec![Change::Visual(tip, Visual::Empty)]).unwrap();
+    render(&mut s);
+    assert_eq!(s.pixels()[74 * 128 + 15] & 0xffffff, 0xffffff);
+    let bar = s
+        .append(
+            s.root(),
+            Style {
+                position: Position::Absolute,
+                size: Size {
+                    width: length(96.),
+                    height: length(32.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0), 0.),
+        )
+        .unwrap();
+    s.set_background_gradient(
+        bar,
+        Some(BackgroundGradient {
+            start: [0., 0.],
+            end: [1., 0.],
+            stops: [
+                (0., Ink::Rgb(0xff0000)),
+                (0.5, Ink::Rgb(0x00ff00)),
+                (1., Ink::Rgb(0x0000ff)),
+            ],
+        }),
+    )
+    .unwrap();
+    s.set_gradient_dither(bar, true).unwrap();
+    render(&mut s);
+    for (x, y, red) in [(8, 6, 209), (0, 7, 252), (16, 7, 167)] {
+        assert_eq!((s.pixels()[128 * y + x] >> 16) & 255, red);
+    }
+    s.set_gradient_dither(bar, false).unwrap();
+    render(&mut s);
+    assert_eq!((s.pixels()[7 * 128] >> 16) & 255, 252);
+    s.set_transform(h, Affine::default()).unwrap();
+    render(&mut s);
+    assert_eq!(s.pixels()[45 * 128 + 10] & 0xffffff, 0xffffff);
+}
+#[test]
+fn fractional_edges_and_linear_cubic_coverage() {
+    check_edge_coverage(|s| {
+        s.render().unwrap();
+    });
+}
