@@ -57,3 +57,22 @@
 展示页 12 帧均达到整帧 MAE 阈值。Pure 按钮组在 Chrome 中横排，原生仍纵排溢出。可用块容器内由空白分隔的多个同级行内块复现。每项边界、换行、间距和右边框绘制需独立于整帧评分断言。
 
 Ruvue 需核查 `display: inline-block`（Pure.css 字节偏移 4012）、`word-spacing` 和 `border-right` 的映射。Ruvis 需验证原子行内盒布局、基线对齐和间距。已有 `Scene::set_border_colors` 支持四边独立颜色，判断绘制问题前需核对实际下发的右边框宽度和颜色。Ruvue 负责 html 和 body 的继承、根相对单位、独立盒布局及背景传播语义。Ruvis 负责通用布局和绘制。
+
+### 文档根继承
+
+初始字号为 16px，html 字号设为 125%，body 字号设为 75%，子元素尺寸设为 6rem × 2em。根字号应为 20px，body 字号应为 15px。Chrome 实测 120 × 30px，受影响的 Ruvue 版本实测 72 × 24px。交换父子规则的源码顺序，检查继承颜色不会覆盖子元素直接声明的颜色。由 Ruvue 核验计算样式，根元素与 body 的独立盒几何、背景传播另行验证。
+
+Ruvue 已分别计算 html（`:root`）、body 和 window 的继承、字号与变量，rem 以 html 为基准。新增 6 帧文档层叠对照与 Chrome 的 MAE 均为 0。Ruvue 复测通过视觉专项 50/50、展示页 12/12、六库兼容性 101/101 和样式检查 11/11。背景传播需与盒几何单独核验，Pure 和 Pico 的局部差异仍保留。
+
+**选择器回归（Ruvue 已修复）。** 匹配 `html > body > window > div` 时，较短前缀失败后仍需检查更长的有效路径。Ruvue 已在布局和绘制前的选择器匹配阶段加入单元测试。
+
+**根边距折叠（CSS-20，Ruvue 已修复）**
+
+Ruvue 隔离根格式化上下文并为文档窗口使用块流，修复了 10px 边距偏差及首个子项 12px 偏差。新增 11 帧均与 Chrome 逐像素一致。
+
+```css
+html { width: 80%; margin: 10px auto; }
+html body { margin: 20px auto; padding: 4px; width: 50%; }
+window { display: block; }
+.target { width: 100%; height: 64px; }
+```

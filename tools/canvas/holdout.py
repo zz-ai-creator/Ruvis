@@ -71,16 +71,23 @@ def scene(kind, seed):
     raise ValueError(kind)
 
 
-def fixtures():
+SECOND_SEED = "ruvis-holdout-v2"
+DIGESTS = {
+    SEED: "6aed3295619cc5fa714ad0722f60891adf4d5bae02f138ab825b8e0fa19ec8ea",
+    SECOND_SEED: "bdf9e8e0e33de906cc05ee0d6f16f871d483ccda2483f1083c307bcc062f00e3",
+}
+
+
+def fixtures(seed=SEED):
     groups = {s: {} for s in SCALES}
     for j in range(25):
         for i, kind in enumerate(FAMILIES):
             key = f"{kind}-{j:02}"
             scale = SCALES[(i+j) % len(SCALES)]
-            groups[scale][key] = scene(kind, SEED + "/" + key)
+            groups[scale][key] = scene(kind, seed + "/" + key)
     flat = [json.dumps(v) for g in groups.values() for v in g.values()]
     assert len(set(flat)) == len(flat) == 300
     payload = json.dumps([SIZE, groups], separators=(",", ":"), sort_keys=True)
     digest = hashlib.sha256(payload.encode()).hexdigest()
-    assert digest == "6aed3295619cc5fa714ad0722f60891adf4d5bae02f138ab825b8e0fa19ec8ea"
+    assert digest == DIGESTS[seed]
     return groups, digest

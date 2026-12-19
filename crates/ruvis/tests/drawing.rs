@@ -43,6 +43,30 @@ fn scene(scale: f32) -> (Scene, Handle) {
     (s, h)
 }
 #[test]
+fn tangent_circle_does_not_repeat_the_last_column_in_the_next_export_tile() {
+    for (edge, diameter) in [(256., 48.), (256., 120.), (512., 80.)] {
+        let mut drawing = Drawing::new();
+        let circle = Vector::ellipse(
+            [edge - diameter, 0., diameter, diameter],
+            Some(Ink::Rgb(0)),
+            None,
+        )
+        .unwrap();
+        drawing.set(1, Graphic::new(circle)).unwrap();
+        let out = drawing
+            .export([0., 0., edge + 16., diameter], 1., 0)
+            .unwrap();
+        // Chrome RGBA8 at the two pixel centers just inside the tangent.
+        let mid = diameter as usize / 2;
+        assert_eq!(pixel(&out, edge as usize - 2, mid)[3], 255);
+        assert_eq!(pixel(&out, edge as usize - 1, mid)[3], 254);
+        for row in 0..diameter as usize {
+            assert_eq!(pixel(&out, edge as usize, row), [0; 4]);
+        }
+    }
+}
+
+#[test]
 fn camera_preserves_anchor_and_rejects_singular() {
     let mut c = Camera::default();
     c.pan([-7., 12.]).unwrap();

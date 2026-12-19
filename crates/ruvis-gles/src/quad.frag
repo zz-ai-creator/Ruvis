@@ -186,10 +186,11 @@ float stripCoverage(vec2 p){
         vec2 a=ab.xy,b=ab.zw,c=cd.xy,d=cd.zw;
         if((c.y>p.y)!=(d.y>p.y) && (area2(c,d,p)>0.)==(d.y>c.y)) fill=!fill;
         if(p.y<min(min(a.y,b.y),min(c.y,d.y))||p.y>max(max(a.y,b.y),max(c.y,d.y))) continue;
-        if(!ownsEdge(p,b,c,a)||!ownsEdge(p,d,a,c))continue;
-        bool second=area2(a,c,p)==0. && ((c.y>a.y)==(area2(a,b,c)<0.));
-        float t=second?-1.:stripTriangle(p,a,b,c,0.,i+2);
+        // Each triangle owns its edges independently, even when the
+        // other triangle collapses at a miter.
+        float t=ownsEdge(p,b,c,a)&&ownsEdge(p,c,a,b)?stripTriangle(p,a,b,c,0.,i+2):-1.;
         if(t>=0.)return t;
+        if(!ownsEdge(p,d,a,c)||!ownsEdge(p,a,c,d))continue;
         t=stripTriangle(p,c,d,a,1.,i+3);
         if(t>=0.)return t;
     }

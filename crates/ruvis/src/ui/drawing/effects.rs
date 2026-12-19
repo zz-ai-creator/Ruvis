@@ -199,6 +199,23 @@ impl Drawing {
         let (w, h) = (target.width(), target.height());
         for id in ids {
             let item = &self.items[id];
+            // A single source-over boundary without group operations can
+            // rasterize directly in the destination tile. Building a compact
+            // intermediate changes the origin before vertex quantization
+            // and adds an unnecessary bitmap sampling step at tile seams.
+            let g = &item.g;
+            let device = view.pre_concat(g.transform);
+            if g.blend == BlendMode::SourceOver
+                && g.opacity == 1.
+                && g.clips.is_empty()
+                && g.effects.is_empty()
+                && let [part] = g.parts.as_slice()
+                && let [shape] = part.shapes()
+                && shape.device_boundary(device).is_some()
+            {
+                part.paint_at(target, device, accent);
+                continue;
+            }
             let (x, y, layer) = item
                 .g
                 .isolate([w, h], view, accent, item.bounds, cache, *id)?;

@@ -25,22 +25,29 @@ def diff(a, b):
 
 
 def compare(browser, site, port, random_only=False):
-    from holdout import SEED, SIZE, fixtures
+    from holdout import SEED, SECOND_SEED, SIZE, fixtures
     generated, digest = fixtures()
+    second, second_digest = fixtures(SECOND_SEED)
+    assert len({json.dumps(v) for batch in (generated, second)
+                for cases in batch.values() for v in cases.values()}) == 600
     out = site / ("random-results" if random_only else "rgba-results")
     out.mkdir(exist_ok=True)
     report = dict(chrome=browser.version, frames={}, groups={})
     report.update(seed=SEED, fixtureSha256=digest)
     (out / "inputs.json").write_text(json.dumps(generated, indent=2))
+    report.update(secondSeed=SECOND_SEED, secondFixtureSha256=second_digest)
+    (out / "inputs-v2.json").write_text(json.dumps(second, indent=2))
     groups = [] if random_only else ["base", "1", "1.25", "1.5", "2"]
-    for group in groups + ["random-" + s for s in generated]:
-        random_group = group.startswith("random-")
-        suite = group.removeprefix("random-")
+    batches = {"random": generated, "random-v2": second}
+    groups.extend(f"{prefix}-{scale}" for prefix, batch in batches.items() for scale in batch)
+    for group in groups:
+        prefix, _, suite = group.rpartition("-")
+        random_group = prefix in batches
         scale = 1 if group == "base" else float(suite)
         page = browser.new_page(device_scale_factor=scale)
         page.on("pageerror", lambda e: print(e, flush=True))
         if random_group:
-            fixture = dict(size=SIZE, cases=generated[suite])
+            fixture = dict(size=SIZE, cases=batches[prefix][suite])
             page.add_init_script("window.holdout=" + json.dumps(fixture))
         page.goto(f"http://127.0.0.1:{port}/?extended&strikes&drawing&rgba={suite}")
         data = page.evaluate("window.results")
@@ -51,7 +58,7 @@ def compare(browser, site, port, random_only=False):
         assert renderer == report.setdefault("renderer", renderer) == data["drawingGpu"]["renderer"]
         assert "swiftshader" not in renderer.lower()
         if random_group:
-            assert data["web"].keys() == generated[suite].keys()
+            assert data["web"].keys() == batches[prefix][suite].keys()
             assert size == tuple(int(x*scale) for x in SIZE)
         else:
             assert len(data["web"]) == (197 if group == "base" else 16)
@@ -94,7 +101,7 @@ def compare(browser, site, port, random_only=False):
             assert Image.open(out / f"{group}-transparent-chrome.png").getextrema() == ((0, 0),)*4
         else:
             assert all(r["drawingGpu"]["paths"] and not r["drawingGpu"]["bitmapTiles"] for r in rows)
-    assert len(report["frames"]) == (300 if random_only else 561)
+    assert len(report["frames"]) == (600 if random_only else 861)
     report["totals"] = {}
     for mode in MODES:
         rows = [r[mode] for r in report["frames"].values()]

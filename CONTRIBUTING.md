@@ -20,6 +20,14 @@ Run `cargo run --locked -p ruvis --features desktop --example settings -- --smok
 
 Use the [platform probes](docs/platforms.md) for runtime checks. Hardware tests may require matching libraries and a display. Record skipped tests.
 
+## Release branches
+
+Create `release/X.Y` from the tested `main` commit for each new minor line. For example, `release/0.2` starts at the 0.2.0 release and carries 0.2.x maintenance. Keep older lines for traceability.
+
+Apply changes for the active line to both branches. Fast-forward to the same commit when possible. After divergence, port applicable fixes with their tests and record the source commit. Keep next-line features on `main`. Run regression checks on each distinct tree and verify both remote tips. Do not force-push.
+
+Create an annotated `vX.Y.Z` tag on the exact release commit for the initial release and every patch. Check the tag target against the packaged revision. Publish dependencies before dependents, verify the registry versions and documentation builds, and never move a published tag.
+
 ## Submit a change
 
 Keep changes focused. Include a regression test and the commands used to run it. For rendering changes, attach a small reproducible comparison with the scale and renderer. For performance claims, include a [baseline](docs/profiling.md), workload, warm-up and sample counts. Keep generated output out of source control.

@@ -16,6 +16,10 @@ Follow the [visual parity policy](docs/architecture.md#visual-parity-with-chrome
 
 Never special-case a library, class, component, parameter value or combination to match a reference. Do not compensate with offsets, scaling, color adjustments or substitute effects. Add a generic regression test, retain the six-library and browser comparisons and report import, style application and visual parity independently. Preserve failing assertions and document unsupported cases.
 
+## Maintain release branches
+
+Follow the [release policy](CONTRIBUTING.md#release-branches). Keep changes for the current release synchronized between `main` and `release/X.Y`. Verify both remote refs and the annotated `vX.Y.Z` tag on release. Never rewrite a published tag.
+
 ## Verify the change
 
 1. Reproduce the issue with a minimal test in `crates/ruvis/tests/` or a focused unit test. Check old and new bounds after layout, scrolling and resize when relevant.

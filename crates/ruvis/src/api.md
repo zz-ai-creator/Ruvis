@@ -10,6 +10,8 @@ dispatch input to it and apply changes to individual nodes.
 | --- | --- | --- |
 | Default | [`Rect`], [`Damage`] | Dependency-free `no_std` pixel geometry and dirty regions |
 | `ui` | `ui::Scene` | Layout, text editing, input, accessibility and software rasterization with `std` |
+| `authoring` | `ui` | Document, graphics and export tools |
+| `media` | `ui` | Animated image formats and AVIF |
 | `desktop` | `desktop` | Native windows, event dispatch and presentation |
 | `gles` | `ui` and `desktop` | Optional native GLES rendering with ANGLE |
 | `webgl2` | `ui` | Browser rendering through a WebGL2 host on WebAssembly |
@@ -34,7 +36,7 @@ assert_eq!(dirty.take(), None);
 
 ## Render an interactive scene
 
-Enable `ruvis = { version = "0.1.0", features = ["ui"] }`.
+Enable `ruvis = { version = "0.2.0", features = ["ui"] }`.
 Render once to resolve hit targets. An activation returns the control handle.
 The application decides what changes to apply before the next render.
 

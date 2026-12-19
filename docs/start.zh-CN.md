@@ -12,7 +12,7 @@ cargo run --locked -p ruvis --features ui --example trace
 
 ```toml
 [dependencies]
-ruvis = { version = "0.1.0", features = ["ui"] }
+ruvis = { version = "0.2.0", features = ["ui"] }
 ```
 
 将以下内容写入 `src/main.rs`，执行 `cargo run`。面板有无障碍名称，未绘制文字。最后一条断言检查中心像素。
@@ -49,7 +49,7 @@ fn main() {
 在新的 Rust 二进制项目中添加 Ruvis，用下方代码替换 `src/main.rs`。运行 `cargo run`，点击计数器，或按 Tab 聚焦后按 Enter。
 
 ```sh
-cargo add ruvis@0.1.0 --features desktop
+cargo add ruvis@0.2.0 --features desktop
 ```
 
 ```rust

@@ -466,15 +466,19 @@ fn coverage(records: &[[f32; 4]], p: P) -> f32 {
                 || ((edge[1] < 0. || (edge[1] == 0. && edge[0] > 0.))
                     == (det(edge, sub(w, u)) > 0.))
         };
-        if !owns(b, c, a) || !owns(d, a, c) {
-            continue;
-        }
-        let ac = sub(c, a);
-        let second = det(ac, sub(p, a)) == 0. && ((ac[1] > 0.) == (det(sub(b, a), ac) < 0.));
-        if !second && let Some(t) = triangle(p, a, b, c, 0., e[2]) {
+        // A miter can collapse one of the two triangles. Evaluate edge
+        // ownership against each triangle's own opposite vertex so a
+        // zero-area neighbor cannot discard a covered sample.
+        if owns(b, c, a)
+            && owns(c, a, b)
+            && let Some(t) = triangle(p, a, b, c, 0., e[2])
+        {
             return t;
         }
-        if let Some(t) = triangle(p, c, d, a, 1., e[3]) {
+        if owns(d, a, c)
+            && owns(a, c, d)
+            && let Some(t) = triangle(p, c, d, a, 1., e[3])
+        {
             return t;
         }
     }
@@ -535,6 +539,19 @@ mod tests {
                 assert!((v - (expected + 0.5).clamp(0., 1.)).abs() < 1e-5);
             }
         }
+    }
+    #[test]
+    fn collapsed_strip_keeps_the_surviving_triangles_left_edge() {
+        let (a, b, c) = ([0., 0.], [3., 0.], [1., 1.]);
+        let mesh = [
+            [0., 0., 3., 0.],
+            [1., 1., 1., 1.],
+            planes(a, b, c),
+            planes(c, c, a),
+        ];
+        assert_eq!(coverage(&mesh, [0.5, 0.5]), 0.5);
+        assert_eq!(coverage(&mesh, [1.5, 0.5]), 0.5);
+        assert_eq!(coverage(&mesh, [2.5, 0.5]), 0.);
     }
     #[test]
     fn single_crossing_fills_both_lobes() {

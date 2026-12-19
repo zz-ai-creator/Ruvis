@@ -12,7 +12,7 @@ The example records one activation. To see how it works, create a binary crate a
 
 ```toml
 [dependencies]
-ruvis = { version = "0.1.0", features = ["ui"] }
+ruvis = { version = "0.2.0", features = ["ui"] }
 ```
 
 Put this in `src/main.rs` and run `cargo run`. The panel has an accessible name and no visible text. The last assertion checks the center pixel.
@@ -50,7 +50,7 @@ In a new Rust binary project, add Ruvis and replace `src/main.rs` with the code 
 Run `cargo run` and click the counter, or press Tab and then Enter.
 
 ```sh
-cargo add ruvis@0.1.0 --features desktop
+cargo add ruvis@0.2.0 --features desktop
 ```
 
 ```rust

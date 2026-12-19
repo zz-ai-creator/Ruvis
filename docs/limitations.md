@@ -57,3 +57,22 @@ The `system-ui` 400 and 600, explicit Arial before `system-ui` at 600, and `ui-s
 All 12 gallery frames meet the full-frame MAE threshold. The Pure button group still overflows vertically where Chrome lays out adjacent buttons horizontally. Reproduce with sibling inline-block boxes separated by whitespace inside a block. Assert individual bounds, wrapping, spacing and right-edge paint independently of the frame score.
 
 Check CSS mapping of `display: inline-block` (Pure.css byte 4012), `word-spacing` and `border-right` in Ruvue. Verify atomic inline layout, baseline alignment and spacing in Ruvis. Independent border colors already exist via `Scene::set_border_colors`. Check the resolved right width and color before diagnosing painting. Ruvue owns html and body inheritance, root-relative units, independent box layout and background propagation. Ruvis handles generic layout and painting.
+
+### Document root inheritance
+
+With a 16px initial font size, set html to 125%, body to 75% and a child to 6rem × 2em. The root computes to 20px and the body to 15px. Chrome reports 120 × 30px, while the affected Ruvue build reports 72 × 24px. Reverse the parent and child rule order and check that an inherited color cannot override a directly specified child color. Verify computed styles in Ruvue separately from independent root and body geometry and background propagation.
+
+Ruvue computes inheritance, font sizes and variables separately for html (`:root`), body and window, with rem anchored to html. The six root cascade frames match Chrome with zero MAE. Ruvue reports 50/50 visual checks, 12/12 gallery frames, 101/101 compatibility cases and 11/11 style checks passing. Check background propagation separately from box geometry. The local Pure and Pico differences remain open.
+
+**Selector regression (resolved in Ruvue).** For `html > body > window > div`, a failed shorter prefix must leave longer valid paths eligible. A Ruvue unit test covers this case before layout and painting.
+
+**Root margin collapse (CSS-20, resolved in Ruvue)**
+
+Ruvue isolates the root formatting context and uses block flow for the document window. This resolves the 10px margin discrepancy and a 12px first-child discrepancy. All 11 added frames match Chrome exactly.
+
+```css
+html { width: 80%; margin: 10px auto; }
+html body { margin: 20px auto; padding: 4px; width: 50%; }
+window { display: block; }
+.target { width: 100%; height: 64px; }
+```
