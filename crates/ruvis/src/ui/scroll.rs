@@ -206,7 +206,8 @@ impl Scene {
     /// Clip and scroll children vertically within a fixed viewport. Units are logical pixels.
     pub fn scroll_area(&mut self, h: Handle, extent: f64) -> Result<(), Error> {
         self.check(h)?;
-        if self.rows.contains_key(&h)
+        if self.grids.contains_key(&h)
+            || self.rows.contains_key(&h)
             || !extent.is_finite()
             || extent < 0.
             || extent > 1e15
@@ -379,6 +380,28 @@ impl Scene {
             }
             let view = self.layout.layout(h.1).unwrap().size.height as f64;
             let s = self.scrolls.get_mut(&h).unwrap();
+            if let Some(grid) = self.grids.get(&h) {
+                let width = self.layout.layout(h.1).unwrap().size.width as f64;
+                let axes = &grid.config.axes;
+                s.bars = grid.config.scrollbars;
+                let pinned = grid.config.frozen;
+                s.extent = if axes[0].offset(pinned[0]) >= view || pinned[0] == axes[0].count() {
+                    view
+                } else {
+                    axes[0].offset(usize::MAX)
+                };
+                s.view = view;
+                s.max_x = if axes[1].offset(pinned[1]) >= width || pinned[1] == axes[1].count() {
+                    0.
+                } else {
+                    (axes[1].offset(usize::MAX) - width).max(0.)
+                };
+                s.x = s.x.min(s.max_x);
+                s.offset = s.offset.min((s.extent - view).max(0.));
+                let offsets = [s.offset, s.x];
+                changed |= self.sync_grid(h, [view, width], offsets)?;
+                continue;
+            }
             let old = (s.extent, s.max_x, s.view);
             if s.auto {
                 let l = self.layout.layout(h.1).unwrap();

@@ -15,6 +15,7 @@
 - [布局、尺寸与溢出](layout.zh-CN.md)
 - [保留模式矢量绘图](vectors.zh-CN.md)
 - [滚动与虚拟列表](lists.zh-CN.md)
+- [二维虚拟网格](grid.zh-CN.md)
 - [文字排版与字形绘制](text.zh-CN.md)
 
 ## 交互

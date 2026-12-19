@@ -106,7 +106,7 @@ impl Scene {
             }
             id = self.layout.parent(k);
         }
-        false
+        self.grid_key(target, event)
     }
     /// Replace an action listener. Return true to stop propagation.
     pub fn on_gesture(
@@ -200,6 +200,17 @@ impl Scene {
         false
     }
     pub(super) fn route_gesture(&mut self, event: Input, now: Instant) -> bool {
+        if self.grid_drag.is_some() {
+            match event {
+                Input::Up(x, y) => {
+                    self.grid_motion(x, y);
+                    self.grid_drag = None;
+                    return true;
+                }
+                Input::Cancel | Input::Blur | Input::Down(..) | Input::Tab(_) => self.cancel_grid(),
+                _ => {}
+            }
+        }
         match event {
             Input::Down(x, y) => {
                 self.router.resizing = self.start_resize(x, y);
@@ -232,6 +243,10 @@ impl Scene {
                     }
                 }
                 if let Some(h) = self.hit_test(x, y) {
+                    if self.grids.contains_key(&h) && self.grid_down(h, x, y) {
+                        self.router.press = None;
+                        return true;
+                    }
                     self.router.press = Some((h, x, y, false));
                     if self.router.last.is_some_and(|(last, time, a, b)| {
                         last == h

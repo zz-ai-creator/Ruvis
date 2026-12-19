@@ -37,8 +37,10 @@ pub use surface::{
 };
 #[cfg(all(feature = "texture-d3d11", windows))]
 pub use texture_surface::*;
+mod grid;
 mod route;
 mod rows;
+pub use grid::{GridAxis, GridCell, GridRange, GridStyle, VirtualGrid};
 pub use resources::{Canvas, ImageCache, ImageFit};
 pub use route::{Gesture, KeyInput};
 mod scroll;
@@ -286,6 +288,7 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
+    grid_box: Option<Box<grid::GridBox>>,
     // A full walk saw an empty clip throughout this branch. Every node in a
     // certified branch carries this bit, so invalidation can stop at a gap.
     clipped_branch: bool,
@@ -417,6 +420,9 @@ impl Node {
 
     fn clear_layer(&mut self) {
         self.layer = None;
+        if let Some(b) = &mut self.grid_box {
+            *b.label.get_mut() = None;
+        }
         #[cfg(windows)]
         {
             self.lcd_layer = None;
@@ -474,6 +480,7 @@ impl Node {
             text_insets: [0.; 3],
             border_colors: None,
             invalid: false,
+            grid_box: None,
             visual,
             intrinsic: None,
             picture_style: None,
@@ -505,6 +512,8 @@ pub struct Scene {
     #[cfg(all(feature = "texture-d3d11", windows))]
     pub(crate) textures: HashMap<Handle, TextureSurface>,
     pub(crate) surfaces: HashMap<Handle, Surface>,
+    grids: HashMap<Handle, grid::Grid>,
+    grid_drag: Option<grid::Drag>,
     rows: HashMap<Handle, rows::Rows>,
     scrolls: HashMap<Handle, scroll::Scroll>,
     input: input::Interaction,
@@ -572,6 +581,8 @@ impl Scene {
             hint_escape: false,
             clear_on_dismiss: None,
             router: Default::default(),
+            grids: Default::default(),
+            grid_drag: None,
             rows: Default::default(),
             scrolls: HashMap::new(),
             root,
@@ -666,7 +677,10 @@ impl Scene {
         visual: Visual,
     ) -> Result<Handle, Error> {
         self.check(parent)?;
-        if self.rows.contains_key(&parent) || self.virtual_rows(parent).is_some() {
+        if self.owns_grid_children(parent)
+            || self.rows.contains_key(&parent)
+            || self.virtual_rows(parent).is_some()
+        {
             return Err(Error::Invalid);
         }
         if !visual.valid() || style.flex_line_count == 0 {
@@ -690,7 +704,8 @@ impl Scene {
     pub fn child_order(&self, parent: Handle) -> Result<impl Iterator<Item = Handle> + '_, Error> {
         use taffy::TraversePartialTree;
         self.check(parent)?;
-        if self.rows.contains_key(&parent)
+        if self.owns_grid_children(parent)
+            || self.rows.contains_key(&parent)
             || self.virtual_rows(parent).is_some()
             || (parent == self.root()
                 && (self.active_popup().is_some() || self.active_hint().is_some()))
@@ -755,7 +770,8 @@ impl Scene {
             return Err(Error::Invalid);
         }
         if self.layout.parent(h.1).is_some_and(|id| {
-            self.rows.contains_key(&Handle(self.id, id))
+            self.owns_grid_children(Handle(self.id, id))
+                || self.rows.contains_key(&Handle(self.id, id))
                 || self.virtual_rows(Handle(self.id, id)).is_some()
         }) {
             return Err(Error::Invalid);
@@ -767,6 +783,10 @@ impl Scene {
         #[cfg(all(feature = "texture-d3d11", windows))]
         self.textures.remove(&h);
         self.surfaces.remove(&h);
+        self.grids.remove(&h);
+        if self.grid_drag.is_some_and(|v| v.owner() == h) {
+            self.grid_drag = None;
+        }
         self.rows.remove(&h);
         self.scrolls.remove(&h);
         for child in self.layout.children(h.1).unwrap() {
@@ -801,13 +821,13 @@ impl Scene {
             match op {
                 Change::Visual(h, v) => {
                     self.check(*h)?;
-                    if !v.valid() {
+                    if self.nodes[&h.1].grid_box.is_some() || !v.valid() {
                         return Err(Error::Invalid);
                     }
                 }
                 Change::Layout(h, style) => {
                     self.check(*h)?;
-                    if style.flex_line_count == 0 {
+                    if self.nodes[&h.1].grid_box.is_some() || style.flex_line_count == 0 {
                         return Err(Error::Invalid);
                     }
                 }
@@ -999,7 +1019,17 @@ impl Scene {
         if self.render_timing {
             self.visited += 1;
         }
-        let l = self.layout.layout(key).unwrap();
+        let mut l = *self.layout.layout(key).unwrap();
+        // Virtual slots are resolved in viewport space, independently of the
+        // total scroll extent. Keep huge logical offsets out of f32 layout.
+        if let Some([left, top, w, h]) = self.nodes[&key].grid_box.as_ref().map(|b| b.rect) {
+            l.location.x = left;
+            l.location.y = top;
+            l.size = Size {
+                width: w,
+                height: h,
+            };
+        }
         let (x, y) = self
             .popup_position(key, l.size.width, l.size.height)
             .unwrap_or((x + l.location.x, y + l.location.y));
@@ -1324,10 +1354,15 @@ impl Scene {
             self.nodes.get_mut(&key).unwrap().end = self.list.len();
             return true;
         }
-        let x = x - self
-            .horizontal_range(Handle(self.id, key))
-            .map_or(0., |r| r.0 as f32);
-        let y = if self.rows.contains_key(&Handle(self.id, key)) {
+        let grid = self.grids.contains_key(&h);
+        let x = if grid {
+            x
+        } else {
+            x - self
+                .horizontal_range(Handle(self.id, key))
+                .map_or(0., |r| r.0 as f32)
+        };
+        let y = if grid || self.rows.contains_key(&Handle(self.id, key)) {
             y
         } else {
             y - self

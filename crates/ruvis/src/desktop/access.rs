@@ -65,10 +65,41 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::TextInput => accesskit::Role::TextInput,
             Role::SpinButton => accesskit::Role::SpinButton,
             Role::ScrollArea => accesskit::Role::ScrollView,
+            Role::Grid(_) => accesskit::Role::Grid,
+            Role::Table(_) => accesskit::Role::Table,
+            Role::Row(_) => accesskit::Role::Row,
+            Role::Cell(_)
+                if scene
+                    .semantic_parent(d.node)
+                    .and_then(|r| scene.semantic_parent(r))
+                    .and_then(|p| scene.semantics(p))
+                    .is_some_and(|(_, v)| matches!(v, Role::Grid(_))) =>
+            {
+                accesskit::Role::GridCell
+            }
+            Role::Cell(_) => accesskit::Role::Cell,
+            Role::RowHeader(_) => accesskit::Role::RowHeader,
+            Role::ColumnHeader(_) => accesskit::Role::ColumnHeader,
             Role::Button => accesskit::Role::Button,
             Role::Radio(_) => accesskit::Role::RadioButton,
             Role::Switch(_) => accesskit::Role::Switch,
         });
+        match role {
+            Role::Table([rows, cols]) | Role::Grid([rows, cols]) => {
+                n.set_row_count(*rows);
+                n.set_column_count(*cols);
+            }
+            Role::Row(index) => n.set_row_index(*index),
+            Role::Cell(cell) | Role::RowHeader(cell) | Role::ColumnHeader(cell) => {
+                let [r, c] = cell.range.start;
+                n.set_row_index(r);
+                n.set_column_index(c);
+                n.set_row_span(cell.range.end[0] - r);
+                n.set_column_span(cell.range.end[1] - c);
+                n.set_selected(cell.selected);
+            }
+            _ => {}
+        }
         if *role == Role::Dialog && scene.aria_modal(d.node) == Some(true) {
             n.set_modal();
         }
@@ -185,7 +216,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
         } else if role.interactive() {
             n.add_action(Action::Focus);
-            n.add_action(Action::Click);
+            if !matches!(role, Role::Grid(_)) {
+                n.add_action(Action::Click);
+            }
         }
         push(n);
     }
@@ -246,6 +279,67 @@ mod tests {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
     }
 
+    #[test]
+    fn visible_grid_reports_absolute_headers_and_merged_cells() {
+        use crate::ui::{GridRange, VirtualGrid};
+        let mut s = Scene::new(180, 96, 1.).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(180.),
+                        height: length(96.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        let mut g = VirtualGrid::new(1_000_000, 100, 24., 60.).unwrap();
+        g.headers = [1, 1];
+        g.frozen = [1, 1];
+        let range = GridRange {
+            start: [41, 6],
+            end: [43, 8],
+        };
+        g.merges.push(range);
+        s.virtual_grid(h, "Sales", g, |[r, c]| format!("{r} {c}"))
+            .unwrap();
+        s.render().unwrap();
+        s.scroll_xy(h, 300., 960.).unwrap();
+        s.select_grid(h, Some(range)).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Grid");
+        let node = |id| &t.nodes.iter().find(|v| v.0 == id).unwrap().1;
+        let root = node(h.access_id());
+        assert_eq!(root.role(), accesskit::Role::Grid);
+        assert_eq!(
+            (root.row_count(), root.column_count()),
+            (Some(1_000_000), Some(100))
+        );
+        assert!(root.supports_action(Action::Focus));
+        assert!(!root.supports_action(Action::Click));
+        let cell = |p| node(s.grid_cell(h, p).unwrap().access_id());
+        assert_eq!(cell([0, 6]).role(), accesskit::Role::ColumnHeader);
+        assert_eq!(cell([41, 0]).role(), accesskit::Role::RowHeader);
+        let merged = cell([42, 7]);
+        assert_eq!(merged.role(), accesskit::Role::GridCell);
+        assert_eq!(
+            (merged.row_index(), merged.column_index()),
+            (Some(41), Some(6))
+        );
+        assert_eq!(
+            (merged.row_span(), merged.column_span()),
+            (Some(2), Some(2))
+        );
+        assert_eq!(merged.is_selected(), Some(true));
+        assert_eq!(merged.label(), Some("41 6"));
+        assert!(merged.children().is_empty());
+        let row = node(root.children()[1]);
+        assert_eq!(row.role(), accesskit::Role::Row);
+        assert_eq!(row.row_index(), Some(41));
+    }
     #[test]
     fn anonymous_pointer_groups_do_not_expose_button_actions() {
         let mut s = Scene::new(180, 64, 1.).unwrap();

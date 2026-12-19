@@ -5,6 +5,18 @@ use super::*;
 pub enum Role {
     /// Keyboard-scrollable viewport.
     ScrollArea,
+    /// Static table with logical [row count, column count].
+    Table([usize; 2]),
+    /// Interactive grid with logical [row count, column count].
+    Grid([usize; 2]),
+    /// Zero-based logical row.
+    Row(usize),
+    /// Data cell.
+    Cell(GridCell),
+    /// Row header.
+    RowHeader(GridCell),
+    /// Column header.
+    ColumnHeader(GridCell),
     /// Editable text field or area.
     TextInput,
     /// A single-line numeric editor with application-defined stepping.
@@ -72,7 +84,12 @@ impl Role {
     pub(crate) fn interactive(&self) -> bool {
         !matches!(
             self,
-            Self::Group
+            Self::Table(_)
+                | Self::Row(_)
+                | Self::Cell(_)
+                | Self::RowHeader(_)
+                | Self::ColumnHeader(_)
+                | Self::Group
                 | Self::Heading(_)
                 | Self::Navigation
                 | Self::List
@@ -177,7 +194,7 @@ pub(super) struct Interaction {
     focusable_disabled: std::collections::HashSet<Handle>,
     skip_tab: std::collections::HashSet<Handle>,
     pointer_click: std::collections::HashSet<Handle>,
-    controls: HashMap<Handle, (String, Role)>,
+    pub(super) controls: HashMap<Handle, (String, Role)>,
     focus: Option<Handle>,
     capture: Option<Handle>,
 }
@@ -201,7 +218,16 @@ impl Scene {
             || (label.trim().is_empty()
                 && !matches!(
                     role,
-                    Role::Group | Role::Dialog | Role::Navigation | Role::List | Role::ListItem
+                    Role::Table(_)
+                        | Role::Row(_)
+                        | Role::Cell(_)
+                        | Role::ColumnHeader(_)
+                        | Role::RowHeader(_)
+                        | Role::Group
+                        | Role::Dialog
+                        | Role::Navigation
+                        | Role::List
+                        | Role::ListItem
                 ))
             || matches!(role, Role::Heading(0 | 7..))
         {
@@ -928,7 +954,11 @@ impl Scene {
     /// Update the physical pointer position.
     pub fn pointer_move(&mut self, x: i32, y: i32) {
         self.update_pointer(Some((x, y)));
-        self.motion(x, y);
+        if self.grid_drag.is_some() {
+            self.grid_motion(x, y);
+        } else {
+            self.motion(x, y);
+        }
     }
     /// Hit-test the current pointer once against the live modal scope.
     /// This target is independent of pointer capture and keyboard focus.

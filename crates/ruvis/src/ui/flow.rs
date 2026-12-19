@@ -48,6 +48,32 @@ impl Node {
         let Visual::Text(text, size, weight, _) = &self.visual else {
             unreachable!()
         };
+        // Reuse shaped text across viewport translations, independently of
+        // the small general FIFO. A slot rebind clears this cache.
+        if let Some(slot) = &self.grid_box
+            && width.is_none()
+            && self.runs.is_empty()
+            && self.flow.is_none()
+            && text.len() <= 256
+        {
+            let mut cached = slot.label.borrow_mut();
+            if let Some((density, data)) = &*cached
+                && *density == scale
+            {
+                return data.clone();
+            }
+            let data = fonts.styled_runs(
+                text,
+                *size * scale,
+                *weight,
+                &self.text_style,
+                None,
+                &[],
+                scale,
+            );
+            *cached = Some((scale, data.clone()));
+            return data;
+        }
         let mut style = self.text_style.clone();
         style.line_height = style.line_height.map(|v| v * scale);
         if let Some(flow) = &self.flow {

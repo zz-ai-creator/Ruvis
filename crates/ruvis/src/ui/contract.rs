@@ -6,6 +6,7 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     ("vector", 1),
+    ("virtual-grid", 1),
     ("surface-layout", 1),
     ("surface-bitmap", 1),
     ("surface-diagnostics", 1),
