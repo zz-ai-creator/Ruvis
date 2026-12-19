@@ -161,12 +161,52 @@ pub(super) struct FontSystem {
 }
 impl FontSystem {
     pub fn new() -> Self {
-        Self::default()
+        let mut fonts = Self::default();
+        fonts.configure_generics();
+        fonts
     }
+
+    fn configure_generics(&mut self) {
+        use parley::GenericFamily as G;
+        let collection = &mut self.context.collection;
+        #[cfg(windows)]
+        {
+            let families = ruvis_dwrite::system_families();
+            for (generic, names) in [
+                (G::SystemUi, families.ui.as_slice()),
+                (G::SansSerif, families.sans.as_slice()),
+            ] {
+                let mut ids: Vec<_> = names
+                    .iter()
+                    .filter_map(|name| collection.family_by_name(name).map(|f| f.id()))
+                    .collect();
+                if !ids.is_empty() {
+                    for id in collection.generic_families(generic) {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                    collection.set_generic_families(generic, ids.into_iter());
+                }
+            }
+        }
+        if collection.generic_families(G::UiSansSerif).next().is_none() {
+            let ids: Vec<_> = collection.generic_families(G::SystemUi).collect();
+            collection.set_generic_families(G::UiSansSerif, ids.into_iter());
+        }
+    }
+
     #[cfg(windows)]
     fn resolve_weight(&mut self, style: &TextStyle, weight: u16, italic: bool) -> u16 {
         for name in &style.families {
-            let Some(family) = self.context.collection.family_by_name(name) else {
+            let collection = &mut self.context.collection;
+            let family = if let Some(generic) = parley::GenericFamily::parse(name.trim()) {
+                let id = collection.generic_families(generic).next();
+                id.and_then(|id| collection.family(id))
+            } else {
+                collection.family_by_name(name)
+            };
+            let Some(family) = family else {
                 continue;
             };
             return *self
@@ -181,7 +221,7 @@ impl FontSystem {
                         return weight;
                     }
                     ruvis_dwrite::Rasterizer::new()
-                        .and_then(|r| r.matching_weight(name, weight, italic))
+                        .and_then(|r| r.matching_weight(family.name(), weight, italic))
                         .filter(|w| fonts.iter().any(|f| f.weight().value() == f32::from(*w)))
                         .unwrap_or(weight)
                 });
@@ -279,9 +319,7 @@ impl FontSystem {
             stack.push_str("sans-serif");
         }
         #[cfg(windows)]
-        stack.push_str(
-            ", Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI Emoji, Segoe UI Symbol",
-        );
+        stack.push_str(", system-ui, sans-serif, emoji");
         let height = style
             .line_height
             .map_or(parley::LineHeight::NORMAL, parley::LineHeight::Absolute);
@@ -1000,6 +1038,40 @@ mod tests {
             for c in &line.clusters {
                 assert!(part.get(c.start..c.end).is_some());
                 assert_eq!(c.rtl, i == 2);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_stack_preserves_face_weight_and_explicit_priority() {
+        let mut fonts = FontSystem::new();
+        let prefs = ruvis_dwrite::system_families();
+        let ui = prefs
+            .ui
+            .iter()
+            .find(|name| fonts.context.collection.family_by_name(name).is_some())
+            .expect("installed system UI family");
+        for weight in [400, 600] {
+            let mut measure = |names: &[&str]| {
+                let style = TextStyle {
+                    families: names.iter().map(|name| String::from(*name)).collect(),
+                    ..Default::default()
+                };
+                let text = fonts.shape("Save changes", 14., weight, &style, None);
+                let line = &text.lines[0];
+                let id = line.glyphs[0].font_id;
+                (id, line.line_w)
+            };
+            let expected = measure(&[ui]);
+            assert_eq!(measure(&["system-ui"]), expected);
+            assert_eq!(
+                measure(&["ui-sans-serif", "system-ui", "sans-serif"]),
+                expected
+            );
+            assert_eq!(measure(&["Arial", "system-ui"]), measure(&["Arial"]));
+            if let Some(sans) = &prefs.sans {
+                assert_eq!(measure(&["sans-serif"]), measure(&[sans]));
             }
         }
     }

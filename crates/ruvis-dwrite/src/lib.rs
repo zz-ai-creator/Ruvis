@@ -6,13 +6,76 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
-/// Default family for simplified Chinese Windows UI locales.
-pub fn default_family() -> &'static str {
-    // SAFETY: no arguments, returns the current user's UI language identifier.
-    match unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } {
-        0x0804 | 0x1004 => "Microsoft YaHei, sans-serif",
-        _ => "sans-serif",
+/// Installed font preferences reported by Windows, in priority order.
+#[derive(Default)]
+pub struct SystemFamilies {
+    /// Message font followed by the language-specific UI family.
+    pub ui: Vec<String>,
+    /// Language-specific modern document family.
+    pub sans: Option<String>,
+}
+
+fn message_family() -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let mut metrics = NONCLIENTMETRICSW {
+        cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Both sizes describe the initialized writable metrics structure.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            metrics.cbSize,
+            Some(std::ptr::from_mut(&mut metrics).cast()),
+            Default::default(),
+        )
+        .ok()?;
     }
+    let name = &metrics.lfMessageFont.lfFaceName;
+    let end = name.iter().position(|&u| u == 0).unwrap_or(name.len());
+    String::from_utf16(&name[..end])
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+fn language_fonts() -> Option<windows::Globalization::Fonts::LanguageFontGroup> {
+    use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+    let mut buf = [0u16; 85];
+    // SAFETY: The default sort identifier is zero. The slice bounds the output.
+    let len = unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), Some(&mut buf), 0) };
+    if len <= 1 {
+        return None;
+    }
+    let locale = HSTRING::from_wide(&buf[..len as usize - 1]);
+    windows::Globalization::Fonts::LanguageFontGroup::CreateLanguageFontGroup(&locale).ok()
+}
+
+/// Resolve the process font preferences once, without retaining apartment-bound objects.
+pub fn system_families() -> &'static SystemFamilies {
+    static FAMILIES: std::sync::OnceLock<SystemFamilies> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut ui: Vec<_> = message_family().into_iter().collect();
+        let mut sans = None;
+        if let Some(group) = language_fonts() {
+            let family =
+                |font: windows::core::Result<windows::Globalization::Fonts::LanguageFont>| {
+                    font.ok()?
+                        .FontFamily()
+                        .ok()
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.is_empty())
+                };
+            ui.extend(family(group.UITextFont()));
+            ui.dedup();
+            sans = family(group.ModernDocumentFont());
+        }
+        SystemFamilies { ui, sans }
+    })
+}
+
+/// Default document family for the Windows UI language.
+pub fn default_family() -> &'static str {
+    system_families().sans.as_deref().unwrap_or("sans-serif")
 }
 
 /// A shared system factory with display rendering parameters.

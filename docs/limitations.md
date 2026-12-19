@@ -47,3 +47,13 @@ Reproduce with Ruvue’s `examples/css-gallery/gallery.py` and the original file
 Ownership is open. Reduce each difference to a library-independent case before changing rendering. Preserve vendor styles, tags, samples and thresholds.
 
 The eight-frame gallery reproduction measured the first Tailwind button at 115 × 36 in Chrome and approximately 123 × 36 natively. The generated code omitted the document root font stack. Bulma and Pure also exposed unresolved font sizes using em, percentages, var() and calc(). Verify root style propagation and unit resolution in Ruvue before testing system font fallback in Ruvis.
+
+**Windows generic font metrics.** On Simplified Chinese Windows, “Save changes” at 14px and weight 600 with `ui-sans-serif, system-ui, sans-serif` selects Microsoft YaHei UI Bold in both Ruvis and Chrome 159. The raw Ruvis advance is 94.54785px and Chrome's text range is 94.5625px. Verify layout bounds separately from raw advances. Check explicit family priority and the installed UI and document families on each platform.
+
+The `system-ui` 400 and 600, explicit Arial before `system-ui` at 600, and `ui-sans-serif` before `system-ui` at 600 probes match Chrome exactly. With the body cascade applied, gallery default/focus MAE is 0.631/0.623 for Daisy, 0.150/0.394 for Tailwind and 0.149/0.150 for Bulma. Local checks remain open for the Pure button group (5.380) and Pico Actions on first Tab (2.123).
+
+### Inline button groups
+
+All 12 gallery frames meet the full-frame MAE threshold. The Pure button group still overflows vertically where Chrome lays out adjacent buttons horizontally. Reproduce with sibling inline-block boxes separated by whitespace inside a block. Assert individual bounds, wrapping, spacing and right-edge paint independently of the frame score.
+
+Check CSS mapping of `display: inline-block` (Pure.css byte 4012), `word-spacing` and `border-right` in Ruvue. Verify atomic inline layout, baseline alignment and spacing in Ruvis. Independent border colors already exist via `Scene::set_border_colors`. Check the resolved right width and color before diagnosing painting. Ruvue owns html and body inheritance, root-relative units, independent box layout and background propagation. Ruvis handles generic layout and painting.

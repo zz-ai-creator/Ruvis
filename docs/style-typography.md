@@ -10,6 +10,12 @@ The host resolves selectors, inheritance, relative units and font settings. Ruvi
 
 `set_tab_boundary` selects a traversal policy. `Cycle` wraps, `Stop` keeps the current endpoint, and `Exit` clears focus. After dispatching Tab, consume `take_tab_exit()` to hand focus to the host. `Some(true)` is Shift+Tab. A subsequent Tab with no focus starts from the corresponding end. Modal scopes always wrap. This policy does not move OS focus by itself.
 
+## Font family resolution
+
+Ruvis preserves the requested family order. Each generic occupies its own position in the stack. When the platform has no separate mapping for `ui-sans-serif`, Ruvis uses the `system-ui` mapping. Linux and macOS use Fontique's platform mappings. Browser hosts must supply their fonts.
+
+On Windows, `system-ui` prefers the non-client message font and then the UI language's recommended interface font. The language's modern document font supplies `sans-serif`. Ruvis caches these preferences at first use, skips unavailable families and retains Fontique's fallback candidates. Restart after changing system preferences. DirectWrite matches missing weights against the resolved family for plain and inline text. Font selection and glyph advances depend on installed faces and may differ from browser preferences.
+
 ## Shaping and painting
 
 ```rust

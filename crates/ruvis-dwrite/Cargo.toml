@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Windows DirectWrite glyph coverage for Ruvis"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Graphics_DirectWrite", "Win32_Globalization"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_DirectWrite", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Globalization_Fonts"] }
 
 [package.metadata.docs.rs]
 default-target = "x86_64-pc-windows-msvc"

@@ -47,3 +47,13 @@
 根因和归属尚未确定。修改渲染前先提取不依赖组件库的最小复现，保留第三方样式、标签、样本和验收阈值。
 
 八帧展示页复现中，Tailwind 首个按钮在 Chrome 的尺寸为 115 × 36，原生约为 123 × 36。生成代码遗漏了文档根元素的字体栈。Bulma 和 Pure 还存在 em、百分比以及含 var() 和 calc() 的字号未求值问题。先在 Ruvue 核对根样式传递和单位求值，再在 Ruvis 核查系统字体族回退。
+
+**Windows 通用字体度量。** 简体中文 Windows 下，“Save changes” 使用 14px、字重 600 和 `ui-sans-serif, system-ui, sans-serif` 时，Ruvis 与 Chrome 159 均选中 Microsoft YaHei UI Bold。Ruvis 原始前进宽度为 94.54785px，Chrome 文字范围宽 94.5625px。布局边界和原始前进宽度需分别核验。各平台还需核对显式字体优先级及实际安装的界面和文档字体。
+
+`system-ui` 字重 400 和 600、Arial 优先于 `system-ui` 的 600、`ui-sans-serif` 优先于 `system-ui` 的 600 四组样例与 Chrome 逐像素一致。应用 body 级联后，展示页默认态和聚焦态 MAE 为 Daisy 0.631/0.623、Tailwind 0.150/0.394、Bulma 0.149/0.150。Pure 按钮组（5.380）及 Pico 首次 Tab 聚焦 Actions（2.123）的局部差异仍待解决。
+
+### 行内按钮组
+
+展示页 12 帧均达到整帧 MAE 阈值。Pure 按钮组在 Chrome 中横排，原生仍纵排溢出。可用块容器内由空白分隔的多个同级行内块复现。每项边界、换行、间距和右边框绘制需独立于整帧评分断言。
+
+Ruvue 需核查 `display: inline-block`（Pure.css 字节偏移 4012）、`word-spacing` 和 `border-right` 的映射。Ruvis 需验证原子行内盒布局、基线对齐和间距。已有 `Scene::set_border_colors` 支持四边独立颜色，判断绘制问题前需核对实际下发的右边框宽度和颜色。Ruvue 负责 html 和 body 的继承、根相对单位、独立盒布局及背景传播语义。Ruvis 负责通用布局和绘制。

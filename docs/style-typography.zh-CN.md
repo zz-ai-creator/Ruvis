@@ -10,6 +10,12 @@
 
 `set_tab_boundary` 选择遍历策略。`Cycle` 循环，`Stop` 停在端点，`Exit` 清除焦点。分派 Tab 后读取 `take_tab_exit()`，由宿主接管焦点。`Some(true)` 表示 Shift+Tab。失焦后再次按 Tab 将从对应端点进入。模态作用域始终回绕。此策略本身不会移动操作系统焦点。
 
+## 字体族解析
+
+Ruvis 保持字体栈的声明顺序，通用族在各自的位置展开。平台未单独映射 `ui-sans-serif` 时，沿用 `system-ui` 的映射。Linux 和 macOS 使用 Fontique 的平台映射。浏览器宿主需自行提供字体。
+
+Windows 上，`system-ui` 优先采用系统消息字体，然后尝试界面语言推荐的界面字体。`sans-serif` 使用该语言推荐的现代文档字体。Ruvis 首次查询时缓存偏好，跳过不可用字体，保留 Fontique 的后备候选。更改系统偏好后需重启应用。普通文字和行内文字均按解析后的字体族交给 DirectWrite 匹配缺失字重。实际字面与前进宽度取决于已安装字体，可能与浏览器偏好不同。
+
 ## 文字整形与绘制
 
 ```rust
