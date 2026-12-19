@@ -8,7 +8,13 @@ Ruvis uses Chrome as a visual reference for equivalent native drawing operations
 
 Compare logical geometry first, then physical pixels. Pin the browser version, fonts, viewport, scale and rendering backend. Check that repeated reference frames are stable. Record the actual renderer, differing pixel count and maximum error per channel. Report software and GPU results separately for each drawing mode. A passing result applies only to the tested cases and configuration.
 
-Reduce differences to reproducible examples and fix the underlying algorithm. Keep exact assertions and report unresolved differences. Avoid offsets or color adjustments specific to a component, test image or display scale.
+### Third-party CSS integration
+
+Use third-party libraries to discover gaps in shared capabilities and catch integration regressions. Preserve the original CSS and template tags. First reproduce the difference in a separate minimal example without the library. Compare computed styles with the native inputs. Ruvue owns CSS parsing, selectors, cascade, inheritance, computed values and bindings. Ruvis owns native layout, text measurement, painting and input. When a fix crosses this boundary, send the owning project the reproduction, expected and actual behavior and required interface.
+
+Fix the underlying algorithm. Never branch on a library name, class, component, specific parameter or combination of parameters to match a screenshot. Do not hardcode pixel offsets, scale factors or color corrections, or simulate missing capabilities with unrelated effects. For example, implement outline spacing for `outline-offset` in native outline geometry. Painting a background or shadow to imitate the gap fails when the underlying content changes.
+
+Verify the fix with a generic test, then repeat the original six-library integration suite and browser comparisons. Report import success, effective styles and visual parity separately. Preserve exact assertions. Record unresolved gaps, reproductions and test results without claiming compatibility for missing features.
 
 ## Scene and node lifetime
 

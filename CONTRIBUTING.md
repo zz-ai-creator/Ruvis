@@ -24,4 +24,10 @@ Use the [platform probes](docs/platforms.md) for runtime checks. Hardware tests 
 
 Keep changes focused. Include a regression test and the commands used to run it. For rendering changes, attach a small reproducible comparison with the scale and renderer. For performance claims, include a [baseline](docs/profiling.md), workload, warm-up and sample counts. Keep generated output out of source control.
 
+## Review CSS integration changes
+
+Apply the [visual parity policy](docs/architecture.md#visual-parity-with-chrome). Include a library-independent reproduction, identify the responsible layer and show the generic regression test failing before the fix and passing afterward. Check that the original stylesheets, template tags and acceptance thresholds remain unchanged. Reject screenshot-specific branches and substitute effects.
+
+Keep the six-library integration suite and browser comparisons. For each case report whether the stylesheet imports, whether the expected styles take effect and whether the rendered result matches. Mark checks that did not run as unverified. For unresolved differences, include the reproduction, observed result and any interface needed from the other repository.
+
 The project uses the [MIT license](LICENSE). Preserve third-party notices when changing vendored code, fonts or runtime dependencies.
