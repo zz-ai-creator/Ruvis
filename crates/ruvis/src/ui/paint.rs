@@ -1355,13 +1355,27 @@ impl Scene {
         stats: &mut Stats,
         resources: &mut backend::Software,
     ) -> Result<(), Error> {
+        self.paint_span(commands, area, stats, resources, None)
+    }
+    pub(super) fn paint_span(
+        &mut self,
+        commands: &[Draw],
+        area: Rect,
+        stats: &mut Stats,
+        resources: &mut backend::Software,
+        pass: Option<(usize, u32, u8)>,
+    ) -> Result<(), Error> {
         let focused = self.focused();
+        let (first, background, depth) = pass.unwrap_or((0, 0xffffff, 0));
+        let mut skip = first;
+
         let stride = self.width as usize;
         let tile = (self.height.div_ceil(128) * 32).clamp(256, 512) as i32;
         let [left, top, right, bottom] = area.edges();
         let base = match self.nodes[&self.root].visual {
             Visual::Panel(ink, 0.)
-                if alpha(ink) == 255
+                if pass.is_none()
+                    && alpha(ink) == 255
                     && self.nodes[&self.root].gradient.is_none()
                     && self.nodes[&self.root].border_colors.is_none()
                     && self.nodes[&self.root].opacity == 1.
@@ -1379,7 +1393,7 @@ impl Scene {
         };
         for y in top..bottom {
             let row = y as usize * stride;
-            self.pixels[row + left as usize..row + right as usize].fill(base.unwrap_or(0xffffff));
+            self.pixels[row + left as usize..row + right as usize].fill(base.unwrap_or(background));
         }
         let mut ancestors = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
@@ -1406,7 +1420,10 @@ impl Scene {
         };
         let mut pending: Option<(Rect, GroupMask, usize)> = None;
         let mut inset: Option<(Handle, Rect)> = None;
-        for index in 0..=commands.len() {
+        for index in first..=commands.len() {
+            if index < skip {
+                continue;
+            }
             // Finish the previous background before opening its child clip or
             // restoring an enclosing opacity group.
             if let Some((h, rect)) = inset.take() {
@@ -1523,6 +1540,7 @@ impl Scene {
             // Start the child group only after the parent's own paint.
             if let Some((rect, mask, end)) = pending.take() {
                 if end == index + 1
+                    && !self.effects.contains_key(&cmd.node)
                     && let Some((ink, radii)) = self.clipped_fill(cmd.node)
                 {
                     if let Some(region) = cmd.clip.intersection(rect) {
@@ -1554,6 +1572,23 @@ impl Scene {
                     outline: None,
                     backdrop: Some((rect, back, 1.)),
                 });
+            }
+            if !(index == first && pass.is_some())
+                && let Some(style) = self.effects.get(&cmd.node).cloned()
+            {
+                skip = self.nodes[&cmd.node.1]
+                    .end
+                    .min(commands.len())
+                    .max(index + 1);
+                self.paint_effects(
+                    &commands[..skip],
+                    area,
+                    stats,
+                    resources,
+                    (index, depth),
+                    &style,
+                )?;
+                continue;
             }
             let node = &self.nodes[&cmd.node.1];
             if !node.inset_shadows.is_empty()
@@ -2102,7 +2137,8 @@ impl Scene {
                 && (n.editor.is_some() || matches!(n.visual, Visual::Text(..))))
             .then(std::time::Instant::now);
             #[cfg(windows)]
-            if let Visual::Text(_, _, _, ink) = &n.visual
+            if pass.is_none()
+                && let Visual::Text(_, _, _, ink) = &n.visual
                 && !transformed
                 && n.editor.is_none()
                 && n.selected_text.is_none()
@@ -2267,6 +2303,8 @@ impl Fonts {
             .chain(text.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
         e.stops.clear();
+        e.cells.clear();
+        let expose = !e.is_password() && !e.composing();
         let selected = |start: usize, end: usize| {
             focused && !selection.is_empty() && selection.start < end && start < selection.end
         };
@@ -2299,6 +2337,11 @@ impl Fonts {
                 {
                     let f = i as f32 / count as f32;
                     let x = g.x + g.w * if g.rtl { 1. - f } else { f };
+                    if expose && i < count {
+                        let w = g.w / count as f32;
+                        e.cells
+                            .push((start + k, [if g.rtl { x - w } else { x }, y, w]));
+                    }
                     e.stops.push((start + k, x, y));
                 }
                 if selected(start, end) && g.w > 0. {

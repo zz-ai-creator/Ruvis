@@ -8,6 +8,7 @@ Choose a guide by the part of the application you are building. Examples use the
 
 - [Your first scene](start.md)
 - [Scene ownership and frame lifecycle](architecture.md)
+- [Application infrastructure](application.md)
 - [Embedding and capability discovery](integration.md)
 
 ## Geometry and text

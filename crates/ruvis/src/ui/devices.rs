@@ -219,12 +219,18 @@ pub struct Shortcut {
 }
 type Command = Box<dyn FnMut(Handle)>;
 type Receiver = Box<dyn FnMut(DropPhase, [i32; 2], &Transfer) -> bool>;
+struct Arena {
+    input: TouchArena,
+    origin: clock::Instant,
+    emit: Box<dyn FnMut(TouchAction)>,
+}
 type ContactHandler = Box<dyn FnMut(Contact)>;
 #[derive(Default)]
 pub(super) struct Devices {
     shortcuts: HashMap<Handle, Vec<(Shortcut, Command)>>,
     cursors: HashMap<Handle, Cursor>,
     pointers: HashMap<Handle, ContactHandler>,
+    arenas: HashMap<Handle, Arena>,
     active: HashMap<u64, (Contact, Option<Handle>)>,
     primary: Option<u64>,
     sources: HashMap<Handle, DragOffer>,
@@ -272,6 +278,11 @@ impl Scene {
             false
         });
         d.pointers.remove(&h);
+        if let Some(mut arena) = d.arenas.remove(&h)
+            && arena.input.claimed()
+        {
+            (arena.emit)(TouchAction::Cancel);
+        }
     }
     pub(super) fn device_hit(&self, p: [i32; 2]) -> Option<Handle> {
         self.hit_where(p[0], p[1], |h| self.input_scope(h) && !self.hidden(h))
@@ -368,6 +379,42 @@ impl Scene {
         })
         .is_ok()
     }
+    /// Capture touch contacts for one local recognizer. The callback can queue model updates.
+    pub fn on_touch_gesture(
+        &mut self,
+        h: Handle,
+        arena: TouchArena,
+        emit: impl FnMut(TouchAction) + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let origin = self.clock_now();
+        self.devices.arenas.insert(
+            h,
+            Arena {
+                input: arena,
+                origin,
+                emit: Box::new(emit),
+            },
+        );
+        Ok(())
+    }
+    pub(super) fn gesture_deadline(&self) -> Option<clock::Instant> {
+        self.devices
+            .arenas
+            .values()
+            .filter_map(|a| a.origin.checked_add(a.input.deadline()?))
+            .min()
+    }
+    pub(super) fn tick_gestures(&mut self, now: clock::Instant) -> usize {
+        let mut n = 0;
+        for a in self.devices.arenas.values_mut() {
+            if let Some(event) = a.input.tick(clock::since(now, a.origin)) {
+                (a.emit)(event);
+                n += 1;
+            }
+        }
+        n
+    }
     /// Last sample for a live contact.
     pub fn contact(&self, id: u64) -> Option<Contact> {
         self.devices.active.get(&id).map(|v| v.0)
@@ -387,9 +434,13 @@ impl Scene {
             if self.contact(c.id).is_some() {
                 return Err(Error::Invalid);
             }
-            let t = self
-                .device_hit([x, y])
-                .and_then(|h| self.ancestor_device(h, |a| self.devices.pointers.contains_key(&a)));
+            let t = self.device_hit([x, y]).and_then(|h| {
+                self.ancestor_device(h, |a| {
+                    self.devices.pointers.contains_key(&a)
+                        || (c.device == PointerDevice::Touch
+                            && self.devices.arenas.contains_key(&a))
+                })
+            });
             if t.is_none() && self.devices.active.is_empty() {
                 self.devices.primary = Some(c.id)
             }
@@ -409,6 +460,16 @@ impl Scene {
             }
         } else {
             self.devices.active.insert(c.id, (c, target));
+        }
+        if c.device == PointerDevice::Touch
+            && let Some(h) = target
+        {
+            let now = self.clock_now();
+            if let Some(a) = self.devices.arenas.get_mut(&h)
+                && let Some(event) = a.input.feed(c, clock::since(now, a.origin))
+            {
+                (a.emit)(event);
+            }
         }
         if let Some(f) = target.and_then(|h| self.devices.pointers.get_mut(&h)) {
             f(c)

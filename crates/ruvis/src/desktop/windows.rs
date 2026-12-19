@@ -16,6 +16,14 @@ pub enum WindowCommand {
     Focus,
     /// Show or hide.
     Visible(bool),
+    /// Switch borderless fullscreen on the current monitor.
+    Fullscreen(bool),
+    /// Place the outer frame on a monitor by enumeration index and logical offset.
+    Monitor(usize, [i32; 2]),
+    /// Set logical client size constraints. Invalid or inverted limits are ignored.
+    Limits(Option<[u32; 2]>, Option<[u32; 2]>),
+    /// Enable native interactive resizing.
+    Resizable(bool),
 }
 impl WindowCommand {
     pub(super) fn apply(self, w: &Window) {
@@ -29,6 +37,33 @@ impl WindowCommand {
             Self::Maximize(b) => w.set_maximized(b),
             Self::Focus => w.focus_window(),
             Self::Visible(b) => w.set_visible(b),
+            Self::Fullscreen(on) => w.set_fullscreen(
+                on.then(|| winit::window::Fullscreen::Borderless(w.current_monitor())),
+            ),
+            Self::Resizable(on) => w.set_resizable(on),
+            Self::Monitor(index, [x, y]) => {
+                if let Some(m) = w.available_monitors().nth(index) {
+                    let p = m.position();
+                    let k = m.scale_factor();
+                    w.set_outer_position(winit::dpi::PhysicalPosition::new(
+                        p.x.saturating_add((x as f64 * k).round() as i32),
+                        p.y.saturating_add((y as f64 * k).round() as i32),
+                    ));
+                }
+            }
+            Self::Limits(min, max) => {
+                if min.into_iter().chain(max).flatten().any(|v| v == 0)
+                    || min
+                        .zip(max)
+                        .is_some_and(|(a, b)| a[0] > b[0] || a[1] > b[1])
+                {
+                    return;
+                }
+                let size = |[w, h]: [u32; 2]| LogicalSize::new(w, h);
+                w.set_min_inner_size(None::<LogicalSize<u32>>);
+                w.set_max_inner_size(max.map(size));
+                w.set_min_inner_size(min.map(size));
+            }
         }
     }
 }
@@ -255,6 +290,23 @@ impl ApplicationHandler<Message> for Windows {
             }
             _ => return,
         };
+        if let Message::Open(make, owned, modal) = msg {
+            let Some(sender) = self.clients.get(i).and_then(Option::as_ref) else {
+                return;
+            };
+            #[cfg(windows)]
+            if sender.targets.closing {
+                return;
+            }
+            let proxy = sender.wake.0.clone();
+            let mut spec = make();
+            spec.owner = owned.then_some(i);
+            spec.modal = modal;
+            let id = self.clients.len();
+            self.clients.push(Some(make_client(id, spec, proxy)));
+            self.resumed(e);
+            return;
+        }
         if matches!(msg, Message::Close) {
             self.close(i);
             return;
@@ -384,7 +436,41 @@ impl ApplicationHandler<Message> for Windows {
         e.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil))
     }
 }
-/// Run a fixed set of independent and owned windows on the main thread.
+fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> Client {
+    s.scene.warm_fonts();
+    Host {
+        fixed_scale: None,
+        decorated: s.decorated,
+        transparent: s.transparent,
+        owner: s.owner,
+        modal: s.modal,
+        queued: None,
+        gate: Default::default(),
+        adapter: None,
+        activate: s.activate,
+        last_cursor: None,
+        cursor: None,
+        modifiers: Default::default(),
+        clipboard: None,
+        ime_allowed: false,
+        title: s.title,
+        scene: s.scene,
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        ))]
+        gpu: Default::default(),
+        #[cfg(windows)]
+        targets: Default::default(),
+        surface: None,
+        window: None,
+        wake: Wake(proxy, Some(i)),
+        before_render: s.before_render,
+        callback: s.presented,
+        error: None,
+    }
+}
+/// Run an initial set of independent and owned windows on the main thread.
 pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
     if specs.is_empty()
         || specs
@@ -400,40 +486,7 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
     let clients = specs
         .into_iter()
         .enumerate()
-        .map(|(i, mut s)| {
-            s.scene.warm_fonts();
-            Some(Host {
-                fixed_scale: None,
-                decorated: s.decorated,
-                transparent: s.transparent,
-                owner: s.owner,
-                modal: s.modal,
-                queued: None,
-                gate: Default::default(),
-                adapter: None,
-                activate: s.activate,
-                last_cursor: None,
-                cursor: None,
-                modifiers: Default::default(),
-                clipboard: None,
-                ime_allowed: false,
-                title: s.title,
-                scene: s.scene,
-                #[cfg(all(
-                    feature = "gles",
-                    any(windows, target_os = "macos", target_os = "linux")
-                ))]
-                gpu: Default::default(),
-                #[cfg(windows)]
-                targets: Default::default(),
-                surface: None,
-                window: None,
-                wake: Wake(events.create_proxy(), Some(i)),
-                before_render: s.before_render,
-                callback: s.presented,
-                error: None,
-            })
-        })
+        .map(|(i, s)| Some(make_client(i, s, events.create_proxy())))
         .collect();
     let mut windows = Windows {
         transfer: None,

@@ -5,6 +5,14 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
+    ("scroll-motion", 1),
+    ("touch-arena", 1),
+    ("timeline", 1),
+    ("layer-style", 1),
+    ("virtual-cells", 1),
+    ("text-boxes", 1),
+    #[cfg(feature = "desktop")]
+    ("dynamic-windows", 1),
     #[cfg(feature = "desktop")]
     ("system-clipboard", 1),
     ("input-devices", 1),

@@ -80,6 +80,9 @@ fn matrix(layer: &mut Pixmap, m: &[f32; 20]) {
         }
     }
 }
+pub(in crate::ui) fn apply_group(p: &mut Pixmap, fx: &Effect, scale: f32, accent: u32) {
+    apply(p, fx, scale, accent)
+}
 pub(in crate::ui) fn apply(layer: &mut Pixmap, fx: &Effect, scale: f32, accent: u32) {
     match *fx {
         Effect::Blur(r) => blur(layer, (r * scale) as usize),

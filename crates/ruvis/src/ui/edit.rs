@@ -131,6 +131,7 @@ pub struct Editor {
     pub(super) multi: bool,
     pub(super) resize: ResizeMode,
     pub(super) user_size: resize::UserSize,
+    pub(super) cells: Vec<(usize, [f32; 3])>,
     pub(super) stops: Vec<(usize, f32, f32)>,
     pub(super) origin: [f32; 2],
     pub(super) painted_line_height: f32,
@@ -826,6 +827,9 @@ impl Scene {
     }
     pub(super) fn refresh_field(&mut self, h: Handle) {
         if let Some(n) = self.nodes.get_mut(&h.1) {
+            if let Some(e) = n.editor.as_mut() {
+                e.cells.clear();
+            }
             n.clear_layer();
             self.invalidate_control(Some(h));
         }

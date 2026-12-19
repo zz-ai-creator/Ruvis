@@ -15,6 +15,23 @@ pub enum ScrollKey {
     /// Last row.
     End,
 }
+/// Wheel propagation at a nested viewport boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollChain {
+    /// Pass only axes which could not move, preserving the default wheel behavior.
+    Edge,
+    /// Pass the unconsumed fraction of a wheel event to ancestors.
+    Remainder,
+    /// Never propagate beyond this viewport.
+    Contain,
+}
+impl Scene {
+    /// Choose how unused wheel movement crosses this viewport boundary.
+    pub fn set_scroll_chain(&mut self, h: Handle, chain: ScrollChain) -> Result<(), Error> {
+        self.scrolls.get_mut(&h).ok_or(Error::Invalid)?.chain = chain;
+        Ok(())
+    }
+}
 struct List {
     count: usize,
     height: f64,
@@ -23,6 +40,8 @@ struct List {
     row: Box<dyn Fn(usize) -> Visual>,
 }
 pub(super) struct Scroll {
+    chain: ScrollChain,
+    pub(super) motion: Option<ClockId>,
     auto: bool,
     x: f64,
     max_x: f64,
@@ -222,6 +241,8 @@ impl Scene {
                 auto: false,
                 x: 0.,
                 max_x: 0.,
+                chain: ScrollChain::Edge,
+                motion: None,
                 horizontal: false,
                 vertical: true,
                 bars: false,
@@ -359,18 +380,28 @@ impl Scene {
             .map(|d| d.node);
         while let Some(h) = target {
             if let Some((offset, _)) = self.scroll_range(h) {
+                self.stop_scroll(h);
                 let left = self.scrolls[&h].x;
                 if self.scroll_xy(h, left + dx, offset + dy).unwrap_or(false) {
                     moved = true;
-                    if self.scrolls[&h].x != left {
-                        dx = 0.
-                    }
-                    if self.scrolls[&h].offset != offset {
-                        dy = 0.
-                    }
+                    let range = &self.scrolls[&h];
+                    let residual = |d: f64, from: f64, to: f64, max: f64| {
+                        if from == to {
+                            d
+                        } else if range.chain == ScrollChain::Remainder && (to == 0. || to == max) {
+                            d - (to - from)
+                        } else {
+                            0.
+                        }
+                    };
+                    dx = residual(dx, left, range.x, range.max_x);
+                    dy = residual(dy, offset, range.offset, self.scroll_range(h).unwrap().1);
                     if dx == 0. && dy == 0. {
                         return true;
                     }
+                }
+                if self.scrolls[&h].chain == ScrollChain::Contain {
+                    break;
                 }
             }
             target = self.layout.parent(h.1).map(|id| Handle(self.id, id));

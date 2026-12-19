@@ -32,6 +32,11 @@ struct Job {
 }
 #[derive(Clone, Copy)]
 enum Mode {
+    Timeline {
+        position: Duration,
+        reverse: bool,
+        paused: bool,
+    },
     Once,
     Repeat,
     Animation,
@@ -70,7 +75,10 @@ impl Scene {
         }
         let start = self.clocks.time.unwrap_or_else(now);
         let end = start.checked_add(duration).ok_or(Error::Invalid)?;
-        let due = if matches!(mode, Mode::Animation | Mode::Loop(_)) {
+        let due = if matches!(
+            mode,
+            Mode::Animation | Mode::Timeline { .. } | Mode::Loop(_)
+        ) {
             start
         } else {
             end
@@ -181,6 +189,50 @@ impl Scene {
         self.set_opacity(h, values[0])?;
         Ok(id)
     }
+    /// Start a seek-free timeline. One callback can update multiple properties atomically.
+    pub fn timeline(
+        &mut self,
+        h: Handle,
+        duration: Duration,
+        run: impl FnMut(&mut Scene, Handle, f32) + 'static,
+    ) -> Result<ClockId, Error> {
+        self.schedule(
+            h,
+            duration,
+            Mode::Timeline {
+                position: Duration::ZERO,
+                reverse: false,
+                paused: false,
+            },
+            Box::new(run),
+        )
+    }
+    /// Pause or resume at the last delivered sample. Paused tracks have no deadline.
+    pub fn pause_timeline(&mut self, id: ClockId, paused: bool) -> Result<(), Error> {
+        let now = self.clock_now();
+        let j = self.clocks.jobs.get_mut(&id).ok_or(Error::Invalid)?;
+        let Mode::Timeline { paused: state, .. } = &mut j.mode else {
+            return Err(Error::Invalid);
+        };
+        if *state != paused {
+            *state = paused;
+            j.start = now;
+            j.due = now;
+        }
+        Ok(())
+    }
+    /// Reverse a live timeline from its most recent sample.
+    pub fn reverse_timeline(&mut self, id: ClockId) -> Result<(), Error> {
+        let now = self.clock_now();
+        let j = self.clocks.jobs.get_mut(&id).ok_or(Error::Invalid)?;
+        let Mode::Timeline { reverse, .. } = &mut j.mode else {
+            return Err(Error::Invalid);
+        };
+        *reverse = !*reverse;
+        j.start = now;
+        j.due = now;
+        Ok(())
+    }
     /// Stop a timer or animation, including from inside its own callback.
     pub fn stop(&mut self, id: ClockId) -> bool {
         self.clocks.jobs.remove(&id).is_some()
@@ -190,9 +242,10 @@ impl Scene {
         self.clocks
             .jobs
             .values()
-            .filter(|j| j.run.is_some())
+            .filter(|j| j.run.is_some() && !matches!(j.mode, Mode::Timeline { paused: true, .. }))
             .map(|j| j.due)
             .chain(self.edge_deadline())
+            .chain(self.gesture_deadline())
             .min()
     }
     /// Dispatch due callbacks once each. Return the number invoked.
@@ -206,20 +259,36 @@ impl Scene {
                     || (matches!(j.mode, Mode::Loop(last) if last != Some(now))
                         && self.clocks.time.is_some()
                         && now >= j.start))
+                    && !matches!(j.mode, Mode::Timeline { paused: true, .. })
                     && j.run.is_some()
             })
             .map(|(&id, j)| (j.due, id))
             .collect();
         due.sort_unstable();
-        let mut count = usize::from(self.tick_edge(now));
+        let mut count = usize::from(self.tick_edge(now)) + self.tick_gestures(now);
         for (_, id) in due {
             let Some(j) = self.clocks.jobs.get_mut(&id) else {
                 continue;
             };
+            if matches!(j.mode, Mode::Timeline { paused: true, .. }) {
+                continue;
+            }
             let owner = j.owner;
             let mut run = j.run.take().unwrap();
-            let end = j.start + j.duration;
-            let progress = if matches!(j.mode, Mode::Loop(_)) {
+            let end = j.start.checked_add(j.duration).unwrap_or(now);
+            let progress = if let Mode::Timeline {
+                position, reverse, ..
+            } = &mut j.mode
+            {
+                let dt = since(now, j.start);
+                *position = if *reverse {
+                    position.saturating_sub(dt)
+                } else {
+                    position.saturating_add(dt).min(j.duration)
+                };
+                j.start = now;
+                position.as_secs_f32() / j.duration.as_secs_f32()
+            } else if matches!(j.mode, Mode::Loop(_)) {
                 j.mode = Mode::Loop(Some(now));
                 let period = j.duration.as_nanos();
                 ((since(now, j.start).as_nanos() % period) as f64 / period as f64) as f32
@@ -229,6 +298,20 @@ impl Scene {
                 since(now, j.start).as_secs_f32() / j.duration.as_secs_f32()
             };
             let next = match j.mode {
+                Mode::Timeline {
+                    position, reverse, ..
+                } => {
+                    let remaining = if reverse {
+                        position
+                    } else {
+                        j.duration - position
+                    };
+                    if remaining.is_zero() {
+                        None
+                    } else {
+                        now.checked_add(Duration::from_millis(16).min(remaining))
+                    }
+                }
                 Mode::Once => None,
                 Mode::Loop(_) => now.checked_add(Duration::from_millis(16).min(j.duration)),
                 Mode::Repeat => now.checked_add(j.duration),

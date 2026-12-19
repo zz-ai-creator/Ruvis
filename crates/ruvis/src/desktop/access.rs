@@ -209,8 +209,29 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Some(e) = scene.editor(d.node) {
             if !e.is_password()
                 && !e.composing()
-                && let Some((rid, run, range)) = text_run(d.node, e, d.clip.edges())
+                && let Some((rid, mut run, range)) = text_run(d.node, e, d.clip.edges())
             {
+                if let Some(boxes) = scene.accessible_text_boxes(d.node)
+                    && !boxes.is_empty()
+                    && boxes.len() == run.character_lengths().len()
+                    && boxes
+                        .iter()
+                        .all(|(_, r)| r.edges()[1] == boxes[0].1.edges()[1])
+                {
+                    let left = d.clip.edges()[0];
+                    run.set_character_positions(
+                        boxes
+                            .iter()
+                            .map(|(_, r)| (r.edges()[0] - left) as f32)
+                            .collect::<Vec<_>>(),
+                    );
+                    run.set_character_widths(
+                        boxes
+                            .iter()
+                            .map(|(_, r)| (r.edges()[2] - r.edges()[0]) as f32)
+                            .collect::<Vec<_>>(),
+                    );
+                }
                 n.push_child(rid);
                 n.set_text_selection(range);
                 if !scene.control_state(d.node).is_ok_and(|s| s.disabled) {

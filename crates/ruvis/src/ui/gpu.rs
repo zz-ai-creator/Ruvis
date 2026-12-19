@@ -55,6 +55,9 @@ impl Scene {
         }
     }
     fn unsupported_transform(&self, d: &Draw) -> bool {
+        if self.effects.contains_key(&d.node) {
+            return true;
+        }
         let n = &self.nodes[&d.node.1];
         n.transformed
             && !(matches!(&n.visual, Visual::Vector(v) if !matches!(v.0.as_ref(),primitives::Geometry::Mixed(_)))

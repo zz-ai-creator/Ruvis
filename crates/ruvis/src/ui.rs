@@ -21,6 +21,10 @@ mod coverage;
 mod forms;
 pub use contract::*;
 mod clock;
+mod layers;
+pub use layers::*;
+mod foundation;
+pub use foundation::*;
 mod popup;
 pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
 /// Immediate two-dimensional drawing on an owned pixel buffer.
@@ -64,7 +68,7 @@ pub fn prefers_reduced_motion() -> bool {
         false
     }
 }
-pub use scroll::ScrollKey;
+pub use scroll::{ScrollChain, ScrollKey};
 mod devices;
 mod edit;
 mod input;
@@ -575,6 +579,7 @@ pub struct Scene {
     router: route::Router,
     appearance: Appearance,
     trace: contract::Trace,
+    effects: HashMap<Handle, Arc<LayerStyle>>,
     clocks: clock::Clocks,
     popup: Vec<popup::Popup>,
     hint: Option<popup::Popup>,
@@ -655,6 +660,7 @@ impl Scene {
             trace: Default::default(),
             appearance: Default::default(),
             input: Default::default(),
+            effects: Default::default(),
             clocks: Default::default(),
             popup: Vec::new(),
             hint: None,
@@ -862,6 +868,9 @@ impl Scene {
         self.set_z_index(h, 0)?;
         self.close_scope(h);
         self.retire_devices(h);
+        if self.effects.remove(&h).is_some() {
+            self.invalidate_layers();
+        }
         self.clocks.retire(h);
         #[cfg(all(feature = "texture-d3d11", windows))]
         self.textures.remove(&h);
@@ -1830,6 +1839,9 @@ impl Scene {
         layout?;
         if let Some(t) = start {
             stats.layout_time = t.elapsed();
+        }
+        if !self.effects.is_empty() && self.damage.pending().is_some() {
+            self.invalidate_layers();
         }
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);

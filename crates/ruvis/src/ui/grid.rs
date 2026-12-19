@@ -286,7 +286,9 @@ struct Row {
     handle: Handle,
     cells: BTreeMap<usize, Slot>,
 }
+type CellMount = Box<dyn Fn(&mut Scene, Handle, GridRange) -> Result<(), Error>>;
 pub(super) struct Grid {
+    mount: Option<CellMount>,
     pub(super) config: VirtualGrid,
     merges: HashMap<usize, BTreeMap<usize, GridRange>>,
     provider: Box<dyn Fn(Address) -> String>,
@@ -466,10 +468,17 @@ impl Grid {
         if fetch {
             let value = (self.provider)(slot.address);
             let style = self.config.style;
-            s.grid_visual(
-                slot.label,
-                Visual::Text(value.clone(), style.font_size, 400, style.text),
-            );
+            if let Some(mount) = &self.mount {
+                for id in s.layout.children(slot.label.1).unwrap() {
+                    s.remove(Handle(s.id, id))?;
+                }
+                mount(s, slot.label, r)?;
+            } else {
+                s.grid_visual(
+                    slot.label,
+                    Visual::Text(value.clone(), style.font_size, 400, style.text),
+                );
+            }
             s.control(cell, value, role)?;
         } else if let Some((name, previous)) = s.input.controls.get(&cell)
             && previous != &role
@@ -536,7 +545,28 @@ impl Grid {
                 let row_height = (a.offset(info.range.end[0]) - a.offset(index)) as f32;
                 let tx = dx + 5.;
                 let ty = dy + ((row_height - font * 1.25) * 0.5).max(0.);
-                s.set_grid_box(cell.label, [tx, ty, (w - tx).clamp(0., 4096.), font * 1.5]);
+                if self.mount.is_some() {
+                    let cols = &self.config.axes[1];
+                    let full_w = (cols.offset(info.range.end[1]) - cols.offset(col)) as f32;
+                    let gap = self.config.style.gap;
+                    let size = Size {
+                        width: taffy::style_helpers::length((full_w - gap).max(0.)),
+                        height: taffy::style_helpers::length((row_height - gap).max(0.)),
+                    };
+                    let style = s.layout.style(cell.label.1).unwrap();
+                    if style.size != size {
+                        let mut next = style.clone();
+                        next.size = size;
+                        s.layout.set_style(cell.label.1, next).unwrap();
+                        changed = true;
+                    }
+                    s.set_grid_box(
+                        cell.label,
+                        [dx, dy, (full_w - gap).max(0.), (row_height - gap).max(0.)],
+                    );
+                } else {
+                    s.set_grid_box(cell.label, [tx, ty, (w - tx).clamp(0., 4096.), font * 1.5]);
+                }
                 // Track motion changes geometry only. Selection and provider
                 // updates refresh their own ranges without rebinding a slot.
                 if cell.address != info.range.start {
@@ -643,6 +673,7 @@ impl Scene {
         self.grids.insert(
             h,
             Grid {
+                mount: None,
                 config,
                 merges,
                 provider: Box::new(provider),
@@ -653,6 +684,32 @@ impl Scene {
             },
         );
         Ok(())
+    }
+    /// Virtualize arbitrary child trees. Mount children beneath the supplied content
+    /// node. Retained addresses preserve handles until recycled or explicitly refreshed.
+    pub fn virtual_cells(
+        &mut self,
+        h: Handle,
+        name: &str,
+        config: VirtualGrid,
+        label: impl Fn([usize; 2]) -> String + 'static,
+        mount: impl Fn(&mut Scene, Handle, GridRange) -> Result<(), Error> + 'static,
+    ) -> Result<(), Error> {
+        self.virtual_grid(h, name, config, label)?;
+        self.grids.get_mut(&h).unwrap().mount = Some(Box::new(mount));
+        Ok(())
+    }
+    /// Resolve an offscreen address on demand and mount it on the next layout pass.
+    pub fn request_accessible_cell(
+        &mut self,
+        h: Handle,
+        address: [usize; 2],
+    ) -> Result<(Role, String), Error> {
+        let item = self
+            .accessible_grid_cell(h, address)
+            .ok_or(Error::Invalid)?;
+        self.reveal_grid_cell(h, address)?;
+        Ok(item)
     }
     pub(super) fn sync_grid(
         &mut self,
@@ -722,6 +779,22 @@ impl Scene {
         let g = self.grids.get(&h).ok_or(Error::Invalid)?;
         if ranges.iter().any(|r| !r.valid(g.config.counts())) {
             return Err(Error::Invalid);
+        }
+        if g.mount.is_some() {
+            let g = self.grids.remove(&h).unwrap();
+            let result = (|| {
+                let mut count = 0;
+                for slot in g.rows.values().flat_map(|r| r.cells.values()) {
+                    let area = g.area(slot.address);
+                    if ranges.iter().any(|r| r.intersects(area)) {
+                        g.set_cell(self, slot, area, true)?;
+                        count += 1;
+                    }
+                }
+                Ok(count)
+            })();
+            self.grids.insert(h, g);
+            return result;
         }
         let mut values = Vec::new();
         for slot in g.rows.values().flat_map(|r| r.cells.values()) {

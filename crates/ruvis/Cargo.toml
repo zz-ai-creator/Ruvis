@@ -69,6 +69,10 @@ name = "drawing"
 required-features = ["desktop"]
 
 [[example]]
+name = "window_lifecycle"
+required-features = ["desktop"]
+
+[[example]]
 name = "transfer"
 required-features = ["desktop"]
 

@@ -9,7 +9,7 @@
 | Linux ANGLE 窗口 | 未提供原生 Wayland EGL 表面 | X11 与 Vulkan，或软件渲染 |
 | 原生子窗口 | `surface-hwnd` 仅支持 Windows 桌面 | 场景内位图合成 |
 | 硬件共享纹理 | 直接导入要求同一适配器上的 D3D11 | 提交 CPU RGBA8 位图 |
-| 辅助技术文字范围 | 暂无单字形矩形和按折行导航 | [字素选区与字段边界](devices.zh-CN.md) |
+| 辅助技术文字范围 | 折行文本的 AccessKit 范围仍使用字段边界 | [场景字素矩形与视觉行导航](application.zh-CN.md) |
 
 ## 验证范围
 

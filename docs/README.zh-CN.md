@@ -8,6 +8,7 @@
 
 - [第一个场景](start.zh-CN.md)
 - [场景所有权与帧生命周期](architecture.zh-CN.md)
+- [通用应用基础设施](application.zh-CN.md)
 - [宿主集成与能力查询](integration.zh-CN.md)
 
 ## 几何与文字

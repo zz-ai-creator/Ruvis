@@ -34,7 +34,7 @@ Enable `set_selectable` on each participating plain text leaf. Double-click sele
 
 Grid selection, text dragging and drag targets use the nearest scroll viewport. Edge zones span up to 24 logical pixels. Speed increases to 960 logical pixels per second per axis. The clock requests 16 ms steps and caps each elapsed step at 100 ms. Release, cancellation and exhaustion stop scheduling. Hosts can also call `auto_scroll` directly.
 
-`accessible_grid_cell` resolves an offscreen or merged address through the provider without mounting or scrolling. The desktop tree exposes mounted cells and grid scroll actions. Editor TextRun nodes map grapheme indices to byte offsets for SetTextSelection. Passwords and active compositions omit these runs. The run uses field bounds, so individual glyph rectangles and wrapped-line navigation need further platform integration. `announce` publishes the latest polite or assertive message with a sequence number. Accessibility updates may coalesce between frames.
+`accessible_grid_cell` resolves an offscreen or merged address through the provider without mounting or scrolling. The desktop tree exposes mounted cells and grid scroll actions. Editor TextRun nodes map grapheme indices to byte offsets for SetTextSelection. Passwords and active compositions omit these runs. Use [painted grapheme boxes and visual lines](application.md) for geometry. Wrapped desktop runs retain field bounds. `announce` publishes the latest polite or assertive message with a sequence number. Accessibility updates may coalesce between frames.
 
 ## Checks
 

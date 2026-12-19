@@ -36,6 +36,7 @@ impl From<platform_access::Event> for Message {
 }
 enum Message {
     RequestRedraw,
+    Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
     Target(usize, Box<Message>),
     Command(WindowCommand),
     Input(Instant, Input),
@@ -63,6 +64,18 @@ impl Wake {
                 m
             })
             .is_ok()
+    }
+    /// Queue a window factory on the multi-window UI thread. Owned windows close
+    /// with this window. A modal child must be owned. The factory owner is overridden.
+    pub fn open_window(
+        &self,
+        owned: bool,
+        modal: bool,
+        make: impl FnOnce() -> WindowSpec + Send + 'static,
+    ) -> bool {
+        self.1.is_some()
+            && (owned || !modal)
+            && self.send(Message::Open(Box::new(make), owned, modal))
     }
     /// Request a native window operation.
     pub fn command(&self, op: WindowCommand) -> bool {
@@ -417,7 +430,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     w.request_redraw();
                 }
             }
-            Message::Target(..) => {}
+            Message::Target(..) | Message::Open(..) => {}
             Message::Command(op) => {
                 if let Some(w) = &self.window {
                     #[cfg(windows)]
