@@ -4,6 +4,8 @@
 
 **A cross-platform UI and 2D graphics engine for Rust.**
 
+<sub>Implemented by OpenAI Codex.</sub>
+
 > [!TIP]
 > **Building a native application? Start with [Ruvue](https://github.com/zz-ai-creator/Ruvue).**
 >

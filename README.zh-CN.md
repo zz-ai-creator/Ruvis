@@ -4,6 +4,8 @@
 
 **面向 Rust 的跨平台 UI 与二维图形引擎。**
 
+<sub>由 OpenAI Codex 实现。</sub>
+
 > [!TIP]
 > **正在开发原生应用？推荐从 [Ruvue](https://github.com/zz-ai-creator/Ruvue) 开始。**
 >
