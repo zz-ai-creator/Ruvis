@@ -169,8 +169,21 @@ pub enum Input {
     /// Clear focus and capture.
     Blur,
 }
+/// Sequential focus behavior at a non-modal scene boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabBoundary {
+    /// Wrap to the opposite end of the scene.
+    #[default]
+    Cycle,
+    /// Keep focus at the boundary.
+    Stop,
+    /// Clear focus and notify the embedding host.
+    Exit,
+}
 #[derive(Default)]
 pub(super) struct Interaction {
+    boundary: TabBoundary,
+    tab_exit: Option<bool>,
     pointer: Option<(i32, i32)>,
     pub(super) native_hover: Option<Handle>,
     pub(super) native_controls: std::collections::HashSet<Handle>,
@@ -1140,6 +1153,14 @@ impl Scene {
         }
         action
     }
+    /// Set the scene policy. Modal focus scopes always cycle.
+    pub fn set_tab_boundary(&mut self, boundary: TabBoundary) {
+        self.input.boundary = boundary;
+    }
+    /// Consume the last exit request. True means reverse traversal.
+    pub fn take_tab_exit(&mut self) -> Option<bool> {
+        self.input.tab_exit.take()
+    }
     fn route_input(&mut self, event: Input) -> Option<Handle> {
         if !self.popup.is_empty() {
             match event {
@@ -1221,7 +1242,23 @@ impl Scene {
                     .iter()
                     .position(|d| Some(d.node) == self.focused());
                 let start = current.unwrap_or(if reverse { 0 } else { n.saturating_sub(1) });
-                let target = (1..=n)
+                self.input.tab_exit = None;
+                let policy = if self.popup.iter().any(|p| p.modal) {
+                    TabBoundary::Cycle
+                } else {
+                    self.input.boundary
+                };
+                let count = match (current, policy) {
+                    (Some(i), TabBoundary::Stop | TabBoundary::Exit) => {
+                        if reverse {
+                            i
+                        } else {
+                            n - i - 1
+                        }
+                    }
+                    _ => n,
+                };
+                let target = (1..=count)
                     .map(|offset| {
                         let i = if reverse {
                             (start + n - offset) % n
@@ -1237,6 +1274,9 @@ impl Scene {
                     if entering && self.editor(target).is_some_and(|e| !e.is_multiline()) {
                         self.edit(Edit::All);
                     }
+                } else if policy == TabBoundary::Exit {
+                    self.focus_control(None);
+                    self.input.tab_exit = Some(reverse);
                 }
             }
             Input::Activate => return self.focused().filter(|h| self.eligible(*h)),

@@ -4,6 +4,24 @@ use super::*;
 pub(super) const FOCUS_WIDTH: f32 = 2.;
 pub(super) const FOCUS_EXTENT: f32 = FOCUS_WIDTH + 1.;
 
+impl Node {
+    pub(super) fn text_border(&self) -> bool {
+        matches!(self.visual, Visual::Text(..))
+            && (self.border_colors.is_some() || self.decoration.border.is_some())
+    }
+}
+
+/// Shaping overrides for Scene text, shared by measurement and painting.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typography {
+    /// Additional advance in logical pixels.
+    pub letter_spacing: f32,
+    /// OpenType feature tags and numeric values.
+    pub features: Vec<([u8; 4], u16)>,
+    /// Variable font axis tags and design-space coordinates.
+    pub variations: Vec<([u8; 4], f32)>,
+}
+
 /// Circular two-stop alpha gradient applied to the flattened subtree.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialMask {
@@ -301,6 +319,49 @@ impl Scene {
         }
         Ok(())
     }
+    /// Set the signed logical gap between a border and its outer outline.
+    /// Negative offsets move the stroke inside. Layout and hit areas stay fixed.
+    pub fn set_outline_offset(&mut self, h: Handle, offset: f32) -> Result<(), Error> {
+        self.check(h)?;
+        if !offset.is_finite() {
+            return Err(Error::Invalid);
+        }
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.outline_offset != offset {
+            n.outline_offset = offset;
+            if n.outer_outline.is_some() {
+                self.invalidate_style(h);
+            }
+        }
+        Ok(())
+    }
+    /// Set uniform text shaping options. The default restores font defaults.
+    pub fn set_typography(&mut self, h: Handle, value: Typography) -> Result<(), Error> {
+        self.check(h)?;
+        let valid = |tag: &[u8; 4]| tag.iter().all(|b| (32..=126).contains(b));
+        if !value.letter_spacing.is_finite()
+            || value.features.iter().any(|(t, _)| !valid(t))
+            || value
+                .variations
+                .iter()
+                .any(|(t, v)| !valid(t) || !v.is_finite())
+        {
+            return Err(Error::Invalid);
+        }
+        let value = (value != Typography::default()).then(|| std::rc::Rc::new(value));
+        if self.nodes[&h.1].typography != value {
+            self.invalidate_style(h);
+            let n = self.nodes.get_mut(&h.1).unwrap();
+            n.typography = value;
+            n.intrinsic = None;
+            n.flow = None;
+            if let Some(slot) = &n.grid_box {
+                slot.label.borrow_mut().take();
+            }
+            self.layout.mark_dirty(h.1).unwrap();
+        }
+        Ok(())
+    }
     /// Draw a solid outline immediately outside the border box, above descendants.
     /// The logical width does not affect layout or hit testing. None or zero clears it.
     pub fn set_outer_outline(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {
@@ -363,12 +424,18 @@ impl Scene {
             _ => n.decoration.radii,
         };
         let radii = paint::normalize_corners(inner, corners.map(|v| v * self.scale));
+        let half = (r - l).min(b - t) * 0.5;
+        let extent = (n.outline_offset * self.scale).max(-half) + w;
+        let edges = [l - extent, t - extent, r + extent, b + extent];
         Some(OuterOutline {
             clip,
             ink,
             width: w,
-            edges: [l - w, t - w, r + w, b + w],
-            radii: radii.map(|v| if v > 0. { v + w } else { 0. }),
+            edges,
+            radii: paint::normalize_corners(
+                edges,
+                radii.map(|v| if v > 0. { (v + extent).max(0.) } else { 0. }),
+            ),
         })
     }
     /// Paint a solid outline inward from the outer edge, above descendants.

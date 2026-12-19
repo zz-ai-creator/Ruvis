@@ -244,11 +244,12 @@ impl FontSystem {
         style: &TextStyle,
         width: Option<f32>,
     ) -> Buffer {
-        self.shape_runs(text, size, weight, style, width, &[], 1.)
+        self.shape_runs(None, text, size, weight, style, width, &[], 1.)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn shape_runs(
         &mut self,
+        typography: Option<&super::Typography>,
         text: &str,
         size: f32,
         weight: u16,
@@ -300,10 +301,33 @@ impl FontSystem {
                 .ranged_builder(&mut self.context, part, 1., false);
             b.push_default(parley::FontFamily::from(stack.as_str()));
             b.push_default(StyleProperty::FontSize(size));
-            if self.optical_sizing {
-                b.push_default(StyleProperty::FontVariations(
-                    parley::FontVariations::Source(std::format!("'opsz' {size}").into()),
-                ));
+            use parley::setting::{FontFeature, FontVariation, Tag};
+            let mut axes = Vec::new();
+            if let Some(t) = typography {
+                b.push_default(StyleProperty::LetterSpacing(t.letter_spacing * scale));
+                if !t.features.is_empty() {
+                    let features = t
+                        .features
+                        .iter()
+                        .map(|(tag, v)| FontFeature::new(Tag::new(tag), *v))
+                        .collect::<Vec<_>>();
+                    b.push_default(StyleProperty::FontFeatures(parley::FontFeatures::List(
+                        features.into(),
+                    )));
+                }
+                axes.extend(
+                    t.variations
+                        .iter()
+                        .map(|(tag, v)| FontVariation::new(Tag::new(tag), *v)),
+                );
+            }
+            if self.optical_sizing && !axes.iter().any(|v| v.tag == Tag::new(b"opsz")) {
+                axes.push(FontVariation::new(Tag::new(b"opsz"), size));
+            }
+            if !axes.is_empty() {
+                b.push_default(StyleProperty::FontVariations(parley::FontVariations::List(
+                    axes.into(),
+                )));
             }
             b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
                 weight as f32,
@@ -867,6 +891,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_font_features_and_variable_axes() {
+        let mut fonts = FontSystem::new();
+        let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/settings/InterVariable.ttf");
+        fonts
+            .register("Inter Variable", std::fs::read(font).unwrap())
+            .unwrap();
+        let style = TextStyle {
+            families: std::vec!["Inter Variable".into()],
+            ..Default::default()
+        };
+        let mut measure = |features, variations| {
+            let t = super::super::Typography {
+                features,
+                variations,
+                ..Default::default()
+            };
+            let b = fonts.shape_runs(Some(&t), "AVAV", 32., 400, &style, None, &[], 1.);
+            (b.lines[0].line_w, b.lines[0].glyphs[0].font_id)
+        };
+        let base = measure(std::vec![(*b"kern", 1)], Vec::new());
+        let no_kern = measure(std::vec![(*b"kern", 0)], Vec::new());
+        assert_ne!(base.0, no_kern.0);
+        let bold = measure(Vec::new(), std::vec![(*b"wght", 850.)]);
+        assert_ne!(base.1, bold.1);
+        assert_ne!(base.0, bold.0);
+        let normal = fonts.shape("HHHH", 16., 400, &style, None);
+        let tracking = super::super::Typography {
+            letter_spacing: 1.5,
+            ..Default::default()
+        };
+        let spaced = fonts.shape_runs(Some(&tracking), "HHHH", 16., 400, &style, None, &[], 1.);
+        for i in 0..4 {
+            assert_eq!(
+                spaced.lines[0].glyphs[i].x,
+                normal.lines[0].glyphs[i].x + i as f32 * 1.5
+            );
+        }
+    }
+
+    #[test]
     fn strike_phase_transitions_match_device_grid() {
         let transitions: Vec<_> = (1..=32)
             .filter(|&i| strike_x(i as f32 / 32.) != strike_x((i - 1) as f32 / 32.))
@@ -902,6 +967,7 @@ mod tests {
                     ..Default::default()
                 };
                 let buffer = fonts.shape_runs(
+                    None,
                     "Alpha",
                     14. * scale,
                     400,
@@ -957,7 +1023,7 @@ mod tests {
             };
             let exact = fonts.shape("medium", 14., expected, &style, None);
             let plain = fonts.shape("medium", 14., 500, &style, None);
-            let inline = fonts.shape_runs("medium", 14., 400, &style, None, &[span], 1.);
+            let inline = fonts.shape_runs(None, "medium", 14., 400, &style, None, &[span], 1.);
             let ids = |b: &Buffer| {
                 b.lines[0]
                     .glyphs

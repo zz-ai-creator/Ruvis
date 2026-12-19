@@ -994,11 +994,7 @@ fn fraction_shift_software() {
 #[test]
 #[ignore = "Requires ANGLE libraries beside the executable"]
 fn fraction_shift_angle() {
-    check_fraction_shift(|s| {
-        let stats = s.render_angle().unwrap();
-        assert!(stats.gpu_fallback.is_none());
-        println!("{}", stats.gpu_renderer.unwrap());
-    });
+    check_fraction_shift(angle_frames());
 }
 
 fn check_inset_shadow(mut draw: impl FnMut(&mut Scene)) {
@@ -1335,6 +1331,21 @@ fn check_outer_outline(mut draw: impl FnMut(&mut Scene)) {
         draw(&mut s);
         assert_eq!(px(&s, 42, 25), 0xffffff);
         assert_eq!(px(&s, 41, 25), 0x00ff00);
+        assert!(s.set_outline_offset(h, f32::NAN).is_err());
+        s.set_outline_offset(h, 2.).unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 41, 25), 0xffffff);
+        assert_eq!(px(&s, 42, 25), 0xffffff);
+        assert_eq!(px(&s, 43, 25), 0x00ff00);
+        assert_eq!(px(&s, 6, 25), 0xffffff);
+        assert_eq!(s.layout_bounds(h).unwrap(), bounds);
+        assert_eq!(s.hit_test(43 * z as i32, 25 * z as i32), None);
+        s.set_outline_offset(h, -3.).unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 43, 25), 0xffffff);
+        assert_eq!(px(&s, 38, 25), 0x00ff00);
+        assert_eq!(px(&s, 39, 25), 0x112233);
+        s.set_outline_offset(h, 0.).unwrap();
         s.set_outer_outline(h, None).unwrap();
         draw(&mut s);
         assert!(s.pixels() == original);
@@ -1372,7 +1383,193 @@ fn outer_outline_software() {
 #[test]
 #[ignore = "Requires ANGLE libraries beside the executable"]
 fn outer_outline_angle() {
-    check_outer_outline(|s| {
-        assert!(s.render_angle().unwrap().gpu_fallback.is_none());
+    check_outer_outline(angle_frames());
+}
+
+#[test]
+fn host_boundary_and_modal_scope() {
+    let mut s = Scene::new(140, 80, 1.).unwrap();
+    let h = s
+        .append(s.root(), at(10., 10., 40., 24.), panel(0))
+        .unwrap();
+    s.control(h, "First", Role::Button).unwrap();
+    s.render().unwrap();
+    let tab = |s: &mut Scene, rev| {
+        s.dispatch(Input::Tab(rev));
+        s.focused()
+    };
+    assert_eq!(tab(&mut s, false), Some(h));
+    assert_eq!(tab(&mut s, false), Some(h));
+    s.set_tab_boundary(TabBoundary::Exit);
+    assert_eq!(tab(&mut s, false), None);
+    assert_eq!(s.take_tab_exit(), Some(false));
+    assert_eq!(s.take_tab_exit(), None);
+    let k = s
+        .append(s.root(), at(60., 10., 40., 24.), panel(0))
+        .unwrap();
+    s.control(k, "Second", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(tab(&mut s, true), Some(k));
+    assert_eq!(tab(&mut s, true), Some(h));
+    s.set_tab_boundary(TabBoundary::Stop);
+    assert_eq!(tab(&mut s, true), Some(h));
+    assert_eq!(s.take_tab_exit(), None);
+    s.set_tab_boundary(TabBoundary::Exit);
+    assert_eq!(tab(&mut s, true), None);
+    assert_eq!(s.take_tab_exit(), Some(true));
+    assert_eq!(tab(&mut s, false), Some(h));
+    let root = s.modal_layer(h, Visual::Empty).unwrap();
+    let child = s.append(root, at(10., 10., 40., 24.), panel(0)).unwrap();
+    s.control(child, "Close", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(tab(&mut s, false), Some(child));
+    assert_eq!(tab(&mut s, true), Some(child));
+    assert_eq!(s.take_tab_exit(), None);
+}
+
+#[test]
+fn typography_remeasures_repaints_and_resets() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(400, 150, scale).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    position: Position::Absolute,
+                    ..Default::default()
+                },
+                Visual::Text("HHHH".into(), 16., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.render().unwrap();
+        let initial = s.pixels().to_vec();
+        let width = s.layout_bounds(h).unwrap().unwrap()[2];
+        let advance = s.text_metrics(h, None).unwrap().width;
+        for spacing in [2., -1., 0.] {
+            s.set_typography(
+                h,
+                Typography {
+                    letter_spacing: spacing,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.text_metrics(h, None).unwrap().width,
+                advance + 4. * spacing
+            );
+            assert_eq!(
+                s.layout_bounds(h).unwrap().unwrap()[2],
+                width + 4. * spacing
+            );
+            assert_eq!(s.pixels() == initial, spacing == 0.);
+        }
+        for t in [
+            Typography {
+                letter_spacing: f32::INFINITY,
+                ..Default::default()
+            },
+            Typography {
+                features: vec![([0; 4], 1)],
+                ..Default::default()
+            },
+            Typography {
+                variations: vec![(*b"wght", f32::NAN)],
+                ..Default::default()
+            },
+        ] {
+            assert!(s.set_typography(h, t).is_err());
+        }
+    }
+}
+
+fn check_label_box(mut draw: impl FnMut(&mut Scene)) {
+    for z in [1, 2] {
+        let mut s = Scene::new(160 * z, 80 * z, z as f32).unwrap();
+        let mut layout = at(12., 16., 112., 36.);
+        layout.border = Rect::length(2.);
+        let h = s
+            .append(
+                s.root(),
+                layout,
+                Visual::Text("Text".into(), 16., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.control(h, "Text", Role::Button).unwrap();
+        let px =
+            |s: &Scene, x: u32, y: u32| s.pixels()[((y * 160 * z + x) * z) as usize] & 0xffffff;
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0x008000)),
+                radii: [5.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        draw(&mut s);
+        let initial = s.pixels().to_vec();
+        assert_eq!(px(&s, 55, 16), 0x008000);
+        assert_eq!(px(&s, 12, 16), 0xffffff);
+        assert_eq!(px(&s, 55, 25), 0xffffff);
+        assert!((19..44).any(|y| (15..49).any(|x| px(&s, x, y) == 0)));
+        s.set_border_colors(h, Some([0xff0000, 0x00ff00, 0x0000ff, 0].map(Ink::Rgb)))
+            .unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 55, 16), 0xff0000);
+        assert_eq!(px(&s, 123, 30), 0x00ff00);
+        assert_eq!(px(&s, 55, 51), 0x0000ff);
+        assert_eq!(px(&s, 12, 30), 0);
+        s.set_border_colors(h, None).unwrap();
+        s.set_transform(
+            h,
+            Affine {
+                translate: [4.25, 1.25],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        draw(&mut s);
+        let x = 19 * z as i32;
+        let y = 32 * z as i32;
+        assert_eq!(s.hit_test(x, y), Some(h));
+        assert_eq!(s.hit_test(13 * z as i32, y), None);
+        let pt = s.local_point(h, x, y).unwrap();
+        assert_eq!(pt[0], x as f32 + 0.5 - 16.25 * z as f32);
+        assert_eq!(px(&s, 12, 30), 0xffffff);
+        assert_eq!(px(&s, 55, 18), 0x008000);
+        assert!((21..44).any(|y| (22..54).any(|x| px(&s, x, y) < 0x808080)));
+        s.set_transform(h, Affine::default()).unwrap();
+        draw(&mut s);
+        assert!(s.pixels() == initial);
+        s.set_decoration(h, Decoration::default()).unwrap();
+        draw(&mut s);
+        assert_eq!(px(&s, 55, 16), 0xffffff);
+    }
+}
+#[test]
+fn label_box_software() {
+    check_label_box(|s| {
+        s.render().unwrap();
     });
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE libraries beside the executable"]
+fn label_box_angle() {
+    check_label_box(angle_frames());
+}
+
+#[cfg(all(windows, feature = "gles"))]
+fn angle_frames() -> impl FnMut(&mut Scene) {
+    let adapter = std::env::var("RUVIS_TEST_LUID")
+        .ok()
+        .map(|v| v.parse().unwrap());
+    let mut renderer = AngleRenderer::new(adapter).unwrap();
+    move |scene| {
+        let stats = renderer.render(scene, true).unwrap();
+        assert!(stats.gpu_fallback.is_none());
+        println!("{}", stats.gpu_renderer.unwrap());
+    }
 }

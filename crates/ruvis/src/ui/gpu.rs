@@ -59,6 +59,31 @@ impl Scene {
             return true;
         }
         let n = &self.nodes[&d.node.1];
+        // Translation keeps the text raster at device density. Reserve a
+        // padded row and column so the filtered quad fits one atlas entry.
+        if n.transformed
+            && n.world.is_translate()
+            && matches!(n.visual, Visual::Text(..))
+            && n.local.is_some_and(|r| {
+                let [l, t, r, b] = r.edges();
+                r.abs_diff(l).max(b.abs_diff(t)) < self.gpu_budget.atlas_side as u32
+            })
+            && n.editor.is_none()
+            && n.opacity == 1.
+            && !n.native
+            && n.inset_outline.is_none()
+            && n.outer_outline.is_none()
+            && !self.draws_focus_ring(d.node)
+            && n.radial_mask.is_none()
+            && n.clip_radius == 0.
+            && !n.clip_children
+            && n.shadows().is_empty()
+            && n.inset_shadows.is_empty()
+            && n.indicator.is_none()
+            && n.visible_axes == [false; 2]
+        {
+            return false;
+        }
         n.transformed
             && !(matches!(&n.visual, Visual::Vector(v) if !matches!(v.0.as_ref(),primitives::Geometry::Mixed(_)))
                 && n.radial_mask.is_none()
@@ -747,6 +772,70 @@ impl Graphics {
                 rgba(i, s.accent)
             }
         };
+        let translated_text = n.transformed && matches!(n.visual, Visual::Text(..));
+        let translation = [n.world.tx, n.world.ty];
+        let mut panel = |ink: &Ink, radius: &f32| {
+            let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
+            q[1] = n.paint_edges();
+            if translated_text {
+                for (i, v) in q[1].iter_mut().enumerate() {
+                    *v += translation[i % 2];
+                }
+            }
+            if let Some(GradientFill::Linear(g)) = n.gradient {
+                q[2] = color(g.from);
+                q[3] = color(g.to);
+                q[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
+            } else {
+                q[2] = color(*ink);
+                q[3] = q[2]
+            }
+            q[5] = if n.decoration.radii == [0.; 4] {
+                [*radius * s.scale; 4]
+            } else {
+                n.decoration.radii.map(|v| v * s.scale)
+            };
+            if let Some(GradientFill::Background(g)) = n.gradient {
+                let mut fill = q;
+                fill[7][0] = 7.;
+                [fill[2], fill[3], fill[6]] = g.colors(*ink, s.accent).map(|c| c.map(|v| v / 255.));
+                fill[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
+                fill[8] = [g.stops[0].0, g.stops[1].0, g.stops[2].0, 0.];
+                self.driver.add(fill);
+                if n.border_colors.is_none() && n.decoration.border.is_none() {
+                    return;
+                }
+                q[2] = [0.; 4];
+                q[3] = [0.; 4];
+            }
+            if let Some(colors) = n.border_colors {
+                let widths = paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);
+                self.driver.add(q);
+                if widths != [0.; 4] {
+                    // A border-only pass reuses the gradient attributes for four inks.
+                    [q[2], q[3], q[4], q[6]] = colors.map(color);
+                    q[8] = widths;
+                    q[7][2] = widths.into_iter().fold(0., f32::max);
+                    q[7][3] = 1.;
+                    self.driver.add(q);
+                }
+                return;
+            }
+            if let Some(edge) = n.decoration.border
+                && (n.gradient.is_some() || edge != *ink || paint::alpha(edge) != 255)
+            {
+                q[6] = color(edge);
+                let widths = paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);
+                q[7][2] = widths.into_iter().fold(0., f32::max);
+                if widths != [q[7][2]; 4] {
+                    q[8] = widths;
+                }
+            }
+            self.driver.add(q)
+        };
+        if n.text_border() && !n.native {
+            panel(&Ink::Rgba(0), &0.);
+        }
         match &n.visual {
             // A raster-only packet must blend in its transparent tile before
             // presentation. Blending each edge against the scene rounds twice.
@@ -858,65 +947,11 @@ impl Graphics {
                 return Ok(());
             }
             Visual::Empty if !n.native && n.editor.is_none() => return Ok(()),
-            Visual::Panel(ink, radius) if !n.native => {
-                let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
-                q[1] = n.paint_edges();
-                if let Some(GradientFill::Linear(g)) = n.gradient {
-                    q[2] = color(g.from);
-                    q[3] = color(g.to);
-                    q[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
-                } else {
-                    q[2] = color(*ink);
-                    q[3] = q[2]
-                }
-                q[5] = if n.decoration.radii == [0.; 4] {
-                    [*radius * s.scale; 4]
-                } else {
-                    n.decoration.radii.map(|v| v * s.scale)
-                };
-                if let Some(GradientFill::Background(g)) = n.gradient {
-                    let mut fill = q;
-                    fill[7][0] = 7.;
-                    [fill[2], fill[3], fill[6]] =
-                        g.colors(*ink, s.accent).map(|c| c.map(|v| v / 255.));
-                    fill[4] = [g.start[0], g.start[1], g.end[0], g.end[1]];
-                    fill[8] = [g.stops[0].0, g.stops[1].0, g.stops[2].0, 0.];
-                    self.driver.add(fill);
-                    if n.border_colors.is_none() && n.decoration.border.is_none() {
-                        return Ok(());
-                    }
-                    q[2] = [0.; 4];
-                    q[3] = [0.; 4];
-                }
-                if let Some(colors) = n.border_colors {
-                    let widths =
-                        paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);
-                    self.driver.add(q);
-                    if widths != [0.; 4] {
-                        // A border-only pass reuses the gradient attributes for four inks.
-                        [q[2], q[3], q[4], q[6]] = colors.map(color);
-                        q[8] = widths;
-                        q[7][2] = widths.into_iter().fold(0., f32::max);
-                        q[7][3] = 1.;
-                        self.driver.add(q);
-                    }
-                    return Ok(());
-                }
-                if let Some(edge) = n.decoration.border
-                    && (n.gradient.is_some() || edge != *ink || paint::alpha(edge) != 255)
-                {
-                    q[6] = color(edge);
-                    let widths =
-                        paint::widths(s.layout.layout(cmd.node.1).unwrap().border, s.scale);
-                    q[7][2] = widths.into_iter().fold(0., f32::max);
-                    if widths != [q[7][2]; 4] {
-                        q[8] = widths;
-                    }
-                }
-                self.driver.add(q)
-            }
+            Visual::Panel(ink, radius) if !n.native => panel(ink, radius),
             #[cfg(target_arch = "wasm32")]
-            Visual::Text(_, _, _, ink) if n.editor.is_none() && n.selected_text.is_none() => {
+            Visual::Text(_, _, _, ink)
+                if !translated_text && n.editor.is_none() && n.selected_text.is_none() =>
+            {
                 let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let buffer = n.label_buffer(&mut s.fonts, s.scale, n.label_width(s.scale));
                 for run in paint::aligned_runs(&buffer, s.scale) {
@@ -934,7 +969,9 @@ impl Graphics {
                 return Ok(());
             }
             #[cfg(windows)]
-            Visual::Text(_, _, _, ink) if n.editor.is_none() && n.selected_text.is_none() => {
+            Visual::Text(_, _, _, ink)
+                if !translated_text && n.editor.is_none() && n.selected_text.is_none() =>
+            {
                 let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let width = n.label_width(s.scale);
                 let (x, y) = (x + left, y + top);
@@ -1020,7 +1057,8 @@ impl Graphics {
             }
             _ => {}
         }
-        if n.native
+        if translated_text
+            || n.native
             || n.editor.is_some()
             || n.selected_text.is_some()
             || (!cfg!(windows) && matches!(n.visual, Visual::Text(..)))
@@ -1028,7 +1066,7 @@ impl Graphics {
         {
             let key = Resource::Layer(cmd.node);
             let before = stats.rasterized;
-            s.prepare_layer(cmd, local, false, s.focused(), stats, false)?;
+            s.prepare_layer(cmd, local, translated_text, s.focused(), stats, false)?;
             let p = s.nodes[&cmd.node.1].layer.as_ref().unwrap();
             if p.width().max(p.height()) > self.atlas.budget.atlas_side as u32 {
                 // Tile oversized layers without allocating a second full-size image.
@@ -1080,7 +1118,21 @@ impl Graphics {
                     stats,
                 )?
             };
-            self.sprite(entry, x, y, clip, opacity)
+            if translated_text {
+                let mut q = quad(local, clip, 1., opacity);
+                for (i, v) in q[1].iter_mut().enumerate() {
+                    *v += translation[i % 2];
+                }
+                q[8] = [
+                    entry.pos[0] as f32,
+                    entry.pos[1] as f32,
+                    entry.size[0] as f32,
+                    entry.size[1] as f32,
+                ];
+                self.driver.add(q);
+            } else {
+                self.sprite(entry, x, y, clip, opacity)
+            }
         }
         stats.painted += 1;
         Ok(())

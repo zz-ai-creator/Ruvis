@@ -63,6 +63,7 @@ impl Node {
                 return data.clone();
             }
             let data = fonts.styled_runs(
+                &self.typography,
                 text,
                 *size * scale,
                 *weight,
@@ -80,6 +81,7 @@ impl Node {
             style.wrap = false;
             style.align = TextAlign::Left;
             fonts.styled_runs(
+                &self.typography,
                 &flow.text,
                 *size * scale,
                 *weight,
@@ -90,6 +92,7 @@ impl Node {
             )
         } else {
             fonts.styled_runs(
+                &self.typography,
                 text,
                 *size * scale,
                 *weight,
@@ -165,8 +168,16 @@ impl Flow {
                 }
                 let width = (right - left).max(1.);
                 let spans = fragments(&node.runs, text, rest);
-                let buffer =
-                    fonts.styled_runs(rest, *size, *weight, style, Some(width), &spans, 1.);
+                let buffer = fonts.styled_runs(
+                    &node.typography,
+                    rest,
+                    *size,
+                    *weight,
+                    style,
+                    Some(width),
+                    &spans,
+                    1.,
+                );
                 // Reuse all consecutive runs in this slot. A change of available
                 // width is the only reason to reshape the remaining paragraph.
                 let mut runs = paint::aligned_runs(&buffer, 1.).peekable();

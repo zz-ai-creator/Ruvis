@@ -109,7 +109,7 @@ mod lcd;
 mod paint;
 mod runs;
 mod text;
-pub use input::{AriaCurrent, Input, InputModality, Role, SpinValue};
+pub use input::{AriaCurrent, Input, InputModality, Role, SpinValue, TabBoundary};
 pub use paint::TextMetrics;
 pub use runs::TextRun;
 /// Flex and grid style types, using logical pixels.
@@ -384,6 +384,7 @@ struct Node {
     z_index: i32,
     ordered_children: usize,
     decoration: Decoration,
+    typography: Option<std::rc::Rc<Typography>>,
     text_style: TextStyle,
     runs: Vec<TextRun>,
     flow: Option<flow::Flow>,
@@ -398,6 +399,7 @@ struct Node {
     focus_ring: bool,
     inset_shadows: Vec<(f32, Ink)>,
     inset_outline: Option<(f32, Ink)>,
+    outline_offset: f32,
     outer_outline: Option<(f32, Ink)>,
     visible_axes: [bool; 2],
     selected_text: Option<std::ops::Range<usize>>,
@@ -532,6 +534,7 @@ impl Node {
             ordered_children: 0,
             editor: None,
             decoration: Default::default(),
+            typography: None,
             text_style: Default::default(),
             runs: Vec::new(),
             flow: None,
@@ -546,6 +549,7 @@ impl Node {
             focus_ring: true,
             inset_shadows: Vec::new(),
             inset_outline: None,
+            outline_offset: 0.,
             outer_outline: None,
             visible_axes: [false; 2],
             selected_text: None,
@@ -1335,7 +1339,7 @@ impl Scene {
                 })
                 .chain(
                     n.outer_outline
-                        .map(|(width, _)| width)
+                        .map(|(width, _)| (width + n.outline_offset).max(0.))
                         .or_else(|| n.native.then_some(style::FOCUS_EXTENT))
                         .and_then(|width| {
                             let [l, t, r, b] = n.paint_edges();
@@ -1642,7 +1646,8 @@ impl Scene {
                                     n.measures += 1;
                                     stats.measurements += 1;
                                     if let Visual::Text(text, size, weight, _) = &n.visual
-                                        && (n.text_style != TextStyle::default()
+                                        && (n.typography.is_some()
+                                            || n.text_style != TextStyle::default()
                                             || !n.runs.is_empty())
                                     {
                                         let width = known.width.or(match available.width {
@@ -1661,6 +1666,7 @@ impl Scene {
                                             };
                                         }
                                         let m = self.fonts.leaf_metrics(
+                                            &n.typography,
                                             text,
                                             *size,
                                             *weight,
@@ -1722,6 +1728,7 @@ impl Scene {
                                     (output.size.width - inset.left - inset.right).max(1.),
                                 );
                                 let m = self.fonts.leaf_metrics(
+                                    &n.typography,
                                     text,
                                     *size,
                                     *weight,

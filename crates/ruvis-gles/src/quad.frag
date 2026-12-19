@@ -620,6 +620,19 @@ void main(){
         return;
     }
 #endif
+    // Fractional layer translation. Keep all four taps inside this atlas slot.
+    if(mode.x==1. && data.z>0.) {
+        vec2 pos=floor(pixel)+.5-box.xy;
+        if(any(lessThan(pos,vec2(0.))) || any(greaterThanEqual(pos,box.zw-box.xy))) discard;
+        vec2 uv=clamp(pos-.5,vec2(0.),data.zw-1.);
+        ivec2 lo=ivec2(floor(uv)+data.xy);
+        ivec2 hi=min(lo+1,ivec2(data.xy+data.zw)-1);
+        vec2 f=fract(uv);
+        vec4 a=mix(texelFetch(source,lo,0),texelFetch(source,ivec2(hi.x,lo.y),0),f.x);
+        vec4 b=mix(texelFetch(source,ivec2(lo.x,hi.y),0),texelFetch(source,hi,0),f.x);
+        color=mix(a,b,f.y)*opacity;
+        return;
+    }
     if(mode.x==1. || mode.x==4.) {
         color=texelFetch(source,ivec2(floor(pixel-box.xy+data.xy)),0)*opacity;
         return;

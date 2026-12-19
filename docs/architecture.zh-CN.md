@@ -2,6 +2,8 @@
 
 [文档导航](README.zh-CN.md) · [English](architecture.md)
 
+[原生样式与文字排版](style-typography.zh-CN.md)
+
 ## 与 Chrome 实现视觉对齐
 
 Ruvis 以 Chrome 为视觉参考，长期目标是在等价的原生绘制操作下，对齐布局与像素取整、文字塑形与光栅化、路径、图像采样和图层合成。Scene、Drawing 和 Canvas2D 在绘制语义一致时共享底层修复。Ruvue 等上层框架负责解释 HTML 和 CSS 语义，并映射到原生操作。

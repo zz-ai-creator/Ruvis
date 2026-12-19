@@ -638,9 +638,16 @@ impl Scene {
                 height: f.height,
             });
         }
-        let b = self
-            .fonts
-            .styled_runs(t, *size, *weight, &n.text_style, width, &n.runs, 1.);
+        let b = self.fonts.styled_runs(
+            &n.typography,
+            t,
+            *size,
+            *weight,
+            &n.text_style,
+            width,
+            &n.runs,
+            1.,
+        );
         let mut m = TextMetrics {
             baseline: 0.,
             width: 0.,
@@ -684,6 +691,7 @@ struct MetricEntry {
     text: Box<str>,
     size: f32,
     weight: u16,
+    typography: Option<Rc<Typography>>,
     style: TextStyle,
     width: Option<f32>,
     result: LeafMetrics,
@@ -694,6 +702,7 @@ struct Shaped {
     size: f32,
     weight: u16,
     buffer: Rc<Buffer>,
+    typography: Option<Rc<Typography>>,
     style: TextStyle,
     width: Option<f32>,
 }
@@ -730,11 +739,12 @@ impl Fonts {
         style: &TextStyle,
         width: Option<f32>,
     ) -> Rc<Buffer> {
-        self.styled_runs(text, size, weight, style, width, &[], 1.)
+        self.styled_runs(&None, text, size, weight, style, width, &[], 1.)
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn styled_runs(
         &mut self,
+        typography: &Option<Rc<Typography>>,
         text: &str,
         size: f32,
         weight: u16,
@@ -749,6 +759,7 @@ impl Fonts {
                     && s.scale == scale
                     && s.weight == weight
                     && s.text == text
+                    && s.typography == *typography
                     && s.style == *style
                     && s.width == width
             })
@@ -779,7 +790,16 @@ impl Fonts {
             if let Some(w) = &mut self.measure_work {
                 w.shapes += 1;
             }
-            system.shape_runs(value, size, weight, style, width, runs, scale)
+            system.shape_runs(
+                typography.as_deref(),
+                value,
+                size,
+                weight,
+                style,
+                width,
+                runs,
+                scale,
+            )
         };
         let line = if style.ellipsis {
             text.lines().next().unwrap_or("")
@@ -811,6 +831,7 @@ impl Fonts {
                 size,
                 weight,
                 buffer: Rc::clone(&buffer),
+                typography: typography.clone(),
                 style: style.clone(),
                 width,
             });
@@ -822,8 +843,10 @@ impl Fonts {
     fn intrinsic_width(advance: f32) -> f32 {
         (advance * 64.).ceil() / 64.
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn leaf_metrics(
         &mut self,
+        typography: &Option<Rc<Typography>>,
         text: &str,
         size: f32,
         weight: u16,
@@ -859,12 +882,20 @@ impl Fonts {
                 style.ellipsis,
             )
                 .hash(&mut h);
+            if let Some(t) = typography {
+                t.letter_spacing.to_bits().hash(&mut h);
+                t.features.hash(&mut h);
+                for (tag, value) in &t.variations {
+                    (tag, value.to_bits()).hash(&mut h);
+                }
+            }
             let key = h.finish();
             if let Some(hit) = self.metrics.get(&key)
                 && hit.text.as_ref() == text
                 && hit.size == size
                 && hit.weight == weight
                 && hit.width == width
+                && hit.typography == *typography
                 && hit.style == *style
             {
                 if let Some(w) = &mut self.measure_work {
@@ -883,7 +914,7 @@ impl Fonts {
                 w.bypasses += 1;
             }
         }
-        let buffer = self.styled_runs(text, size, weight, style, width, runs, 1.);
+        let buffer = self.styled_runs(typography, text, size, weight, style, width, runs, 1.);
         let mut m = Size::<f32>::ZERO;
         for line in buffer.layout_runs() {
             m.width = m.width.max(line.line_w);
@@ -917,6 +948,7 @@ impl Fonts {
                         text: text.into(),
                         size,
                         weight,
+                        typography: typography.clone(),
                         style: style.clone(),
                         width,
                         result,
@@ -932,7 +964,7 @@ impl Fonts {
     pub(super) fn measure(&mut self, v: &Visual) -> Size<f32> {
         match v {
             Visual::Text(text, size, w, _) => {
-                self.leaf_metrics(text, *size, *w, &TextStyle::default(), None, &[])
+                self.leaf_metrics(&None, text, *size, *w, &TextStyle::default(), None, &[])
                     .size
             }
             Visual::Picture(image) => {
@@ -1897,7 +1929,13 @@ impl Scene {
             if !n.native && matches!(n.visual, Visual::Empty) && n.editor.is_none() {
                 continue;
             }
-            if let Visual::Panel(ink, radius) = n.visual
+            let text_border = n.text_border();
+            let panel = match n.visual {
+                Visual::Panel(ink, radius) => Some((ink, radius)),
+                _ if text_border => Some((Ink::Rgba(0), 0.)),
+                _ => None,
+            };
+            if let Some((ink, radius)) = panel
                 && !n.native
                 && (radius > 0.
                     || single
@@ -2160,7 +2198,7 @@ impl Scene {
                         }
                     }
                 }
-                if n.editor.is_none() {
+                if n.editor.is_none() && !text_border {
                     stats.painted += 1;
                     continue;
                 }
@@ -2770,8 +2808,9 @@ mod tests {
                         line_height: Some(21.),
                         ..Default::default()
                     };
-                    let sample =
-                        |f: &mut Fonts| f.leaf_metrics(text, 15., 600, &style, Some(width), &[]);
+                    let sample = |f: &mut Fonts| {
+                        f.leaf_metrics(&None, text, 15., 600, &style, Some(width), &[])
+                    };
                     let a = sample(&mut fonts);
                     let b = sample(&mut Fonts::default());
                     assert_eq!((a.first, a.last, a.size), (b.first, b.last, b.size));
@@ -2938,7 +2977,8 @@ mod tests {
         }
         for scale in [1., 1.5, 2.] {
             for (size, height) in [(16., 21.), (24., 31.), (32., 42.)] {
-                let buf = fonts.styled_runs("Hg", size * scale, 700, &style, None, &[], scale);
+                let buf =
+                    fonts.styled_runs(&None, "Hg", size * scale, 700, &style, None, &[], scale);
                 assert_eq!(
                     buf.layout_runs().next().unwrap().line_height,
                     height * scale

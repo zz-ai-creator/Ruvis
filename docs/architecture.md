@@ -2,6 +2,8 @@
 
 [Documentation](README.md) · [简体中文](architecture.zh-CN.md)
 
+[Native style and typography](style-typography.md)
+
 ## Visual parity with Chrome
 
 Ruvis uses Chrome as a visual reference for equivalent native drawing operations. The long-term goal covers layout and pixel rounding, text shaping and rasterization, paths, image sampling and layer compositing. Scene, Drawing and Canvas2D share fixes where their drawing semantics agree. Frameworks such as Ruvue handle HTML and CSS semantics and map them to native operations.
