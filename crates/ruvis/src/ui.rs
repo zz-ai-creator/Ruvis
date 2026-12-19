@@ -465,6 +465,7 @@ pub struct Scene {
     height: u32,
     scale: f32,
     render_timing: bool,
+    paint_only_updates: bool,
     lifecycle: [u64; 2],
     visited: usize,
     pub(crate) dirty: bool,
@@ -515,6 +516,7 @@ impl Scene {
             height: 0,
             scale: 1.,
             render_timing: false,
+            paint_only_updates: true,
             lifecycle: [0; 2],
             visited: 0,
             dirty: true,
@@ -1210,6 +1212,12 @@ impl Scene {
     /// A handle that only changes position does not increment either count.
     pub fn lifecycle_counts(&self) -> [u64; 2] {
         self.lifecycle
+    }
+
+    /// Allow paint-only style changes to bypass layout and collection (default).
+    /// Disable before applying changes to compare against full invalidation.
+    pub fn set_paint_only_updates(&mut self, enabled: bool) {
+        self.paint_only_updates = enabled;
     }
 
     /// Enable optional per-render wall times. Disabled by default.

@@ -2367,6 +2367,36 @@ impl Fonts {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn cached_first_and_last_baselines_match_fresh_shaping() {
+        use super::*;
+        let mut fonts = Fonts::default();
+        for (text, family) in [
+            ("Left middle right", "Arial"),
+            ("אב גד הו זח טי", "Segoe UI"),
+        ] {
+            for width in [140., 40., 73., 40., 140.] {
+                for (wrap, ellipsis) in [(true, false), (false, true), (false, false)] {
+                    let style = TextStyle {
+                        wrap,
+                        ellipsis,
+                        families: vec![family.into()],
+                        line_height: Some(21.),
+                        ..Default::default()
+                    };
+                    let sample =
+                        |f: &mut Fonts| f.leaf_metrics(text, 15., 600, &style, Some(width), &[]);
+                    let a = sample(&mut fonts);
+                    let b = sample(&mut Fonts::default());
+                    assert_eq!((a.first, a.last, a.size), (b.first, b.last, b.size));
+                    if wrap && width == 40. {
+                        assert!(a.last > a.first);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn overlapping_corners_share_the_tightest_side_scale() {
         let corners = [32., 8., 4., 16.];
         for (w, h) in [(20., 80.), (80., 24.)] {

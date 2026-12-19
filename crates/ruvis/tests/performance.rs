@@ -290,3 +290,173 @@ fn opaque_spans_match_scalar_edges_after_damage_and_resize() {
         }
     }
 }
+
+#[test]
+fn paint_only_changes_do_not_walk_the_scene() {
+    use ruvis::ui::Decoration;
+    let mut s = Scene::new(192, 80, 1.).unwrap();
+    s.set_render_timing(true);
+    let mut style = tile(8.);
+    style.border = length(1.);
+    let h = s.append(s.root(), style, panel(0xeeeeee)).unwrap();
+    s.render().unwrap();
+    for phase in 0..4 {
+        let before = s.pixels().to_vec();
+        match phase {
+            0 => s.set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgb(0xff)),
+                    ..Default::default()
+                },
+            ),
+            1 => s.set_border_colors(h, Some([Ink::Rgb(0xff0000); 4])),
+            2 => s.set_inset_shadow(h, Some((3., Ink::Rgb(0x007700)))),
+            _ => s.set_opacity(h, 0.6),
+        }
+        .unwrap();
+        let report = s.render().unwrap();
+        assert!(s.pixels() != before);
+        assert_eq!(
+            (report.collected, report.layout_passes, report.measurements),
+            (0, 0, 0),
+            "phase {phase}"
+        );
+        let partial = s.pixels().to_vec();
+        s.apply(vec![
+            Change::Visual(s.root(), panel(1)),
+            Change::Visual(s.root(), Visual::Empty),
+        ])
+        .unwrap();
+        s.render().unwrap();
+        assert!(partial == s.pixels());
+    }
+    s.set_paint_only_updates(false);
+    s.set_opacity(h, 1.).unwrap();
+    assert!(s.render().unwrap().collected > 0);
+    s.set_paint_only_updates(true);
+    s.set_outer_outline(h, Some((2., Ink::Rgb(0)))).unwrap();
+    assert!(s.render().unwrap().collected > 0);
+}
+
+#[test]
+fn unchanged_metrics_survive_parent_reorder() {
+    use ruvis::ui::TextStyle;
+    let mut s = Scene::new(160, 96, 1.).unwrap();
+    s.set_render_timing(true);
+    let parent = s
+        .append(
+            s.root(),
+            Style {
+                flex_direction: FlexDirection::Column,
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let mut rows = Vec::new();
+    for i in 0..1100 {
+        let h = s
+            .append(
+                parent,
+                Style {
+                    flex_shrink: 0.,
+                    ..Default::default()
+                },
+                Visual::Text(format!("Item {i}"), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                line_height: Some(22.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rows.push(h);
+    }
+    let initial = s.render().unwrap();
+    assert!(initial.metric_evictions > 0);
+    for _ in 0..2 {
+        rows.reverse();
+        s.reorder_children(parent, &rows).unwrap();
+        let stats = s.render().unwrap();
+        assert_eq!((stats.shape_calls, stats.metric_misses), (0, 0));
+        assert!(s.bounds(rows[0]).unwrap().is_some());
+    }
+}
+
+#[test]
+fn metrics_match_after_constraint_changes() {
+    use ruvis::ui::{TextAlign, TextStyle};
+    let mut s = Scene::new(240, 180, 1.).unwrap();
+    let h = s.append(s.root(), Style::default(), Visual::Empty).unwrap();
+    s.set_render_timing(true);
+    for scale in [1., 1.25, 2.] {
+        let w = (240. * scale) as u32;
+        let height = (180. * scale) as u32;
+        s.resize(w, height, scale).unwrap();
+        for step in 0..12 {
+            let width = if step == 0 { 175. } else { 95. };
+            let mut layout = Style {
+                align_self: Some(AlignSelf::START),
+                ..Default::default()
+            };
+            layout.size.width = length(width);
+            if step >= 9 {
+                layout.direction = taffy::Direction::Rtl;
+            }
+            let text = if step == 2 {
+                "A"
+            } else if step >= 9 {
+                "אב גד הו זח טי כל"
+            } else {
+                "Alpha beta gamma delta"
+            };
+            let v = Visual::Text(
+                text.into(),
+                if step >= 4 { 18. } else { 14. },
+                if step >= 5 { 600 } else { 400 },
+                Ink::Rgb(if step == 11 { 0x00ff00 } else { 0x101010 }),
+            );
+            let style = TextStyle {
+                families: if step >= 6 {
+                    vec!["Arial".into()]
+                } else {
+                    vec![]
+                },
+                line_height: Some(if step >= 7 { 27. } else { 20. }),
+                wrap: step < 8,
+                ellipsis: step >= 8,
+                align: if step >= 10 {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                },
+            };
+            let mut fresh = Scene::new(w, height, scale).unwrap();
+            let f = fresh
+                .append(fresh.root(), layout.clone(), v.clone())
+                .unwrap();
+            fresh.set_text_style(f, style.clone()).unwrap();
+            fresh.render().unwrap();
+            s.apply(vec![
+                Change::Layout(h, Box::new(layout)),
+                Change::Visual(h, v),
+            ])
+            .unwrap();
+            s.set_text_style(h, style).unwrap();
+            let stats = s.render().unwrap();
+            if step == 11 {
+                assert_eq!(stats.layout_passes, 0);
+            }
+            assert_eq!(s.layout_bounds(h).unwrap(), fresh.layout_bounds(f).unwrap());
+            assert_eq!(
+                s.text_metrics(h, Some(width)).unwrap(),
+                fresh.text_metrics(f, Some(width)).unwrap()
+            );
+            assert!(s.pixels() == fresh.pixels(), "scale {scale}, step {step}");
+        }
+    }
+}
