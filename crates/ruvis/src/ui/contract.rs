@@ -29,6 +29,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("form-indicators", 1),
     ("document-roles", 1),
     ("scroll-xy", 1),
+    ("scene-collection", 1),
     ("layout-axes", 1),
     ("label-target", 1),
     ("visible-overflow", 1),

@@ -233,6 +233,13 @@ impl Scene {
         }
     }
     pub(super) fn invalidate_style(&mut self, h: Handle) {
+        self.wake_branch(h.1);
+        self.dirty = true;
+        self.invalidate_paint(h);
+    }
+    // Keep any pending layout work. The node's layout inputs, clip,
+    // stacking order and effect extents must all be unchanged.
+    pub(super) fn invalidate_paint(&mut self, h: Handle) {
         let n = self.nodes.get_mut(&h.1).unwrap();
         n.clear_layer();
         for r in [n.shadow_clip, n.draw.map(|d| d.clip)]
@@ -241,7 +248,7 @@ impl Scene {
         {
             self.damage.invalidate(r)
         }
-        self.dirty = true;
+        self.dirty |= !self.paint_only_updates;
     }
     /// Set the local stacking level. Equal levels retain insertion order.
     /// Each subtree stays together. The active popup stays above its siblings.
@@ -290,7 +297,7 @@ impl Scene {
             .ne(visible.clone())
         {
             self.nodes.get_mut(&h.1).unwrap().inset_shadows = visible.collect();
-            self.invalidate_style(h);
+            self.invalidate_paint(h);
         }
         Ok(())
     }
@@ -402,7 +409,7 @@ impl Scene {
         self.check(h)?;
         if self.nodes[&h.1].border_colors != colors {
             self.nodes.get_mut(&h.1).unwrap().border_colors = colors;
-            self.invalidate_style(h);
+            self.invalidate_paint(h);
         }
         Ok(())
     }
@@ -426,8 +433,13 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
-        if self.nodes[&h.1].decoration != value {
-            self.invalidate_style(h);
+        let previous = &self.nodes[&h.1].decoration;
+        if previous != &value {
+            if previous.shadow == value.shadow && previous.radii == value.radii {
+                self.invalidate_paint(h);
+            } else {
+                self.invalidate_style(h);
+            }
             self.nodes.get_mut(&h.1).unwrap().decoration = value;
         }
         Ok(())

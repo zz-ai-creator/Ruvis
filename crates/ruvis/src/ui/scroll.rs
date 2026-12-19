@@ -59,6 +59,21 @@ impl Scene {
         vertical: bool,
         bars: bool,
     ) -> Result<(), Error> {
+        if self.paint_only_updates {
+            // Style refreshes also submit unchanged axes. Check before
+            // set_scroll_y, which would temporarily enable a vertical axis
+            // even for an existing horizontal-only viewport.
+            self.check(h)?;
+            let unchanged = match self.scrolls.get(&h) {
+                Some(s) => {
+                    s.auto && (s.horizontal, s.vertical, s.bars) == (horizontal, vertical, bars)
+                }
+                None => !horizontal && !vertical,
+            };
+            if unchanged {
+                return Ok(());
+            }
+        }
         self.set_scroll_y(h, horizontal || vertical)?;
         if let Some(s) = self.scrolls.get_mut(&h) {
             s.horizontal = horizontal;
@@ -199,6 +214,7 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
+        self.wake_branch(h.1);
         self.scrolls.insert(
             h,
             Scroll {

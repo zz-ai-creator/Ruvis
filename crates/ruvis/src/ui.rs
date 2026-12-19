@@ -279,6 +279,9 @@ pub struct Stats {
     pub regions: Vec<Rect>,
 }
 struct Node {
+    // A full walk saw an empty clip throughout this branch. Every node in a
+    // certified branch carries this bit, so invalidation can stop at a gap.
+    clipped_branch: bool,
     tracks: [Option<ClockId>; 6],
     layer_density: u32,
     fit: ImageFit,
@@ -401,6 +404,7 @@ impl Node {
     }
     fn new(visual: Visual) -> Self {
         Self {
+            clipped_branch: false,
             tracks: [None; 6],
             layer_density: 1,
             fit: Default::default(),
@@ -487,6 +491,9 @@ pub struct Scene {
     height: u32,
     scale: f32,
     render_timing: bool,
+    paint_only_updates: bool,
+    prune_clipped: bool,
+    culled: usize,
     lifecycle: [u64; 2],
     visited: usize,
     pub(crate) dirty: bool,
@@ -549,6 +556,9 @@ impl Scene {
             height: 0,
             scale: 1.,
             render_timing: false,
+            paint_only_updates: true,
+            prune_clipped: true,
+            culled: 0,
             lifecycle: [0; 2],
             visited: 0,
             dirty: true,
@@ -640,6 +650,7 @@ impl Scene {
         let mut node = Node::new(visual);
         node.picture_style = Node::picture_layout(&mut style, &node.visual);
         let key = self.layout.new_leaf(style).unwrap();
+        self.wake_branch(parent.1);
         self.layout.add_child(parent.1, key).unwrap();
         self.nodes.insert(key, node);
         self.dirty = true;
@@ -705,6 +716,7 @@ impl Scene {
                 self.damage.invalidate(clip);
             }
         }
+        self.wake_branch(parent.1);
         self.layout.set_children(parent.1, &ids).unwrap();
         self.dirty = true;
         Ok(())
@@ -722,6 +734,7 @@ impl Scene {
         }) {
             return Err(Error::Invalid);
         }
+        self.wake_branch(h.1);
         self.set_z_index(h, 0)?;
         self.close_scope(h);
         self.clocks.retire(h);
@@ -794,6 +807,7 @@ impl Scene {
                     if self.layout.style(h.1).unwrap().border != style.border {
                         self.invalidate_style(h);
                     }
+                    self.wake_branch(h.1);
                     self.layout.set_style(h.1, *style).unwrap();
                     self.dirty = true;
                 }
@@ -931,7 +945,25 @@ impl Scene {
         }
         map.save_png(path).map_err(|_| Error::Image)
     }
-    fn collect(&mut self, key: NodeId, x: f32, y: f32, parent: Option<Rect>) {
+    /// Enable skipping descendants of proven empty clips (default). Disable
+    /// before a layout or scroll change to collect every retained node.
+    pub fn set_collection_pruning(&mut self, enabled: bool) {
+        self.prune_clipped = enabled;
+    }
+
+    fn wake_branch(&mut self, mut key: NodeId) {
+        while let Some(n) = self.nodes.get_mut(&key) {
+            if !std::mem::take(&mut n.clipped_branch) {
+                break;
+            }
+            let Some(parent) = self.layout.parent(key) else {
+                break;
+            };
+            key = parent;
+        }
+    }
+
+    fn collect(&mut self, key: NodeId, x: f32, y: f32, parent: Option<Rect>) -> bool {
         if self.render_timing {
             self.visited += 1;
         }
@@ -1226,6 +1258,36 @@ impl Scene {
                     .intersection(d.clip)
             })
         };
+        use taffy::TraversePartialTree;
+        // First exit always walks descendants to retire old clips, layers
+        // and hits. An empty ancestor clip cannot be escaped, even by a
+        // positioned child. The scene root owns independent overlay clips.
+        let h = Handle(self.id, key);
+        let node = &self.nodes[&key];
+        let mut clipped = self.prune_clipped
+            && key != self.root
+            && draw.is_none()
+            && child_clip.is_none()
+            && !transformed
+            && paint_shift == 0.
+            && axes == [false; 2]
+            && node.editor.is_none()
+            && node.outer_outline.is_none()
+            && node.shadows().is_empty()
+            && node.surface_base.is_none()
+            && !self.surfaces.contains_key(&h)
+            && !self.scrolls.contains_key(&h);
+        #[cfg(all(feature = "texture-d3d11", windows))]
+        {
+            clipped &= !self.textures.contains_key(&h);
+        }
+        if clipped && node.clipped_branch && self.layout.child_count(key) > 0 {
+            if self.render_timing {
+                self.culled += 1;
+            }
+            self.nodes.get_mut(&key).unwrap().end = self.list.len();
+            return true;
+        }
         let x = x - self
             .horizontal_range(Handle(self.id, key))
             .map_or(0., |r| r.0 as f32);
@@ -1237,7 +1299,6 @@ impl Scene {
                 .get(&Handle(self.id, key))
                 .map_or(0., scroll::Scroll::translation)
         };
-        use taffy::TraversePartialTree;
         let overlays = if key == self.root {
             self.popup
                 .iter()
@@ -1258,7 +1319,7 @@ impl Scene {
                 .as_ref()
                 .map_or_else(|| self.layout.child_at_index(key, i).unwrap(), |v| v[i]);
             if !overlays.contains(&child) {
-                self.collect(child, x, y, child_clip);
+                clipped &= self.collect(child, x, y, child_clip);
             }
         }
         for child in overlays {
@@ -1269,12 +1330,21 @@ impl Scene {
                 Rect::new(0, 0, self.width as i32, self.height as i32),
             );
         }
-        self.nodes.get_mut(&key).unwrap().end = self.list.len();
+        let node = self.nodes.get_mut(&key).unwrap();
+        node.end = self.list.len();
+        node.clipped_branch = clipped;
+        clipped
     }
     /// Cumulative handle mounts and disposals, excluding the scene root.
     /// A handle that only changes position does not increment either count.
     pub fn lifecycle_counts(&self) -> [u64; 2] {
         self.lifecycle
+    }
+
+    /// Allow paint-only style changes to bypass layout and collection (default).
+    /// Disable before applying changes to compare against full invalidation.
+    pub fn set_paint_only_updates(&mut self, enabled: bool) {
+        self.paint_only_updates = enabled;
     }
 
     /// Enable optional per-render wall times. Disabled by default.
@@ -1571,12 +1641,14 @@ impl Scene {
         let mut stats = Stats::default();
         let start = self.render_timing.then(std::time::Instant::now);
         if self.render_timing {
+            self.culled = 0;
             self.visited = 0;
             self.fonts.measure_work = Some(Default::default());
         }
         let layout = self.resolve_layout(&mut stats);
         if let Some(work) = self.fonts.measure_work.take() {
             stats.collected = self.visited;
+            stats.culled_roots = self.culled;
             stats.metric_hits = work.hits;
             stats.metric_misses = work.misses;
             stats.metric_bypasses = work.bypasses;

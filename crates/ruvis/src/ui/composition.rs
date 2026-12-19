@@ -151,7 +151,7 @@ impl Scene {
     }
     fn update_gradient(&mut self, h: Handle, value: Option<GradientFill>) -> Result<(), Error> {
         if self.nodes[&h.1].gradient != value {
-            self.invalidate_style(h);
+            self.invalidate_paint(h);
             self.nodes.get_mut(&h.1).unwrap().gradient = value;
         }
         Ok(())
@@ -164,7 +164,7 @@ impl Scene {
         }
         if self.nodes[&h.1].opacity != value {
             self.invalidate_overflow(h);
-            self.invalidate_style(h);
+            self.invalidate_paint(h);
             self.nodes.get_mut(&h.1).unwrap().opacity = value;
         }
         Ok(())
