@@ -1,18 +1,80 @@
-<p align="center"><img src="assets/branding/icon.svg" width="96" height="96" alt="Ruvis"></p>
+<p align="center"><img src="assets/branding/icon.svg" width="80" height="80" alt="Ruvis"></p>
 
 # Ruvis
 
-[crates.io](https://crates.io/crates/ruvis) · [API](https://docs.rs/ruvis/latest/ruvis/)
+**面向 Rust 的跨平台 UI 与二维图形引擎。**
 
-**面向 Rust 应用和 UI 框架的保留模式 UI 引擎。**
+用 Ruvis 开发原生应用、交互式图形和专业编辑器，也可以把它接入 UI 框架，负责渲染和输入。同一个应用可以组合使用保留式 UI 树、带空间索引的矢量对象和即时绘图。
 
-应用创建场景后，可以单独更新节点。Ruvis 负责布局、文字、输入、无障碍和绘制，并根据变化区域局部重绘。可以直接使用 Rust，也可以通过[场景接口](docs/integration.zh-CN.md)接入框架。
+[English](README.md) · [快速开始](#运行设置示例) · [技术文档](docs/README.zh-CN.md) · [示例源码](crates/ruvis/examples) · [crates.io](https://crates.io/crates/ruvis) · [已发布版本的 API](https://docs.rs/ruvis/latest/ruvis/)
 
-[English](README.md) · [文档导航](docs/README.zh-CN.md) · [平台支持](docs/platforms.zh-CN.md) · [第一个场景](docs/start.zh-CN.md) · [能力边界](docs/limitations.zh-CN.md) · [MIT 许可](LICENSE)
+## 实际效果
+
+| [原生界面](crates/ruvis/examples/settings.rs) | [二维虚拟表格](crates/ruvis/examples/gallery.rs#L35) |
+| :--- | :--- |
+| ![设置页中的 SVG 风景图、强调色和开关](assets/showcase/settings.png) | ![冻结表头及第 724313 行附近的选区](assets/showcase/grid.png) |
+| 编辑文本、切换强调色，或滚动浏览十万条事件。 | 在 100 万行 × 100 列的数据中冻结表头、选择区域。 |
+| **[Canvas2D 即时绘图](crates/ruvis/examples/gallery.rs#L115)** | **[Drawing 保留式绘图](crates/ruvis/examples/gallery.rs#L178)** |
+| ![青色与品红渐变波形交叠](assets/showcase/canvas.png) | ![独立变换的图形组组成三层等距插图](assets/showcase/drawing.png) |
+| 用渐变和不同透明度绘制 84 条波形路径。 | 将独立定位的图形组组合成分层插图。 |
+| **[富文本排版](crates/ruvis/examples/gallery.rs#L260)** | **[路径运算与压感笔迹](crates/ruvis/examples/gallery.rs#L330)** |
+| ![段落中的内联波形图标与高亮文字](assets/showcase/document.png) | ![两条变宽笔迹穿过布尔运算生成的图形](assets/showcase/pen.png) |
+| 在段落中混排不同字重和颜色的文字，插入图形对象。 | 对路径执行布尔运算，根据压力和倾斜采样改变笔迹宽度。 |
+
+六张图均由 Ruvis 软件渲染器直接输出，分辨率为 880 × 566。运行 `python tools/showcase.py` 可[复现这些图片](docs/showcase.zh-CN.md)。需要交互时，可运行[设置](#运行设置示例)、[表格](crates/ruvis/examples/grid.rs)或[绘图](crates/ruvis/examples/drawing.rs)示例。
+
+## 能力概览
+
+| 领域 | 支持内容 |
+| --- | --- |
+| [布局](docs/layout.zh-CN.md)与[样式](docs/style-api.zh-CN.md) | Flexbox、Grid、块布局、浮动、尺寸约束、圆角边框、渐变、阴影、裁剪 |
+| [动画](docs/motion.zh-CN.md)与[合成](docs/application.zh-CN.md) | 关键帧、弹簧、过渡、透明度遮罩、模糊、颜色矩阵与混合模式。Scene 图层滤镜需要软件渲染。 |
+| [列表](docs/lists.zh-CN.md)与[表格](docs/grid.zh-CN.md) | 惯性滚动、吸附、嵌套滚动、单元格复用、可变行高列宽、冻结行列 |
+| [文字](docs/text.zh-CN.md)与[编辑](docs/editor.zh-CN.md) | Unicode 排版、字体回退、选区、撤销与重做、单行及多行编辑、输入法预编辑 |
+| [专业创作](docs/authoring.zh-CN.md) · 可选 | 富文本段落、双向光标导航、可变字体、可见段落排版、路径运算、压感笔迹、图像金字塔 |
+| [图像](docs/images.zh-CN.md)与[输出](docs/authoring.zh-CN.md) | PNG、JPEG、SVG、WebP。可选 GIF、APNG、动画 WebP、静态 AVIF、ICC 转换、矢量 SVG 路径、光栅页面导出和打印回调。 |
+| [输入](docs/devices.zh-CN.md)与[无障碍](docs/accessibility.zh-CN.md) | 键盘、鼠标、触摸、数位笔、手势、拖放、剪贴板、焦点、语义角色与 AccessKit |
+| [窗口](docs/desktop.zh-CN.md)与[外部渲染](docs/surfaces.zh-CN.md) | 多窗口、对话框、弹层、DPI 变化和位图帧。Windows 另支持原生子窗口和[共享 D3D11 纹理](docs/textures.zh-CN.md)。 |
+
+## 三种绘制模式
+
+| 模式 | Ruvis 管理的状态 | 典型用途 |
+| --- | --- | --- |
+| [Scene](docs/architecture.zh-CN.md) | UI 节点、布局、事件与损伤区域 | 表单、面板、应用窗口 |
+| [Drawing](docs/drawing.zh-CN.md) | 对象标识、空间索引、相机与瓦片缓存 | 关系图、选择工具、可缩放编辑器 |
+| [Canvas2D](docs/canvas.zh-CN.md) | 当前绘图状态、路径与画布像素 | 图表、自定义控件、自由绘画 |
+
+一个场景可以同时挂载 Drawing 视口和 Canvas2D 画布。三者复用[基础绘制能力](docs/path-submission.zh-CN.md)。具体操作可能直接提交几何数据、合成已光栅化的图层，或使用软件渲染。可通过 [GPU 诊断](docs/gpu-pipeline.zh-CN.md)区分实际路径。
+
+## 平台支持
+
+| 平台 | 软件渲染 | 可选 GPU 后端 |
+| --- | --- | --- |
+| Windows | 桌面 | ANGLE D3D11 |
+| Linux | 桌面 | ANGLE Vulkan，X11，实验性 |
+| macOS | 桌面 | ANGLE Metal，实验性 |
+| 浏览器 | WebAssembly + Canvas 2D | 浏览器提供的 WebGL2 |
+
+桌面 ANGLE 库需单独分发。浏览器自行选择 WebGL2 的底层实现。详见[平台验证](docs/platforms.zh-CN.md)、[部署指南](docs/gles.zh-CN.md)与[能力限制](docs/limitations.zh-CN.md)。
+
+## 性能实测
+
+Windows x64，Core i7-11800H，Release 构建，软件渲染。每项分别取五轮 P50 和 P95 的中位数。离屏耗时包含数据更新与渲染，不含窗口呈现。
+
+| 工况 | P50 | P95 |
+| --- | ---: | ---: |
+| 十万条事件列表滚动 · 880 × 566 | 0.32 ms | 0.36 ms |
+| 百万行表格滚动 · 1080p | 3.22 ms | 5.37 ms |
+| 十万采样点归约与曲线绘制 · 1080p | 6.73 ms | 9.05 ms |
+| 万个图形中更新一个对象，周期性移动和缩放相机 · 1080p | 0.08 ms | 10.66 ms |
+| 512 个阴影面板中更新 16 个 · 1080p | 1.03 ms | 1.64 ms |
+| 4K 位图画布局部修改后合成 | 14.44 ms | 18.65 ms |
+
+桌面设置示例从进入 `main` 到首次呈现的中位数为 **71.68 ms**，空闲工作集为 **26.8 MiB**。查看[测量方法、逐轮数据与复现步骤](docs/showcase.zh-CN.md#测量方法)。
 
 ## 运行设置示例
 
-从仓库源码构建 UI 示例，建议使用 Rust 1.96 或更新的稳定版，并安装系统字体。Linux 桌面还需要窗口系统和 Fontconfig。
+建议使用近期稳定版 Rust（示例使用 1.96 或更新版本）并安装系统字体。Linux 桌面还需窗口系统和 Fontconfig。
 
 ```sh
 git clone https://github.com/zz-ai-creator/Ruvis.git
@@ -20,56 +82,21 @@ cd Ruvis
 cargo run --locked -p ruvis --features desktop --example settings
 ```
 
-打开 **General** 编辑工作区名称，进入 **Notifications** 滚动浏览十万条模拟事件。配置仅保存在内存中，关闭窗口后清空。浏览器版见 [WebAssembly 设置示例](docs/web-settings.zh-CN.md)。无窗口运行可使用 `cargo run --locked -p ruvis --features ui --example trace`。
-
-使用 `--snapshot` 生成无窗口截图。有关桌面窗口自动验证的步骤，见[贡献指南](CONTRIBUTING.md)。
-
-## 创建桌面计数器
-
-在新的 Rust 二进制项目中添加 Ruvis，用下方代码替换 `src/main.rs`。运行 `cargo run`，点击计数器，或按 Tab 聚焦后按 Enter。
-
-```sh
-cargo add ruvis@0.1.0 --features desktop
-```
-
-```rust
-use ruvis::desktop;
-use ruvis::ui::{Change, Ink, Role, Scene, Visual};
-
-fn main() -> Result<(), String> {
-    let mut scene = Scene::new(320, 120, 1.0).unwrap();
-    let label = |n| Visual::Text(format!("Clicks: {n}"), 24.0, 600, Ink::Accent);
-    let button = scene.append(scene.root(), Default::default(), label(0)).unwrap();
-    scene.control(button, "Increment counter", Role::Button).unwrap();
-
-    let mut count = 0;
-    desktop::run_interactive(
-        "Counter",
-        scene,
-        move |scene, target| {
-            if target == button {
-                count += 1;
-                scene.apply(vec![Change::Visual(button, label(count))]).unwrap();
-            }
-        },
-        |_, _, _| {},
-    )
-}
-```
+打开 **General** 体验文字编辑，打开 **Notifications** 体验列表滚动。设置仅保存在内存中。还可从[第一个场景与桌面计数器](docs/start.zh-CN.md)入手，或[在浏览器中运行设置示例](docs/web-settings.zh-CN.md)。
 
 ## 选择 Cargo 特性
 
-| 特性 | 能力 |
+下表描述仓库源码。[已发布的 crate](https://crates.io/crates/ruvis) 可能尚未包含全部特性。
+
+| Cargo 特性 | 启用内容 |
 | --- | --- |
-| 默认 | 无依赖、无堆分配的 `no_std` 像素几何与损伤跟踪 |
-| `ui` | 保留场景、Taffy 布局、Parley 文字、编辑、图像及离屏软件渲染 |
-| `desktop` | 原生窗口、输入、剪贴板和无障碍，默认软件渲染 |
-| `gles` | 桌面按场景选择 ANGLE 加速 |
-| `webgl2` | WebAssembly 宿主可选的 WebGL2 绘制 |
-| `authoring` | [文档编辑、图形组、路径运算、颜色与导出](docs/authoring.zh-CN.md) |
-| `media` | 动画 GIF、APNG、WebP 与静态 AVIF 解码 |
-| `texture` / `texture-d3d11` | 共享帧协议及 Windows D3D11 纹理导入 |
+| 默认（无特性） | 零依赖、无堆分配的 `no_std` 几何计算与损伤追踪 |
+| `ui` | Scene、Taffy、Parley、Drawing、Canvas2D 与离屏软件渲染 |
+| `desktop` | 原生窗口、输入、剪贴板与无障碍 |
+| `gles` / `webgl2` | 桌面 ANGLE / 浏览器 WebGL2 |
+| `authoring` / `media` | 文档、图形和导出工具 / 动画图像与 AVIF |
+| `texture` / `texture-d3d11` | 共享帧协议 / Windows D3D11 纹理导入 |
 
-Windows、Linux、macOS 可使用桌面软件渲染。可选的 ANGLE 后端分别使用 D3D11、Vulkan 和 Metal，其中 Linux X11 和 macOS 仍为实验性支持。ANGLE 需单独部署。浏览器使用 Canvas 2D 或 WebGL2，实际加速方式由浏览器决定。
+## 文档与许可
 
-参见[贡献指南](CONTRIBUTING.md)和[文档导航](docs/README.zh-CN.md)。
+[技术文档](docs/README.zh-CN.md) · [框架接入](docs/integration.zh-CN.md) · [性能分析](docs/profiling.zh-CN.md) · [参与贡献](CONTRIBUTING.md) · [MIT 许可](LICENSE)

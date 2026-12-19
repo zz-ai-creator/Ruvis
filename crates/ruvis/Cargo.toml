@@ -74,6 +74,10 @@ name = "drawing"
 required-features = ["desktop"]
 
 [[example]]
+name = "gallery"
+required-features = ["authoring"]
+
+[[example]]
 name = "authoring"
 required-features = ["authoring"]
 

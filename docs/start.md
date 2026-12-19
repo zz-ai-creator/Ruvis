@@ -44,4 +44,38 @@ fn main() {
 
 Render before dispatching pointer input so hit testing uses resolved bounds. The activation identifies the handle. The application decides how to update it. To see a visible window, run the [desktop example](../README.md#run-settings).
 
+## Build a desktop counter
+
+In a new Rust binary project, add Ruvis and replace `src/main.rs` with the code below.
+Run `cargo run` and click the counter, or press Tab and then Enter.
+
+```sh
+cargo add ruvis@0.1.0 --features desktop
+```
+
+```rust
+use ruvis::desktop;
+use ruvis::ui::{Change, Ink, Role, Scene, Visual};
+
+fn main() -> Result<(), String> {
+    let mut scene = Scene::new(320, 120, 1.0).unwrap();
+    let label = |n| Visual::Text(format!("Clicks: {n}"), 24.0, 600, Ink::Accent);
+    let button = scene.append(scene.root(), Default::default(), label(0)).unwrap();
+    scene.control(button, "Increment counter", Role::Button).unwrap();
+
+    let mut count = 0;
+    desktop::run_interactive(
+        "Counter",
+        scene,
+        move |scene, target| {
+            if target == button {
+                count += 1;
+                scene.apply(vec![Change::Visual(button, label(count))]).unwrap();
+            }
+        },
+        |_, _, _| {},
+    )
+}
+```
+
 [Scene ownership and frame lifecycle](architecture.md) · [Pointer, keyboard and focus](input.md)

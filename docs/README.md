@@ -54,6 +54,7 @@ Choose a guide by the part of the application you are building. Examples use the
 ## Diagnostics and limitations
 
 - [Profiling and benchmarks](profiling.md)
+- [Gallery and measurements](showcase.md)
 - [Unsupported and unverified capabilities](limitations.md)
 
 [Contributing](../CONTRIBUTING.md)
