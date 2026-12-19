@@ -14,6 +14,7 @@ Choose a guide by the part of the application you are building. Examples use the
 
 - [Layout, sizing and overflow](layout.md)
 - [Retained vector graphics](vectors.md)
+- [Immediate drawing with Canvas2D](canvas.md)
 - [Indexed drawings and editor viewports](drawing.md)
 - [Scrolling and virtual lists](lists.md)
 - [Two-dimensional virtual grids](grid.md)

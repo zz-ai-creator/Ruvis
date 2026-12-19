@@ -23,8 +23,11 @@ pub use contract::*;
 mod clock;
 mod popup;
 pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
+/// Immediate two-dimensional drawing on an owned pixel buffer.
+pub mod canvas;
 /// Indexed vector scenes, cameras and transparent region rendering.
 pub mod drawing;
+pub use canvas::Canvas2D;
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;

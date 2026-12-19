@@ -4,7 +4,7 @@ use super::*;
 use resvg::tiny_skia as sk;
 pub use sk::{BlendMode, Transform as Matrix};
 use std::collections::{BTreeMap, BTreeSet};
-mod effects;
+pub(super) mod effects;
 mod spatial;
 use spatial::{Box2, Index};
 type P = [f32; 2];

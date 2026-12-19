@@ -142,7 +142,6 @@ impl Face {
 #[derive(Default)]
 pub(super) struct FontSystem {
     pub context: FontContext,
-    #[cfg(target_arch = "wasm32")]
     fallback: String,
     layout: LayoutContext<()>,
     pub faces: Vec<Face>,
@@ -226,7 +225,6 @@ impl FontSystem {
         });
         Some(i)
     }
-    #[cfg(test)]
     pub fn shape(
         &mut self,
         text: &str,
@@ -256,7 +254,6 @@ impl FontSystem {
             .map(|r| self.resolve_weight(style, r.weight, r.italic))
             .collect();
         let mut stack = style.families.join(", ");
-        #[cfg(target_arch = "wasm32")]
         if !self.fallback.is_empty() {
             if !stack.is_empty() {
                 stack.push_str(", ");
@@ -679,9 +676,16 @@ mod tests {
 impl super::Scene {
     /// Register browser-supplied font bytes before the first layout.
     pub fn register_web_font(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
-        let fs = self.fonts.system.get_or_insert_with(FontSystem::new);
+        self.fonts
+            .system
+            .get_or_insert_with(FontSystem::new)
+            .register(family, bytes)
+    }
+}
+impl FontSystem {
+    pub(super) fn register(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
         if family.trim().is_empty()
-            || fs
+            || self
                 .context
                 .collection
                 .register_fonts(
@@ -692,10 +696,10 @@ impl super::Scene {
         {
             return Err(super::Error::Invalid);
         }
-        if !fs.fallback.is_empty() {
-            fs.fallback.push_str(", ");
+        if !self.fallback.is_empty() {
+            self.fallback.push_str(", ");
         }
-        fs.fallback.push_str(family);
+        self.fallback.push_str(family);
         Ok(())
     }
 }

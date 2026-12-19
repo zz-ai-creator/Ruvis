@@ -1,0 +1,289 @@
+//! Immediate drawing in backing pixels. The path is independent of saved state.
+//!
+//! ```
+//! use ruvis::ui::{Canvas2D,canvas::Brush};
+//! let mut c = Canvas2D::new(120, 60).unwrap();
+//! c.state.fill = Brush::Solid([16, 80, 160, 255]);
+//! c.fill_rect([8., 8., 104., 44.]);
+//! assert_eq!(c.get_image_data([12,12],[1,1]).unwrap(), [16,80,160,255]);
+//! let image = c.finish();
+//! ```
+use super::*;
+use resvg::tiny_skia as sk;
+pub use sk::{FillRule, LineCap, LineJoin, Path, PathBuilder, Stroke, StrokeDash};
+mod brush;
+/// Color filter constructors for the ordered effect chain.
+pub mod filters;
+mod lettering;
+mod paths;
+pub use brush::{Brush, Gradient, Repeat};
+pub use lettering::{Baseline, Font, Metrics};
+type P = [f32; 2];
+type Box4 = [f32; 4];
+type Rgba = [u8; 4];
+fn map(m: Matrix, [x, y]: P) -> P {
+    let mut p = sk::Point::from_xy(x, y);
+    m.map_point(&mut p);
+    [p.x, p.y]
+}
+fn valid_size([w, h]: [u32; 2]) -> Result<usize, Error> {
+    let n = w as u64 * h as u64;
+    if n == 0 || n > 32_000_000 {
+        return Err(Error::Surface);
+    }
+    Ok(n as usize * 4)
+}
+/// Properties copied by save, including the current clipping region.
+#[derive(Clone)]
+pub struct State {
+    /// User to backing pixel transform.
+    pub transform: Matrix,
+    /// Fill paint.
+    pub fill: Brush,
+    /// Stroke paint.
+    pub stroke: Brush,
+    /// Width, join, cap, miter limit and optional dashes.
+    pub line: Stroke,
+    /// Overall opacity in 0..=1.
+    pub alpha: f32,
+    /// Source corresponds to copy and Plus to lighter.
+    pub composite: BlendMode,
+    /// Shadow offset, blur radius and color in backing pixels.
+    pub shadow: Option<(P, f32, Ink)>,
+    /// Ordered filters in backing pixels.
+    pub filters: Vec<Effect>,
+    /// Color used by Ink::Accent.
+    pub accent: u32,
+    /// Bilinear image and pattern sampling.
+    pub smoothing: bool,
+    /// Single-line text settings.
+    pub font: Font,
+    clip: Option<Arc<sk::Mask>>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            transform: Matrix::identity(),
+            fill: Brush::Solid([0, 0, 0, 255]),
+            stroke: Brush::Solid([0, 0, 0, 255]),
+            line: Stroke {
+                miter_limit: 10.,
+                ..Stroke::default()
+            },
+            alpha: 1.,
+            composite: BlendMode::SourceOver,
+            shadow: None,
+            filters: Vec::new(),
+            accent: 0,
+            smoothing: true,
+            font: Font::default(),
+            clip: None,
+        }
+    }
+}
+/// Immediate software context. Snapshot or finish to present as a scene picture.
+pub struct Canvas2D {
+    pixels: Pixmap,
+    /// Currently active drawing properties.
+    pub state: State,
+    stack: Vec<State>,
+    path: PathBuilder,
+    start: Option<P>,
+    current: Option<P>,
+    fonts: Option<text::FontSystem>,
+}
+impl Canvas2D {
+    /// Allocate up to 32 million transparent pixels.
+    pub fn new(width: u32, height: u32) -> Result<Self, Error> {
+        valid_size([width, height])?;
+        Ok(Self {
+            pixels: Pixmap::new(width, height).ok_or(Error::Surface)?,
+            state: State::default(),
+            stack: Vec::new(),
+            path: PathBuilder::new(),
+            current: None,
+            start: None,
+            fonts: None,
+        })
+    }
+    /// Backing width and height.
+    pub fn size(&self) -> [u32; 2] {
+        [self.pixels.width(), self.pixels.height()]
+    }
+    /// Clear pixels, stack, path and properties.
+    pub fn reset(&mut self) {
+        self.pixels.data_mut().fill(0);
+        self.state = State::default();
+        self.stack.clear();
+        self.begin_path()
+    }
+    /// Save drawing properties. Pixels and the current path are shared across saves.
+    pub fn save(&mut self) {
+        self.stack.push(self.state.clone())
+    }
+    /// Pop drawing properties if available.
+    pub fn restore(&mut self) {
+        if let Some(s) = self.stack.pop() {
+            self.state = s
+        }
+    }
+    /// Append a user-space transform.
+    pub fn transform(&mut self, m: Matrix) {
+        if m.is_finite() {
+            self.state.transform = self.state.transform.pre_concat(m)
+        }
+    }
+    /// Translate in user units.
+    pub fn translate(&mut self, x: f32, y: f32) {
+        self.transform(Matrix::from_translate(x, y))
+    }
+    /// Scale user coordinates independently.
+    pub fn scale(&mut self, x: f32, y: f32) {
+        self.transform(Matrix::from_scale(x, y))
+    }
+    /// Clockwise angle in radians.
+    pub fn rotate(&mut self, radians: f32) {
+        self.transform(Matrix::from_rotate(radians.to_degrees()))
+    }
+    /// Restore identity.
+    pub fn reset_transform(&mut self) {
+        self.state.transform = Matrix::identity()
+    }
+    /// Replace dash intervals. Odd lists repeat and an all-zero list draws solid.
+    pub fn set_line_dash(&mut self, d: &[f32], offset: f32) -> Result<(), Error> {
+        if d.iter().any(|x| !x.is_finite() || *x < 0.) || !offset.is_finite() {
+            return Err(Error::Invalid);
+        }
+        self.state.line.dash = if d.iter().all(|x| *x == 0.) {
+            None
+        } else {
+            Some(
+                StrokeDash::new(
+                    if d.len() % 2 == 1 {
+                        d.repeat(2)
+                    } else {
+                        d.to_vec()
+                    },
+                    offset,
+                )
+                .ok_or(Error::Invalid)?,
+            )
+        };
+        Ok(())
+    }
+    /// Copy the current pixels into an immutable image.
+    pub fn snapshot(&self) -> Image {
+        Image(Arc::new(Source::Bitmap(self.pixels.clone())))
+    }
+    /// Transfer pixels without copying.
+    pub fn finish(self) -> Image {
+        Image(Arc::new(Source::Bitmap(self.pixels)))
+    }
+    /// Read straight RGBA8, with transparent black outside the bitmap.
+    pub fn get_image_data(&self, at: [i32; 2], size: [u32; 2]) -> Result<Vec<u8>, Error> {
+        let mut data = std::vec![0;valid_size(size)?];
+        transfer(at, size, self.size(), |i, j| {
+            let p = self.pixels.pixels()[j].demultiply();
+            data[i..i + 4].copy_from_slice(&[p.red(), p.green(), p.blue(), p.alpha()]);
+        });
+        Ok(data)
+    }
+    /// Write straight RGBA8 directly. Drawing state is ignored.
+    pub fn put_image_data(
+        &mut self,
+        at: [i32; 2],
+        size: [u32; 2],
+        data: &[u8],
+    ) -> Result<(), Error> {
+        if valid_size(size)? != data.len() {
+            return Err(Error::Invalid);
+        }
+        transfer(at, size, self.size(), |i, j| {
+            self.pixels.pixels_mut()[j] =
+                sk::ColorU8::from_rgba(data[i], data[i + 1], data[i + 2], data[i + 3]).premultiply()
+        });
+        Ok(())
+    }
+    // Include offscreen source pixels whose filters reach the canvas.
+    fn padding(&self) -> u32 {
+        let s = &self.state;
+        let mut pad = 0.;
+        for e in s
+            .filters
+            .iter()
+            .chain(s.shadow.map(|(p, r, c)| Effect::Shadow(p, r, c)).iter())
+        {
+            pad += match e {
+                Effect::Blur(r) => 3. * r.floor(),
+                Effect::Shadow([x, y], r, _) => 3. * r.floor() + x.abs().max(y.abs()).ceil(),
+                Effect::ColorMatrix(_) => 0.,
+            }
+        }
+        let [w, h] = self.size();
+        let p = pad.clamp(0., 2048.) as u32;
+        if valid_size([w + 2 * p, h + 2 * p]).is_ok() {
+            p
+        } else {
+            0
+        }
+    }
+    fn composite(&mut self, mut layer: Pixmap) {
+        let pad = ((layer.width() - self.pixels.width()) / 2) as i32;
+        let s = &self.state;
+        if !s.alpha.is_finite() {
+            return;
+        }
+        for v in layer.data_mut() {
+            *v = (*v as f32 * s.alpha.clamp(0., 1.)).round() as u8
+        }
+        for fx in &s.filters {
+            match fx {
+                Effect::Blur(r) | Effect::Shadow(_, r, _) if !(0.0..=4096.).contains(r) => continue,
+                Effect::Shadow([x, y], _, _) if !(x.abs() <= 1e8 && y.abs() <= 1e8) => continue,
+                Effect::ColorMatrix(m) if m.iter().any(|v| !v.is_finite()) => continue,
+                _ => drawing::effects::apply(&mut layer, fx, 1., s.accent),
+            }
+        }
+        if let Some(([x, y], r, ink)) = s.shadow
+            && x.abs() <= 1e8
+            && y.abs() <= 1e8
+            && (0.0..=4096.).contains(&r)
+        {
+            drawing::effects::apply(&mut layer, &Effect::Shadow([x, y], r, ink), 1., s.accent)
+        }
+        let before = s.clip.as_ref().map(|_| self.pixels.clone());
+        self.pixels.draw_pixmap(
+            -pad,
+            -pad,
+            layer.as_ref(),
+            &sk::PixmapPaint {
+                blend_mode: s.composite,
+                ..Default::default()
+            },
+            Matrix::identity(),
+            None,
+        );
+        if let (Some(old), Some(mask)) = (before, &s.clip) {
+            for (i, v) in self.pixels.data_mut().iter_mut().enumerate() {
+                let a = mask.data()[i / 4] as u32;
+                *v = ((*v as u32 * a + old.data()[i] as u32 * (255 - a) + 127) / 255) as u8
+            }
+        }
+    }
+}
+fn transfer(
+    [x, y]: [i32; 2],
+    [w, h]: [u32; 2],
+    [cw, ch]: [u32; 2],
+    mut f: impl FnMut(usize, usize),
+) {
+    let (x, y) = (x as i64, y as i64);
+    for row in (-y).max(0)..(ch as i64 - y).min(h as i64) {
+        for col in (-x).max(0)..(cw as i64 - x).min(w as i64) {
+            f(
+                ((row * w as i64 + col) * 4) as usize,
+                ((row + y) * cw as i64 + col + x) as usize,
+            )
+        }
+    }
+}

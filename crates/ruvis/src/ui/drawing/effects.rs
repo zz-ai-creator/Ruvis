@@ -70,7 +70,7 @@ fn matrix(layer: &mut Pixmap, m: &[f32; 20]) {
         }
     }
 }
-fn apply(layer: &mut Pixmap, fx: &Effect, scale: f32, accent: u32) {
+pub(in crate::ui) fn apply(layer: &mut Pixmap, fx: &Effect, scale: f32, accent: u32) {
     match *fx {
         Effect::Blur(r) => blur(layer, (r * scale) as usize),
         Effect::ColorMatrix(ref m) => matrix(layer, m),

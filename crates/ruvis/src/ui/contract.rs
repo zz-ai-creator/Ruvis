@@ -14,6 +14,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("accessible-ranges", 1),
     ("vector", 1),
     ("drawing", 1),
+    ("canvas2d", 1),
     ("affine-matrix", 1),
     ("region-export", 1),
     ("virtual-grid", 1),

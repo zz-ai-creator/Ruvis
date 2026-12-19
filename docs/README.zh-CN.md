@@ -14,6 +14,7 @@
 
 - [布局、尺寸与溢出](layout.zh-CN.md)
 - [保留模式矢量绘图](vectors.zh-CN.md)
+- [Canvas2D 即时绘图](canvas.zh-CN.md)
 - [带空间索引的绘图与编辑器视口](drawing.zh-CN.md)
 - [滚动与虚拟列表](lists.zh-CN.md)
 - [二维虚拟网格](grid.zh-CN.md)
