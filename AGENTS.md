@@ -1,0 +1,19 @@
+# Working on Ruvis
+
+Read [the feature table](README.md#choose-a-feature) and [the integration contract](docs/integration.md) before changing public behavior. Use the source and tests for current behavior. M9 and M10 describe earlier design decisions.
+
+## Locate the change
+
+- `crates/ruvis/src/geometry.rs` owns physical rectangles and damage. Preserve the allocation-free, dependency-free default build and `no_std`.
+- `crates/ruvis/src/ui.rs` and `ui/` own retained nodes, layout, input, editing, resource lifetime and painting. Keep application policies and framework syntax outside this layer.
+- `crates/ruvis/src/desktop/` owns native events and presentation. Keep platform calls in the corresponding driver crates. The public engine crate forbids unsafe code.
+- `crates/ruvis-gles/` contains native and browser submission paths and shared shaders. `tools/settings/` contains the browser example host. Both browser backends share Rust editor semantics.
+- `crates/ruvis-dwrite/` and `crates/ruvis-surface-win/` isolate Windows-specific code. Preserve target guards.
+
+## Verify the change
+
+1. Reproduce the issue with a minimal test in `crates/ruvis/tests/` or a focused unit test. Check old and new bounds after layout, scrolling and resize when relevant.
+2. Run the matching commands in [CONTRIBUTING.md](CONTRIBUTING.md). Keep generated hosts, profiles, caches and test output under the ignored `target/` directory.
+3. For visual changes, compare identical fixtures and scales. Keep exact assertions. Report differing pixels and channel maxima. Fix shared geometry or sampling without adding control-specific offsets or colors.
+4. Report actual renderer, target, and what ran. Separate compilation, window presentation and pixel validation. A fallback does not count as a successful hardware run.
+5. Update public Rust docs, relevant guides and capability revisions when contracts change. Preserve unrelated work and inspect the staged diff for artifacts and private paths.

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img">
+  <title>Ruvis</title>
+  <path fill="#4931C5" d="M32 52H58L86 84H56Z"/>
+  <path fill="#5A32DB" d="M11 12H61A24 24 0 0 1 64 60L31 63V45H56A9 9 0 0 0 56 27H31V84H11Z"/>
+  <path fill="#00D9EF" d="M31 57 57 45Q62 44 64 40L77 54Q71 60 61 61L31 63Z"/>
+  <path fill="#3412A3" d="M11 30 31 17V57L11 66Z"/>
+  <path fill="#9745FA" d="M11 12H46L11 35Z"/>
+</svg>

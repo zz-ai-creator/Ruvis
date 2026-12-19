@@ -1,5 +1,7 @@
 # Standalone Release measurements
 
+[Documentation](README.md)
+
 [简体中文](measurements.zh-CN.md) · [Integration contract](integration.md) · [Windows runner](../tools/measure.ps1)
 
 Run from the workspace root on an interactive Windows desktop with PowerShell.

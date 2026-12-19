@@ -1,4 +1,6 @@
-# M10 P2 · Windows GLES backend
+# GLES and ANGLE D3D11 on Windows
+
+[Documentation](README.md) · [Cross-platform deployment](platforms.md)
 
 [简体中文](gles.zh-CN.md) · [M10](m10.md)
 
@@ -14,7 +16,7 @@ fn configure(scene: &mut ruvis::ui::Scene, adapter: Option<u64>) {
 }
 ```
 
-The snippet assumes the application forwards a feature named `gles` to `ruvis/gles`. The Cargo feature enables desktop support. Selection is per scene and defaults to software. The adapter accepts a current DXGI LUID packed as high and low 32-bit halves. Use `None` for ANGLE's default. Re-enumerate after reboot. A selected LUID requires [EGL_ANGLE_platform_angle_d3d_luid](https://github.com/google/angle/blob/main/include/EGL/eglext_angle.h). Check `Stats::gpu_renderer` and `gpu_fallback` after presentation. On other operating systems the desktop path stays on software. The geometry core has no dependency on the driver.
+The snippet assumes the application forwards a feature named `gles` to `ruvis/gles`. The Cargo feature enables desktop support. Selection is per scene and defaults to software. The adapter accepts a current DXGI LUID packed as high and low 32-bit halves. Use `None` for ANGLE's default. Re-enumerate after reboot. A selected LUID requires [EGL_ANGLE_platform_angle_d3d_luid](https://github.com/google/angle/blob/main/include/EGL/eglext_angle.h). Check `Stats::gpu_renderer` and `gpu_fallback` after presentation. Linux and macOS have experimental Vulkan and Metal paths respectively. The geometry core has no dependency on the driver.
 
 ## Delivery and acceptance
 
@@ -31,7 +33,7 @@ The snippet assumes the application forwards a feature named `gles` to `ruvis/gl
 
 ## Frame and resource ownership
 
-The UI thread prepares layout and damage and borrows commands for synchronous submission. Native calls live in the Windows driver crate. Each window owns a context, an atlas and reusable snapshot textures. The event thread shares displays by adapter. A resize recreates the window surface. Suspension releases the resources.
+The UI thread prepares layout and damage and borrows commands for synchronous submission. Native graphics calls live in the desktop driver module of `ruvis-gles`. Each window owns a context, an atlas and reusable snapshot textures. The event thread shares displays by adapter. A resize recreates the window surface. Suspension releases the resources.
 
 ### Preservation and submission
 

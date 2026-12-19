@@ -1,4 +1,6 @@
-# M10 P2 · Windows GLES 后端
+# Windows 上的 GLES 与 ANGLE D3D11
+
+[文档导航](README.zh-CN.md) · [跨平台部署](platforms.zh-CN.md)
 
 [English](gles.md) · [M10](m10.zh-CN.md)
 
@@ -14,7 +16,7 @@ fn configure(scene: &mut ruvis::ui::Scene, adapter: Option<u64>) {
 }
 ```
 
-示例假定应用将自己的 `gles` 特性转发给 `ruvis/gles`。该特性同时启用桌面支持。每个场景可独立选择，默认软件渲染。显卡参数为当前 DXGI LUID 的高低 32 位合成的 64 位值。传入 `None` 使用 ANGLE 默认选择，重启后重新枚举。指定 LUID 需要 [EGL_ANGLE_platform_angle_d3d_luid](https://github.com/google/angle/blob/main/include/EGL/eglext_angle.h)。通过 `Stats::gpu_renderer` 和 `gpu_fallback` 核对实际路径。其他操作系统继续使用软件桌面后端。几何核心不依赖驱动。
+示例假定应用将自己的 `gles` 特性转发给 `ruvis/gles`。该特性同时启用桌面支持。每个场景可独立选择，默认软件渲染。显卡参数为当前 DXGI LUID 的高低 32 位合成的 64 位值。传入 `None` 使用 ANGLE 默认选择，重启后重新枚举。指定 LUID 需要 [EGL_ANGLE_platform_angle_d3d_luid](https://github.com/google/angle/blob/main/include/EGL/eglext_angle.h)。通过 `Stats::gpu_renderer` 和 `gpu_fallback` 核对实际路径。Linux 和 macOS 分别可选实验性的 Vulkan 和 Metal 路径。几何核心不依赖驱动。
 
 ## 实施与验收
 
@@ -31,7 +33,7 @@ fn configure(scene: &mut ruvis::ui::Scene, adapter: Option<u64>) {
 
 ## 帧与资源所有权
 
-UI 线程准备布局和损伤，在同步提交期间借用绘制命令。Windows 驱动 crate 隔离原生调用。每个窗口独立拥有上下文、图集和可复用的快照纹理。事件线程按显卡共享显示连接。调整大小时重建窗口表面，挂起时释放资源。
+UI 线程准备布局和损伤，在同步提交期间借用绘制命令。`ruvis-gles` 的桌面驱动模块隔离原生图形调用。每个窗口独立拥有上下文、图集和可复用的快照纹理。事件线程按显卡共享显示连接。调整大小时重建窗口表面，挂起时释放资源。
 
 ### 保留颜色缓冲与提交
 

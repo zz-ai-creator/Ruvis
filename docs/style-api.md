@@ -1,5 +1,7 @@
 # Native style API
 
+[Documentation](README.md)
+
 [简体中文](style-api.zh-CN.md)
 
 Enable `ui`, import `ruvis::ui` and check `CAPABILITIES.contains(&("native-style", 1))`. Existing constructors and Change variants remain usable. Apply layout and visual changes as usual, then setters before render.

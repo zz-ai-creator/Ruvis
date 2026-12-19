@@ -1,5 +1,7 @@
 # Ruvis 集成契约 v1
 
+[文档导航](README.zh-CN.md)
+
 [English](integration.md) · [性能测量](measurements.zh-CN.md) · [Rust 接口](../crates/ruvis/src/ui/contract.rs)
 
 [原生样式能力](style-capabilities.zh-CN.md)
@@ -132,3 +134,7 @@ fn bind(scene: &mut Scene, node: Handle,
 着色器在物理内容框内采样，并在双三次过滤前预乘颜色。分数缩放时浮点计算可能与 CPU 相差一个通道级别。旋转时 GPU 直接反向采样，位图路径再次过滤中间栅格。暂不支持任意控件子树变换。完成复制不代表已显示。
 
 独立的 [Windows 基准](../tools/texture-bench/README.md) 在同一生产者上比较共享纹理和暂存回读。硬件验证时将 `RUVIS_TEST_LUID` 和 `RUVIS_OTHER_LUID` 设为两个不同的十进制硬件 LUID，提供 ANGLE 库，运行 `cargo test -p ruvis --features texture-d3d11 --test texture_d3d11 -- --ignored --nocapture --test-threads=1`。交换适配器后再运行一次。原始差异统计和行为断言应分别检查。
+
+## 同级节点顺序
+
+通过 `Scene::child_order(parent)` 读取直接子节点的顺序。调用 `Scene::reorder_children(parent, &order)` 时传入所有直接子节点，每个句柄恰好出现一次。此操作保留句柄和节点生命周期。新增、移除或跨父节点移动需要单独处理。

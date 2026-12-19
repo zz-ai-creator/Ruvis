@@ -1,5 +1,7 @@
 # 原生样式接口
 
+[文档导航](README.zh-CN.md)
+
 [English 与完整 Rust 签名](style-api.md) · [行为测试](../crates/ruvis/tests/style.rs)
 
 启用 `ui`，从 `ruvis::ui` 导入类型，检查 `CAPABILITIES.contains(&("native-style", 1))`。先批量设置布局与视觉内容，再分别调用样式方法，最后执行 `render`。样式方法独立生效。尺寸使用逻辑像素，指针坐标使用物理像素。

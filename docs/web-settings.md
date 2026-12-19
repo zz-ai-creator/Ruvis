@@ -1,5 +1,7 @@
 # Browser Settings
 
+[Documentation](README.md) · [简体中文](web-settings.zh-CN.md)
+
 Build both WebAssembly modules and serve the generated directory over HTTP.
 
 ```sh

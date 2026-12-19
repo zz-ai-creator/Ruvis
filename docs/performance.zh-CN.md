@@ -1,5 +1,7 @@
 # M9 性能优化阶段
 
+[文档导航](README.zh-CN.md) · 设计记录，当前部署方式见[平台支持](platforms.zh-CN.md)。
+
 [English](performance.md) · [架构](m9.zh-CN.md) · [测量方法](measurements.zh-CN.md)
 
 本阶段以 M9-9 初始结果为基线，保留场景 API 中对软件呈现、字段值和物理裁剪的访问。

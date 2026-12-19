@@ -546,6 +546,32 @@ fn settings() -> (Scene, Settings) {
 }
 #[path = "settings/measure.rs"]
 mod measure;
+
+const SMOKE_COLOR: u32 = 0x8990a8;
+
+fn smoke_update(track: Handle) -> Vec<Change> {
+    vec![Change::Visual(
+        track,
+        Visual::Panel(Ink::Rgb(SMOKE_COLOR), 12.),
+    )]
+}
+
+fn track_repainted(s: &Scene, track: Handle, stats: &ruvis::ui::Stats) -> bool {
+    let Some(bounds) = s.bounds(track).unwrap() else {
+        return false;
+    };
+    // Direct fills can repaint without a raster cache miss. Check the actual
+    // presentation region and sample the exposed track away from the thumb.
+    if stats.damage != Some(bounds) || stats.regions != [bounds] || stats.painted == 0 {
+        return false;
+    }
+    let [left, top, right, bottom] = bounds.edges();
+    let x = right - (right - left) / 4;
+    let y = top + (bottom - top) / 2;
+    let stride = s.physical_size()[0] as usize;
+    s.pixels()[y as usize * stride + x as usize] & 0xffffff == SMOKE_COLOR
+}
+
 fn main() {
     let start = std::time::Instant::now();
     match std::env::args().nth(1).as_deref() {
@@ -587,26 +613,28 @@ fn main() {
                 let wake = w.clone();
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(350));
-                    wake.update(move || {
-                        vec![Change::Visual(
-                            track,
-                            Visual::Panel(Ink::Rgb(0x8990a8), 12.),
-                        )]
-                    });
+                    wake.update(move || smoke_update(track));
                     thread::sleep(Duration::from_secs(4));
                     wake.close();
                 });
-            } else if stats.damage == s.bounds(track).unwrap() && stats.rasterized == 1 {
+            } else if !resized && track_repainted(s, track, stats) {
                 resized = true;
                 w.resize(960, 600);
-            } else if resized && (s.logical_size()[0] - 960.).abs() < 1. {
+            } else if resized
+                && (s.logical_size()[0] - 960.).abs() < 1.
+                && (s.logical_size()[1] - 600.).abs() < 1.
+            {
                 done = true;
                 w.close();
             }
         },
     )
     .unwrap();
-    assert!(!smoke || done, "No partial presentation after wake");
+    assert!(!smoke || resized, "No partial presentation after wake");
+    assert!(
+        !smoke || done,
+        "No presentation at the requested window size"
+    );
 }
 
 #[test]
@@ -667,4 +695,32 @@ fn sort_and_dismiss() {
     assert!(
         matches!(scene.properties(caption).unwrap().0,Visual::Text(name,..) if name.starts_with("Oldest"))
     );
+}
+
+#[test]
+fn smoke_checks_partial_track_repaint() {
+    for scale in [1.0_f32, 1.25, 2.] {
+        let (mut scene, model) = settings();
+        let track = model.switches[1];
+        scene
+            .resize((880. * scale) as u32, (566. * scale).round() as u32, scale)
+            .unwrap();
+        let initial = scene.render().unwrap();
+        assert!(!track_repainted(&scene, track, &initial));
+        let before = scene.pixels().to_vec();
+        scene.apply(smoke_update(track)).unwrap();
+        let frame = scene.render().unwrap();
+        assert!(track_repainted(&scene, track, &frame));
+        let [l, t, r, b] = frame.damage.unwrap().edges();
+        let width = scene.physical_size()[0] as usize;
+        assert!(scene.pixels() != before);
+        for (i, (old, new)) in before.iter().zip(scene.pixels()).enumerate() {
+            if old != new {
+                assert!((l..r).contains(&((i % width) as i32)));
+                assert!((t..b).contains(&((i / width) as i32)));
+            }
+        }
+        let idle = scene.render().unwrap();
+        assert!(!track_repainted(&scene, track, &idle));
+    }
 }

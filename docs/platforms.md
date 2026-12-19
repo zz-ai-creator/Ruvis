@@ -1,5 +1,7 @@
 # Platform rendering probes
 
+[Documentation](README.md) · [简体中文](platforms.zh-CN.md)
+
 The default crate provides geometry without a window system. Enable `desktop` for a software window. The optional `gles` feature includes desktop support and loads ANGLE at runtime. A normal desktop application opts in with `Scene::prefer_angle(true)`. Check the actual renderer in the presented frame. The probe fails on fallback.
 
 ## Native
@@ -28,6 +30,10 @@ Use one ANGLE build for the target CPU, with EGL platform extensions and GLES 3.
 
 The [workflow](../.github/workflows/platforms.yml) separates checking, linking and execution. Its staging tool looks for a matched pair in a test browser installation and prints hashes. Availability varies by distribution. This is a CI input, not a redistributable package or a source build of ANGLE. Missing libraries, unsupported surfaces, known software adapters and renderer mismatches fail the strict probe. Hosted runners without GPUs may fail the GLES jobs. Repeat on hardware before claiming support. Cross-checking Rust code alone does not verify linkage, signing or execution.
 
+## Interpret the renderer log
+
+Linux CI stages the system Vulkan loader beside the executable under both `libvulkan.so.1` and `libvulkan.so`. Verify loader discovery before diagnosing the driver. The dedicated Lavapipe job builds a debug probe with `RUVIS_PROBE_LAVAPIPE=1` and verifies CPU Vulkan. Keep the normal probes strict. Microsoft Basic Render Driver, llvmpipe and SwiftShader cannot establish hardware acceleration. An Apple Paravirtual result covers the virtual Metal device only.
+
 ## Browser
 
 ```sh
@@ -37,4 +43,4 @@ python tools/platform/browser.py /path/to/chrome target/wasm32-unknown-unknown/d
 
 The runner embeds WebAssembly and the existing GLES fill shaders in a local page. Canvas 2D displays a reference raster computed by the WebAssembly fixture. WebGL2 draws commands exported from that same fixture and validates RGBA readback with the row order reversed. The browser owns the graphics implementation and may use software. Even a renderer string mentioning ANGLE does not qualify as a native ANGLE result.
 
-This test covers geometry, opaque fills and readback. A full browser Scene host, fonts, input, accessibility and the remaining GLES pipelines are outside this probe.
+This probe covers geometry, opaque fills and readback. For retained scenes, editing, text, SVG, scrolling and context loss, run [Browser Settings](web-settings.md). Browser accessibility and system IME candidate placement need separate verification.

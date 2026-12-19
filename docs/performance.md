@@ -1,5 +1,7 @@
 # M9 performance pass
 
+[Documentation](README.md) · Design history. See [platform support](platforms.md) for current deployment.
+
 [简体中文](performance.zh-CN.md) · [Architecture](m9.md) · [Measurement protocol](measurements.md)
 
 This pass follows the initial M9-9 baseline. CPU presentation, field values and physical clipping remain observable through the same scene API.

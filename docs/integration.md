@@ -1,5 +1,7 @@
 # Ruvis integration contract v1
 
+[Documentation](README.md)
+
 [简体中文](integration.zh-CN.md) · [Measurements](measurements.md) · [Rust API](../crates/ruvis/src/ui/contract.rs)
 
 [Native style capabilities](style-capabilities.md)
@@ -135,3 +137,7 @@ Attach `TextureSurface::new(callback)` with `Scene::set_surface_texture`. On eve
 The texture shader samples in the physical content box and premultiplies before bicubic filtering. Fractional scale may differ from CPU arithmetic by a channel level. Rotations use direct inverse sampling on the GPU, while the bitmap renderer filters an intermediate raster. Arbitrary transformed widget subtrees are unsupported. A shader copy is not a display timestamp.
 
 The independent [Windows benchmark](../tools/texture-bench/README.md) compares a shared producer with a staging readback path. To run hardware checks, set `RUVIS_TEST_LUID` and `RUVIS_OTHER_LUID` to distinct decimal hardware LUIDs, supply the ANGLE libraries, and run `cargo test -p ruvis --features texture-d3d11 --test texture_d3d11 -- --ignored --nocapture --test-threads=1`. Swap the adapters and repeat. Inspect the printed differences separately from the behavior assertions.
+
+## Reordering siblings
+
+Read the direct children with `Scene::child_order(parent)`. Pass a complete permutation to `Scene::reorder_children(parent, &order)`, including each direct child exactly once. Reordering preserves handles and node lifetimes. Handle insertion, removal and reparenting separately.

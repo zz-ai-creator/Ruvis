@@ -1,5 +1,7 @@
 # 独立 Release 性能测量
 
+[文档导航](README.zh-CN.md)
+
 [English](measurements.md) · [集成契约](integration.zh-CN.md) · [Windows 测量脚本](../tools/measure.ps1)
 
 在 Windows 交互桌面中从工作区根目录运行 PowerShell。保持窗口可见，测量期间避免输入。

@@ -1,5 +1,7 @@
 # Software rendering baseline
 
+[Documentation](README.md) · [简体中文](baseline.zh-CN.md)
+
 ```sh
 cargo run --locked --release -p ruvis --features ui --example baseline
 ```

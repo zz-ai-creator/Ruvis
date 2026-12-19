@@ -1,5 +1,7 @@
 # 软件渲染基准
 
+[文档导航](README.zh-CN.md) · [English](baseline.md)
+
 ```sh
 cargo run --locked --release -p ruvis --features ui --example baseline
 ```

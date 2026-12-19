@@ -1,5 +1,7 @@
 # Native style capabilities
 
+[Documentation](README.md)
+
 English · [Chinese (Simplified)](style-capabilities.zh-CN.md)
 
 The `ui` feature provides P0 and P1 as `native-style` revision 1. See the [API](style-api.md) and [behavior tests](../crates/ruvis/tests/style.rs). Clients own CSS syntax, selectors, variables, cascade and scripts. P2 uses `stacking` and `composition` revision 1.

@@ -1,5 +1,7 @@
 # 原生样式能力
 
+[文档导航](README.zh-CN.md)
+
 [English](style-capabilities.md) · 简体中文
 
 启用 `ui` 后，`native-style` 第 1 版提供 P0、P1。参见[接入方法](style-api.zh-CN.md)与[行为测试](../crates/ruvis/tests/style.rs)。客户端负责 CSS 语法、选择器、变量、层叠与脚本。P2 使用 `stacking` 和 `composition` 第 1 版。
