@@ -20,6 +20,7 @@ default-target = "x86_64-pc-windows-msvc"
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 
 [features]
+complex-scripts = ["ui", "parley/complex-scripts"]
 authoring = ["ui", "dep:i_overlay", "dep:moxcms"]
 media = ["ui", "image/gif", "image/png", "dep:avif-rust"]
 default = []
@@ -138,4 +139,8 @@ required-features = ["ui"]
 
 [[example]]
 name = "motion"
+required-features = ["desktop"]
+
+[[example]]
+name = "restore"
 required-features = ["desktop"]

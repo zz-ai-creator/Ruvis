@@ -99,6 +99,10 @@ impl Software {
     pub fn bytes(&self) -> usize {
         (self.used + self.scratch.capacity()) * 4
     }
+    #[cfg(feature = "desktop")]
+    pub(super) fn discard(&mut self) {
+        self.trim(self.limit);
+    }
     fn trim(&mut self, incoming: usize) {
         let available = self.limit.saturating_sub(incoming);
         if self.used + self.scratch.capacity() > available {

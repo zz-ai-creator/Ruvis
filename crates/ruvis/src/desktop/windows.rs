@@ -411,6 +411,11 @@ impl ApplicationHandler<Message> for Windows {
             self.clear_transfer()
         }
     }
+    fn memory_warning(&mut self, e: &ActiveEventLoop) {
+        for client in self.clients.iter_mut().flatten() {
+            client.memory_warning(e);
+        }
+    }
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
         #[cfg(windows)]
         for i in (0..self.clients.len()).rev() {
@@ -462,6 +467,7 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
         gpu: Default::default(),
         #[cfg(windows)]
         targets: Default::default(),
+        visibility: Default::default(),
         presentation: Default::default(),
         surface: None,
         window: None,

@@ -1312,6 +1312,23 @@ impl Scene {
                 .ok();
         }
     }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn trim_window_caches(&mut self) {
+        // Only derived data owned by this scene. Other windows may still
+        // need shared image sources, font registrations and device objects.
+        self.software.discard();
+        for n in self.nodes.values_mut() {
+            n.clear_layer();
+        }
+        self.fonts.cache = GlyphCache::new();
+        self.fonts.shapes = Default::default();
+        self.fonts.metrics = Default::default();
+        self.fonts.metric_order = Default::default();
+        #[cfg(windows)]
+        {
+            self.fonts.lcd = Default::default();
+        }
+    }
     /// Count of cached short text layouts and glyph images.
     pub fn text_cache_entries(&self) -> (usize, usize) {
         let count = self.fonts.cache.image_cache.len();

@@ -928,6 +928,40 @@ impl FontSystem {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "complex-scripts")]
+    #[test]
+    fn dictionary_word_boundaries_and_wrapping() {
+        let mut fonts = FontSystem::new();
+        for (text, expected) in [
+            ("中文分词需要词典", &[0, 6, 12, 18][..]),
+            ("日本語の文章こんにちは世界", &[0, 9, 12, 18, 33][..]),
+        ] {
+            let mut layout = fonts
+                .layout
+                .ranged_builder(&mut fonts.context, text, 1., false)
+                .build(text);
+            layout.break_all_lines(None);
+            let mut starts = Vec::new();
+            for line in layout.lines() {
+                for run in line.runs() {
+                    for cluster in run.clusters() {
+                        if cluster.is_word_boundary() {
+                            starts.push(cluster.text_range().start);
+                        }
+                    }
+                }
+            }
+            assert_eq!(starts, expected, "{text}");
+            let style = TextStyle {
+                wrap: true,
+                ..Default::default()
+            };
+            let paragraph = fonts.shape(text, 16., 400, &style, Some(64.));
+            assert!(paragraph.lines.len() > 1);
+            assert!(paragraph.lines.iter().all(|line| !line.glyphs.is_empty()));
+        }
+    }
+
     #[test]
     fn explicit_font_features_and_variable_axes() {
         let mut fonts = FontSystem::new();

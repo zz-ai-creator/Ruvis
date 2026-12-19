@@ -12,4 +12,12 @@ Declare windows in owner-first order at startup. Wake handles address individual
 
 See [window ownership](../crates/ruvis/examples/windows.rs) and [frame callbacks](../crates/ruvis/examples/frame.rs).
 
+## Minimized windows
+
+The desktop host stops presenting and scheduling visual ticks while a window is minimized or reported occluded. Application timers still run. On return, animations sample elapsed time without replaying skipped frames. Other windows keep their own schedules.
+
+After 30 seconds minimized, the host releases the software presentation surface. After five minutes it also drops rebuildable window caches, including text masks and scratch layers. A platform memory warning can trigger both steps early for minimized windows. Occlusion alone never starts these deadlines. Restoring cancels pending releases. Scene pixels, editor state, live assets and GPU contexts survive. The first successful software presentation after restoration covers the entire client area before damage-only updates resume.
+
+Run `cargo run -p ruvis --features desktop --example restore` on an interactive Windows desktop. The [two-window check](../crates/ruvis/examples/restore.rs) exercises timers, redraw suppression, a background change, restoration and resizing. For ANGLE, enable `desktop,gles` and pass a decimal adapter LUID after `--`. This check enables readback to verify pixels.
+
 [Platform backends and runtime checks](platforms.md) · [Pointer, keyboard and focus](input.md) · [Damage, caches and presentation](rendering.md)

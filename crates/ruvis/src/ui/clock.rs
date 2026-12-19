@@ -258,17 +258,34 @@ impl Scene {
             .chain(self.gesture_deadline())
             .min()
     }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn timer_deadline(&self) -> Option<Instant> {
+        self.clocks
+            .jobs
+            .values()
+            .filter(|j| j.run.is_some() && matches!(j.mode, Mode::Once | Mode::Repeat))
+            .map(|j| j.due)
+            .min()
+    }
     /// Dispatch due callbacks and sample motion groups. Return the combined count.
     pub fn tick(&mut self, now: Instant) -> usize {
+        self.tick_jobs(now, true)
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn tick_timers(&mut self, now: Instant) {
+        self.tick_jobs(now, false);
+    }
+    fn tick_jobs(&mut self, now: Instant, visual: bool) -> usize {
         let mut due: Vec<_> = self
             .clocks
             .jobs
             .iter()
             .filter(|(_, j)| {
-                (j.due <= now
-                    || (matches!(j.mode, Mode::Loop(last) if last != Some(now))
-                        && self.clocks.time.is_some()
-                        && now >= j.start))
+                (visual || matches!(j.mode, Mode::Once | Mode::Repeat))
+                    && (j.due <= now
+                        || (matches!(j.mode, Mode::Loop(last) if last != Some(now))
+                            && self.clocks.time.is_some()
+                            && now >= j.start))
                     && !matches!(j.mode, Mode::Timeline { paused: true, .. })
                     && j.run.is_some()
             })
@@ -278,8 +295,11 @@ impl Scene {
         if self.clocks.time.is_some() {
             self.clocks.time = Some(now)
         }
-        let mut count =
-            self.tick_motion(now) + usize::from(self.tick_edge(now)) + self.tick_gestures(now);
+        let mut count = if visual {
+            self.tick_motion(now) + usize::from(self.tick_edge(now)) + self.tick_gestures(now)
+        } else {
+            0
+        };
         for (_, id) in due {
             let Some(j) = self.clocks.jobs.get_mut(&id) else {
                 continue;

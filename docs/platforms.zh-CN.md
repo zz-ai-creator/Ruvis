@@ -11,6 +11,21 @@
 | macOS | ANGLE Metal | `libEGL.dylib` 和 `libGLESv2.dylib`，窗口需要主线程上的 AppKit 图层 |
 | 浏览器 | WebGL2 | 由浏览器决定图形实现，可能使用软件设备 |
 
+## Windows MSVC 运行时
+
+最终可执行程序选择 C 运行时（CRT）的链接方式。安装版沿用 Rust 默认的动态 CRT，安装程序需考虑目标机器的运行时依赖。便携版可显式选择静态 CRT。UI 编译方式、渲染后端、构建配置和体积优化均可独立选择。
+
+在两个干净的应用构建终端中分别验证。仅在便携版终端中先设置 `$env:RUSTFLAGS = '-C target-feature=+crt-static'`。应用已有 Rust 编译参数时，将该选项合并到已有配置。两次构建均显式指定目标，避免影响宿主工具。
+
+```powershell
+cargo build --locked --target x86_64-pc-windows-msvc -p ruvis --features desktop --example settings
+$exe = 'target/x86_64-pc-windows-msvc/debug/examples/settings.exe'
+dumpbin /dependents $exe
+& $exe --smoke
+```
+
+每次重新构建前先检查当前产物。冒烟测试会呈现窗口、局部重绘开关并验证窗口缩放。静态 CRT 产物仍可加载系统 DLL。需单独核查 ANGLE 等运行时加载的库，并在干净的目标系统上验证完整安装包。
+
 ## 验证原生路径
 
 ```sh

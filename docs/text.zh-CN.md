@@ -4,6 +4,17 @@
 
 标签使用 `Visual::Text`，段落参数由 `Scene::set_text_style` 设置。Parley 负责文字整形，Fontique 选择字体，Swash 栅格化字形。Windows 上符合条件的字体可使用 DirectWrite 遮罩。测量和绘制应使用相同的字体、字重、行高与宽度约束。
 
+## 词典分词
+
+在应用的 Ruvis 依赖上启用可选特性 `complex-scripts`，Parley 会将 ICU4X 词典编入程序，为中文、日文提供词边界，并为需要词典断行的文字提供断行支持。此特性默认关闭，开启时会启用 `ui` 并增加可执行文件体积。Cargo 会合并同一 Ruvis 包的依赖特性。
+
+```toml
+[features]
+dictionary = ["ruvis/complex-scripts"]
+```
+
+词典不提供字体或输入法。Ruvis 文本选择独立使用 Unicode 词边界，开启词典不会改变双击选词。
+
 ## 标签绕排与栅格化
 
 - 使用 `float-text` 第 1 版时，将容器和文档流中的 `Visual::Text` 子节点都设为 `Display::Block`，并启用 `TextStyle.wrap`。每行使用与其相交的左右浮动外边距盒之间的可用区间。整行被占满时，文字从最近的阻挡浮动底部继续。越过浮动区域后恢复全宽。布局、软件绘制和 GLES 共用逻辑断行与行起点。

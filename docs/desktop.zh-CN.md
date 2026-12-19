@@ -12,4 +12,12 @@
 
 参见[窗口所有权示例](../crates/ruvis/examples/windows.rs)和[帧回调](../crates/ruvis/examples/frame.rs)。
 
+## 窗口最小化
+
+桌面宿主在窗口最小化或系统报告遮挡时暂停呈现和动画刷新。应用定时器仍会运行。恢复时动画按已过时间采样，跳过中间帧。其他窗口独立调度。
+
+连续最小化 30 秒后，宿主释放软件呈现表面。5 分钟后再清理可重建的窗口缓存，包括文字掩码和临时图层。平台发出内存警告时，最小化窗口可以提前执行这两步。单纯遮挡不启动回收计时。还原会取消待执行的回收，场景像素、编辑状态、在用资源和 GPU 上下文保留。软件呈现首次成功覆盖整个客户区后才恢复局部更新。
+
+在交互式 Windows 桌面运行 `cargo run -p ruvis --features desktop --example restore`。[双窗口检查](../crates/ruvis/examples/restore.rs)覆盖定时器、暂停重绘、后台内容变化、还原和调整尺寸。验证 ANGLE 时启用 `desktop,gles`，在 `--` 后传入十进制适配器 LUID。该检查开启回读以验证像素。
+
 [平台后端与运行检查](platforms.zh-CN.md) · [指针、键盘与焦点](input.zh-CN.md) · [损伤、缓存与呈现](rendering.zh-CN.md)

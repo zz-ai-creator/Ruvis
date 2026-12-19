@@ -153,7 +153,53 @@ impl SoftwarePresentation {
         self.visible_copy_valid = true;
     }
 }
+#[derive(Default)]
+struct Visibility {
+    minimized: Option<Instant>,
+    occluded: bool,
+    released: bool,
+    trimmed: bool,
+    resample: bool,
+}
+impl Visibility {
+    const BUFFER: Duration = Duration::from_secs(30);
+    const CACHES: Duration = Duration::from_secs(300);
+    fn hidden(&self) -> bool {
+        self.occluded || self.minimized.is_some()
+    }
+    fn minimize(&mut self, hidden: bool, now: Instant) {
+        if hidden {
+            self.minimized.get_or_insert(now);
+        } else if self.minimized.take().is_some() {
+            self.released = false;
+            self.trimmed = false;
+            self.resample = true;
+        }
+    }
+    fn deadline(&self) -> Option<Instant> {
+        if self.trimmed {
+            return None;
+        }
+        self.minimized?.checked_add(if self.released {
+            Self::CACHES
+        } else {
+            Self::BUFFER
+        })
+    }
+    fn reclaim(&mut self, now: Instant, pressure: bool) -> (bool, bool) {
+        let Some(start) = self.minimized else {
+            return (false, false);
+        };
+        let age = now.saturating_duration_since(start);
+        let release = !self.released && (pressure || age >= Self::BUFFER);
+        let trim = !self.trimmed && (pressure || age >= Self::CACHES);
+        self.released |= release;
+        self.trimmed |= trim;
+        (release, trim)
+    }
+}
 struct Host<F, G> {
+    visibility: Visibility,
     presentation: SoftwarePresentation,
     fixed_scale: Option<f32>,
     decorated: bool,
@@ -250,13 +296,26 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         }
         e.exit();
     }
+    fn reclaim(&mut self, now: Instant, pressure: bool) {
+        let (release, trim) = self.visibility.reclaim(now, pressure);
+        if release {
+            self.surface = None;
+            self.presentation.invalidate();
+        }
+        if trim {
+            self.scene.trim_window_caches();
+        }
+    }
     fn draw(&mut self) -> Result<(), String> {
         #[cfg(windows)]
         if self.targets.closing {
             return Ok(());
         }
         let started = Instant::now();
-        let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
+        if self.visibility.hidden() {
+            return Ok(());
+        }
+        let Some(window) = &self.window else {
             return Ok(());
         };
         let size = window.inner_size();
@@ -274,6 +333,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     .unwrap_or_else(|| window.scale_factor() as f32),
             )
             .map_err(|e| format!("{e:?}"))?;
+        if core::mem::take(&mut self.visibility.resample) {
+            self.scene.tick(started);
+        }
         (self.before_render)(&mut self.scene);
         #[cfg(all(
             feature = "gles",
@@ -299,6 +361,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             stats
         } else {
             let stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
+            if self.surface.is_none() {
+                let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
+                self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
+            }
+            let surface = self.surface.as_mut().unwrap();
             surface.resize(w, h).map_err(|e| e.to_string())?;
             let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
             window.pre_present_notify();
@@ -369,7 +436,12 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
 impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationHandler<Message>
     for Host<F, G>
 {
+    fn memory_warning(&mut self, _: &ActiveEventLoop) {
+        self.reclaim(Instant::now(), true);
+    }
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
+        let now = Instant::now();
+        self.reclaim(now, false);
         if let Some(w) = &self.window {
             #[cfg(windows)]
             let pending = self.targets.poll(w);
@@ -385,7 +457,18 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 }
                 return;
             }
-            let now = Instant::now();
+            if self.visibility.hidden() {
+                self.scene.tick_timers(now);
+                let next = self
+                    .scene
+                    .timer_deadline()
+                    .into_iter()
+                    .chain(self.visibility.deadline())
+                    .chain(pending)
+                    .min();
+                e.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+                return;
+            }
             let ticked = self.scene.tick(now) > 0;
             let (request, next) = self.gate.poll(now);
             if ticked || request {
@@ -412,6 +495,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         }
     }
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.visibility = Default::default();
         self.adapter = None;
         self.ime_allowed = false;
         self.scene.dispatch(Input::Blur);
@@ -664,10 +748,16 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 ..
             } => self.key(event),
             WindowEvent::CloseRequested => self.request_close(e),
-            #[cfg(windows)]
             WindowEvent::Occluded(hidden) => {
+                self.visibility.occluded = hidden;
+                self.visibility.resample |= !hidden;
+                self.visibility.minimize(
+                    self.window.as_ref().unwrap().is_minimized() == Some(true),
+                    Instant::now(),
+                );
                 self.presentation.invalidate();
                 if hidden {
+                    #[cfg(windows)]
                     self.targets.hide();
                 } else {
                     self.window.as_ref().unwrap().request_redraw();
@@ -675,8 +765,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.presentation.invalidate();
+                let w = self.window.as_ref().unwrap();
+                let size = w.inner_size();
+                let minimized =
+                    size.width == 0 || size.height == 0 || w.is_minimized() == Some(true);
+                self.visibility.minimize(minimized, Instant::now());
                 #[cfg(windows)]
-                if self.window.as_ref().unwrap().is_minimized() == Some(true) {
+                if minimized {
                     self.targets.hide();
                 }
                 self.window.as_ref().unwrap().request_redraw()
@@ -784,6 +879,7 @@ fn run_frame_loop(
         gpu: Default::default(),
         #[cfg(windows)]
         targets: Default::default(),
+        visibility: Default::default(),
         presentation: SoftwarePresentation::default(),
         surface: None,
         window: None,
@@ -806,6 +902,67 @@ fn appearance(t: winit::window::Theme) -> crate::ui::Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retention_deadlines_are_local_and_cancel_on_restore() {
+        let mut a = Visibility::default();
+        let mut b = Visibility::default();
+        let start = Instant::now();
+        a.occluded = true;
+        assert!(a.hidden());
+        assert_eq!(a.deadline(), None);
+        assert_eq!(a.reclaim(start, true), (false, false));
+        a.occluded = false;
+        a.minimize(true, start);
+        a.minimize(true, start + Duration::from_secs(2));
+        let release = start + Visibility::BUFFER;
+        assert_eq!(a.deadline(), Some(release));
+        assert_eq!(
+            a.reclaim(release - Duration::from_nanos(1), false),
+            (false, false)
+        );
+        assert_eq!(a.reclaim(release, false), (true, false));
+        assert_eq!(a.deadline(), Some(start + Visibility::CACHES));
+        assert_eq!(b.deadline(), None);
+        a.minimize(false, release);
+        assert_eq!(a.reclaim(start + Visibility::CACHES, false), (false, false));
+        assert!(a.resample && !a.hidden());
+        b.minimize(true, start);
+        assert_eq!(b.reclaim(start + Visibility::CACHES, false), (true, true));
+        assert_eq!(b.deadline(), None);
+        assert_eq!(b.reclaim(start + Visibility::CACHES, true), (false, false));
+        a.minimize(true, release);
+        assert_eq!(a.reclaim(release, true), (true, true));
+        assert_eq!(a.deadline(), None);
+    }
+    #[test]
+    fn background_timers_survive_without_animation_wakes() {
+        use std::{cell::Cell, rc::Rc};
+        let mut scene = Scene::new(300, 200, 1.).unwrap();
+        let start = Instant::now();
+        scene.set_clock_time(Some(start));
+        let elapsed = Rc::new(Cell::new(0.));
+        let out = elapsed.clone();
+        scene
+            .animate(scene.root(), Duration::from_secs(2), move |_, _, p| {
+                out.set(p)
+            })
+            .unwrap();
+        let fired = Rc::new(Cell::new(false));
+        let mark = fired.clone();
+        scene
+            .timer(scene.root(), Duration::from_secs(1), false, move |_, _| {
+                mark.set(true)
+            })
+            .unwrap();
+        let due = start + Duration::from_secs(1);
+        assert_eq!(scene.timer_deadline(), Some(due));
+        scene.tick_timers(due);
+        assert!(fired.get());
+        assert_eq!(elapsed.get(), 0.);
+        assert_eq!(scene.timer_deadline(), None);
+        scene.tick(due);
+        assert_eq!(elapsed.get(), 0.5);
+    }
     #[test]
     fn restored_surface_requires_one_successful_full_present() {
         let mut presentation = SoftwarePresentation::default();

@@ -4,6 +4,17 @@
 
 Use `Visual::Text` for a label and `Scene::set_text_style` for paragraph settings. Parley shapes text, Fontique resolves faces and Swash rasterizes glyphs. Eligible Windows faces can use DirectWrite masks. Measure with the same family, weight, line height and width constraint used for drawing.
 
+## Dictionary segmentation
+
+Enable the optional `complex-scripts` feature on the application’s Ruvis dependency to embed ICU4X dictionaries through Parley. This enables dictionary word boundaries for Chinese and Japanese and dictionary-based line breaking where the script requires it. The feature enables `ui` and adds data to the executable. Cargo unifies it across dependencies on the same Ruvis package. It is off by default.
+
+```toml
+[features]
+dictionary = ["ruvis/complex-scripts"]
+```
+
+The feature does not supply fonts or an input method. Ruvis text selection uses separate Unicode word boundaries. Enabling the dictionaries does not change double-click selection.
+
 ## Label flow and rasterization
 
 - With `float-text` revision 1, set `Display::Block` on both the container and its in-flow `Visual::Text` child. Set `TextStyle.wrap` to true. Each line uses the interval between the intersecting left and right float margin boxes. If the full width is excluded, the next line starts below the nearest blocking float. Lines regain the full width once clear. Layout, software and GLES share logical breaks and origins.

@@ -4,6 +4,21 @@
 
 The default crate provides geometry without a window system. Enable `desktop` for a software window. The optional `gles` feature includes desktop support and loads ANGLE at runtime. A normal desktop application opts in with `Scene::prefer_angle(true)`. Check the actual renderer in the presented frame. The probe fails on fallback.
 
+## Windows MSVC runtime
+
+The final executable selects the C runtime (CRT). For an installer, keep Rust's default dynamic CRT and account for the runtime on the destination machine. A portable build can opt into the static CRT. UI compilation, rendering backend, release profile and size optimization remain independent choices.
+
+Build from separate, clean application shells. For the portable build only, set `$env:RUSTFLAGS = '-C target-feature=+crt-static'` before building. If the application already sets Rust flags, integrate the option there. Use the same explicit target for both builds so host tools retain their own settings.
+
+```powershell
+cargo build --locked --target x86_64-pc-windows-msvc -p ruvis --features desktop --example settings
+$exe = 'target/x86_64-pc-windows-msvc/debug/examples/settings.exe'
+dumpbin /dependents $exe
+& $exe --smoke
+```
+
+Inspect each binary before rebuilding. The smoke test presents a window, repaints a switch and verifies resizing. A static executable can still load system DLLs. Check runtime-loaded libraries such as ANGLE independently, and test the complete package on a clean destination system.
+
 ## Native
 
 Run each command in a separate build directory when testing library isolation.
