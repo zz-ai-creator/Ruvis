@@ -452,23 +452,7 @@ impl Editor {
         ) {
             let checkpoint =
                 self.controlled && self.pending.is_none() && !matches!(cmd, Preedit(..) | Cancel);
-            if checkpoint {
-                self.pending = Some(Box::new(Checkpoint {
-                    state: self.state.clone(),
-                    typing: self.typing,
-                    undo: self.undo.clone(),
-                    redo: self.redo.clone(),
-                }));
-            }
-            self.apply_command(cmd);
-            if checkpoint
-                && self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|v| v.state.text == self.state.text)
-            {
-                self.pending = None;
-            }
+            self.mutate(checkpoint, |e| e.apply_command(cmd));
             return;
         }
         let before = (self.state.anchor, self.state.pos);
@@ -477,6 +461,25 @@ impl Editor {
         }
         if before != (self.state.anchor, self.state.pos) {
             self.typing = None;
+        }
+    }
+    fn mutate(&mut self, checkpoint: bool, op: impl FnOnce(&mut Self)) {
+        if checkpoint {
+            self.pending = Some(Box::new(Checkpoint {
+                state: self.state.clone(),
+                typing: self.typing,
+                undo: self.undo.clone(),
+                redo: self.redo.clone(),
+            }));
+        }
+        op(self);
+        if checkpoint
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|v| v.state.text == self.state.text)
+        {
+            self.pending = None;
         }
     }
     fn apply_command(&mut self, cmd: Edit) {
@@ -868,6 +871,31 @@ impl Scene {
         let before = tracing.then(|| e.text().to_owned());
         e.apply(cmd);
         if before.is_some_and(|v| v != e.text()) {
+            self.record(Event::Edited(h));
+        }
+        self.refresh_field(h);
+        true
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn set_accessible_editor_value(&mut self, h: Handle, value: &str) -> bool {
+        let Some(e) = self.nodes.get_mut(&h.1).and_then(|n| n.editor.as_mut()) else {
+            return false;
+        };
+        if e.read_only || e.password || e.composing() {
+            return false;
+        }
+        let text = if e.is_multiline() {
+            lines(value)
+        } else {
+            clean(value)
+        };
+        if e.text() == text {
+            return true;
+        }
+        e.mutate(e.controlled && e.pending.is_none(), |e| {
+            e.replace(0..e.text().len(), &text, None)
+        });
+        if self.tracing() {
             self.record(Event::Edited(h));
         }
         self.refresh_field(h);
