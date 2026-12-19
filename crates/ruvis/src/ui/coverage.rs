@@ -11,8 +11,62 @@ pub(super) fn edge(distance: f32) -> f32 {
 }
 
 #[inline]
+pub(super) fn clip_mask(value: f32) -> f32 {
+    // Round normalized clip coverage to a half-precision mantissa before
+    // multiplying by the source, including ties to even.
+    if value < 1. / 16384. {
+        // Binary16 subnormals have constant spacing of 2^-24.
+        return (value * 16777216.).round_ties_even() / 16777216.;
+    }
+    let bits = value.to_bits();
+    f32::from_bits((bits + 0xfff + ((bits >> 13) & 1)) & !0x1fff)
+}
+
+#[inline]
 pub(super) fn band(outer: f32, inner: f32) -> f32 {
     (edge(outer) - edge(inner)).max(0.)
+}
+
+/// Evaluate a circular rounded-rectangle stroke on a 4x4 vertex grid.
+/// The diagonal in each strip runs from its top-left to bottom-right.
+/// Interpolating from the constant base of each triangle preserves the
+/// last bit of the normalized distance at half-covered pixels.
+pub(super) fn round_stroke([l, t, r, b]: [f32; 4], radius: f32, width: f32, x: f32, y: f32) -> f32 {
+    let outer = radius + 0.5;
+    let inv = outer.recip();
+    let u = (l + radius - x).max(x - (r - radius));
+    let v = (t + radius - y).max(y - (b - radius));
+    let strip = |dist: f32, along: f32, span: f32| {
+        let depth = outer - dist;
+        if along * outer < depth * span {
+            dist * inv
+        } else {
+            1. - depth / outer
+        }
+    };
+    let d = if u > 0. && v > 0. {
+        let dx = u * inv;
+        let dy = v * inv;
+        dx.mul_add(dx, dy * dy).sqrt()
+    } else if v > 0. {
+        let along = if y < t + radius {
+            x - l - radius
+        } else {
+            r - radius - x
+        };
+        strip(v, along, r - l - 2. * radius)
+    } else if u > 0. {
+        let along = if x < l + radius {
+            y - t - radius
+        } else {
+            b - radius - y
+        };
+        strip(u, along, b - t - 2. * radius)
+    } else {
+        0.
+    };
+    let inner = (radius - width - 0.5) / outer;
+    ((1. - d) * outer).clamp(0., 1.) * ((d - inner) * outer).clamp(0., 1.)
 }
 
 /// Scale all corners together when adjacent radii overlap.
@@ -54,22 +108,157 @@ pub(super) fn distance_edges(edges: [f32; 4], radii: [f32; 4], x: f32, y: f32) -
     a.max(b).min(0.) + (a.max(0.).powi(2) + b.max(0.).powi(2)).sqrt() - radius
 }
 
+// A rounded corner is rasterized as the band between the inner chord
+// and the outer octagon. Interpolate the unsnapped arc coordinates on
+// the snapped triangles, including the neighboring derivative lanes.
+fn arc_distance(radius: f32, point: Point, step: Point, center: Point) -> Option<f32> {
+    let outer = radius + 0.5;
+    let inner = radius - 0.5;
+    if inner <= 0. {
+        return None;
+    }
+    let diagonal = radius * (std::f32::consts::SQRT_2 - 1.) + 0.5;
+    let arc = [
+        [outer, 0.],
+        [inner, 0.],
+        [0., inner],
+        [0., outer],
+        [diagonal, outer],
+        [outer, diagonal],
+    ];
+    let grid = arc.map(|p| sub(snap_vertex(offset(center, p, 1.)), center));
+    for ids in [[0, 1, 5], [1, 5, 2], [5, 2, 4], [2, 4, 3]] {
+        let [a, b, c] = ids.map(|i| grid[i]);
+        let ab = sub(b, a);
+        let ac = sub(c, a);
+        let det = cross(ab, ac);
+        if det == 0. {
+            continue;
+        }
+        let weights = |p| {
+            let ap = sub(p, a);
+            [cross(ap, ac) / det, cross(ab, ap) / det]
+        };
+        let [s, t] = weights(point);
+        if s < 0. || t < 0. || s + t > 1. {
+            continue;
+        }
+        // Emit unit-circle coordinates at the vertices. The fragment
+        // derivative must extrapolate the same plane for helper lanes,
+        // even when their centers lie beyond the triangle boundary.
+        let [a, b, c] = ids.map(|i| [1. + arc[i][0] / radius, arc[i][1] / radius]);
+        let db = sub(b, a);
+        let dc = sub(c, a);
+        let field = |p| {
+            let [s, t] = weights(p);
+            let varying = |i: usize| dc[i].mul_add(t, db[i].mul_add(s, a[i]));
+            let u = varying(0);
+            let v = varying(1);
+            v.mul_add(v, u * (u - 2.))
+        };
+        let [x, y] = point;
+        let f = field(point);
+        let width = (field([x + step[0], y]) - f).abs() + (field([x, y + step[1]]) - f).abs();
+        return (width > 0.).then(|| f / width);
+    }
+    None
+}
+
+fn snap_vertex(p: Point) -> Point {
+    p.map(|v| (v * 256.).round_ties_even() / 256.)
+}
+
 // Project a square pixel onto the normal of an asymmetric rounded path.
 pub(super) fn path_cover(edges: [f32; 4], radii: [f32; 4], x: f32, y: f32, d: f32) -> f32 {
     if d.abs() < 0.71 && radii != [radii[0]; 4] {
         let [l, t, r, b] = edges;
-        for (rad, (u, v)) in radii.into_iter().zip([
-            (x - l, y - t),
-            (r - x, y - t),
-            (r - x, b - y),
-            (x - l, b - y),
+        // Estimate the screen derivative of the implicit conic over the
+        // same 2x2 fragment quad for all four lanes.
+        let step = |v: f32| if v.floor() as i32 & 1 == 0 { 1. } else { -1. };
+        for (rad, (cx, cy, sx, sy)) in radii.into_iter().zip([
+            (l, t, -1., -1.),
+            (r, t, 1., -1.),
+            (r, b, 1., 1.),
+            (l, b, -1., 1.),
         ]) {
-            if u < rad && v < rad && rad + d > 0. {
-                return edge(d * (rad + d) / (2. * rad - u - v));
+            let a = (x - cx) * sx + rad;
+            let b = (y - cy) * sy + rad;
+            if a > 0. && b > 0. {
+                // Rotate the template with the corner, so the triangle
+                // winding agrees at all four sides of the rectangle.
+                let frame = |p, q| if sx == sy { [p, q] } else { [q, p] };
+                if let Some(d) = arc_distance(
+                    rad,
+                    frame(a, b),
+                    frame(sx * step(x), sy * step(y)),
+                    frame(cx * sx - rad, cy * sy - rad),
+                ) {
+                    return edge(d);
+                }
+                let width = (2. * a + sx * step(x)).abs() + (2. * b + sy * step(y)).abs();
+                if width > 0. {
+                    return edge((a * a + b * b - rad * rad) / width);
+                }
             }
         }
     }
     edge(d)
+}
+
+// Device-space AA fringe of an affine rectangle. Raster hardware snaps
+// triangle vertices to 8 subpixel bits before interpolating edge coverage.
+pub(super) struct Quad {
+    outer: [Point; 4],
+    inner: [Point; 4],
+}
+impl Quad {
+    pub(super) fn new(world: sk::Transform, [l, t, r, b]: [f32; 4], scale: Point) -> Option<Self> {
+        if r - l <= scale[0] || b - t <= scale[1] {
+            return None;
+        }
+        let ring = |sign: f32| {
+            let dx = sign * scale[0] * 0.5;
+            let dy = sign * scale[1] * 0.5;
+            [
+                [l - dx, t - dy],
+                [r + dx, t - dy],
+                [r + dx, b + dy],
+                [l - dx, b + dy],
+            ]
+            .map(|[x, y]| {
+                let mut p = sk::Point::from_xy(x, y);
+                world.map_point(&mut p);
+                snap_vertex([p.x, p.y])
+            })
+        };
+        Some(Self {
+            outer: ring(1.),
+            inner: ring(-1.),
+        })
+    }
+    pub(super) fn coverage(&self, p: Point) -> f32 {
+        let mut value = 1f32;
+        // Indexed AA strip in clockwise corner numbering. The endpoints
+        // determine the diagonal on each side after subpixel snapping.
+        for (i, j) in [(0, 1), (2, 1), (2, 3), (3, 0)] {
+            let (a, b, c, d) = (self.outer[i], self.outer[j], self.inner[i], self.inner[j]);
+            let side = |u, v, w| cross(sub(v, u), sub(w, u));
+            let w = side(a, b, c);
+            let h = side(c, d, b);
+            if w == 0. || h == 0. {
+                continue;
+            }
+            // The diagonal from the inner start to the outer end splits
+            // the edge into two triangles with opposite constant bases.
+            let v = if side(c, b, p) * w < 0. {
+                side(a, b, p) / w
+            } else {
+                1. - side(c, d, p) / h
+            };
+            value = value.min(v);
+        }
+        value.max(0.)
+    }
 }
 
 fn sub(a: Point, b: Point) -> Point {
@@ -345,7 +534,59 @@ pub(super) fn stroke_join(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stroke_grid_respects_translation_and_thickness() {
+        for radius in [3., 4.5, 6., 9.] {
+            let sample = |x, y| super::round_stroke([0., 0., 48., 36.], radius, 2., x, y);
+            for x in [10., 15., 25., 37.] {
+                for (y, expected) in [(-1., 0.), (0., 0.5), (1., 1.), (2., 0.5), (3., 0.)] {
+                    assert!((sample(x, y) - expected).abs() < 1e-5);
+                    assert_eq!(sample(x, y), sample(48. - x, 36. - y));
+                    assert_eq!(
+                        sample(x, y),
+                        super::round_stroke([16., 8., 64., 44.], radius, 2., x + 16., y + 8.)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_and_vertex_rounding_use_even_ties() {
+        let step = 1. / 16777216.;
+        assert_eq!(super::clip_mask(step * 0.5), 0.);
+        assert_eq!(super::clip_mask(step * 1.5), step * 2.);
+        assert_eq!(super::clip_mask(0.5 + 1. / 4096.), 0.5);
+        assert_eq!(
+            super::snap_vertex([0.5 / 256., -1.5 / 256.]),
+            [0., -2. / 256.]
+        );
+    }
+
+    #[test]
+    fn arc_interpolation_is_translation_invariant() {
+        for r in [3., 7.25, 18., 30.] {
+            let point = [r * 0.6, r * 0.8];
+            let a = super::arc_distance(r, point, [1., -1.], [0.; 2]).unwrap();
+            let b = super::arc_distance(r, point, [1., -1.], [32., 64.]).unwrap();
+            assert!(a.abs() < 0.01 && (a - b).abs() < 0.001);
+        }
+    }
+
     use super::*;
+    #[test]
+    fn device_fringe_is_orientation_independent() {
+        for scale in [1., -1.] {
+            let transform = sk::Transform::from_row(scale, 0., 0., 1., 32., 12.);
+            let q = Quad::new(transform, [-10., -5., 10., 5.], [1., 1.]).unwrap();
+            assert_eq!(q.coverage([32., 12.]), 1.);
+            assert_eq!(q.coverage([32., 7.]), 0.5);
+            assert_eq!(q.coverage([42., 12.]), 0.5);
+            assert_eq!(q.coverage([43., 12.]), 0.);
+        }
+        assert!(Quad::new(sk::Transform::identity(), [0., 0., 0.5, 3.], [1., 1.]).is_none());
+    }
+
     #[test]
     fn fractional_ring_matches_parallel_curve() {
         for scale in [0.75, 1.25, 1.5, 1.75, 2.25] {

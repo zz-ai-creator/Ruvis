@@ -66,7 +66,8 @@ fn gradient_threshold(x: i32, y: i32, tile: i32) -> f32 {
     let y = y.rem_euclid(tile - 2);
     let y = if y == tile - 3 { y + 2 } else { y };
     let bits = |n: i32| ((n & 1) << 4) | ((n & 2) << 1) | ((n & 4) >> 2);
-    ((bits(x) | (bits(y) << 1)) as f32 + 0.5) / 64.
+    let level = ((bits(x) | (bits(y) << 1)) as f32 + 0.5) / 64.;
+    (level * 255.).round() / 255.
 }
 
 impl BackgroundGradient {
@@ -107,6 +108,26 @@ impl BackgroundGradient {
         ]))
     }
 }
+// Effective UNORM8 transition model measured on independent opaque ramps
+// in Chrome/ANGLE. This approximates the combined shader and framebuffer
+// rounding, not an IEEE half cast after every arithmetic operation.
+fn quantize_channel(value: f32, threshold: f32) -> u32 {
+    let v = value + threshold;
+    let boundary = v.round();
+    // Express the distance to the transition in normalized half ULPs.
+    // The upper binade alternates with the low bit of the destination code.
+    let normalized = ((boundary - 0.5) / 255.).max(1. / 16384.);
+    let binade = f32::from_bits(normalized.to_bits() & 0x7f800000);
+    let ulp = binade / 1024.;
+    let offset = if binade >= 0.5 {
+        let parity = (boundary as u32 & 1) as f32;
+        ulp * (5. - 2. * parity) / 64.
+    } else {
+        ulp.min(1. / 8192.) / 16.
+    };
+    (v.mul_add(65536. / 65535., -255. * offset)).clamp(0., 255.) as u32
+}
+
 impl LinearGradient {
     fn sample(self, rect: Rect, x: f32, y: f32, accent: u32, threshold: f32) -> Ink {
         let [l, t, r, b] = rect.edges().map(|v| v as f32);
@@ -120,11 +141,12 @@ impl LinearGradient {
         if alpha(self.from) == 255 && alpha(self.to) == 255 {
             let a = solid(self.from, accent);
             let b = solid(self.to, accent);
-            let t = u.clamp(0., 1.);
+            // Small forward stop bias measured independently of ramp length.
+            let t = (u + 1e-5).clamp(0., 1.);
             let channel = |shift: u32| {
                 let from = ((a >> shift) & 255) as f32;
                 let to = ((b >> shift) & 255) as f32;
-                (from + (to - from) * t + threshold) as u32
+                quantize_channel((to - from).mul_add(t, from), threshold)
             };
             return Ink::Rgb(channel(16) << 16 | channel(8) << 8 | channel(0));
         }
@@ -230,8 +252,20 @@ fn border_ink(colors: [Ink; 4], local: Rect, widths: [f32; 4], p: sk::Point, acc
     if delta >= 0.5 {
         return colors[side];
     }
-    let coverage = ((0.5 + delta) * 255.).round() / 255.;
-    mix_ink(colors[second], colors[side], coverage, accent)
+    // Horizontal borders are painted first. Composite the vertical side
+    // over them with independently quantized premultiplied channels.
+    let (base, over, t) = if side % 2 == 1 {
+        (second, side, 0.5 + delta)
+    } else {
+        (side, second, 0.5 - delta)
+    };
+    if alpha(colors[base]) == 255 && alpha(colors[over]) == 255 {
+        let mut rgb = solid(colors[base], accent);
+        blend_single(&mut rgb, premultiplied(colors[over], accent, 1.), t);
+        Ink::Rgb(rgb)
+    } else {
+        mix_ink(colors[base], colors[over], t, accent)
+    }
 }
 // Fold opacity into a single solid paint before quantizing the source.
 // Multiple paints must first flatten into a group at full precision.
@@ -257,11 +291,27 @@ pub(super) fn premultiplied(ink: Ink, accent: u32, opacity: f32) -> [u8; 4] {
     [r, g, b, 255].map(|v| (v as f32 * a).round() as u8)
 }
 
+// Opaque direct draws use coverage as a blend factor. A translucent
+// premultiplied layer also passes through the color attachment conversion.
+fn resolve_channel(channel: u8, coverage: f32, alpha: u8) -> u32 {
+    let value = channel as f32 * coverage;
+    if alpha == 255 {
+        value.round() as u32
+    } else {
+        quantize_channel(value, 0.5)
+    }
+}
+
 fn blend_single(dst: &mut u32, src: [u8; 4], coverage: f32) {
-    let [r, g, b, a] = src;
-    let inv = 255 - (a as f32 * coverage).round() as u32;
+    let inv = 255 - resolve_channel(src[3], coverage, src[3]);
+    blend_premul(dst, src, coverage, inv);
+}
+
+fn blend_premul(dst: &mut u32, src: [u8; 4], coverage: f32, inv: u32) {
+    let [r, g, b, _] = src;
     let ch = |v: u8, shift: u32| {
-        (v as f32 * coverage).round() as u32 + (((*dst >> shift) & 255) * inv + 127) / 255
+        (resolve_channel(v, coverage, src[3]) + (((*dst >> shift) & 255) * inv + 127) / 255)
+            .min(255)
     };
     *dst = ch(r, 16) << 16 | ch(g, 8) << 8 | ch(b, 0);
 }
@@ -367,12 +417,10 @@ impl RectShadow {
         let mut integral: Vec<_> = (0..n)
             .map(|i| {
                 let d = ((i as f32 + 0.5) / n as f32 - 0.5) * 3.;
-                // Normalize A8 texels to the sampler's ten fraction bits.
-                let a = (shadow_coverage(d, 1.) * 255.).round() / 255.;
-                f32::from_bits((a.to_bits() + 0x1000) & !0x1fff)
+                (shadow_coverage(d, 1.) * 255.).round()
             })
             .collect();
-        integral[0] = 1.;
+        integral[0] = 255.;
         integral[n - 1] = 0.;
         Self {
             edges: [l - spread, t - spread, r + spread, b + spread],
@@ -383,7 +431,12 @@ impl RectShadow {
 
     fn coverage(&self, x: f32, y: f32) -> f32 {
         let half = self.integral.len() as f32 * 0.5;
-        let sample = |d: f32| ShadowProfile::linear(&self.integral, half + d * self.scale);
+        // Bilinear sampling uses eight fractional bits in texel space.
+        // Quantize the coordinate, not the A8 values or filtered product.
+        let sample = |d: f32| {
+            let u = half + d * self.scale;
+            ShadowProfile::linear(&self.integral, (u * 256.).round_ties_even() / 256.) / 255.
+        };
         let axis = |a: f32, b: f32| {
             if (a + b) * self.scale <= -2. * half {
                 sample(a.max(b))
@@ -392,9 +445,7 @@ impl RectShadow {
             }
         };
         let [l, t, r, b] = self.edges;
-        // Drop excess product precision only after filtering both axes.
-        let value = axis(l - x, x - r) * axis(t - y, y - b);
-        f32::from_bits(value.to_bits() & !0x1fff)
+        axis(l - x, x - r) * axis(t - y, y - b)
     }
 }
 
@@ -1451,9 +1502,17 @@ impl Scene {
                                 let mut p = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
                                 inverse.map_point(&mut p);
                                 let px = p.x;
-                                let outer = distance_edges(outline.edges, outline.radii, px, p.y);
-                                let inside = distance_edges(inner, radii, px, p.y);
-                                let edge = coverage::band(outer, inside);
+                                let radius = outline.radii[0];
+                                let edge =
+                                    if outline.radii == [radius; 4] && radius >= w + 0.5 && w >= 1.
+                                    {
+                                        coverage::round_stroke(outline.edges, radius, w, px, p.y)
+                                    } else {
+                                        let outer =
+                                            distance_edges(outline.edges, outline.radii, px, p.y);
+                                        let inside = distance_edges(inner, radii, px, p.y);
+                                        coverage::band(outer, inside)
+                                    };
                                 if edge > 0. {
                                     blend(
                                         &mut self.pixels[y as usize * stride + x as usize],
@@ -1480,10 +1539,11 @@ impl Scene {
                                 let mut p =
                                     sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
                                 mask.inverse.map_point(&mut p);
-                                let coverage =
-                                    coverage::edge(distance_edges(
-                                        mask.edges, mask.radii, p.x, p.y,
-                                    )) * mask.radial.map_or(1., |m| m.coverage(p.x, p.y));
+                                let coverage = coverage::edge(distance_edges(
+                                    mask.edges, mask.radii, p.x, p.y,
+                                )) * mask
+                                    .radial
+                                    .map_or(1., |m| m.coverage(mask.edges, p.x, p.y));
                                 let color = *dst;
                                 *dst = old;
                                 blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
@@ -1516,7 +1576,7 @@ impl Scene {
                                 blend_single(
                                     &mut self.pixels[y as usize * stride + x as usize],
                                     color,
-                                    clip * fill,
+                                    coverage::clip_mask(clip) * fill,
                                 );
                             }
                         }
@@ -1712,6 +1772,11 @@ impl Scene {
                 && node.border_colors.is_none()
                 && node.editor.is_none()
                 && node.gradient.is_none();
+            let fringe = if aa_rect {
+                coverage::Quad::new(node.world, [ll + phase, tt, rr + phase, bb], footprint)
+            } else {
+                None
+            };
             let sample = |x: i32, y: i32, shadow: bool| {
                 let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
                 if !transformed {
@@ -1753,10 +1818,14 @@ impl Scene {
                             if let Some(mask) = &rect {
                                 let coverage =
                                     mask.coverage(px - sh.x * self.scale, py - sh.y * self.scale);
-                                blend_single(
+                                // A filtered mask modulates the destination by the
+                                // inverse alpha before conversion to UNORM8.
+                                let inv = (255. - shadow_color[3] as f32 * coverage).round() as u32;
+                                blend_premul(
                                     &mut self.pixels[y as usize * stride + x as usize],
                                     shadow_color,
                                     coverage,
+                                    inv,
                                 );
                                 continue;
                             }
@@ -1925,7 +1994,9 @@ impl Scene {
                         };
                         if let Some(src) = source {
                             let d = distance(local, radii, p.x, p.y);
-                            let mut coverage = if aa_rect {
+                            let mut coverage = if let Some(quad) = &fringe {
+                                quad.coverage([x as f32 + 0.5, y as f32 + 0.5])
+                            } else if aa_rect {
                                 let dx = (p.x - ll).min(rr - p.x) / footprint[0];
                                 let dy = (p.y - tt).min(bb - p.y) / footprint[1];
                                 (0.5 + dx.min(dy)).clamp(0., 1.)
@@ -1961,7 +2032,9 @@ impl Scene {
                             && n.decoration.border.is_none()
                             && n.border_colors.is_none()
                         {
-                            let coverage = if rotated {
+                            let coverage = if let Some(quad) = &fringe {
+                                quad.coverage([x as f32 + 0.5, y as f32 + 0.5])
+                            } else if rotated {
                                 let horizontal = (p.x - ll).min(rr - p.x) / footprint[0];
                                 let vertical = (p.y - tt).min(bb - p.y) / footprint[1];
                                 (0.5 + horizontal.min(vertical)).clamp(0., 1.)
@@ -2002,10 +2075,7 @@ impl Scene {
                             let border = n.decoration.border.unwrap();
                             if rim >= 1. {
                                 *dst = solid(border, accent);
-                            } else if n.disabled
-                                && ink == Ink::Rgb(0xeeeeee)
-                                && border == Ink::Rgb(0xd0d0d0)
-                            {
+                            } else if n.disabled && n.themed_button {
                                 let layer = coverage::gray_layers(&[
                                     (169, 51, face),
                                     (239, 77, face),
@@ -2517,6 +2587,9 @@ mod tests {
         for y in 0..8 {
             for x in 0..8 {
                 let t = super::gradient_threshold(x, y, 288);
+                for code in 0..=255 {
+                    assert_eq!(super::quantize_channel(code as f32, t), code);
+                }
                 seen[(64. * t) as usize] = true;
                 assert_eq!(t, super::gradient_threshold(x + 8, y + 286, 288));
             }

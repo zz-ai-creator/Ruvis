@@ -19,6 +19,18 @@ impl Role {
     }
 }
 impl Scene {
+    /// Enable the system button's layered disabled paint while the host
+    /// is using user-agent colors. Turn it off for author-specified paint.
+    pub fn set_button_theme(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.themed_button != enabled {
+            n.themed_button = enabled;
+            self.invalidate_control(Some(h));
+        }
+        Ok(())
+    }
+
     /// Use the system-style indicator on an empty or panel control.
     pub fn set_native_appearance(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;

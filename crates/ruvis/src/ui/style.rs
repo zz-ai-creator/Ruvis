@@ -17,6 +17,25 @@ pub struct RadialMask {
     pub alpha: [f32; 2],
 }
 
+#[cfg(test)]
+#[test]
+fn radial_coordinates_preserve_stops_and_off_center_placement() {
+    let mask = RadialMask {
+        center: [0.25, 0.5],
+        offset: [1., -2.],
+        radii: [2., 6.],
+        alpha: [1., 0.],
+    };
+    for scale in [1., 1.25, 1.5, 2.] {
+        let bounds = [12., 10., 12. + 40. * scale, 10. + 30. * scale];
+        let m = mask.resolve(bounds, scale);
+        for (r, a) in [(0., 1.), (2., 1.), (3., 0.75), (6., 0.), (8., 0.)] {
+            let x = 12. + (11. + r) * scale;
+            assert!((m.coverage(bounds, x, 10. + 13. * scale) - a).abs() < 1e-5);
+        }
+    }
+}
+
 impl RadialMask {
     fn valid(self) -> bool {
         self.center
@@ -39,9 +58,23 @@ impl RadialMask {
             ..self
         }
     }
-    pub(super) fn coverage(self, x: f32, y: f32) -> f32 {
-        let d = ((x - self.center[0]).powi(2) + (y - self.center[1]).powi(2)).sqrt();
-        let t = ((d - self.radii[0]) / (self.radii[1] - self.radii[0])).clamp(0., 1.);
+    pub(super) fn coverage(self, [l, t, r, b]: [f32; 4], x: f32, y: f32) -> f32 {
+        // Interpolate normalized texture coordinates from the far vertex
+        // of the mask quad. Keep the gradient in unit-circle space through
+        // the length operation, with no intermediate device-pixel rounding.
+        let [inner, outer] = self.radii;
+        let coord = |p: f32, c: f32, lo: f32, hi: f32| {
+            if hi <= lo {
+                return (p - c) / outer;
+            }
+            let end = (hi - c) / outer;
+            let start = (lo - c) / outer;
+            end - (hi - p) * ((end - start) / (hi - lo))
+        };
+        let dx = coord(x, self.center[0], l, r);
+        let dy = coord(y, self.center[1], t, b);
+        let d = (dx * dx + dy * dy).sqrt();
+        let t = ((d - inner / outer) / ((outer - inner) / outer)).clamp(0., 1.);
         self.alpha[0] + (self.alpha[1] - self.alpha[0]) * t
     }
 }
