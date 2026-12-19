@@ -223,3 +223,29 @@ fn repeated_batch_reuses_program_until_mutation() {
     }
     assert_eq!(c.sync(&mut s, h).unwrap(), CanvasSubmission::Bitmap);
 }
+
+#[test]
+fn translucent_integer_rects_match_general_coverage() {
+    let mut fast = Canvas2D::new(47, 31).unwrap();
+    let mut reference = Canvas2D::new(47, 31).unwrap();
+    for (area, alpha) in [
+        ([-4., 5., 18., 32.], 0.75),
+        ([8., 11., 22., 12.], 0.3),
+        ([49., 23., -38., -21.], 0.63),
+        ([48., 8., 9., 2.], 0.8),
+    ] {
+        for c in [&mut fast, &mut reference] {
+            c.state.fill = Brush::Solid([41, 227, 133, 189]);
+            c.state.alpha = alpha;
+        }
+        fast.fill_rect(area);
+        reference.begin_path();
+        reference.rect(area);
+        reference.rect([80., 80., 2., 2.]);
+        reference.fill(FillRule::Winding);
+        assert_eq!(
+            fast.get_image_data([0, 0], fast.size()).unwrap(),
+            reference.get_image_data([0, 0], reference.size()).unwrap()
+        );
+    }
+}

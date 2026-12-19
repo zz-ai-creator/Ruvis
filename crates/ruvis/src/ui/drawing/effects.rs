@@ -18,20 +18,30 @@ impl Graphic {
         }
         Ok(pad as u32)
     }
-    fn paint(
-        &self,
-        dest: &mut Pixmap,
-        world: Matrix,
-        accent: u32,
-        bounds: Box2,
-        cache: &mut LayerCache,
-        id: u64,
-    ) -> Result<(), Error> {
-        if self.opacity == 0. {
-            return Ok(());
+    // Device-aligned rectangles have binary coverage. Other clips keep their A8 masks.
+    fn scissor(&self, world: Matrix, size: [u32; 2]) -> Option<Option<Rect>> {
+        if !self.effects.is_empty() {
+            return None;
         }
-        let scale = world.sx;
-        let pad = self.halo(scale)?;
+        let mut region = Rect::new(0, 0, size[0] as i32, size[1] as i32);
+        for (path, _) in &self.clips {
+            let device = path.clone().transform(world.pre_concat(self.transform))?;
+            let b = primitives::effects::axis_rect(&device)?;
+            if b.iter().any(|v| v.fract() != 0.) {
+                return None;
+            }
+            let [l, t, r, b] = b.map(|v| v as i32);
+            region = region.and_then(|a| a.intersection(Rect::new(l, t, r, b)?));
+        }
+        Some(region)
+    }
+    fn layer_space(
+        &self,
+        bounds: Box2,
+        world: Matrix,
+        [width, height]: [u32; 2],
+        pad: u32,
+    ) -> (i32, i32, u32, u32, bool) {
         // Small objects keep one local raster origin across all target tiles.
         // Large objects only need the tile and the filter support around it.
         let [l, t, r, b] = bounds.mapped(world).expand(self.fringe() + 1.).0;
@@ -48,22 +58,30 @@ impl Graphic {
             (
                 -(pad as i32),
                 -(pad as i32),
-                dest.width() + 2 * pad,
-                dest.height() + 2 * pad,
+                width + 2 * pad,
+                height + 2 * pad,
             )
         };
+        (x, y, w, h, compact)
+    }
+    fn isolate(
+        &self,
+        [width, height]: [u32; 2],
+        world: Matrix,
+        accent: u32,
+        bounds: Box2,
+        cache: &mut LayerCache,
+        id: u64,
+    ) -> Result<(i32, i32, Arc<primitives::RasterLayer>), Error> {
+        let scale = world.sx;
+        let pad = self.halo(scale)?;
+        let (x, y, w, h, compact) = self.layer_space(bounds, world, [width, height], pad);
         if w as u64 * h as u64 > 8_000_000 {
             return Err(Error::Surface);
         }
-        let style = sk::PixmapPaint {
-            opacity: self.opacity,
-            blend_mode: self.blend,
-            ..Default::default()
-        };
         if compact && let Some(layer) = cache.layers.get(&id) {
             cache.hits += 1;
-            dest.draw_pixmap(x, y, layer.as_ref(), &style, Matrix::identity(), None);
-            return Ok(());
+            return Ok((x, y, layer.clone()));
         }
         let t = world
             .pre_concat(self.transform)
@@ -83,24 +101,29 @@ impl Graphic {
             }
             group.apply_mask(&mask);
         }
-        dest.draw_pixmap(x, y, group.as_ref(), &style, Matrix::identity(), None);
-        if compact && cache.bytes + group.data().len() <= 16 * 1024 * 1024 {
-            cache.bytes += group.data().len();
-            cache.layers.insert(id, group);
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let layer = Arc::new(primitives::RasterLayer {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            pixels: group,
+        });
+        let bytes = layer.pixels.data().len();
+        if compact && cache.bytes + bytes <= 16 * 1024 * 1024 {
+            cache.bytes += bytes;
+            cache.layers.insert(id, layer.clone());
         }
-        Ok(())
+        Ok((x, y, layer))
     }
 }
 #[derive(Default)]
 pub(super) struct LayerCache {
-    layers: HashMap<u64, Pixmap>,
+    layers: HashMap<u64, Arc<primitives::RasterLayer>>,
     pub(super) bytes: usize,
     pub(super) hits: usize,
 }
 impl LayerCache {
     pub(super) fn forget(&mut self, id: u64) {
         if let Some(layer) = self.layers.remove(&id) {
-            self.bytes -= layer.data().len();
+            self.bytes -= layer.pixels.data().len();
         }
     }
 }
@@ -143,9 +166,84 @@ impl Drawing {
         let mut target = Pixmap::new(w, h).ok_or(Error::Surface)?;
         for id in ids {
             let item = &self.items[id];
-            item.g
-                .paint(&mut target, view, accent, item.bounds, cache, *id)?
+            let (x, y, layer) = item
+                .g
+                .isolate([w, h], view, accent, item.bounds, cache, *id)?;
+            target.draw_pixmap(
+                x,
+                y,
+                layer.pixels.as_ref(),
+                &sk::PixmapPaint {
+                    opacity: item.g.opacity,
+                    blend_mode: item.g.blend,
+                    ..Default::default()
+                },
+                Matrix::identity(),
+                None,
+            );
         }
         Ok((target, ids.len()))
+    }
+}
+
+impl Drawing {
+    pub(super) fn segments(
+        &self,
+        view: Matrix,
+        size: [u32; 2],
+        scale: f32,
+        accent: u32,
+        ids: &[u64],
+        cache: &mut LayerCache,
+    ) -> Result<Option<Visual>, Error> {
+        use primitives::{Geometry, Packet, Segment};
+        if ids.len() > 4096
+            || ids
+                .iter()
+                .any(|id| self.items[id].g.blend != BlendMode::SourceOver)
+            || !ids.iter().any(|id| {
+                let g = &self.items[id].g;
+                g.scissor(view, size).is_some()
+            })
+        {
+            return Ok(None);
+        }
+        let mut parts = Vec::new();
+        let mut retained = 0usize;
+        for id in ids {
+            let item = &self.items[id];
+            let g = &item.g;
+            // Keep fractional silhouettes on the same coverage grid as the
+            // isolated layers. Rounding their extents would move the artwork.
+            if item.bounds.mapped(view).0.iter().all(|v| v.fract() == 0.)
+                && let Some(scissor) = g.scissor(view, size)
+            {
+                let Some(scissor) = scissor else { continue };
+                let raw = view.pre_concat(g.transform);
+                let t = raw.post_scale(1. / scale, 1. / scale);
+                let (x, y, w, h, _) = g.layer_space(item.bounds, view, size, g.halo(view.sx)?);
+                let packet = Packet(g.parts.iter().map(|v| (v.clone(), t)).collect());
+                parts.push(Segment::Paths(
+                    Vector(Arc::new(Geometry::Packet(packet))),
+                    g.opacity,
+                    [x, y, w as i32, h as i32],
+                    raw.post_translate(-(x as f32), -(y as f32)),
+                    (!g.clips.is_empty()).then_some(scissor),
+                ));
+            } else {
+                let (x, y, raster) = g.isolate(size, view, accent, item.bounds, cache, *id)?;
+                retained += raster.pixels.data().len();
+                if retained > size[0] as usize * size[1] as usize * 8
+                    || raster.pixels.width().max(raster.pixels.height()) > 512
+                {
+                    return Ok(None);
+                }
+                parts.push(Segment::Layer(raster, x, y, g.opacity));
+            }
+        }
+
+        Ok(Some(Visual::Vector(Vector(Arc::new(Geometry::Mixed(
+            parts,
+        ))))))
     }
 }

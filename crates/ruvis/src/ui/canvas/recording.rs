@@ -28,6 +28,77 @@ impl Canvas2D {
         c.recording = Some(Recording::default());
         Ok(c)
     }
+    fn sync_bitmap(&self, scene: &mut Scene, node: Handle) -> bool {
+        // Only one-to-one backing stores admit exact texel damage. A scaled
+        // image can involve a wider filter footprint and needs normal invalidation.
+        let n = scene.nodes.get_mut(&node.1).unwrap();
+        let new = &self.pixels;
+        if !scene.dirty
+            && !n.native
+            && n.editor.is_none()
+            && !n.transformed
+            && n.surface_base.is_none()
+            && n.image_box.as_deref().copied().unwrap_or_default() == [[0.; 4]; 2]
+            && let Some(draw) = n.draw
+            && let Some(local) = n.local
+            && let Visual::Picture(a) = &mut n.visual
+            && let Source::Bitmap(old) = a.0.as_ref()
+            && old.width() == new.width()
+            && old.height() == new.height()
+            && n.fit
+                .mapping(
+                    new.width() as f32,
+                    new.height() as f32,
+                    a.intrinsic_size(),
+                    scene.scale,
+                    n.image_position,
+                )
+                .is_identity()
+        {
+            let [x, y, r, b] = local.edges();
+            if r - x == new.width() as i32 && b - y == new.height() as i32 {
+                if self
+                    .resources
+                    .snapshot
+                    .get()
+                    .is_some_and(|im| Arc::ptr_eq(&im.0, &a.0))
+                {
+                    return true;
+                }
+                let width = new.width() as usize;
+                let delta = primitives::images::delta(old.data(), new.data(), width);
+                if let Some([l, t, right, bottom]) = delta {
+                    if let Some(rect) = Rect::new(
+                        x + l as i32,
+                        y + t as i32,
+                        x + right as i32,
+                        y + bottom as i32,
+                    )
+                    .and_then(|v| v.intersection(draw.clip))
+                    {
+                        scene.damage.invalidate(rect);
+                    }
+                    // Only an exclusively owned scene image can be updated in place.
+                    // A retained snapshot or another scene must keep its old pixels.
+                    if self.resources.snapshot.get().is_none()
+                        && let Some(Source::Bitmap(dst)) = Arc::get_mut(&mut a.0)
+                    {
+                        for row in t..bottom {
+                            let bytes = (row * width + l) * 4..(row * width + right) * 4;
+                            dst.data_mut()[bytes.clone()].copy_from_slice(&new.data()[bytes]);
+                        }
+                        self.resources.update(|s| s.buffer_reuses += 1);
+                    } else {
+                        *a = self.snapshot();
+                    }
+                    n.clear_layer();
+                    scene.record(Event::Visual(node));
+                }
+                return true;
+            }
+        }
+        false
+    }
     /// Update an explicitly sized scene leaf. Use backing size / scene scale
     /// for its logical dimensions. No renderer calls or GPU readbacks are made.
     pub fn sync(&self, scene: &mut Scene, node: Handle) -> Result<CanvasSubmission, Error> {
@@ -45,6 +116,37 @@ impl Canvas2D {
                     if let Visual::Vector(current) = &scene.nodes[&node.1].visual
                         && Arc::ptr_eq(&current.0, &program.0)
                     {
+                        return Ok(kind);
+                    }
+                    let n = &scene.nodes[&node.1];
+                    if !scene.dirty
+                        && !n.native
+                        && !n.transformed
+                        && n.surface_base.is_none()
+                        && let Some(draw) = n.draw
+                        && let Visual::Vector(previous) = &n.visual
+                        && let (
+                            primitives::Geometry::Canvas(old),
+                            primitives::Geometry::Canvas(next),
+                        ) = (previous.0.as_ref(), program.0.as_ref())
+                        && let Some(area) = next.appended_damage(old, n, scene.scale)
+                    {
+                        if let Some(r) = area.intersection(draw.clip) {
+                            scene.damage.invalidate(r);
+                        }
+                        let first = old.count;
+                        let n = scene.nodes.get_mut(&node.1).unwrap();
+                        if let Some(layer) = n.layer.as_mut()
+                            && [layer.width(), layer.height()] == next.size
+                            && n.layer_density == 1
+                            && n.editor.is_none()
+                        {
+                            super::program::replay(&r.ops[first..], layer);
+                        } else {
+                            n.clear_layer();
+                        }
+                        n.visual = Visual::Vector(program.clone());
+                        scene.record(Event::Visual(node));
                         return Ok(kind);
                     }
                     (Visual::Vector(program.clone()), kind)
@@ -72,6 +174,9 @@ impl Canvas2D {
                 CanvasSubmission::Paths(r.packet.0.len()),
             )
         } else {
+            if self.sync_bitmap(scene, node) {
+                return Ok(CanvasSubmission::Bitmap);
+            }
             (Visual::Picture(self.snapshot()), CanvasSubmission::Bitmap)
         };
         let n = &scene.nodes[&node.1];

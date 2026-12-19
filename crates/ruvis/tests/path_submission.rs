@@ -168,8 +168,9 @@ fn path_backend() {
         d.sync_paths(&mut s, h, [256, 128], Camera::default())
             .unwrap();
         let stats = renderer.render(&mut s, false).unwrap();
-        assert_eq!(stats.gpu_paths, 0);
-        assert!(stats.gpu_layer_bytes > 0);
+        assert!(stats.gpu_paths > 0);
+        assert_eq!(stats.gpu_layer_bytes, 0);
+        assert!(stats.gpu_isolations > 0);
     }
 }
 
@@ -359,4 +360,271 @@ fn native_viewport_is_independent_of_adjacent_canvas_and_surface() {
         s.render().unwrap();
         assert_eq!(samples(&s), [0xffffff, 0x00ff00, 0x0000ff]);
     }
+}
+
+#[test]
+fn appended_program_keeps_the_unchanged_backing() {
+    for scale in [1., 1.25, 2.] {
+        let (mut s, h) = scene(scale);
+        let [w, height] = [(256. * scale) as u32, (128. * scale) as u32];
+        let mut c = Canvas2D::accelerated(w, height).unwrap();
+        c.state.alpha = 0.75;
+        c.fill_rect([5., 6., 72., 44.]);
+        c.sync(&mut s, h).unwrap();
+        s.render().unwrap();
+        c.fill_rect([25., 25., 9., 10.]);
+        assert_eq!(c.sync(&mut s, h).unwrap(), CanvasSubmission::Paths(2));
+        let stats = s.render().unwrap();
+        let [l, t, r, b] = stats.damage.unwrap().edges();
+        assert!(
+            l > 0 && t > 0 && r - l <= 14 && b - t <= 15,
+            "{l} {t} {r} {b}"
+        );
+        let (mut reference, node) = scene(scale);
+        c.sync(&mut reference, node).unwrap();
+        reference.render().unwrap();
+        assert!(s.pixels() == reference.pixels());
+    }
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+fn partial_upload_mixed_and_recovery() {
+    let luid = Some(std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap());
+    let mut driver = AngleRenderer::new(luid).unwrap();
+    let (mut s, h) = scene(1.);
+    let mut c = Canvas2D::new(256, 128).unwrap();
+    c.sync(&mut s, h).unwrap();
+    driver.render(&mut s, false).unwrap();
+    c.fill_rect([8., 8., 4., 3.]);
+    c.sync(&mut s, h).unwrap();
+    let st = driver.render(&mut s, true).unwrap();
+    println!(
+        "{:?} upload={} saved={}",
+        st.gpu_renderer, st.gpu_upload_bytes, st.gpu_saved_bytes
+    );
+    assert_eq!(st.gpu_partial_uploads, 1);
+    assert_eq!(st.gpu_layer_bytes, 48);
+    assert_eq!(st.gpu_saved_bytes, 256 * 128 * 4 - 48);
+    let pixels = s.pixels().to_vec();
+    driver.recreate(luid).unwrap();
+    driver.render(&mut s, true).unwrap();
+    assert!(s.pixels() == pixels);
+    let mut d = Drawing::new();
+    let mut g = Graphic::new(square());
+    g.effects.push(Effect::Blur(2.));
+    g.transform = Matrix::from_translate(8., 8.);
+    d.set(1, g).unwrap();
+    let (mut s, h) = scene(1.);
+    for i in 0..3 {
+        let mut path = Graphic::new(square());
+        path.opacity = 0.5;
+        path.clips.push((
+            PathBuilder::from_rect(resvg::tiny_skia::Rect::from_xywh(4., 4., 12., 12.).unwrap()),
+            FillRule::Winding,
+        ));
+        path.transform = Matrix::from_translate(18. + i as f32, 18.);
+        d.set(2, path).unwrap();
+        let result = d
+            .sync_paths(&mut s, h, [256, 128], Camera::default())
+            .unwrap();
+        assert_eq!(result.mixed_tiles, 1);
+        let st = driver.render(&mut s, true).unwrap();
+        assert!(st.gpu_isolations > 0 && st.gpu_paths > 0);
+        if i > 0 {
+            assert_eq!(st.gpu_layer_bytes, 0);
+        }
+        let pixels = s.pixels().to_vec();
+        let (mut other, target) = scene(1.);
+        let mut full = Drawing::new();
+        for id in [1, 2] {
+            full.set(id, d.get(id).unwrap().clone()).unwrap();
+        }
+        full.sync_paths(&mut other, target, [256, 128], Camera::default())
+            .unwrap();
+        driver.render(&mut other, true).unwrap();
+        assert!(other.pixels() == pixels);
+        driver.render(&mut s, false).unwrap();
+    }
+    let budget = GpuBudget {
+        atlas_side: 512,
+        mirror_bytes: 0,
+        isolation_bytes: 0,
+    };
+    s.set_gpu_budget(budget).unwrap();
+    assert!(driver.render(&mut s, false).is_err());
+    s.set_gpu_budget(GpuBudget::default()).unwrap();
+    let st = driver.render(&mut s, true).unwrap();
+    assert!(st.gpu_paths > 0);
+}
+
+#[test]
+fn aperture_and_zoom_preserve_isolated_raster_origins() {
+    for scale in [1., 1.25, 2.] {
+        let (mut s, h) = scene(scale);
+        let mut d = Drawing::new();
+        let mut camera = Camera::default();
+        camera.zoom_at([20., 20.], 1.125).unwrap();
+        for i in 0..6 {
+            let mut g = Graphic::new(square());
+            g.transform = Matrix::from_translate(i as f32 * 16.5, 11.25);
+            if i == 1 {
+                g.effects.push(Effect::Blur(2.));
+            }
+            if i == 3 {
+                g.clips.push((
+                    PathBuilder::from_rect(
+                        resvg::tiny_skia::Rect::from_xywh(4., 4., 12., 12.).unwrap(),
+                    ),
+                    FillRule::Winding,
+                ));
+            }
+            if i == 2 {
+                g.opacity = 0.5;
+            }
+            d.set(i, g).unwrap();
+        }
+        let frame = d.sync_paths(&mut s, h, [256, 128], camera).unwrap();
+        assert!(frame.mixed_tiles > 0);
+        s.render().unwrap();
+        let pixels = s.pixels().to_vec();
+        d.sync(&mut s, h, [256, 128], camera).unwrap();
+        s.render().unwrap();
+        assert!(pixels == s.pixels());
+    }
+}
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+fn bounded_atlas_reuses_packed_geometry_and_tiles_large_layers() {
+    let mut gpu = AngleRenderer::new(Some(
+        std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap(),
+    ))
+    .unwrap();
+    let mut s = Scene::new(2100, 128, 1.).unwrap();
+    s.set_gpu_budget(GpuBudget {
+        atlas_side: 512,
+        ..Default::default()
+    })
+    .unwrap();
+    let points: Vec<_> = (0..50)
+        .map(|i| [i as f32 * 4., 20. + (i % 2) as f32 * 25.])
+        .collect();
+    let v = Vector::polyline(&points, 2., Ink::Accent).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(2100.),
+                    height: length(128.),
+                },
+                ..Default::default()
+            },
+            Visual::Vector(v.clone()),
+        )
+        .unwrap();
+    gpu.render(&mut s, true).unwrap();
+    let reference = s.pixels().to_vec();
+    let mut c = Canvas2D::new(2100, 128).unwrap();
+    c.fill_rect([496., 10., 1599., 66.]);
+    c.sync(&mut s, h).unwrap();
+    let st = gpu.render(&mut s, true).unwrap();
+    assert!(st.gpu_atlas_resets > 0 && st.gpu_layer_bytes == 2100 * 128 * 4);
+    let pixels = s.pixels().to_vec();
+    s.render().unwrap();
+    assert!(
+        s.pixels()
+            .iter()
+            .zip(&pixels)
+            .all(|(p, q)| (p ^ q) & 0xffffff == 0)
+    );
+    s.apply(vec![Change::Visual(h, Visual::Vector(v))]).unwrap();
+    let stats = gpu.render(&mut s, true).unwrap();
+    assert_eq!(stats.gpu_geometry_hits, 1);
+    assert!(reference == s.pixels());
+}
+
+#[test]
+fn canvas_bitmap_damage_includes_separate_edits_and_erasure() {
+    let (mut s, h) = scene(1.);
+    let mut c = Canvas2D::new(256, 128).unwrap();
+    c.sync(&mut s, h).unwrap();
+    s.render().unwrap();
+    c.fill_rect([20., 20., 4., 3.]);
+    c.fill_rect([40., 60., 6., 2.]);
+    c.sync(&mut s, h).unwrap();
+    assert_eq!(
+        s.render().unwrap().damage.unwrap().edges(),
+        [20, 20, 46, 62]
+    );
+    c.clear_rect([20., 20., 4., 3.]);
+    c.sync(&mut s, h).unwrap();
+    assert_eq!(
+        s.render().unwrap().damage.unwrap().edges(),
+        [20, 20, 24, 23]
+    );
+    let (mut fresh, other) = scene(1.);
+    c.sync(&mut fresh, other).unwrap();
+    fresh.render().unwrap();
+    assert!(s.pixels() == fresh.pixels());
+}
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+fn fractional_isolations_match_composited_tile() {
+    let luid = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
+    let mut driver = AngleRenderer::new(Some(luid)).unwrap();
+    for zoom in [1.125, 1.25] {
+        let (mut s, h) = scene(1.);
+        let mut d = Drawing::new();
+        for id in 0..3 {
+            let mut g =
+                Graphic::new(Vector::line([0., 8.], [20., 8.], 12., Ink::Rgb(0x285394)).unwrap());
+            g.transform = Matrix::from_translate(16. + id as f32 * 24., 16.);
+            if id == 0 {
+                g.effects.push(Effect::Blur(2.));
+            }
+            d.set(id, g).unwrap();
+        }
+        let mut camera = Camera::default();
+        camera.zoom_at([20., 20.], zoom).unwrap();
+        d.sync_paths(&mut s, h, [256, 128], camera).unwrap();
+        driver.render(&mut s, true).unwrap();
+        let pixels = s.pixels().to_vec();
+        d.sync(&mut s, h, [256, 128], camera).unwrap();
+        driver.render(&mut s, true).unwrap();
+        assert!(pixels == s.pixels());
+    }
+}
+
+#[test]
+fn bitmap_sync_reuses_exclusive_storage_but_preserves_shared_snapshots() {
+    let (mut s, h) = scene(1.);
+    let mut c = Canvas2D::new(256, 128).unwrap();
+    c.sync(&mut s, h).unwrap();
+    s.render().unwrap();
+    let initial = c.stats().snapshots;
+    for i in 1..5 {
+        c.fill_rect([i as f32 * 8., 2., 3., 4.]);
+        c.sync(&mut s, h).unwrap();
+        s.render().unwrap();
+        assert_eq!(c.stats().snapshots, initial);
+    }
+    let frozen = c.snapshot();
+    let expected = s.pixels().to_vec();
+    let (mut other, target) = scene(1.);
+    c.sync(&mut other, target).unwrap();
+    other.render().unwrap();
+    c.clear_rect([0., 0., 256., 128.]);
+    c.sync(&mut other, target).unwrap();
+    other.render().unwrap();
+    assert!(other.pixels() != expected);
+    other
+        .apply(vec![Change::Visual(target, Visual::Picture(frozen))])
+        .unwrap();
+    other.render().unwrap();
+    assert!(other.pixels() == expected);
 }

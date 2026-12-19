@@ -81,6 +81,14 @@ mod flow;
     )
 ))]
 pub(crate) mod gpu;
+#[cfg(any(
+    all(feature = "webgl2", target_arch = "wasm32"),
+    all(
+        feature = "gles",
+        any(windows, target_os = "macos", target_os = "linux")
+    )
+))]
+pub use gpu::GpuBudget;
 #[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
 pub use gpu::WebGlRenderer;
 #[cfg(all(
@@ -271,6 +279,10 @@ pub struct Stats {
     /// Existing atlas textures reset or grown during this frame.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_atlas_resets: usize,
+    /// Previously packed geometry reused after atlas eviction.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_geometry_hits: usize,
+
     /// Whether the window uses a preserved EGL color buffer and partial posts.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_partial: bool,
@@ -289,6 +301,18 @@ pub struct Stats {
     /// Bytes uploaded for CPU-rasterized scene layers.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_layer_bytes: usize,
+    /// Atlas uploads covering a subregion of an existing entry.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_partial_uploads: usize,
+    /// Layer upload bytes avoided by reusing mirrored pixels.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_saved_bytes: usize,
+    /// Offscreen isolation groups visited during presentation.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_isolations: usize,
+    /// Storage bytes for the atlas, CPU mirrors and cached program data.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_resident_bytes: usize,
     /// Diagnostic framebuffer transfer bytes, independent of atlas uploads.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_readback_bytes: usize,
@@ -539,6 +563,14 @@ impl Node {
 }
 /// Retained UI state and its CPU backing store. Own on the UI thread.
 pub struct Scene {
+    #[cfg(any(
+        all(feature = "webgl2", target_arch = "wasm32"),
+        all(
+            feature = "gles",
+            any(windows, target_os = "macos", target_os = "linux")
+        )
+    ))]
+    gpu_budget: gpu::GpuBudget,
     wrapped: std::collections::HashSet<NodeId>,
     router: route::Router,
     appearance: Appearance,
@@ -607,6 +639,14 @@ impl Scene {
         layout.disable_rounding();
         let root = layout.new_leaf(Style::default()).unwrap();
         let mut scene = Self {
+            #[cfg(any(
+                all(feature = "webgl2", target_arch = "wasm32"),
+                all(
+                    feature = "gles",
+                    any(windows, target_os = "macos", target_os = "linux")
+                )
+            ))]
+            gpu_budget: Default::default(),
             wrapped: Default::default(),
             #[cfg(all(feature = "texture-d3d11", windows))]
             textures: Default::default(),

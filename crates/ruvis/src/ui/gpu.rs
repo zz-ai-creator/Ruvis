@@ -7,7 +7,42 @@ use ruvis_gles::{Driver, Instance, SIDE};
 #[cfg(not(target_arch = "wasm32"))]
 use winit::window::Window;
 
+/// Resource limits per active renderer. Framebuffers and driver allocations are separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuBudget {
+    /// Maximum square atlas side in texels (512, 1024 or 2048).
+    pub atlas_side: i32,
+    /// CPU bytes for layer comparison and packed geometry.
+    pub mirror_bytes: usize,
+    /// Maximum live backdrop bytes during group composition.
+    pub isolation_bytes: usize,
+}
+impl Default for GpuBudget {
+    fn default() -> Self {
+        Self {
+            atlas_side: SIDE,
+            mirror_bytes: 16 * 1024 * 1024,
+            isolation_bytes: 128_000_000,
+        }
+    }
+}
 impl Scene {
+    /// Apply limits at the next submission. A resource exceeding the atlas limit fails explicitly.
+    pub fn set_gpu_budget(&mut self, budget: GpuBudget) -> Result<(), Error> {
+        if !matches!(budget.atlas_side, 512 | 1024 | 2048) || budget.isolation_bytes > 128_000_000 {
+            return Err(Error::Invalid);
+        }
+        if self.gpu_budget != budget {
+            self.gpu_budget = budget;
+            self.redraw_all();
+        }
+        Ok(())
+    }
+    /// Current per-renderer limits.
+    pub fn gpu_budget(&self) -> GpuBudget {
+        self.gpu_budget
+    }
+
     fn texture_node(&self, h: Handle) -> bool {
         #[cfg(all(windows, feature = "texture-d3d11"))]
         {
@@ -22,7 +57,7 @@ impl Scene {
     fn unsupported_transform(&self, d: &Draw) -> bool {
         let n = &self.nodes[&d.node.1];
         n.transformed
-            && !(matches!(n.visual, Visual::Vector(_))
+            && !(matches!(&n.visual, Visual::Vector(v) if !matches!(v.0.as_ref(),primitives::Geometry::Mixed(_)))
                 && n.radial_mask.is_none()
                 && n.shadows().is_empty()
                 && n.outer_outline.is_none()
@@ -197,7 +232,9 @@ enum Resource {
     #[cfg(windows)]
     Lcd(CacheKey, u32),
     Layer(Handle),
+    Tile(Handle, i32, i32),
     Vector(u64),
+    Isolated(u64),
     Canvas(u64),
     Chevron(u32, u32),
 }
@@ -211,6 +248,8 @@ struct Entry {
 
 #[derive(Default)]
 struct Atlas {
+    budget: GpuBudget,
+    mirrors: Mirrors,
     frame: u64,
     programs: std::collections::VecDeque<(Resource, Arc<Vec<u8>>)>,
     side: i32,
@@ -280,7 +319,32 @@ impl Atlas {
         Some(origin)
     }
 }
+#[derive(Default)]
+struct Mirrors {
+    entries: std::collections::VecDeque<(Resource, Vec<u8>)>,
+    bytes: usize,
+}
+impl Mirrors {
+    fn take(&mut self, key: Resource) -> Option<Vec<u8>> {
+        let i = self.entries.iter().position(|(k, _)| *k == key)?;
+        let (_, data) = self.entries.remove(i)?;
+        self.bytes -= data.len();
+        Some(data)
+    }
+    fn put(&mut self, key: Resource, data: Vec<u8>, limit: usize) {
+        if data.len() > limit {
+            return;
+        }
+        self.take(key);
+        while self.entries.len() >= 256 || self.bytes > limit - data.len() {
+            self.bytes -= self.entries.pop_front().unwrap().1.len();
+        }
+        self.bytes += data.len();
+        self.entries.push_back((key, data));
+    }
+}
 struct Graphics {
+    live_bytes: usize,
     driver: Driver,
     atlas: Atlas,
 }
@@ -327,6 +391,7 @@ impl Graphics {
         Ok(Self {
             driver: Driver::open(window, adapter)?,
             atlas: Atlas::default(),
+            live_bytes: 0,
         })
     }
     fn upload(
@@ -337,6 +402,49 @@ impl Graphics {
         data: &[u8],
         stats: &mut Stats,
     ) -> Result<Entry, Error> {
+        let limit = self.atlas.budget.mirror_bytes;
+        let layer = matches!(key, Resource::Layer(_) | Resource::Tile(..));
+        if layer && data.len() <= limit {
+            let mut mirror = self.atlas.mirrors.take(key).unwrap_or_default();
+            if let Some(&e) = self.atlas.slots.get(&key)
+                && e.size == size
+                && e.offset == offset
+                && mirror.len() == data.len()
+            {
+                let w = size[0] as usize;
+                let mut n = 0;
+                if let Some([l, t, r, b]) = primitives::images::delta(&mirror, data, w) {
+                    n = (r - l) * (b - t) * 4;
+                    let packed: Vec<u8>;
+                    let bytes = if r - l == w {
+                        &data[t * w * 4..b * w * 4]
+                    } else {
+                        packed = (t..b)
+                            .flat_map(|y| data[(y * w + l) * 4..(y * w + r) * 4].iter().copied())
+                            .collect();
+                        &packed
+                    };
+                    if e.used == self.atlas.frame {
+                        self.driver.flush()
+                    }
+                    self.driver
+                        .upload(
+                            [e.pos[0] + l as i32, e.pos[1] + t as i32],
+                            [(r - l) as i32, (b - t) as i32],
+                            bytes,
+                        )
+                        .map_err(|_| Error::Surface)?;
+                    stats.gpu_uploads += 1;
+                    stats.gpu_layer_bytes += n;
+                    stats.gpu_upload_bytes += n;
+                    stats.gpu_partial_uploads += usize::from(n < data.len());
+                    mirror.copy_from_slice(data);
+                }
+                stats.gpu_saved_bytes += data.len() - n;
+                self.atlas.mirrors.put(key, mirror, limit);
+                return Ok(*self.atlas.lookup(&key).unwrap());
+            }
+        }
         let old = self.atlas.forget(key);
         let pos = if let Some(old) = old.filter(|entry| entry.size == size) {
             if old.used == self.atlas.frame {
@@ -354,13 +462,19 @@ impl Graphics {
                 stats.gpu_atlas_resets += 1;
             }
             // A rewind cannot overwrite bytes referenced by queued instances.
-            let mut side = (self.atlas.side * 2).clamp(512, SIDE);
-            while side < SIDE && side < size[0].max(size[1]) {
+            let max = self.atlas.budget.atlas_side;
+            if size[0].max(size[1]) > max {
+                return Err(Error::Surface);
+            }
+            let mut side = (self.atlas.side * 2).clamp(512, max);
+            while side < max && side < size[0].max(size[1]) {
                 side *= 2
             }
             self.driver.reset_atlas(side);
             self.atlas = Atlas {
                 frame: self.atlas.frame,
+                budget: self.atlas.budget,
+                mirrors: core::mem::take(&mut self.atlas.mirrors),
                 side,
                 ..Default::default()
             };
@@ -378,8 +492,14 @@ impl Graphics {
         self.atlas.slots.insert(key, entry);
         stats.gpu_uploads += 1;
         stats.gpu_upload_bytes += data.len();
-        if matches!(key, Resource::Layer(_)) {
+        if matches!(key, Resource::Isolated(_)) {
             stats.gpu_layer_bytes += data.len();
+        }
+        if matches!(key, Resource::Layer(_) | Resource::Tile(..)) {
+            stats.gpu_layer_bytes += data.len();
+            if data.len() <= limit {
+                self.atlas.mirrors.put(key, data.to_vec(), limit);
+            }
         }
         Ok(entry)
     }
@@ -435,6 +555,95 @@ impl Graphics {
         self.upload(id, [w, h], [p.left, -p.top], &data, stats)
             .map(Some)
     }
+    fn paths(
+        &mut self,
+        s: &Scene,
+        n: &Node,
+        v: &Vector,
+        clip: Rect,
+        opacity: f32,
+        stats: &mut Stats,
+    ) -> Result<(), Error> {
+        let local = n.local.unwrap();
+        let [x, y, _, _] = local.edges();
+        for (shape, placement) in v.instances() {
+            if shape.edges.is_empty() || paint::alpha(shape.ink) == 0 {
+                continue;
+            }
+            let Some(region) = shape
+                .screen_bounds(n, s.scale, placement)
+                .and_then(|bounds| bounds.intersection(clip))
+            else {
+                continue;
+            };
+            let key = Resource::Vector(shape.id);
+            // One RGBA8 texel per IEEE-754 component. Reuse immutable
+            // geometry across placements, themes and damage rectangles.
+            let entry = if let Some(&e) = self.atlas.lookup(&key) {
+                e
+            } else {
+                let count = shape.edges.len()
+                    + if shape.edges.len() > 16 {
+                        shape.edges.len().div_ceil(16)
+                    } else {
+                        0
+                    };
+                let width = count.min(128);
+                let height = count.div_ceil(width);
+                let bytes = if let Some(bytes) = self.atlas.mirrors.take(key) {
+                    stats.gpu_geometry_hits += 1;
+                    bytes
+                } else {
+                    let records = vector_records(&shape.edges);
+                    let mut bytes = Vec::with_capacity(width * height * 16);
+                    for number in records.iter().flatten() {
+                        bytes.extend_from_slice(&number.to_le_bytes());
+                    }
+                    bytes.resize(width * height * 16, 0);
+                    bytes
+                };
+                let entry = self.upload(
+                    key,
+                    [(width * 4) as i32, height as i32],
+                    [count as i32, 0],
+                    &bytes,
+                    stats,
+                )?;
+                if count > 16 {
+                    self.atlas
+                        .mirrors
+                        .put(key, bytes, self.atlas.budget.mirror_bytes);
+                }
+                entry
+            };
+            let mut q = quad(local, region, 8., opacity);
+            q[2] = rgba(shape.ink, s.accent);
+            let m = n.inverse;
+            q[3] = [m.sx, m.kx, m.tx - n.shift_phase() - x as f32, 0.];
+            q[4] = [m.ky, m.sy, m.ty - y as f32, 0.];
+            let Some(inv) = placement.invert() else {
+                continue;
+            };
+            q[5] = [inv.sx, inv.kx, inv.tx, 0.];
+            q[6] = [inv.ky, inv.sy, inv.ty, 0.];
+            stats.gpu_paths += 1;
+            q[7][2] = s.scale;
+            q[7][3] = if matches!(shape.rule, resvg::tiny_skia::FillRule::EvenOdd) {
+                1.
+            } else {
+                0.
+            };
+            q[8] = [
+                entry.pos[0] as f32,
+                entry.pos[1] as f32,
+                entry.size[0] as f32,
+                entry.offset[0] as f32,
+            ];
+            self.driver.add(q);
+        }
+
+        Ok(())
+    }
     fn visual(
         &mut self,
         s: &mut Scene,
@@ -455,7 +664,13 @@ impl Graphics {
             }
         };
         match &n.visual {
-            Visual::Vector(v) if n.editor.is_none() => {
+            // A raster-only packet must blend in its transparent tile before
+            // presentation. Blending each edge against the scene rounds twice.
+            Visual::Vector(v)
+                if n.editor.is_none()
+                    && !matches!(v.0.as_ref(), primitives::Geometry::Mixed(parts)
+                    if parts.iter().all(|part| matches!(part, primitives::Segment::Layer(..)))) =>
+            {
                 if let primitives::Geometry::Canvas(program) = v.0.as_ref() {
                     let key = self.atlas.program_key(program.id, &program.bytes);
                     let e = if let Some(entry) = self.atlas.lookup(&key) {
@@ -490,62 +705,70 @@ impl Graphics {
                     stats.painted += 1;
                     return Ok(());
                 }
-                for (shape, placement) in v.instances() {
-                    if shape.edges.is_empty() || paint::alpha(shape.ink) == 0 {
-                        continue;
-                    }
-                    let Some(region) = shape
-                        .screen_bounds(n, s.scale, placement)
-                        .and_then(|bounds| bounds.intersection(clip))
-                    else {
-                        continue;
-                    };
-                    let key = Resource::Vector(shape.id);
-                    // One RGBA8 texel per IEEE-754 component. Reuse immutable
-                    // geometry across placements, themes and damage rectangles.
-                    let entry = if let Some(&e) = self.atlas.lookup(&key) {
-                        e
-                    } else {
-                        let records = vector_records(&shape.edges);
-                        let width = records.len().min(128);
-                        let height = records.len().div_ceil(width);
-                        let mut bytes = Vec::with_capacity(width * height * 16);
-                        for number in records.iter().flatten() {
-                            bytes.extend_from_slice(&number.to_le_bytes());
+                if let primitives::Geometry::Mixed(parts) = v.0.as_ref() {
+                    use primitives::Segment;
+                    for part in parts {
+                        match part {
+                            Segment::Layer(layer, dx, dy, a) => {
+                                let key = Resource::Isolated(layer.id);
+                                let p = &layer.pixels;
+                                let entry = if let Some(e) = self.atlas.lookup(&key) {
+                                    *e
+                                } else {
+                                    self.upload(
+                                        key,
+                                        [p.width() as i32, p.height() as i32],
+                                        [0; 2],
+                                        p.data(),
+                                        stats,
+                                    )?
+                                };
+                                self.sprite(entry, x + dx, y + dy, clip, opacity * a);
+                            }
+                            Segment::Paths(paths, a, _, _, scissor) => {
+                                let clip = if let Some(area) = scissor {
+                                    let [l, t, r, b] = area.edges();
+                                    let Some(visible) = Rect::new(x + l, y + t, x + r, y + b)
+                                        .and_then(|v| v.intersection(clip))
+                                    else {
+                                        continue;
+                                    };
+                                    visible
+                                } else {
+                                    clip
+                                };
+                                if *a == 1. {
+                                    self.paths(s, n, paths, clip, opacity, stats)?;
+                                    continue;
+                                }
+                                let Some(region) = paths
+                                    .instances()
+                                    .filter_map(|(shape, m)| {
+                                        shape.screen_bounds(n, s.scale, m)?.intersection(clip)
+                                    })
+                                    .reduce(Rect::bounding_box)
+                                else {
+                                    continue;
+                                };
+                                let [l, t, r, b] = region.edges();
+                                let bytes = (r - l) as usize * (b - t) as usize * 4;
+                                if self.live_bytes + bytes > s.gpu_budget.isolation_bytes {
+                                    return Err(Error::Surface);
+                                }
+                                self.driver
+                                    .save(region.edges())
+                                    .map_err(|_| Error::Surface)?;
+                                stats.gpu_isolations += 1;
+                                let result = self.paths(s, n, paths, region, opacity, stats);
+                                let mut q = quad(region, region, 3., *a);
+                                q[8] = [l as f32, t as f32, (b - t) as f32, 0.];
+                                self.driver.restore(q);
+                                result?;
+                            }
                         }
-                        bytes.resize(width * height * 16, 0);
-                        self.upload(
-                            key,
-                            [(width * 4) as i32, height as i32],
-                            [records.len() as i32, 0],
-                            &bytes,
-                            stats,
-                        )?
-                    };
-                    let mut q = quad(local, region, 8., opacity);
-                    q[2] = rgba(shape.ink, s.accent);
-                    let m = n.inverse;
-                    q[3] = [m.sx, m.kx, m.tx - n.shift_phase() - x as f32, 0.];
-                    q[4] = [m.ky, m.sy, m.ty - y as f32, 0.];
-                    let Some(inv) = placement.invert() else {
-                        continue;
-                    };
-                    q[5] = [inv.sx, inv.kx, inv.tx, 0.];
-                    q[6] = [inv.ky, inv.sy, inv.ty, 0.];
-                    stats.gpu_paths += 1;
-                    q[7][2] = s.scale;
-                    q[7][3] = if matches!(shape.rule, resvg::tiny_skia::FillRule::EvenOdd) {
-                        1.
-                    } else {
-                        0.
-                    };
-                    q[8] = [
-                        entry.pos[0] as f32,
-                        entry.pos[1] as f32,
-                        entry.size[0] as f32,
-                        entry.offset[0] as f32,
-                    ];
-                    self.driver.add(q);
+                    }
+                } else {
+                    self.paths(s, n, v, clip, opacity, stats)?;
                 }
                 stats.painted += 1;
                 return Ok(());
@@ -722,6 +945,42 @@ impl Graphics {
             let key = Resource::Layer(cmd.node);
             let before = stats.rasterized;
             s.prepare_layer(cmd, local, false, s.focused(), stats, false)?;
+            let p = s.nodes[&cmd.node.1].layer.as_ref().unwrap();
+            if p.width().max(p.height()) > self.atlas.budget.atlas_side as u32 {
+                // Tile oversized layers without allocating a second full-size image.
+                // Always compare visible tiles. A previously clipped tile can be stale.
+                let w = p.width() as i32;
+                let h = p.height() as i32;
+                let mut packed = Vec::new();
+                for top in (0..h).step_by(512) {
+                    for left in (0..w).step_by(512) {
+                        let tw = (w - left).min(512);
+                        let th = (h - top).min(512);
+                        let Some(area) = Rect::new(x + left, y + top, x + left + tw, y + top + th)
+                            .and_then(|r| r.intersection(clip))
+                        else {
+                            continue;
+                        };
+                        packed.clear();
+                        for row in top..top + th {
+                            let start = (row as usize * w as usize + left as usize) * 4;
+                            packed.extend_from_slice(&p.data()[start..start + tw as usize * 4]);
+                        }
+                        let tile = self.upload(
+                            Resource::Tile(cmd.node, left, top),
+                            [tw, th],
+                            [0; 2],
+                            &packed,
+                            stats,
+                        )?;
+                        self.sprite(tile, x + left, y + top, area, opacity);
+                    }
+                }
+                // A later shrink must not reuse an old single-slot representation.
+                self.atlas.forget(key);
+                stats.painted += 1;
+                return Ok(());
+            }
             let entry = if before == stats.rasterized
                 && let Some(e) = self.atlas.lookup(&key)
             {
@@ -768,6 +1027,13 @@ fn outside(outer: Rect, inner: Rect) -> impl Iterator<Item = Rect> {
 
 impl Backend for Graphics {
     fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
+        if self.atlas.budget != s.gpu_budget {
+            self.atlas = Atlas {
+                budget: s.gpu_budget,
+                ..Default::default()
+            };
+            self.driver.reset_atlas(1);
+        }
         self.atlas.frame = self.atlas.frame.wrapping_add(1);
         for &area in frame.regions {
             let root = &s.nodes[&s.root];
@@ -836,8 +1102,9 @@ impl Backend for Graphics {
                     }
                     let [x, y, r, b] = rect.edges();
                     let size = (r - x) as usize * (b - y) as usize * 4;
+                    stats.gpu_isolations += 1;
                     bytes += size;
-                    if bytes > 128_000_000 {
+                    if bytes > s.gpu_budget.isolation_bytes {
                         return Err(Error::Surface);
                     }
                     stats.composition_bytes = stats.composition_bytes.max(bytes);
@@ -977,8 +1244,9 @@ impl Backend for Graphics {
                 {
                     let [x, y, r, b] = region.edges();
                     group.bytes = (r - x) as usize * (b - y) as usize * 4;
+                    stats.gpu_isolations += 1;
                     bytes += group.bytes;
-                    if bytes > 128_000_000 {
+                    if bytes > s.gpu_budget.isolation_bytes {
                         return Err(Error::Surface);
                     }
                     stats.composition_bytes = stats.composition_bytes.max(bytes);
@@ -1017,6 +1285,7 @@ impl Backend for Graphics {
                 if let Some(clip) = clip
                     && (base.is_none() || cmd.node.1 != s.root)
                 {
+                    self.live_bytes = bytes;
                     self.visual(
                         s,
                         cmd,
@@ -1087,6 +1356,14 @@ impl Backend for Graphics {
                 }
             }
         }
+        stats.gpu_resident_bytes = self.atlas.mirrors.bytes
+            + self
+                .atlas
+                .programs
+                .iter()
+                .map(|(_, p)| p.len())
+                .sum::<usize>()
+            + 4 * (self.atlas.side as usize).pow(2);
         Ok(())
     }
 }
@@ -1716,9 +1993,15 @@ impl WebGlRenderer {
             Graphics {
                 driver: Driver::offscreen(None).map_err(|_| Error::Surface)?,
                 atlas: Atlas::default(),
+                live_bytes: 0,
             },
             None,
         ))
+    }
+    /// Call after the host has rebuilt its WebGL2 objects on context restoration.
+    pub fn context_restored(&mut self) -> Result<(), Error> {
+        *self = Self::new()?;
+        Ok(())
     }
     /// Invalidate the retained target before switching to software.
     pub fn detach(self, scene: &mut Scene) {
@@ -1742,6 +2025,10 @@ impl WebGlRenderer {
             scene.dispatch_frame(&mut self.0, parts, stats)
         });
         self.0.driver.flush();
+        if result.is_err() {
+            self.1 = None;
+            s.redraw_all();
+        }
         result.map(|mut stats| {
             stats.gpu_batches = self.0.driver.calls;
             stats.gpu_atlas_bytes = (self.0.atlas.side as usize).pow(2) * 4;
@@ -1776,10 +2063,16 @@ impl AngleRenderer {
             gpu: Graphics {
                 driver: Driver::offscreen(adapter)?,
                 atlas: Atlas::default(),
+                live_bytes: 0,
             },
             token: NEXT.fetch_add(1, Ordering::Relaxed),
             scene: None,
         })
+    }
+    /// Recreate the context after device loss. The next submission replays the full scene.
+    pub fn recreate(&mut self, adapter: Option<u64>) -> Result<(), String> {
+        *self = Self::new(adapter)?;
+        Ok(())
     }
     /// Enqueue one RGBA8 framebuffer transfer and return its byte count.
     /// A second request before completion returns an error.
@@ -1808,6 +2101,9 @@ impl AngleRenderer {
         if s.offscreen_frame == self.token {
             s.offscreen_frame = 0
         } else {
+            gpu.atlas
+                .slots
+                .retain(|key, _| !matches!(key, Resource::Layer(_) | Resource::Tile(..)));
             s.redraw_all()
         }
         let frame = s.render_to(|s, parts, stats| {
@@ -1818,6 +2114,7 @@ impl AngleRenderer {
         });
         s.offscreen_frame = self.token;
         let mut stats = frame.map_err(|e| {
+            self.scene = None;
             s.redraw_all();
             format!("Offscreen rendering failed: {e:?}")
         })?;

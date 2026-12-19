@@ -15,6 +15,7 @@
 - [布局、尺寸与溢出](layout.zh-CN.md)
 - [保留模式矢量绘图](vectors.zh-CN.md)
 - [绘制模式和渲染后端](path-submission.zh-CN.md)
+- [GPU 增量绘制](gpu-pipeline.zh-CN.md)
 - [Canvas2D 即时绘图](canvas.zh-CN.md)
 - [带空间索引的绘图与编辑器视口](drawing.zh-CN.md)
 - [滚动与虚拟列表](lists.zh-CN.md)

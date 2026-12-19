@@ -384,29 +384,52 @@ impl Grid {
         }
         let mut window = Window::new();
         let frozen = [0, 1].map(|i| c.axes[i].offset(c.frozen[i]));
-        for &row in &rows {
-            for &col in &cols {
-                let range = self.area([row, col]);
-                let [r, k] = range.start;
-                let cells = window.entry(r).or_default();
-                if cells.contains_key(&k) {
-                    continue;
+        let axis = |i: usize, range: GridRange| {
+            let [a, b] = c.span(i, range, self.scroll[i]);
+            let start = a.max(if range.start[i] < c.frozen[i] {
+                0.
+            } else {
+                frozen[i]
+            });
+            let end = (b - f64::from(c.style.gap)).min(view[i]);
+            [
+                start as f32,
+                (end - start).max(0.) as f32,
+                (a - start) as f32,
+            ]
+        };
+        let info = |range, [x, w, dx]: [f32; 3], [y, h, dy]: [f32; 3]| BoxInfo {
+            range,
+            rect: [x, y, w, h],
+            text: [dx, dy],
+        };
+        if self.merges.is_empty() {
+            // Every column shares its horizontal geometry across visible rows.
+            let columns: Vec<_> = cols
+                .iter()
+                .map(|&col| (col, axis(1, GridRange::single([0, col]))))
+                .collect();
+            if !columns.is_empty() {
+                for &row in &rows {
+                    let y = axis(0, GridRange::single([row, 0]));
+                    let cells = columns
+                        .iter()
+                        .map(|&(col, x)| (col, info(GridRange::single([row, col]), x, y)))
+                        .collect();
+                    window.insert(row, cells);
                 }
-                let mut rect = [0.; 4];
-                let mut text = [0.; 2];
-                for i in 0..2 {
-                    let [a, b] = c.span(i, range, self.scroll[i]);
-                    let start = a.max(if range.start[i] < c.frozen[i] {
-                        0.
-                    } else {
-                        frozen[i]
-                    });
-                    let end = (b - f64::from(c.style.gap)).min(view[i]);
-                    rect[1 - i] = start as f32;
-                    rect[3 - i] = (end - start).max(0.) as f32;
-                    text[1 - i] = (a - start) as f32;
+            }
+        } else {
+            for &row in &rows {
+                for &col in &cols {
+                    let range = self.area([row, col]);
+                    let [r, k] = range.start;
+                    window
+                        .entry(r)
+                        .or_default()
+                        .entry(k)
+                        .or_insert_with(|| info(range, axis(1, range), axis(0, range)));
                 }
-                cells.insert(k, BoxInfo { range, rect, text });
             }
         }
         Ok(window)
@@ -489,20 +512,21 @@ impl Grid {
             let mut unused = vacant(&mut row.cells, &cells);
             let mut reorder = false;
             for (col, info) in cells {
-                let mut cell = if let Some(slot) = row.cells.remove(&col) {
-                    slot
-                } else {
-                    reorder = true;
-                    match unused.pop() {
-                        Some(slot) => slot,
-                        None => {
-                            let panel = s.grid_node(row.handle)?;
-                            Slot {
-                                panel,
-                                label: s.grid_node(panel)?,
-                                address: [usize::MAX; 2],
+                let cell = match row.cells.entry(col) {
+                    std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        reorder = true;
+                        entry.insert(match unused.pop() {
+                            Some(slot) => slot,
+                            None => {
+                                let panel = s.grid_node(row.handle)?;
+                                Slot {
+                                    panel,
+                                    label: s.grid_node(panel)?,
+                                    address: [usize::MAX; 2],
+                                }
                             }
-                        }
+                        })
                     }
                 };
                 let [x, y, w, height] = info.rect;
@@ -513,10 +537,12 @@ impl Grid {
                 let tx = dx + 5.;
                 let ty = dy + ((row_height - font * 1.25) * 0.5).max(0.);
                 s.set_grid_box(cell.label, [tx, ty, (w - tx).clamp(0., 4096.), font * 1.5]);
-                let fetch = cell.address != info.range.start;
-                cell.address = info.range.start;
-                self.set_cell(s, &cell, info.range, fetch)?;
-                row.cells.insert(col, cell);
+                // Track motion changes geometry only. Selection and provider
+                // updates refresh their own ranges without rebinding a slot.
+                if cell.address != info.range.start {
+                    cell.address = info.range.start;
+                    self.set_cell(s, cell, info.range, true)?;
+                }
             }
             for slot in unused {
                 s.remove(slot.panel)?;

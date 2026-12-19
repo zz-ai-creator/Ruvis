@@ -42,7 +42,8 @@ Use physical canvas dimensions equal to the leaf's logical size times the scene 
 | `recording` with pattern, gradient, image drawing, global opacity, special blend, local clip on a paint, filter, shadow, partial clear or pixel write | Replay preceding commands into CPU pixels and continue as a bitmap until reset or full clear |
 | Pixel query, snapshot or finish | Replay into CPU pixels on demand. A query or snapshot keeps the recording usable |
 | Drawing with ordinary source-over graphics at unit group opacity | Direct packet per dirty tile |
-| Drawing tile touching a graphic with a clip, filter, non-default group blend or opacity | Rasterize the complete tile to maintain order. Other tiles keep their own path |
+| Source-over tile with local effects, clips or group opacity | [Ordered GPU segments](gpu-pipeline.md) with isolated layers where needed |
+| Destination-dependent blend or segmentation limit | Rasterize the complete tile to maintain order |
 
 The recorder caches up to 128 small paths in command order. A frame switches to pixels beyond 4,096 operations or 65,536 nonhorizontal edges, or when a path exceeds [vector limits](vectors.md). The ordinary `Canvas2D::new` and `Drawing::sync` stay software-backed. Pixel queries describe the software replay. GPU antialiasing can differ along curves and fractional boundaries. Use explicit framebuffer readback for exact GPU output.
 
@@ -88,7 +89,7 @@ The fixture moves a vertical marker across 61 bars at 640 × 360. It warms 30 fr
 
 Scene and Canvas2D share a thread-local SVG raster cache. Its key includes source identity, output dimensions, transform and sampling mode. It holds up to 128 entries and 8 MiB of pixel data. Larger rasters bypass retention. Bitmap enlargement keeps the fitted source bounds separate from the damage clip. Canvas patterns keep their own repeat and smoothing rules. Gaussian coefficients, shadow transfer tables and gradient thresholds share immutable storage where their math agrees. The thread-local table cache retains up to 32 tables of at most 4096 floats each.
 
-Drawing keeps isolated layers up to 512 × 512 device pixels within a 16 MiB pixel budget per viewport. Changes invalidate the affected object. Camera, scale, viewport size, accent or submission mode changes invalidate the view cache. `PathFrame::reused_layers` counts reuse during synchronization and `cached_layer_bytes` reports retained pixel bytes. A dirty mixed tile still composites in order on the CPU and uploads its result.
+Drawing keeps isolated layers up to 512 × 512 device pixels within a 16 MiB pixel budget per viewport. Changes invalidate the affected object. Camera, scale, viewport size, accent or submission mode changes invalidate the view cache. `PathFrame::reused_layers` counts reuse during synchronization and `cached_layer_bytes` reports retained pixel bytes. See `mixed_tiles` for segmented submissions.
 
 The GPU atlas reuses updated slots of equal size and flushes queued references before overwriting them. Under pressure it reclaims the least recently used exact fit outside the current frame before growing or resetting. Inspect `Stats::gpu_atlas_replacements` and `gpu_atlas_resets`. A separate index compares up to eight packed canvas programs by exact bytes within a 4 MiB payload limit. It does not retain framebuffer pixels.
 

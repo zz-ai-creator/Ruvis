@@ -341,6 +341,43 @@ fn pack(data: &mut Vec<Box4>, op: &Op, images: &mut Images) -> Option<()> {
     Some(())
 }
 impl Program {
+    // Immutable operation shapes survive append-only recording. Geometry is in
+    // backing coordinates. Non-local effects and destination blends repaint fully.
+    pub(super) fn appended_damage(&self, previous: &Self, node: &Node, scale: f32) -> Option<Rect> {
+        if self.size != previous.size
+            || self.count <= previous.count
+            || !self
+                .ops
+                .iter()
+                .zip(&previous.ops)
+                .all(|(a, b)| a.shape == b.shape)
+        {
+            return None;
+        }
+        let mut area: Option<Rect> = None;
+        for op in &self.ops[previous.count..] {
+            if op.state.composite != BlendMode::SourceOver
+                || !op.state.filters.is_empty()
+                || op.state.shadow.is_some()
+            {
+                return None;
+            }
+            for shape in op.shape.shapes() {
+                let r =
+                    shape.screen_bounds(node, scale, Matrix::from_scale(1. / scale, 1. / scale))?;
+                let [l, t, r, b] = r.edges();
+                let rect = Rect::new(
+                    l.saturating_sub(1),
+                    t.saturating_sub(1),
+                    r.saturating_add(1),
+                    b.saturating_add(1),
+                )?;
+                area = Some(area.map_or(rect, |v| v.bounding_box(rect)));
+            }
+        }
+        area
+    }
+
     pub(super) fn build(ops: &[Op], size: [u32; 2]) -> Result<Self, CanvasFallback> {
         let mut images = Images::default();
         static NEXT: AtomicU64 = AtomicU64::new(1);

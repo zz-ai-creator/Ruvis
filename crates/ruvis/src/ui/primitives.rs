@@ -10,7 +10,17 @@ pub(super) use effects::apply;
 use resvg::tiny_skia as sk;
 #[derive(Default, Clone)]
 pub(super) struct Packet(pub Vec<(Vector, Matrix)>);
+pub(super) struct RasterLayer {
+    #[allow(dead_code)]
+    pub id: u64,
+    pub pixels: Pixmap,
+}
+pub(super) enum Segment {
+    Paths(Vector, f32, [i32; 4], Matrix, Option<Rect>),
+    Layer(Arc<RasterLayer>, i32, i32, f32),
+}
 pub(super) enum Geometry {
+    Mixed(Vec<Segment>),
     Path(Vec<Shape>),
     Packet(Packet),
     Canvas(canvas::program::Program),

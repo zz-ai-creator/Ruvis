@@ -1069,6 +1069,15 @@ impl Fonts {
                     }
                     match image.0.as_ref() {
                         Source::Bitmap(p)
+                            if transform.is_identity()
+                                && node.surface_base.is_none()
+                                && node.image_background.is_none()
+                                && p.width() == surface.width()
+                                && p.height() == surface.height() =>
+                        {
+                            surface.data_mut().copy_from_slice(p.data());
+                        }
+                        Source::Bitmap(p)
                             if node.surface_base.is_none()
                                 && transform.sx >= 1.
                                 && transform.sy >= 1.

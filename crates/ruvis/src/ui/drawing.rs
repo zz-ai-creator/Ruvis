@@ -258,6 +258,8 @@ pub struct PathFrame {
     pub vector_tiles: usize,
     /// Tiles isolated into software images to preserve composition.
     pub bitmap_tiles: usize,
+    /// Tiles with independently composited path and isolation segments.
+    pub mixed_tiles: usize,
     /// Isolated graphic rasters reused across tiles or prior synchronizations.
     pub reused_layers: usize,
     /// Retained raster payload bytes for this viewport.
@@ -355,8 +357,8 @@ impl Drawing {
         Ok(self.sync_impl(scene, parent, size, camera, false)?.frame)
     }
     /// Submit simple graphics as reusable paths to software, ANGLE or WebGL2.
-    /// A tile containing isolated effects, clips, non-default blend or opacity
-    /// uses the same CPU rasterizer as sync to preserve stacking order.
+    /// Source-over tiles may interleave paths with isolated layers. Destination-dependent
+    /// blends and tiles beyond segmentation limits use the CPU tile rasterizer.
     pub fn sync_paths(
         &mut self,
         scene: &mut Scene,
@@ -516,6 +518,12 @@ impl Drawing {
             let (visual, count) = if let Some(v) = packet {
                 result.vector_tiles += 1;
                 v
+            } else if direct
+                && let Some(visual) =
+                    self.segments(m, pixels, scale, scene.accent, &ids, &mut cache)?
+            {
+                result.mixed_tiles += 1;
+                (visual, ids.len())
             } else {
                 result.bitmap_tiles += 1;
                 let (layer, count) = self.render_ids(m, pixels, scene.accent, &mut cache, &ids)?;

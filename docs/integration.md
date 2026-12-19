@@ -28,7 +28,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `desktop`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
 | vector | 1 | [Visual::Vector](vectors.md) | Geometry, paint, transforms and path hits |
-| path-submission | 1 | [Drawing models and renderers](path-submission.md) | Path packets and tile fallback |
+| path-submission | 2 | [Drawing models and renderers](path-submission.md) | Path packets, ordered segments and tile fallback |
 | canvas2d | 4 | [Immediate drawing with Canvas2D](canvas.md) | Paths, text, images, compositing and pixel access |
 | drawing | 2 | [Indexed drawings and editor viewports](drawing.md) | Retained objects, camera, selection, effects and tile updates |
 | affine-matrix | 1 | [Indexed drawings and editor viewports](drawing.md) | Inherited logical matrices and bidirectional point mapping |

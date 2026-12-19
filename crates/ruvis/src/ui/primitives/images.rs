@@ -227,6 +227,38 @@ pub(in crate::ui) fn raster_vector(
     }
 }
 
+// Narrow the scan to rows that changed before inspecting individual texels.
+pub(in crate::ui) fn delta(old: &[u8], new: &[u8], w: usize) -> Option<[usize; 4]> {
+    let stride = 4 * w;
+    let mut l = w;
+    let mut r = 0;
+    let mut top = new.len() / stride;
+    let mut bottom = 0;
+    for (y, (a, b)) in old
+        .chunks_exact(stride)
+        .zip(new.chunks_exact(stride))
+        .enumerate()
+    {
+        if a == b {
+            continue;
+        }
+        top = top.min(y);
+        bottom = y + 1;
+        let pairs = || a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+        if l > 0
+            && let Some(x) = pairs().take(l).position(|(a, b)| a != b)
+        {
+            l = x
+        }
+        if r < w
+            && let Some(x) = pairs().rev().take(w - r).position(|(a, b)| a != b)
+        {
+            r = w - x
+        }
+    }
+    (r > l).then_some([l, top, r, bottom])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -28,7 +28,7 @@
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` 需要 `desktop`。 | 参见[同帧更新示例](../crates/ruvis/examples/frame.rs)。 |
 | native-style | 1 | `ui` 提供隐藏、裁剪、自动滚动、面板、文本、状态和外观。系统外观跟踪需要 `desktop`。 | [调用方式和限制](style-api.zh-CN.md) |
 | vector | 1 | [Visual::Vector](vectors.zh-CN.md) | 几何、绘制、变换与路径命中 |
-| path-submission | 1 | [绘制模式和渲染后端](path-submission.zh-CN.md) | 路径直接提交与图块回退 |
+| path-submission | 2 | [绘制模式和渲染后端](path-submission.zh-CN.md) | 直接路径、有序分段与整瓦片回退 |
 | canvas2d | 4 | [Canvas2D 即时绘图](canvas.zh-CN.md) | 路径、文字、图片、合成和像素访问 |
 | drawing | 2 | [带空间索引的绘图与编辑器视口](drawing.zh-CN.md) | 保留图元、相机、选择、滤镜和图块更新 |
 | affine-matrix | 1 | [带空间索引的绘图与编辑器视口](drawing.zh-CN.md) | 可继承的逻辑矩阵与双向坐标换算 |

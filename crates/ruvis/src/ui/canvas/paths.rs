@@ -241,6 +241,47 @@ impl Canvas2D {
             );
             return;
         }
+        // Integer-aligned solid rectangles have full coverage. Apply global
+        // alpha after premultiplication, just like the general layer compositor.
+        if let Brush::Solid([r, g, b, a]) = *brush
+            && self.state.composite == BlendMode::SourceOver
+            && self.state.clip.is_none()
+            && self.state.filters.is_empty()
+            && self.state.shadow.is_none()
+            && self.state.alpha.is_finite()
+            && primitives::effects::axis_rect(&p).is_some()
+        {
+            let bnd = p.bounds();
+            let edges = [bnd.left(), bnd.top(), bnd.right(), bnd.bottom()];
+            if edges.iter().all(|v| v.fract() == 0.) {
+                let [x, y, right, bottom] = edges.map(|v| v as u32);
+                let [w, h] = self.size();
+                let width = right.min(w).saturating_sub(x);
+                let height = bottom.min(h).saturating_sub(y);
+                if width == 0 || height == 0 {
+                    return;
+                }
+                if let Some(mut tile) = Pixmap::new(width, height) {
+                    let color = sk::ColorU8::from_rgba(r, g, b, a).premultiply();
+                    let alpha = self.state.alpha.clamp(0., 1.);
+                    let rgba = [color.red(), color.green(), color.blue(), a]
+                        .map(|c| (c as f32 * alpha).round() as u8);
+                    for pixel in tile.data_mut().as_chunks_mut::<4>().0 {
+                        pixel.copy_from_slice(&rgba);
+                    }
+                    self.materialize();
+                    self.pixels.draw_pixmap(
+                        x as i32,
+                        y as i32,
+                        tile.as_ref(),
+                        &sk::PixmapPaint::default(),
+                        Matrix::identity(),
+                        None,
+                    );
+                    return;
+                }
+            }
+        }
         let pad = self.padding();
         let mask = self.resources.coverage(self.size(), Some(&p), rule, pad);
         let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(self.state.transform);

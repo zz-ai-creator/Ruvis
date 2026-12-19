@@ -113,10 +113,65 @@ impl Vector {
     pub(super) fn shapes(&self) -> &[Shape] {
         match self.0.as_ref() {
             Geometry::Path(shapes) => shapes,
-            Geometry::Packet(_) | Geometry::Canvas(_) => &[],
+            Geometry::Mixed(_) | Geometry::Packet(_) | Geometry::Canvas(_) => &[],
         }
     }
     pub(super) fn paint(&self, layer: &mut Pixmap, scale: f32, accent: u32) {
+        if let Geometry::Mixed(parts) = self.0.as_ref() {
+            use primitives::Segment;
+            for part in parts {
+                match part {
+                    Segment::Paths(v, alpha, [x, y, w, h], local, scissor) => {
+                        // Keep the same raster origin as full-tile software isolation.
+                        let mut isolated = Pixmap::new(*w as u32, *h as u32).unwrap();
+                        if let Geometry::Packet(packet) = v.0.as_ref() {
+                            for (part, _) in &packet.0 {
+                                part.paint_at(&mut isolated, *local, accent);
+                            }
+                        }
+                        if let Some(area) = scissor {
+                            let [l, t, r, b] = area.edges();
+                            for (i, px) in isolated
+                                .data_mut()
+                                .as_chunks_mut::<4>()
+                                .0
+                                .iter_mut()
+                                .enumerate()
+                            {
+                                let col = *x + (i as i32 % w);
+                                let row = *y + (i as i32 / w);
+                                if col < l || col >= r || row < t || row >= b {
+                                    px.fill(0);
+                                }
+                            }
+                        }
+                        layer.draw_pixmap(
+                            *x,
+                            *y,
+                            isolated.as_ref(),
+                            &sk::PixmapPaint {
+                                opacity: *alpha,
+                                ..Default::default()
+                            },
+                            Matrix::identity(),
+                            None,
+                        );
+                    }
+                    Segment::Layer(r, x, y, alpha) => layer.draw_pixmap(
+                        *x,
+                        *y,
+                        r.pixels.as_ref(),
+                        &sk::PixmapPaint {
+                            opacity: *alpha,
+                            ..Default::default()
+                        },
+                        Matrix::identity(),
+                        None,
+                    ),
+                }
+            }
+            return;
+        }
         if let Geometry::Canvas(program) = self.0.as_ref() {
             program.paint(layer);
             return;
