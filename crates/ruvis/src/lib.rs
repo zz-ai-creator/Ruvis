@@ -27,5 +27,8 @@ pub mod desktop;
 /// 4. Batch [`Change`](ui::Change) values with [`Scene::apply`](ui::Scene::apply).
 /// 5. Render again and inspect [`Stats`](ui::Stats) for damage. For software
 ///    rendering, borrow [`Scene::pixels`](ui::Scene::pixels) until the next update.
+///
+/// The UI dependency graph requires Rust 1.96 or later.
 #[cfg(feature = "ui")]
+#[clippy::msrv = "1.96"]
 pub mod ui;

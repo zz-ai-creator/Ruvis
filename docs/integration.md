@@ -27,6 +27,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | stacking | 1 | `ui` provides `Scene::set_z_index(handle, i32)`, initially zero. | Painting, hit testing and Tab traversal follow the display list. |
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `desktop`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
+| vector | 1 | [Visual::Vector](vectors.md) | Geometry, paint, transforms and path hits |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |
 | paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG, SVG, JPEG or static WebP). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |

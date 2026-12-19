@@ -2,8 +2,8 @@ use super::*;
 use resvg::tiny_skia::{self as sk, Transform};
 /// Reusable path construction and gradient primitives.
 pub use resvg::tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient as PathGradient, Paint, Path, PathBuilder, Point,
-    Shader, SpreadMode, Stroke,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient as PathGradient, Paint, Path,
+    PathBuilder, Point, Shader, SpreadMode, Stroke,
 };
 use std::collections::VecDeque;
 /// Image mapping inside a retained box.

@@ -13,6 +13,7 @@ Choose a guide by the part of the application you are building. Examples use the
 ## Geometry and text
 
 - [Layout, sizing and overflow](layout.md)
+- [Retained vector graphics](vectors.md)
 - [Scrolling and virtual lists](lists.md)
 - [Text layout and glyph rendering](text.md)
 

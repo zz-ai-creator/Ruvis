@@ -941,6 +941,7 @@ impl Fonts {
         let w = width as f32;
         let h = height as f32;
         match v {
+            Visual::Vector(vector) => vector.paint(&mut layer, scale, accent),
             Visual::Empty => {}
             Visual::Panel(ink, r) => {
                 let [red, green, blue] = rgb(ink);
@@ -1205,10 +1206,10 @@ fn raster_vector(tree: &resvg::usvg::Tree, transform: Transform, layer: &mut Pix
         .chunks_exact_mut(w as usize * 4)
         .zip(samples.data().chunks_exact(stride * grid))
     {
-        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let mut sum = [0u32; 4];
             for line in band.chunks_exact(stride) {
-                for sample in line[x * grid * 4..(x + 1) * grid * 4].chunks_exact(4) {
+                for sample in line[x * grid * 4..(x + 1) * grid * 4].as_chunks::<4>().0 {
                     for i in 0..4 {
                         sum[i] += u32::from(sample[i]);
                     }
@@ -1305,8 +1306,11 @@ impl Scene {
         let [x, y, right, bottom] = local.edges();
         let w = right.abs_diff(x);
         let h = bottom.abs_diff(y);
-        // Rasterize enlarged labels at their effective device density.
-        let density = if transformed && n.editor.is_none() && matches!(n.visual, Visual::Text(..)) {
+        // Rasterize enlarged labels and paths at their effective device density.
+        let density = if transformed
+            && n.editor.is_none()
+            && matches!(n.visual, Visual::Text(..) | Visual::Vector(_))
+        {
             let factor = n
                 .world
                 .sx
@@ -1470,7 +1474,7 @@ impl Scene {
                             let [l, t, r, b] = clip.edges();
                             for y in t..b {
                                 for x in l..r {
-                                    if n.transformed && !self.contains_pixel(h, x, y) {
+                                    if n.transformed && !self.inside_clip(h, x, y) {
                                         continue;
                                     }
                                     let p = self.unmap_pixel(h, x, y);

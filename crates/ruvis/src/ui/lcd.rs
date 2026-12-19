@@ -240,7 +240,7 @@ pub(super) fn underline(
         let width = g.mask.width;
         for y in (t - g.y).max(0)..(b - g.y).min(g.mask.height as i32) {
             let row = &g.mask.pixels[y as usize * width * 3..(y as usize + 1) * width * 3];
-            for (i, sample) in row.chunks_exact(3).enumerate() {
+            for (i, sample) in row.as_chunks::<3>().0.iter().enumerate() {
                 if sample.iter().any(|&v| v != 0) {
                     left = left.min(g.x + i as i32);
                     right = right.max(g.x + i as i32 + 1);
@@ -387,8 +387,8 @@ impl Layer {
                 }
                 let g = fonts.lcd.glyph(system, glyph.physical(origin))?;
                 let size = f32::from_bits(g.key.font_size_bits);
-                for (index, p) in g.mask.pixels.chunks_exact(3).enumerate() {
-                    if p == [0; 3] {
+                for (index, p) in g.mask.pixels.as_chunks::<3>().0.iter().enumerate() {
+                    if *p == [0; 3] {
                         continue;
                     }
                     let x = g.x + (index % g.mask.width) as i32;

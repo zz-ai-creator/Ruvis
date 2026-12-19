@@ -279,7 +279,7 @@ impl SurfaceBitmap {
     /// Premultiply an owned buffer in place. Maximum 32 million pixels.
     pub fn rgba8(width: u32, height: u32, mut bytes: Vec<u8>) -> Result<Self, Error> {
         Self::validate(width, height, bytes.len())?;
-        for pixel in bytes.chunks_exact_mut(4) {
+        for pixel in bytes.as_chunks_mut::<4>().0 {
             let alpha = u16::from(pixel[3]);
             if alpha != 255 {
                 for c in &mut pixel[..3] {

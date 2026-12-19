@@ -26,6 +26,8 @@ pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
+mod vector;
+pub use vector::Vector;
 pub(crate) mod surface;
 #[cfg(all(feature = "texture-d3d11", windows))]
 mod texture_surface;
@@ -144,6 +146,8 @@ pub enum Visual {
     Text(String, f32, u16, Ink),
     /// Image scaled into its layout bounds.
     Picture(Image),
+    /// A retained vector in local logical coordinates.
+    Vector(Vector),
 }
 impl Visual {
     fn valid(&self) -> bool {
@@ -156,6 +160,9 @@ impl Visual {
         }
     }
     fn accent(&self) -> bool {
+        if let Self::Vector(v) = self {
+            return v.shapes().iter().any(|s| s.ink == Ink::Accent);
+        }
         matches!(
             self,
             Self::Panel(Ink::Accent, _) | Self::Text(_, _, _, Ink::Accent)
@@ -959,7 +966,13 @@ impl Scene {
     /// Save the backing store to a PNG.
     pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
         let mut map = Pixmap::new(self.width, self.height).ok_or(Error::Surface)?;
-        for (p, rgb) in map.data_mut().chunks_exact_mut(4).zip(&self.pixels) {
+        for (p, rgb) in map
+            .data_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&self.pixels)
+        {
             p.copy_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8, 255]);
         }
         map.save_png(path).map_err(|_| Error::Image)

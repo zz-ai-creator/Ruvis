@@ -251,6 +251,19 @@ impl Scene {
         })
     }
     pub(super) fn contains_pixel(&self, h: Handle, x: i32, y: i32) -> bool {
+        if let Some(n) = self.nodes.get(&h.1)
+            && let Visual::Vector(v) = &n.visual
+            && let Some(local) = n.local
+        {
+            let p = self.unmap_pixel(h, x, y);
+            let [l, t, _, _] = local.edges();
+            if !v.contains([(p.x - l as f32) / self.scale, (p.y - t as f32) / self.scale]) {
+                return false;
+            }
+        }
+        self.inside_clip(h, x, y)
+    }
+    pub(super) fn inside_clip(&self, h: Handle, x: i32, y: i32) -> bool {
         let mut id = Some(h.1);
         while let Some(k) = id {
             let Some(n) = self.nodes.get(&k) else {

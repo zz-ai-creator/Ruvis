@@ -22,6 +22,14 @@ impl Scene {
     fn unsupported_transform(&self, d: &Draw) -> bool {
         let n = &self.nodes[&d.node.1];
         n.transformed
+            && !(matches!(n.visual, Visual::Vector(_))
+                && n.radial_mask.is_none()
+                && n.shadows().is_empty()
+                && n.outer_outline.is_none()
+                && n.inset_shadows.is_empty()
+                && n.editor.is_none()
+                && n.clip_radius == 0.
+                && n.opacity == 1.)
             && !(self.texture_node(d.node)
                 && n.radial_mask.is_none()
                 && matches!(n.visual, Visual::Empty))
@@ -212,6 +220,7 @@ enum Resource {
     #[cfg(windows)]
     Lcd(CacheKey, u32),
     Layer(Handle),
+    Vector(u64),
     Chevron(u32, u32),
 }
 #[derive(Clone, Copy)]
@@ -268,6 +277,26 @@ fn quad(local: Rect, clip: Rect, kind: f32, opacity: f32) -> Instance {
     // Match software alpha quantization before the driver rounds UNORM ties.
     q[7] = [kind, (opacity * 255.).round() / 255., 0., 0.];
     q
+}
+// Each horizontal header (y0 == y1) bounds a contiguous run of edges.
+// Horizontal geometry cannot affect winding and is omitted by the builder.
+// The shader jumps over entire runs outside the sample footprint.
+fn vector_records(edges: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let mut sorted = edges.to_vec();
+    sorted.sort_unstable_by(|a, b| (a[1] + a[3]).total_cmp(&(b[1] + b[3])));
+    let mut records = Vec::with_capacity(edges.len() + edges.len().div_ceil(16));
+    for chunk in sorted.chunks(16) {
+        if edges.len() > 16 {
+            let (lo, hi) = chunk
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), e| {
+                    (lo.min(e[1]).min(e[3]), hi.max(e[1]).max(e[3]))
+                });
+            records.push([lo, hi, chunk.len() as f32, hi]);
+        }
+        records.extend_from_slice(chunk);
+    }
+    records
 }
 impl Graphics {
     #[cfg(not(target_arch = "wasm32"))]
@@ -380,6 +409,61 @@ impl Graphics {
             }
         };
         match &n.visual {
+            Visual::Vector(v) if n.editor.is_none() => {
+                for shape in v.shapes() {
+                    if shape.edges.is_empty() || paint::alpha(shape.ink) == 0 {
+                        continue;
+                    }
+                    let Some(region) = shape
+                        .screen_bounds(n, s.scale)
+                        .and_then(|bounds| bounds.intersection(clip))
+                    else {
+                        continue;
+                    };
+                    let key = Resource::Vector(shape.id);
+                    // One RGBA8 texel per IEEE-754 component. Reuse immutable
+                    // geometry across placements, themes and damage rectangles.
+                    let entry = if let Some(&e) = self.atlas.slots.get(&key) {
+                        e
+                    } else {
+                        let records = vector_records(&shape.edges);
+                        let width = records.len().min(128);
+                        let height = records.len().div_ceil(width);
+                        let mut bytes = Vec::with_capacity(width * height * 16);
+                        for number in records.iter().flatten() {
+                            bytes.extend_from_slice(&number.to_le_bytes());
+                        }
+                        bytes.resize(width * height * 16, 0);
+                        self.upload(
+                            key,
+                            [(width * 4) as i32, height as i32],
+                            [records.len() as i32, 0],
+                            &bytes,
+                            stats,
+                        )?
+                    };
+                    let mut q = quad(local, region, 8., opacity);
+                    q[2] = rgba(shape.ink, s.accent);
+                    let m = n.inverse;
+                    q[3] = [m.sx, m.kx, m.tx - n.shift_phase() - x as f32, 0.];
+                    q[4] = [m.ky, m.sy, m.ty - y as f32, 0.];
+                    q[7][2] = s.scale;
+                    q[7][3] = if matches!(shape.rule, resvg::tiny_skia::FillRule::EvenOdd) {
+                        1.
+                    } else {
+                        0.
+                    };
+                    q[8] = [
+                        entry.pos[0] as f32,
+                        entry.pos[1] as f32,
+                        entry.size[0] as f32,
+                        entry.offset[0] as f32,
+                    ];
+                    self.driver.add(q);
+                }
+                stats.painted += 1;
+                return Ok(());
+            }
             Visual::Empty if !n.native && n.editor.is_none() => return Ok(()),
             Visual::Panel(ink, radius) if !n.native => {
                 let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
@@ -507,7 +591,9 @@ impl Graphics {
                                 let coverage = s.fonts.lcd.coverage(c >> 8);
                                 let pixels: Vec<_> = mask
                                     .pixels
-                                    .chunks_exact(3)
+                                    .as_chunks::<3>()
+                                    .0
+                                    .iter()
                                     .flat_map(|p| {
                                         let [r, g, b] = coverage
                                             .rgb(p, f32::from_bits(glyph.key.font_size_bits));

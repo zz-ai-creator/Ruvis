@@ -77,7 +77,53 @@ vec4 sampleFrame(vec2 uv) {
     return sum.a==0.?vec4(0.):sum;
 }
 #endif
+// Path edges use little-endian floats in the existing byte atlas. Fetch
+// without filtering so signed coordinates survive on GLES and WebGL2.
+highp float componentAt(highp ivec2 pos) {
+    highp uvec4 b=uvec4(texelFetch(source,pos,0)*255.+.5);
+    return uintBitsToFloat(b.x | (b.y<<8u) | (b.z<<16u) | (b.w<<24u));
+}
+float pathCoverage() {
+    vec2 local=vec2(dot(c1.xyz,vec3(pixel,1.)),dot(axis.xyz,vec3(pixel,1.)));
+    if(any(lessThan(local,vec2(0)))||any(greaterThanEqual(local,box.zw-box.xy))) return 0.;
+    vec2 p=local/mode.z;
+    vec2 dx=vec2(c1.x,axis.x)/mode.z;
+    vec2 dy=vec2(c1.y,axis.y)/mode.z;
+    vec4 jitter=vec4(-.375,-.125,.125,.375);
+    vec4 counts[4];
+    for(int j=0;j<4;j++) counts[j]=vec4(0);
+    float reach=.375*(abs(dx.y)+abs(dy.y));
+    highp int width=int(data.z);
+    for(highp int i=0;i<int(data.w);i++){
+        highp ivec2 pos=ivec2(data.xy)+ivec2((i*4)%width,(i*4)/width);
+        float a=componentAt(pos+ivec2(1,0));
+        float b=componentAt(pos+ivec2(3,0));
+        if(a==b) {
+            if(p.y+reach<componentAt(pos)||p.y-reach>=a)
+                i+=int(componentAt(pos+ivec2(2,0)));
+            continue;
+        }
+        if(p.y+reach<min(a,b)||p.y-reach>=max(a,b)) continue;
+        float x=componentAt(pos);
+        float slope=(componentAt(pos+ivec2(2,0))-x)/(b-a);
+        for(int j=0;j<4;j++){
+            vec4 sy=p.y+dy.y*jitter[j]+dx.y*jitter;
+            vec4 sx=p.x+dy.x*jitter[j]+dx.x*jitter;
+            counts[j]+=(step(a,sy)-step(b,sy))*(1.-step(x+(sy-a)*slope,sx));
+        }
+    }
+    float sum=0.;
+    for(int j=0;j<4;j++){
+        vec4 n=abs(counts[j]);
+        sum+=dot(mode.w>0.?mod(n,2.):min(n,1.),vec4(.0625));
+    }
+    return sum;
+}
 void main(){
+    if(mode.x==8.) {
+        color=c0*(mode.y*pathCoverage());
+        return;
+    }
     float opacity=mode.y;
 #ifdef RUVIS_TEXTURE
     if(mode.x==5.) {
