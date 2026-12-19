@@ -83,3 +83,19 @@ python tools/path_frames/test.py <chromium-executable>
 Append a decimal DXGI adapter LUID to either native command for hardware. On Windows set `RUVIS_TEST_LUID` and run the test with `--features gles` and `-- --ignored --nocapture --test-threads=1` for the direct and mixed paths. The browser test needs Playwright and Pillow. Serve the generated `path-frames` directory over HTTP and open `/?gpu&canvas` or `/?gpu&drawing` to animate. Omit `gpu` for software.
 
 The fixture moves a vertical marker across 61 bars at 640 × 360. It warms 30 frames and measures 180 updates. Native elapsed time includes update and submission, excluding swap, display latency and validation reads. Browser timing includes presenting to the canvas. Small samples may round to zero with browser clock quantization. Compare process working sets separately from atlas capacity and WebAssembly linear memory. The integer chart requires exact RGB equality. The curved fixture separately reports edge differences and checks interior and exterior pixels.
+
+## Resource lifetime and repeatable measurements
+
+Scene and Canvas2D share a thread-local SVG raster cache. Its key includes source identity, output dimensions, transform and sampling mode. It holds up to 128 entries and 8 MiB of pixel data. Larger rasters bypass retention. Bitmap enlargement keeps the fitted source bounds separate from the damage clip. Canvas patterns keep their own repeat and smoothing rules. Gaussian coefficients, shadow transfer tables and gradient thresholds share immutable storage where their math agrees. The thread-local table cache retains up to 32 tables of at most 4096 floats each.
+
+Drawing keeps isolated layers up to 512 × 512 device pixels within a 16 MiB pixel budget per viewport. Changes invalidate the affected object. Camera, scale, viewport size, accent or submission mode changes invalidate the view cache. `PathFrame::reused_layers` counts reuse during synchronization and `cached_layer_bytes` reports retained pixel bytes. A dirty mixed tile still composites in order on the CPU and uploads its result.
+
+The GPU atlas reuses updated slots of equal size and flushes queued references before overwriting them. Under pressure it reclaims the least recently used exact fit outside the current frame before growing or resetting. Inspect `Stats::gpu_atlas_replacements` and `gpu_atlas_resets`. A separate index compares up to eight packed canvas programs by exact bytes within a 4 MiB payload limit. It does not retain framebuffer pixels.
+
+```sh
+cargo run -p ruvis --release --features ui --example paint_bench
+cargo build -p ruvis --release --features gles --example paint_bench
+python tools/paint_bench.py BEFORE AFTER --rounds 3
+```
+
+Use two executables built from the same benchmark source. On Windows append `--adapter LUID` for each adapter and put the ANGLE libraries beside BEFORE. The runner uses one host filename and alternates build order. It compares all 180 measured frames per case and backend in a separate readback pass. The capture contains little-endian native pixel words. Results under `target/` include raw runs and capture hashes. Output columns are median P50 and P95 submission times in nanoseconds, total upload bytes and peak atlas bytes. The four 128 × 128 workloads alternate SVG sources in Scene, move a marker over a filtered Drawing layer, sample SVG on immediate Canvas2D and replay two alternating accelerated canvas programs. Each warms up for 30 frames. These microbenchmarks measure CPU work through submission, excluding GPU completion, presentation and validation readback.

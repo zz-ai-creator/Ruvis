@@ -237,6 +237,7 @@ struct View {
     scale: f32,
     camera: Camera,
     accent: u32,
+    cache: effects::LayerCache,
     tiles: BTreeMap<[u32; 2], Handle>,
     dirty: BTreeSet<[u32; 2]>,
 }
@@ -257,6 +258,10 @@ pub struct PathFrame {
     pub vector_tiles: usize,
     /// Tiles isolated into software images to preserve composition.
     pub bitmap_tiles: usize,
+    /// Isolated graphic rasters reused across tiles or prior synchronizations.
+    pub reused_layers: usize,
+    /// Retained raster payload bytes for this viewport.
+    pub cached_layer_bytes: usize,
 }
 impl Drawing {
     /// Create an empty world.
@@ -289,6 +294,9 @@ impl Drawing {
         }
         let a = item.g.extent(std::slice::from_ref(old))?;
         let b = item.g.extent(std::slice::from_ref(&v))?;
+        if let Some(view) = &mut self.view {
+            view.cache.forget(id)
+        }
         item.g.parts[index] = v;
         let bounds = item.g.extent(&item.g.parts)?;
         if bounds != item.bounds {
@@ -306,6 +314,9 @@ impl Drawing {
         let Some(old) = self.items.remove(&id) else {
             return false;
         };
+        if let Some(view) = &mut self.view {
+            view.cache.forget(id)
+        }
         self.index.remove(id, old.bounds);
         self.damage(old.bounds, old.g.fringe());
         true
@@ -447,6 +458,7 @@ impl Drawing {
                 scale,
                 camera,
                 accent: scene.accent,
+                cache: Default::default(),
                 tiles: Default::default(),
                 dirty: Default::default(),
             };
@@ -455,12 +467,14 @@ impl Drawing {
         }
         let view = self.view.as_mut().unwrap();
         if view.camera != camera || view.accent != scene.accent || view.direct != direct {
+            view.cache = Default::default();
             view.direct = direct;
             view.camera = camera;
             view.accent = scene.accent;
             view.mark([0., 0., w as f32, h as f32])
         }
-        let mut cache = effects::LayerCache::default();
+        let mut cache = core::mem::take(&mut view.cache);
+        cache.hits = 0;
         let mut result = PathFrame::default();
         let frame = &mut result.frame;
         let pending: Vec<_> = view.dirty.iter().copied().collect();
@@ -477,8 +491,8 @@ impl Drawing {
                 .matrix()
                 .post_scale(scale, scale)
                 .post_translate(-px(x), -px(y));
+            let ids = self.tile_ids(m, pixels)?;
             let packet = if direct {
-                let ids = self.tile_ids(m, pixels)?;
                 if ids.iter().all(|id| {
                     let g = &self.items[id].g;
                     g.opacity == 1.
@@ -504,7 +518,7 @@ impl Drawing {
                 v
             } else {
                 result.bitmap_tiles += 1;
-                let (layer, count) = self.render_tile(m, pixels, scene.accent, &mut cache)?;
+                let (layer, count) = self.render_ids(m, pixels, scene.accent, &mut cache, &ids)?;
                 (
                     Visual::Picture(Image(Arc::new(Source::Bitmap(layer)))),
                     count,
@@ -540,6 +554,9 @@ impl Drawing {
             frame.tiles += 1;
             frame.submissions += count;
         }
+        result.reused_layers = cache.hits;
+        result.cached_layer_bytes = cache.bytes;
+        self.view.as_mut().unwrap().cache = cache;
         Ok(result)
     }
     /// Render a world-space rectangle [x, y, width, height] into a transparent

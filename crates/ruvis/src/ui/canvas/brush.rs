@@ -103,9 +103,7 @@ impl Gradient {
         premix(a, b, (t - lo) / (hi - lo))
     }
 }
-fn premix(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    core::array::from_fn(|i| (a[i] as f32 * (1. - t) + b[i] as f32 * t).round() as u8)
-}
+use primitives::images::{premix, raster, sample};
 /// Paint in current user coordinates.
 #[derive(Clone)]
 pub enum Brush {
@@ -119,44 +117,6 @@ pub enum Brush {
 fn premultiply([r, g, b, a]: Rgba) -> Rgba {
     let p = sk::ColorU8::from_rgba(r, g, b, a).premultiply();
     [p.red(), p.green(), p.blue(), a]
-}
-fn raster(image: &Image) -> Option<std::borrow::Cow<'_, Pixmap>> {
-    match &*image.0 {
-        Source::Bitmap(p) => Some(std::borrow::Cow::Borrowed(p)),
-        Source::Vector(tree) => {
-            let [w, h] = image.intrinsic_size().map(|v| v.ceil() as u32);
-            valid_size([w, h]).ok()?;
-            let mut p = Pixmap::new(w, h)?;
-            resvg::render(tree, Matrix::identity(), &mut p.as_mut());
-            Some(std::borrow::Cow::Owned(p))
-        }
-    }
-}
-fn sample(p: &Pixmap, [x, y]: P, repeat: Option<Repeat>, smooth: bool) -> Rgba {
-    let w = p.width() as i64;
-    let h = p.height() as i64;
-    let at = |mut x: i64, mut y: i64| {
-        if let Some(r) = repeat {
-            if matches!(r, Repeat::X | Repeat::Both) {
-                x = x.rem_euclid(w)
-            }
-            if matches!(r, Repeat::Y | Repeat::Both) {
-                y = y.rem_euclid(h)
-            }
-            if !(0..w).contains(&x) || !(0..h).contains(&y) {
-                return [0; 4];
-            }
-        }
-        let i = 4 * (y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize;
-        p.data()[i..i + 4].try_into().unwrap()
-    };
-    if !smooth {
-        return at(x.floor() as i64, y.floor() as i64);
-    }
-    let (x, y) = (x - 0.5, y - 0.5);
-    let (a, b) = (x.floor() as i64, y.floor() as i64);
-    let row = |j| premix(at(a, j), at(a.saturating_add(1), j), x - x.floor());
-    premix(row(b), row(b.saturating_add(1)), y - y.floor())
 }
 fn shade(
     mut layer: Pixmap,

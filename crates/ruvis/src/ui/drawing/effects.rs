@@ -61,6 +61,7 @@ impl Graphic {
             ..Default::default()
         };
         if compact && let Some(layer) = cache.layers.get(&id) {
+            cache.hits += 1;
             dest.draw_pixmap(x, y, layer.as_ref(), &style, Matrix::identity(), None);
             return Ok(());
         }
@@ -93,7 +94,15 @@ impl Graphic {
 #[derive(Default)]
 pub(super) struct LayerCache {
     layers: HashMap<u64, Pixmap>,
-    bytes: usize,
+    pub(super) bytes: usize,
+    pub(super) hits: usize,
+}
+impl LayerCache {
+    pub(super) fn forget(&mut self, id: u64) {
+        if let Some(layer) = self.layers.remove(&id) {
+            self.bytes -= layer.data().len();
+        }
+    }
 }
 impl Drawing {
     pub(super) fn tile_ids(&self, view: Matrix, [w, h]: [u32; 2]) -> Result<Vec<u64>, Error> {
@@ -120,10 +129,19 @@ impl Drawing {
         accent: u32,
         cache: &mut LayerCache,
     ) -> Result<(Pixmap, usize), Error> {
-        let [w, h] = size;
-        let mut target = Pixmap::new(w, h).ok_or(Error::Surface)?;
         let ids = self.tile_ids(view, size)?;
-        for id in &ids {
+        self.render_ids(view, size, accent, cache, &ids)
+    }
+    pub(super) fn render_ids(
+        &self,
+        view: Matrix,
+        [w, h]: [u32; 2],
+        accent: u32,
+        cache: &mut LayerCache,
+        ids: &[u64],
+    ) -> Result<(Pixmap, usize), Error> {
+        let mut target = Pixmap::new(w, h).ok_or(Error::Surface)?;
+        for id in ids {
             let item = &self.items[id];
             item.g
                 .paint(&mut target, view, accent, item.bounds, cache, *id)?

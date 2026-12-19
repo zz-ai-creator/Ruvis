@@ -203,6 +203,7 @@ enum Resource {
 }
 #[derive(Clone, Copy)]
 struct Entry {
+    used: u64,
     pos: [i32; 2],
     size: [i32; 2],
     offset: [i32; 2],
@@ -210,6 +211,8 @@ struct Entry {
 
 #[derive(Default)]
 struct Atlas {
+    frame: u64,
+    programs: std::collections::VecDeque<(Resource, Arc<Vec<u8>>)>,
     side: i32,
     slots: HashMap<Resource, Entry>,
     x: i32,
@@ -217,6 +220,48 @@ struct Atlas {
     row: i32,
 }
 impl Atlas {
+    fn lookup(&mut self, key: &Resource) -> Option<&Entry> {
+        let entry = self.slots.get_mut(key)?;
+        entry.used = self.frame;
+        Some(entry)
+    }
+    fn forget(&mut self, key: Resource) -> Option<Entry> {
+        let entry = self.slots.remove(&key)?;
+        if matches!(key, Resource::Canvas(_)) {
+            self.programs.retain(|(k, _)| *k != key);
+        }
+        Some(entry)
+    }
+    // On pressure, replace only an exact fit from an earlier frame.
+    // Current-frame entries may still be referenced by queued instances.
+    fn evict(&mut self, size: [i32; 2]) -> Option<Entry> {
+        let (&key, _) = self
+            .slots
+            .iter()
+            .filter(|(_, e)| e.used != self.frame && e.size == size)
+            .min_by_key(|(_, e)| e.used)?;
+        self.forget(key)
+    }
+    fn program_key(&self, id: u64, bytes: &[u8]) -> Resource {
+        let key = Resource::Canvas(id);
+        if self.slots.contains_key(&key) {
+            return key;
+        }
+        self.programs
+            .iter()
+            .rev()
+            .find(|(_, v)| v.as_slice() == bytes)
+            .map_or(key, |(k, _)| *k)
+    }
+    fn remember(&mut self, key: Resource, bytes: Arc<Vec<u8>>) {
+        self.programs.push_back((key, bytes));
+        while self.programs.len() > 8
+            || self.programs.iter().map(|(_, v)| v.len()).sum::<usize>() > 4 * 1024 * 1024
+        {
+            self.programs.pop_front();
+        }
+    }
+
     fn place(&mut self, [w, h]: [i32; 2]) -> Option<[i32; 2]> {
         if w > self.side || h > self.side || w <= 0 || h <= 0 {
             return None;
@@ -292,9 +337,22 @@ impl Graphics {
         data: &[u8],
         stats: &mut Stats,
     ) -> Result<Entry, Error> {
-        let pos = if let Some(pos) = self.atlas.place(size) {
+        let old = self.atlas.forget(key);
+        let pos = if let Some(old) = old.filter(|entry| entry.size == size) {
+            if old.used == self.atlas.frame {
+                self.driver.flush();
+            }
+            stats.gpu_atlas_replacements += 1;
+            old.pos
+        } else if let Some(pos) = self.atlas.place(size) {
             pos
+        } else if let Some(old) = self.atlas.evict(size) {
+            stats.gpu_atlas_replacements += 1;
+            old.pos
         } else {
+            if self.atlas.side > 0 {
+                stats.gpu_atlas_resets += 1;
+            }
             // A rewind cannot overwrite bytes referenced by queued instances.
             let mut side = (self.atlas.side * 2).clamp(512, SIDE);
             while side < SIDE && side < size[0].max(size[1]) {
@@ -302,6 +360,7 @@ impl Graphics {
             }
             self.driver.reset_atlas(side);
             self.atlas = Atlas {
+                frame: self.atlas.frame,
                 side,
                 ..Default::default()
             };
@@ -310,7 +369,12 @@ impl Graphics {
         self.driver
             .upload(pos, size, data)
             .map_err(|_| Error::Surface)?;
-        let entry = Entry { pos, size, offset };
+        let entry = Entry {
+            used: self.atlas.frame,
+            pos,
+            size,
+            offset,
+        };
         self.atlas.slots.insert(key, entry);
         stats.gpu_uploads += 1;
         stats.gpu_upload_bytes += data.len();
@@ -339,7 +403,7 @@ impl Graphics {
         stats: &mut Stats,
     ) -> Result<Option<Entry>, Error> {
         let id = Resource::Glyph(key, ink);
-        if let Some(entry) = self.atlas.slots.get(&id) {
+        if let Some(entry) = self.atlas.lookup(&id) {
             return Ok(Some(*entry));
         }
         let system = fonts.system.as_mut().unwrap();
@@ -393,8 +457,8 @@ impl Graphics {
         match &n.visual {
             Visual::Vector(v) if n.editor.is_none() => {
                 if let primitives::Geometry::Canvas(program) = v.0.as_ref() {
-                    let key = Resource::Canvas(program.id);
-                    let e = if let Some(entry) = self.atlas.slots.get(&key) {
+                    let key = self.atlas.program_key(program.id, &program.bytes);
+                    let e = if let Some(entry) = self.atlas.lookup(&key) {
                         *entry
                     } else {
                         let entry = self.upload(
@@ -407,6 +471,7 @@ impl Graphics {
                             &program.bytes,
                             stats,
                         )?;
+                        self.atlas.remember(key, program.bytes.clone());
                         stats.gpu_canvas_upload_bytes += program.bytes.len();
                         entry
                     };
@@ -438,7 +503,7 @@ impl Graphics {
                     let key = Resource::Vector(shape.id);
                     // One RGBA8 texel per IEEE-754 component. Reuse immutable
                     // geometry across placements, themes and damage rectangles.
-                    let entry = if let Some(&e) = self.atlas.slots.get(&key) {
+                    let entry = if let Some(&e) = self.atlas.lookup(&key) {
                         e
                     } else {
                         let records = vector_records(&shape.edges);
@@ -606,7 +671,7 @@ impl Graphics {
                                 continue;
                             }
                             let id = Resource::Lcd(glyph.key, c);
-                            let entry = if let Some(e) = self.atlas.slots.get(&id) {
+                            let entry = if let Some(e) = self.atlas.lookup(&id) {
                                 *e
                             } else {
                                 let coverage = s.fonts.lcd.coverage(c >> 8);
@@ -658,7 +723,7 @@ impl Graphics {
             let before = stats.rasterized;
             s.prepare_layer(cmd, local, false, s.focused(), stats, false)?;
             let entry = if before == stats.rasterized
-                && let Some(e) = self.atlas.slots.get(&key)
+                && let Some(e) = self.atlas.lookup(&key)
             {
                 *e
             } else {
@@ -703,6 +768,7 @@ fn outside(outer: Rect, inner: Rect) -> impl Iterator<Item = Rect> {
 
 impl Backend for Graphics {
     fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
+        self.atlas.frame = self.atlas.frame.wrapping_add(1);
         for &area in frame.regions {
             let root = &s.nodes[&s.root];
             let base = if let Visual::Panel(ink, 0.) = root.visual
@@ -1010,7 +1076,7 @@ impl Backend for Graphics {
                         let rgb = paint::solid(ink, s.accent);
                         let alpha = paint::alpha(ink);
                         let key = Resource::Chevron(side, (rgb << 8) | alpha as u32);
-                        let entry = if let Some(e) = self.atlas.slots.get(&key) {
+                        let entry = if let Some(e) = self.atlas.lookup(&key) {
                             *e
                         } else {
                             let mask = forms::chevron(side, rgb, alpha).ok_or(Error::Surface)?;
@@ -1765,4 +1831,33 @@ impl AngleRenderer {
         stats.gpu_atlas_bytes = gpu.driver.atlas_bytes();
         Ok(stats)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn atlas_eviction_preserves_live_entries_and_invalidates_program_aliases() {
+    let mut a = Atlas {
+        frame: 2,
+        ..Default::default()
+    };
+    for id in 1..=2 {
+        let k = Resource::Canvas(id);
+        a.slots.insert(
+            k,
+            Entry {
+                used: 1,
+                pos: [id as i32, 0],
+                size: [4, 1],
+                offset: [0, 0],
+            },
+        );
+        a.remember(k, Arc::new(std::vec![id as u8]));
+    }
+    a.lookup(&Resource::Canvas(1)).unwrap();
+    assert!(a.evict([3, 1]).is_none());
+    assert!(a.program_key(3, &[2]) == Resource::Canvas(2));
+    assert_eq!(a.evict([4, 1]).unwrap().pos, [2, 0]);
+    assert!(a.program_key(3, &[2]) == Resource::Canvas(3));
+    assert!(a.evict([4, 1]).is_none());
+    assert!(a.program_key(3, &[1]) == Resource::Canvas(1));
 }

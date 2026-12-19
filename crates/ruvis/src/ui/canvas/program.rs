@@ -127,7 +127,7 @@ pub(in crate::ui) struct Program {
     pub count: usize,
     pub saved_image_bytes: usize,
     pub width: usize,
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<Vec<u8>>,
     ops: Vec<Op>,
 }
 fn normalized(c: Rgba) -> Box4 {
@@ -368,7 +368,7 @@ impl Program {
             size,
             count: ops.len(),
             width,
-            bytes,
+            bytes: Arc::new(bytes),
             ops: ops.to_vec(),
         })
     }

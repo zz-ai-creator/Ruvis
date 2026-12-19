@@ -265,6 +265,12 @@ pub struct Stats {
     /// Allocated RGBA8 glyph and image atlas payload.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_atlas_bytes: usize,
+    /// Atlas entries replaced without resetting storage.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_atlas_replacements: usize,
+    /// Existing atlas textures reset or grown during this frame.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_atlas_resets: usize,
     /// Whether the window uses a preserved EGL color buffer and partial posts.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_partial: bool,

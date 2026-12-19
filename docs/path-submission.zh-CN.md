@@ -83,3 +83,19 @@ python tools/path_frames/test.py <chromium-executable>
 在桌面命令后追加十进制 DXGI 适配器 LUID 可选择显卡。Windows 下设置 `RUVIS_TEST_LUID`，将测试特性改为 `--features gles` 并追加 `-- --ignored --nocapture --test-threads=1` 验证直接提交和混合路径。浏览器测试需要 Playwright 和 Pillow。通过 HTTP 提供生成的 `path-frames` 目录，打开 `/?gpu&canvas` 或 `/?gpu&drawing` 查看动画。去掉 `gpu` 使用软件。
 
 示例在 640 × 360 画布上绘制 61 根柱和移动标记线，预热 30 帧后测量 180 次更新。桌面耗时包含更新和提交，排除交换、显示延迟和验证读回。浏览器计时包含向画布呈现，时钟精度可能导致短样本显示为零。进程工作集、图集容量和 WebAssembly 线性内存应分别统计。整数图表要求整幅 RGB 相同，曲线测试单独报告边缘差异并检查内外部像素。
+
+## 资源生命周期与可重复测量
+
+Scene 和 Canvas2D 在线程内共享 SVG 光栅缓存。缓存键包括源对象身份、目标尺寸、变换与采样模式，最多保留 128 项、8 MiB 像素。更大的图像不驻留。位图放大区分源裁切与损伤裁剪，Canvas 图案保留各自的平铺与平滑语义。高斯系数、阴影映射表和渐变阈值在算法一致时共享。线程内最多保留 32 张表，每张最多 4096 个浮点数。
+
+Drawing 每个视口最多保留 16 MiB 像素，单个隔离层不超过 512 × 512 设备像素。修改对象会使对应缓存失效。相机、缩放、视口尺寸、强调色或提交模式变化会清空视口缓存。`PathFrame::reused_layers` 记录本次同步的复用次数，`cached_layer_bytes` 记录驻留像素字节数。混合瓦片发生损伤后仍在 CPU 上按顺序合成并上传结果。
+
+GPU 图集优先复用同尺寸更新槽位，覆盖前先提交仍在排队的引用。空间不足时优先淘汰本帧未使用、尺寸相同且最久未访问的条目，再考虑扩容或重置。计数见 `Stats::gpu_atlas_replacements` 和 `gpu_atlas_resets`。Canvas 指令索引逐字节核对最多 8 个程序，载荷上限 4 MiB。
+
+```sh
+cargo run -p ruvis --release --features ui --example paint_bench
+cargo build -p ruvis --release --features gles --example paint_bench
+python tools/paint_bench.py BEFORE AFTER --rounds 3
+```
+
+两个可执行文件使用相同基准源码构建。Windows 可为每个适配器追加一次 `--adapter LUID`，ANGLE 库放在 BEFORE 旁。工具使用同名宿主，交替运行两个版本，在单独的读回轮次比较各后端各场景的 180 帧，原始像素以小端整数保存。原始各轮数据与帧摘要写入 `target/`。输出依次为各轮 P50、P95 提交耗时（纳秒）、总上传字节、峰值图集字节的中位数。四个 128 × 128 场景分别为 Scene 交替显示 SVG、Drawing 在滤镜图层上移动标记、即时 Canvas2D 采样 SVG、加速 Canvas 交替重放两种指令。每项预热 30 帧，计时只覆盖 CPU 更新至提交，不含 GPU 完成等待、呈现与验证读回。

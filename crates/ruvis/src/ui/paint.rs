@@ -66,8 +66,7 @@ fn gradient_threshold(x: i32, y: i32, tile: i32) -> f32 {
     let y = y.rem_euclid(tile - 2);
     let y = if y == tile - 3 { y + 2 } else { y };
     let bits = |n: i32| ((n & 1) << 4) | ((n & 2) << 1) | ((n & 4) >> 2);
-    let level = ((bits(x) | (bits(y) << 1)) as f32 + 0.5) / 64.;
-    (level * 255.).round() / 255.
+    primitives::tables::DITHER[(bits(x) | (bits(y) << 1)) as usize]
 }
 
 impl BackgroundGradient {
@@ -374,9 +373,7 @@ impl ShadowProfile {
         let ratio = n as f32 / extent;
         let sigma = sigma * ratio;
         let support = (3. * sigma).ceil() as isize;
-        let kernel: Vec<_> = (-support..=support)
-            .map(|i| (-0.5 * (i as f32 / sigma).powi(2)).exp())
-            .collect();
+        let kernel = primitives::tables::gaussian(sigma);
         let sum = kernel.iter().sum::<f32>();
         let samples = (0..n)
             .map(|i| {
@@ -407,21 +404,24 @@ impl ShadowProfile {
 // for an A8 coverage texture. Small rectangles need both opposing edges.
 struct RectShadow {
     edges: [f32; 4],
-    integral: Vec<f32>,
+    integral: Rc<[f32]>,
     scale: f32,
 }
 impl RectShadow {
     fn new(edges: [f32; 4], blur: f32, spread: f32) -> Self {
         let [l, t, r, b] = edges;
         let n = ((6. * blur).ceil().clamp(32., 1024.) as usize).next_power_of_two();
-        let mut integral: Vec<_> = (0..n)
-            .map(|i| {
-                let d = ((i as f32 + 0.5) / n as f32 - 0.5) * 3.;
-                (shadow_coverage(d, 1.) * 255.).round()
-            })
-            .collect();
-        integral[0] = 255.;
-        integral[n - 1] = 0.;
+        let integral = primitives::tables::get(primitives::tables::Key::RectFalloff(n), || {
+            let mut integral: Vec<_> = (0..n)
+                .map(|i| {
+                    let d = ((i as f32 + 0.5) / n as f32 - 0.5) * 3.;
+                    (shadow_coverage(d, 1.) * 255.).round()
+                })
+                .collect();
+            integral[0] = 255.;
+            integral[n - 1] = 0.;
+            integral
+        });
         Self {
             edges: [l - spread, t - spread, r + spread, b + spread],
             integral,
@@ -435,7 +435,7 @@ impl RectShadow {
         // Quantize the coordinate, not the A8 values or filtered product.
         let sample = |d: f32| {
             let u = half + d * self.scale;
-            ShadowProfile::linear(&self.integral, (u * 256.).round_ties_even() / 256.) / 255.
+            ShadowProfile::linear(&self.integral, primitives::tables::phase(u)) / 255.
         };
         let axis = |a: f32, b: f32| {
             if (a + b) * self.scale <= -2. * half {
@@ -1074,7 +1074,7 @@ impl Fonts {
                                 && transform.sy >= 1.
                                 && (transform.sx > 1. || transform.sy > 1.) =>
                         {
-                            enlarge_bitmap(p.as_ref(), transform, surface);
+                            primitives::images::enlarge_bitmap(p.as_ref(), transform, surface);
                         }
                         Source::Bitmap(p) => surface.draw_pixmap(
                             0,
@@ -1087,7 +1087,9 @@ impl Fonts {
                             transform,
                             None,
                         ),
-                        Source::Vector(t) => raster_vector(t, transform, surface),
+                        Source::Vector(_) => {
+                            primitives::images::draw_svg(image, transform, surface)
+                        }
                     }
                 };
                 let colors = node
@@ -1164,79 +1166,6 @@ impl Fonts {
             }
         }
         Ok(layer)
-    }
-}
-// Clamp to the fitted source subset before filtering. The full content
-// layer is independent of ancestor clips and damage rectangles.
-fn enlarge_bitmap(src: sk::PixmapRef<'_>, mut t: Transform, dst: &mut Pixmap) {
-    let axis = |count: u32, extent: u32, origin: f32, scale: f32| {
-        let start = (-origin / scale).floor() as u32;
-        let end = (((extent as f32 - origin) / scale).ceil() as u32).min(count);
-        (start, end.saturating_sub(start))
-    };
-    let (x, w) = axis(src.width(), dst.width(), t.tx, t.sx);
-    let (y, h) = axis(src.height(), dst.height(), t.ty, t.sy);
-    let cropped;
-    let image = if w == src.width() && h == src.height() {
-        src
-    } else {
-        let Some(rect) = sk::IntRect::from_xywh(x as i32, y as i32, w, h) else {
-            return;
-        };
-        let Some(subset) = src.clone_rect(rect) else {
-            return;
-        };
-        cropped = subset;
-        t.tx += x as f32 * t.sx;
-        t.ty += y as f32 * t.sy;
-        cropped.as_ref()
-    };
-    dst.draw_pixmap(
-        0,
-        0,
-        image,
-        &sk::PixmapPaint {
-            quality: sk::FilterQuality::Bilinear,
-            ..Default::default()
-        },
-        t,
-        None,
-    );
-}
-
-// Integrate small vector layers over a finer grid. The scratch surface
-// is bounded to 4 MiB and discarded before caching the resolved layer.
-fn raster_vector(tree: &resvg::usvg::Tree, transform: Transform, layer: &mut Pixmap) {
-    const GRID: u32 = 4;
-    let (w, h) = (layer.width(), layer.height());
-    if u64::from(w) * u64::from(h) * u64::from(GRID * GRID) > 1024 * 1024 {
-        resvg::render(tree, transform, &mut layer.as_mut());
-        return;
-    }
-    let mut samples = Pixmap::new(w * GRID, h * GRID).unwrap();
-    resvg::render(
-        tree,
-        transform.post_scale(GRID as f32, GRID as f32),
-        &mut samples.as_mut(),
-    );
-    let stride = samples.width() as usize * 4;
-    let grid = GRID as usize;
-    for (row, band) in layer
-        .data_mut()
-        .chunks_exact_mut(w as usize * 4)
-        .zip(samples.data().chunks_exact(stride * grid))
-    {
-        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let mut sum = [0u32; 4];
-            for line in band.chunks_exact(stride) {
-                for sample in line[x * grid * 4..(x + 1) * grid * 4].as_chunks::<4>().0 {
-                    for i in 0..4 {
-                        sum[i] += u32::from(sample[i]);
-                    }
-                }
-            }
-            pixel.copy_from_slice(&sum.map(|v| ((v + GRID * GRID / 2) / (GRID * GRID)) as u8));
-        }
     }
 }
 impl Scene {
@@ -2702,7 +2631,7 @@ mod tests {
         let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0 L8 8 H0 Z" fill="red" opacity="0.5"/></svg>"#;
         let tree = resvg::usvg::Tree::from_data(svg, &Default::default()).unwrap();
         let mut p = Pixmap::new(8, 8).unwrap();
-        raster_vector(&tree, Transform::identity(), &mut p);
+        primitives::images::raster_vector(&tree, Transform::identity(), &mut p);
         let diagonal = p.pixel(4, 4).unwrap();
         assert_eq!(diagonal.red(), diagonal.alpha());
         assert!(diagonal.alpha() > 0 && diagonal.alpha() < p.pixel(0, 7).unwrap().alpha());
