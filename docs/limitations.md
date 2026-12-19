@@ -76,3 +76,23 @@ html body { margin: 20px auto; padding: 4px; width: 50%; }
 window { display: block; }
 .target { width: 100%; height: 64px; }
 ```
+
+**Scroll propagation and boundary feedback (CSS-21, open)**
+
+Ruvis 0.2.1 applies one `ScrollChain` policy per viewport. Test `overscroll-behavior: auto contain` with a diagonal wheel event at both limits of a nested viewport. Horizontal movement should reach the parent while vertical movement remains contained. The API cannot choose policies per axis or distinguish local boundary feedback for `contain` and `none`.
+
+**System cursors and editor selection (CSS-22, open)**
+
+`Cursor` lacks native `wait`, `help` and `progress` variants. `set_selectable` enables selection on ordinary text and rejects enabling it on an editor. Verify editor selection policy separately against browser behavior for editable and read-only fields, including drag selection, keyboard extension and copy.
+
+Ruvue reports passing generated-host checks for dynamic changes to a shared scroll policy, ordinary text selection, supported cursors and progress bar appearance. These checks do not cover the open cases above.
+
+**Inline text spans (CSS-23, open)**
+
+`TextRun` carries size, weight, foreground, italic and underline. A highlighted span needs its own background across wrapped lines. Inline code and keyboard samples need independent font families within the same paragraph. Verify line breaks, fallback glyphs, selection and paint bounds together.
+
+The host can already map lists, headings, groups, descriptions, mixed checkbox states, visibility and autofocus. It must defer focus under hidden ancestors. Numbering, legend association and layout, disabled fieldset propagation, title hints and scroll event mapping remain host integration questions.
+
+**Translation after pointer release (CSS-24, resolved in Ruvue)**
+
+Four release and theme frames retained a one-pixel vertical shift despite passing the aggregate checks. A standalone test with registry Ruvis 0.2.1 translated a 160 × 40 panel down one logical pixel. Without a reset the translation persisted. Applying `set_transform(h, Affine::default())` restored the complete frame and hit target immediately and at 1 and 3 seconds. Hosts should compare previous and current transforms after resolving independent translation on both sides. Ruvue corrected the previous transform comparison on the 0.2.1 compatibility path. Mean absolute error returned to baseline in all four frames.
