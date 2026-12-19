@@ -167,6 +167,33 @@ fn nested_scroll() {
     assert_eq!(s.scroll_range(inner), None);
 }
 #[test]
+fn asymmetric_arc_fringe_tracks_damage_without_expanding_hit_target() {
+    let mut s = Scene::new(100, 80, 1.).unwrap();
+    let h = s.append(s.root(), at(10., 10., 48., 48.), panel()).unwrap();
+    s.control(h, "Panel", Role::Button).unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            radii: [16., 12., 8., 4.],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    let fringe = 25 * 100 + 9;
+    assert_ne!(s.pixels()[fringe], 0xffffff);
+    assert_eq!(s.hit_test(9, 25), None);
+    assert_eq!(s.pixels()[25 * 100 + 58], 0xffffff);
+    layout(&mut s, h, at(30., 10., 48., 48.));
+    s.render().unwrap();
+    assert_eq!(s.pixels()[fringe], 0xffffff);
+    assert_ne!(s.pixels()[fringe + 20], 0xffffff);
+    s.remove(h).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[fringe + 20], 0xffffff);
+}
+
+#[test]
 fn panel_damage() {
     let mut s = Scene::new(120, 80, 1.).unwrap();
     let mut st = at(10., 10., 40., 40.);

@@ -1849,7 +1849,11 @@ impl Scene {
                     }
                 }
             }
-            let Some(clip) = cmd.clip.intersection(area) else {
+            let paint_clip = node
+                .arc_bounds()
+                .and_then(|bounds| bounds.intersection(node.shadow_clip?))
+                .map_or(cmd.clip, |r| cmd.clip.bounding_box(r));
+            let Some(clip) = paint_clip.intersection(area) else {
                 continue;
             };
             let n = node;

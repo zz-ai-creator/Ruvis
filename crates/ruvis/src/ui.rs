@@ -340,6 +340,25 @@ struct Node {
     measures: usize,
 }
 impl Node {
+    // The top-left fill convention includes centers on the leading edge
+    // of the expanded AA mesh. Keep overflow separate from hit testing.
+    fn arc_bounds(&self) -> Option<Rect> {
+        let radii = self.decoration.radii;
+        if self.native
+            || self.transformed
+            || radii == [radii[0]; 4]
+            || self.decoration.border.is_some()
+            || self.border_colors.is_some()
+            || self.gradient.is_some()
+            || self.shift_phase() != 0.
+            || !matches!(self.visual, Visual::Panel(_, _))
+        {
+            return None;
+        }
+        let [l, t, r, b] = self.local?.edges();
+        Rect::new(l.saturating_sub(1), t.saturating_sub(1), r, b)
+    }
+
     // Pixel centers on the left edge are inside a half-open box.
     fn shift_pixels(physical: f32) -> f32 {
         (physical - 0.5).ceil()
@@ -1173,6 +1192,10 @@ impl Scene {
                             )?;
                             composition::mapped(world, outer)?.intersection(parent?)
                         }),
+                )
+                .chain(
+                    n.arc_bounds()
+                        .and_then(|bounds| bounds.intersection(parent?)),
                 )
                 .reduce(|a, b| a.bounding_box(b))
         });

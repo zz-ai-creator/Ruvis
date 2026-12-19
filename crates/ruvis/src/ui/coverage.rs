@@ -126,7 +126,10 @@ fn arc_distance(radius: f32, point: Point, step: Point, center: Point) -> Option
         [diagonal, outer],
         [outer, diagonal],
     ];
-    let grid = arc.map(|p| sub(snap_vertex(offset(center, p, 1.)), center));
+    // Only the fractional origin affects vertex snapping. Adding a large
+    // integer translation first can discard the low bits of the diagonal.
+    let phase = center.map(f32::fract);
+    let grid = arc.map(|p| sub(snap_vertex(offset(phase, p, 1.)), phase));
     for ids in [[0, 1, 5], [1, 5, 2], [5, 2, 4], [2, 4, 3]] {
         let [a, b, c] = ids.map(|i| grid[i]);
         let ab = sub(b, a);
@@ -170,7 +173,9 @@ fn snap_vertex(p: Point) -> Point {
 
 // Project a square pixel onto the normal of an asymmetric rounded path.
 pub(super) fn path_cover(edges: [f32; 4], radii: [f32; 4], x: f32, y: f32, d: f32) -> f32 {
-    if d.abs() < 0.71 && radii != [radii[0]; 4] {
+    // A forward difference also includes the quadratic term of the conic.
+    // Its AA ramp can extend past the half-pixel diagonal.
+    if d.abs() < 1. && radii != [radii[0]; 4] {
         let [l, t, r, b] = edges;
         // Estimate the screen derivative of the implicit conic over the
         // same 2x2 fragment quad for all four lanes.
@@ -194,6 +199,11 @@ pub(super) fn path_cover(edges: [f32; 4], radii: [f32; 4], x: f32, y: f32, d: f3
                     frame(cx * sx - rad, cy * sy - rad),
                 ) {
                     return edge(d);
+                }
+                // Outside the outer chord there are no fragments, even
+                // if the extrapolated conic derivative suggests coverage.
+                if d >= 0.5 {
+                    return 0.;
                 }
                 let width = (2. * a + sx * step(x)).abs() + (2. * b + sy * step(y)).abs();
                 if width > 0. {
@@ -564,11 +574,24 @@ mod tests {
     }
 
     #[test]
+    fn arc_ramp_stays_within_the_mesh() {
+        let edges = [0., 0., 100., 100.];
+        let cover = |r, x, y| {
+            let radii = [r, 4., 6., 8.];
+            let d = super::distance_edges(edges, radii, x, y);
+            super::path_cover(edges, radii, x, y, d)
+        };
+        assert_eq!(cover(7., 1.5, 1.5), 0.);
+        assert!(cover(16., -0.5, 15.5) > 0.);
+        assert_eq!(cover(16., -1.5, 15.5), 0.);
+    }
+
+    #[test]
     fn arc_interpolation_is_translation_invariant() {
-        for r in [3., 7.25, 18., 30.] {
+        for r in [3., 7.25, 13., 18., 30.] {
             let point = [r * 0.6, r * 0.8];
             let a = super::arc_distance(r, point, [1., -1.], [0.; 2]).unwrap();
-            let b = super::arc_distance(r, point, [1., -1.], [32., 64.]).unwrap();
+            let b = super::arc_distance(r, point, [1., -1.], [4096., 8192.]).unwrap();
             assert!(a.abs() < 0.01 && (a - b).abs() < 0.001);
         }
     }
