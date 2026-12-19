@@ -340,6 +340,39 @@ fn paint_only_changes_do_not_walk_the_scene() {
 }
 
 #[test]
+fn repeated_panel_scroll_style_preserves_paint_only_invalidation() {
+    let mut s = Scene::new(192, 80, 1.).unwrap();
+    s.set_render_timing(true);
+    let h = s.append(s.root(), tile(8.), panel(0xeeeeee)).unwrap();
+    s.render().unwrap();
+    for (x, y, bars) in [
+        (false, false, false),
+        (true, false, false),
+        (true, false, true),
+        (true, true, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        s.set_scroll_axes(h, x, y, bars).unwrap();
+        let changed = s.render().unwrap();
+        if x || y {
+            assert!(changed.collected > 0);
+        }
+        assert_eq!(s.horizontal_range(h).is_some(), x || y);
+        // Panel styles are reapplied as a unit by the native host.
+        s.set_opacity(h, 0.5).unwrap();
+        s.set_scroll_axes(h, x, y, bars).unwrap();
+        assert_eq!(s.render().unwrap().collected, 0);
+        s.set_opacity(h, 1.).unwrap();
+        assert_eq!(s.render().unwrap().layout_passes, 0);
+    }
+    s.scroll_area(h, 256.).unwrap();
+    assert!(s.set_scroll_axes(h, false, true, false).is_err());
+    s.remove(h).unwrap();
+    assert!(s.set_scroll_axes(h, false, false, false).is_err());
+}
+
+#[test]
 fn unchanged_metrics_survive_parent_reorder() {
     use ruvis::ui::TextStyle;
     let mut s = Scene::new(160, 96, 1.).unwrap();
