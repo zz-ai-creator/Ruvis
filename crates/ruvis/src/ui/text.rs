@@ -587,6 +587,37 @@ impl FontSystem {
     }
 }
 
+/// Append a font-space contour, flipping Y only for top-down destinations.
+pub(super) fn append_outline(
+    path: &mut resvg::tiny_skia::PathBuilder,
+    outline: &swash::scale::outline::Outline,
+    [u, v]: [f32; 2],
+    vertical_scale: f32,
+) {
+    use swash::zeno::{Command, PathData};
+    for command in outline.path().commands() {
+        match command {
+            Command::MoveTo(p) => path.move_to(u + p.x, v + vertical_scale * p.y),
+            Command::LineTo(p) => path.line_to(u + p.x, v + vertical_scale * p.y),
+            Command::QuadTo(a, b) => path.quad_to(
+                u + a.x,
+                v + vertical_scale * a.y,
+                u + b.x,
+                v + vertical_scale * b.y,
+            ),
+            Command::CurveTo(a, b, c) => path.cubic_to(
+                u + a.x,
+                v + vertical_scale * a.y,
+                u + b.x,
+                v + vertical_scale * b.y,
+                u + c.x,
+                v + vertical_scale * c.y,
+            ),
+            Command::Close => path.close(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

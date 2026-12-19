@@ -69,6 +69,8 @@ fn main() -> Result<(), String> {
 | `desktop` | Native window, input, clipboard and accessibility integration, with software rendering by default |
 | `gles` | Desktop with optional ANGLE acceleration, selected per scene |
 | `webgl2` | Browser GPU submission for a WebAssembly host |
+| `authoring` | [Document editing, graphic groups, path operations, color and export](docs/authoring.md) |
+| `media` | Animated GIF, APNG, WebP and still AVIF decoding |
 | `texture` / `texture-d3d11` | Shared frame protocol / Windows D3D11 texture import |
 
 ## Rendering support

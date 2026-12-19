@@ -67,6 +67,20 @@ impl Canvas {
     }
 }
 impl Image {
+    /// Copy straight RGBA8 rows into a premultiplied bitmap.
+    pub fn from_rgba8(w: u32, h: u32, bytes: &[u8]) -> Result<Self, Error> {
+        if u64::from(w) * u64::from(h) > 32_000_000
+            || bytes.len() as u64 != 4 * u64::from(w) * u64::from(h)
+        {
+            return Err(Error::Invalid);
+        }
+        let mut pix = Pixmap::new(w, h).ok_or(Error::Surface)?;
+        for (dst, src) in pix.pixels_mut().iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *dst =
+                resvg::tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3]).premultiply();
+        }
+        Ok(Self(Arc::new(Source::Bitmap(pix))))
+    }
     /// Intrinsic dimensions in logical pixels before layout.
     pub fn intrinsic_size(&self) -> [f32; 2] {
         match self.0.as_ref() {

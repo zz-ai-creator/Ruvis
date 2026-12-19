@@ -214,38 +214,7 @@ impl Shape {
     }
 
     fn new(path: Path, ink: Ink, rule: FillRule) -> Result<Self, Error> {
-        let mut edges = Vec::new();
-        let mut start = Point::from_xy(0., 0.);
-        let mut prev = start;
-        for segment in path.segments() {
-            use PathSegment::*;
-            match segment {
-                MoveTo(p) => {
-                    edge(&mut edges, prev, start)?;
-                    start = p;
-                    prev = p;
-                }
-                Close => {
-                    edge(&mut edges, prev, start)?;
-                    prev = start;
-                }
-                LineTo(p) => {
-                    edge(&mut edges, prev, p)?;
-                    prev = p;
-                }
-                QuadTo(q, p) => {
-                    let control =
-                        |a: Point| Point::from_xy((a.x + 2. * q.x) / 3., (a.y + 2. * q.y) / 3.);
-                    flatten(&mut edges, [prev, control(prev), control(p), p], 0)?;
-                    prev = p;
-                }
-                CubicTo(a, b, p) => {
-                    flatten(&mut edges, [prev, a, b, p], 0)?;
-                    prev = p;
-                }
-            }
-        }
-        edge(&mut edges, prev, start)?;
+        let mut edges = flattened(&path)?;
         // Horizontal spans are needed for boundary distances but never cross a winding ray.
         let horizontal = edges.iter().copied().filter(|e| e[1] == e[3]).collect();
         edges.retain(|e| e[1] != e[3]);
@@ -293,4 +262,41 @@ fn flatten(out: &mut Vec<[f32; 4]>, [a, b, c, d]: [Point; 4], depth: u8) -> Resu
     let m = mid(l, r);
     flatten(out, [a, ab, l, m], depth + 1)?;
     flatten(out, [m, r, cd, d], depth + 1)
+}
+
+pub(super) fn flattened(path: &Path) -> Result<Vec<[f32; 4]>, Error> {
+    let mut edges = Vec::new();
+    let mut start = Point::from_xy(0., 0.);
+    let mut prev = start;
+    for segment in path.segments() {
+        use PathSegment::*;
+        match segment {
+            MoveTo(p) => {
+                edge(&mut edges, prev, start)?;
+                start = p;
+                prev = p;
+            }
+            Close => {
+                edge(&mut edges, prev, start)?;
+                prev = start;
+            }
+            LineTo(p) => {
+                edge(&mut edges, prev, p)?;
+                prev = p;
+            }
+            QuadTo(q, p) => {
+                let control =
+                    |a: Point| Point::from_xy((a.x + 2. * q.x) / 3., (a.y + 2. * q.y) / 3.);
+                flatten(&mut edges, [prev, control(prev), control(p), p], 0)?;
+                prev = p;
+            }
+            CubicTo(a, b, p) => {
+                flatten(&mut edges, [prev, a, b, p], 0)?;
+                prev = p;
+            }
+        }
+    }
+    edge(&mut edges, prev, start)?;
+
+    Ok(edges)
 }

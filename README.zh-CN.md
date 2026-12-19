@@ -66,6 +66,8 @@ fn main() -> Result<(), String> {
 | `desktop` | 原生窗口、输入、剪贴板和无障碍，默认软件渲染 |
 | `gles` | 桌面按场景选择 ANGLE 加速 |
 | `webgl2` | WebAssembly 宿主可选的 WebGL2 绘制 |
+| `authoring` | [文档编辑、图形组、路径运算、颜色与导出](docs/authoring.zh-CN.md) |
+| `media` | 动画 GIF、APNG、WebP 与静态 AVIF 解码 |
 | `texture` / `texture-d3d11` | 共享帧协议及 Windows D3D11 纹理导入 |
 
 Windows、Linux、macOS 可使用桌面软件渲染。可选的 ANGLE 后端分别使用 D3D11、Vulkan 和 Metal，其中 Linux X11 和 macOS 仍为实验性支持。ANGLE 需单独部署。浏览器使用 Canvas 2D 或 WebGL2，实际加速方式由浏览器决定。

@@ -27,10 +27,14 @@ mod foundation;
 pub use foundation::*;
 mod popup;
 pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
+#[cfg(feature = "authoring")]
+pub mod authoring;
 /// Immediate two-dimensional drawing on an owned pixel buffer.
 pub mod canvas;
 /// Indexed vector scenes, cameras and transparent region rendering.
 pub mod drawing;
+#[cfg(feature = "media")]
+pub mod media;
 pub use canvas::Canvas2D;
 mod primitives;
 mod resize;
