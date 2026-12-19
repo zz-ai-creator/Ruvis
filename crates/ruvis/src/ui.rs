@@ -58,8 +58,11 @@ pub fn prefers_reduced_motion() -> bool {
     }
 }
 pub use scroll::ScrollKey;
+mod devices;
 mod edit;
 mod input;
+mod selection;
+pub use devices::*;
 pub use edit::{Edit, Editor};
 mod backend;
 mod flow;
@@ -331,6 +334,7 @@ struct Node {
     inset_outline: Option<(f32, Ink)>,
     outer_outline: Option<(f32, Ink)>,
     visible_axes: [bool; 2],
+    selected_text: Option<std::ops::Range<usize>>,
     text_insets: [f32; 3],
     border_colors: Option<[Ink; 4]>,
     invalid: bool,
@@ -477,6 +481,7 @@ impl Node {
             inset_outline: None,
             outer_outline: None,
             visible_axes: [false; 2],
+            selected_text: None,
             text_insets: [0.; 3],
             border_colors: None,
             invalid: false,
@@ -513,6 +518,7 @@ pub struct Scene {
     pub(crate) textures: HashMap<Handle, TextureSurface>,
     pub(crate) surfaces: HashMap<Handle, Surface>,
     grids: HashMap<Handle, grid::Grid>,
+    devices: devices::Devices,
     grid_drag: Option<grid::Drag>,
     rows: HashMap<Handle, rows::Rows>,
     scrolls: HashMap<Handle, scroll::Scroll>,
@@ -582,6 +588,7 @@ impl Scene {
             clear_on_dismiss: None,
             router: Default::default(),
             grids: Default::default(),
+            devices: Default::default(),
             grid_drag: None,
             rows: Default::default(),
             scrolls: HashMap::new(),
@@ -779,6 +786,7 @@ impl Scene {
         self.wake_branch(h.1);
         self.set_z_index(h, 0)?;
         self.close_scope(h);
+        self.retire_devices(h);
         self.clocks.retire(h);
         #[cfg(all(feature = "texture-d3d11", windows))]
         self.textures.remove(&h);
@@ -873,6 +881,12 @@ impl Scene {
                     if n.visual == v {
                         continue;
                     }
+                    if n.selected_text.is_some()
+                        && !matches!((&n.visual,&v),(Visual::Text(a,..),Visual::Text(b,..)) if a==b)
+                    {
+                        self.clear_text_selection();
+                    }
+                    let n = self.nodes.get_mut(&h.1).unwrap();
                     let same_metrics = matches!((&n.visual,&v),(Visual::Text(a,s,w,_),Visual::Text(b,t,q,_)) if a==b&&s==t&&w==q);
                     if let Some(old) = n.draw {
                         self.damage.invalidate(old.clip)
@@ -1691,6 +1705,7 @@ impl Scene {
             }
             let phase = self.render_timing.then(std::time::Instant::now);
             self.reconcile();
+            self.refresh_edge_selection();
             if let Some(t) = phase {
                 stats.reconcile_time += t.elapsed();
             }

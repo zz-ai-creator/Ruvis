@@ -81,7 +81,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 meta: m.super_key(),
             };
             let before = self.scene.last_input_modality();
-            let handled = self.scene.route_key(&edge);
+            let code = match event.physical_key {
+                winit::keyboard::PhysicalKey::Code(c) => Some(std::format!("{c:?}")),
+                _ => None,
+            };
+            let handled = self.scene.route_physical_key(&edge, code.as_deref());
             if handled || before != self.scene.last_input_modality() {
                 self.window.as_ref().unwrap().request_redraw();
             }
@@ -100,6 +104,22 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             return;
         }
 
+        if shortcut
+            && !self.editing()
+            && let Key::Character(c) = key
+            && c.eq_ignore_ascii_case("c")
+        {
+            let text = self.scene.selected_text("\n");
+            if !text.is_empty() {
+                if self.clipboard.is_none() {
+                    self.clipboard = arboard::Clipboard::new().ok()
+                }
+                if let Some(cb) = &mut self.clipboard {
+                    let _ = cb.set_text(text);
+                }
+                return;
+            }
+        }
         if shortcut
             && let Key::Character(c) = key
             && self.scene.gesture(

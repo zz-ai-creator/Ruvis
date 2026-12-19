@@ -400,7 +400,7 @@ impl Graphics {
     ) -> Result<(), Error> {
         let n = &s.nodes[&cmd.node.1];
         let local = n.local.unwrap();
-        let [x, y, r, b] = local.edges();
+        let [x, y, _, _] = local.edges();
         let color = |i| {
             if single {
                 paint::premultiplied(i, s.accent, opacity).map(|c| c as f32 / 255.)
@@ -523,7 +523,7 @@ impl Graphics {
                 self.driver.add(q)
             }
             #[cfg(target_arch = "wasm32")]
-            Visual::Text(_, _, _, ink) if n.editor.is_none() => {
+            Visual::Text(_, _, _, ink) if n.editor.is_none() && n.selected_text.is_none() => {
                 let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let buffer = n.label_buffer(&mut s.fonts, s.scale, n.label_width(s.scale));
                 for run in paint::aligned_runs(&buffer, s.scale) {
@@ -541,7 +541,7 @@ impl Graphics {
                 return Ok(());
             }
             #[cfg(windows)]
-            Visual::Text(_, _, _, ink) if n.editor.is_none() => {
+            Visual::Text(_, _, _, ink) if n.editor.is_none() && n.selected_text.is_none() => {
                 let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let width = n.label_width(s.scale);
                 let (x, y) = (x + left, y + top);
@@ -629,6 +629,7 @@ impl Graphics {
         }
         if n.native
             || n.editor.is_some()
+            || n.selected_text.is_some()
             || (!cfg!(windows) && matches!(n.visual, Visual::Text(..)))
             || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..))
         {
@@ -641,7 +642,14 @@ impl Graphics {
                 *e
             } else {
                 let pixmap = s.nodes[&cmd.node.1].layer.as_ref().unwrap();
-                self.upload(key, [r - x, b - y], [0, 0], pixmap.data(), stats)?
+                // Text layers may retain a padded row and column for fractional movement.
+                self.upload(
+                    key,
+                    [pixmap.width() as i32, pixmap.height() as i32],
+                    [0, 0],
+                    pixmap.data(),
+                    stats,
+                )?
             };
             self.sprite(entry, x, y, clip, opacity)
         }

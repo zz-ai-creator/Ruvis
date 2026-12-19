@@ -63,6 +63,10 @@ impl Scene {
     /// consumed. IME composition keeps ownership of its keys. The caller runs
     /// any platform defaults for unconsumed presses.
     pub fn route_key(&mut self, event: &KeyInput) -> bool {
+        self.route_physical_key(event, None)
+    }
+    /// Route a logical key with an optional physical code, preserving IME ownership.
+    pub fn route_physical_key(&mut self, event: &KeyInput, code: Option<&str>) -> bool {
         let target = self.focused().unwrap_or(self.root());
         if (target != self.root() && !self.eligible(target))
             || self.editor(target).is_some_and(|e| e.composing())
@@ -70,6 +74,10 @@ impl Scene {
             return false;
         }
         if event.key == "Escape" {
+            if event.pressed && self.drag_offer().is_some() {
+                self.cancel_drag();
+                return true;
+            }
             if self.hint_escape && (!event.pressed || event.repeat) {
                 self.hint_escape = event.pressed;
                 return true;
@@ -102,6 +110,9 @@ impl Scene {
                 if matches!(event.key.as_str(), "Space" | " ") && !event.pressed {
                     self.cancel_space();
                 }
+                return true;
+            }
+            if self.shortcut(h, target, event, code) {
                 return true;
             }
             id = self.layout.parent(k);

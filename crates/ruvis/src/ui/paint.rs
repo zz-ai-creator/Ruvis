@@ -976,6 +976,26 @@ impl Fonts {
                     anti_alias: false,
                     ..Default::default()
                 };
+                if let Some(range) = &node.selected_text {
+                    let [r, g, b] = rgb(&Ink::Accent);
+                    p.set_color_rgba8(r, g, b, 88);
+                    for line in &buffer.lines {
+                        let (x, y) = node.text_origin(line.line_i, scale, line.line_top);
+                        for c in &line.clusters {
+                            if c.start < range.end
+                                && c.end > range.start
+                                && let Some(rect) = sk::Rect::from_xywh(
+                                    left + x + c.x,
+                                    top + y,
+                                    c.w,
+                                    line.line_height,
+                                )
+                            {
+                                layer.fill_rect(rect, &p, Transform::identity(), None);
+                            }
+                        }
+                    }
+                }
                 draw_aligned(
                     &buffer,
                     |line, y| node.text_origin(line, scale, y),
@@ -2147,6 +2167,7 @@ impl Scene {
             if let Visual::Text(_, _, _, ink) = &n.visual
                 && !transformed
                 && n.editor.is_none()
+                && n.selected_text.is_none()
                 && (alpha(*ink) == 255 || n.runs.is_empty())
             {
                 let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);

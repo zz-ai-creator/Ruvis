@@ -23,12 +23,13 @@ texture-d3d11 = ["texture", "gles", "ruvis-gles/texture-d3d11"]
 webgl2 = ["ui", "dep:ruvis-gles"]
 gles = ["desktop", "dep:ruvis-gles"]
 ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:parley", "dep:fontique", "dep:swash", "dep:unicode-segmentation"]
-desktop = ["ui", "dep:ruvis-surface-win", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows", "dep:arboard"]
+desktop = ["ui", "dep:ruvis-surface-win", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows", "dep:arboard", "dep:clipboard-win"]
 
 [target.'cfg(not(windows))'.dependencies]
 accesskit_winit = { version = "0.34.3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "5.5", optional = true }
 ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.0", optional = true }
 accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/accesskit_windows", version = "=0.35.3", optional = true }
 ruvis-dwrite = { path = "../ruvis-dwrite", version = "=0.1.0", optional = true }
@@ -41,7 +42,7 @@ fontique = { version = "0.14", optional = true, features = ["fontconfig-dlopen"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "webp"], optional = true }
-arboard = { version = "3.7", optional = true, default-features = false }
+arboard = { version = "3.7", optional = true, default-features = false, features = ["image-data"] }
 unicode-segmentation = { version = "1.14", optional = true }
 accesskit = { version = "0.25.2", optional = true }
 taffy = { version = "0.16.1", optional = true, features = ["block_layout", "float_layout", "flexbox_balance"] }
@@ -50,6 +51,10 @@ parley = { version = "0.14", optional = true }
 swash = { version = "0.2", optional = true }
 winit = { version = "0.30.13", optional = true }
 softbuffer = { version = "0.4.8", optional = true }
+
+[[example]]
+name = "transfer"
+required-features = ["desktop"]
 
 [[example]]
 name = "grid"

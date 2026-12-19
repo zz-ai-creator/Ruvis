@@ -33,6 +33,12 @@
 | layout | 1 | 替换 Taffy `Style`，默认 Flex，逻辑像素 | `properties`、物理边界与裁剪区域 |
 | paint | 1 | Empty、Panel、Text、Picture，默认强调色 RGB 16655D | 属性、像素、帧失效区域 |
 | batch | 1 | `apply` 先检查句柄和视觉参数，再按顺序写入 | 布局与视觉写入、强调色变化，拒绝的批次不产生写入 |
+| input-devices | 1 | 触点捕获、光标继承、快捷键和小数滚轮位移 | [输入设备、选区与数据传递](devices.zh-CN.md) |
+| drag-transfer | 1 | 剪贴板适配器、拖动源、接收区与跨窗口交接 | [输入设备、选区与数据传递](devices.zh-CN.md) |
+| system-clipboard | 1 | 桌面特性的系统剪贴板格式 | [输入设备、选区与数据传递](devices.zh-CN.md) |
+| text-selection | 1 | 普通文字与编辑器字素范围 | [输入设备、选区与数据传递](devices.zh-CN.md) |
+| auto-scroll | 1 | 时钟驱动的边缘滚动 | [输入设备、选区与数据传递](devices.zh-CN.md) |
+| accessible-ranges | 1 | 虚拟单元格查询、主动播报和编辑器选区动作 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | input | 1 | `control` 注册名称和角色，`dispatch` 接收指针、焦点和键盘命令 | 焦点、捕获、激活句柄 |
 | editor | 1 | `text_field` 初始化，`Edit` 按字素簇编辑 | SetText 表示初始化，Edited 表示已提交内容变化 |
 | scroll | 1 | 垂直滚动和定高列表，初始偏移为零 | 当前范围和主动滚动事件 |

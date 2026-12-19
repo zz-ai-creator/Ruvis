@@ -89,6 +89,8 @@ impl WindowSpec {
     }
 }
 struct Windows {
+    // Source, destination and the last destination-local physical point.
+    transfer: Option<(usize, usize, [i32; 2])>,
     clients: Vec<Option<Client>>,
     error: Option<String>,
 }
@@ -108,7 +110,86 @@ impl Windows {
             }
         }
     }
+    fn clear_transfer(&mut self) {
+        if let Some((_, dest, _)) = self.transfer.take()
+            && let Some(c) = &mut self.clients[dest]
+        {
+            c.scene.drag_leave();
+            if let Some(w) = &c.window {
+                w.request_redraw()
+            }
+        }
+    }
+    fn forward_drag(&mut self, i: usize, position: winit::dpi::PhysicalPosition<f64>) {
+        let Some(src) = self
+            .clients
+            .iter()
+            .position(|c| c.as_ref().is_some_and(|c| c.scene.drag_offer().is_some()))
+        else {
+            if self.transfer.is_some() {
+                self.clear_transfer()
+            }
+            return;
+        };
+        let offer = self.clients[src]
+            .as_ref()
+            .unwrap()
+            .scene
+            .drag_offer()
+            .unwrap()
+            .clone();
+        {
+            let p = [position.x.floor() as i32, position.y.floor() as i32];
+            let destination = if src != i {
+                Some((i, p))
+            } else {
+                self.clients[i]
+                    .as_ref()
+                    .and_then(|c| c.window.as_ref())
+                    .and_then(|w| {
+                        let size = w.inner_size();
+                        if (0..size.width as i32).contains(&p[0])
+                            && (0..size.height as i32).contains(&p[1])
+                        {
+                            return None;
+                        }
+                        let origin = w.inner_position().ok()?;
+                        self.clients.iter().enumerate().rev().find_map(|(k, c)| {
+                            if k == src || self.blocked(k) {
+                                return None;
+                            }
+                            let win = c.as_ref()?.window.as_ref()?;
+                            if win.is_visible() == Some(false) || win.is_minimized() == Some(true) {
+                                return None;
+                            }
+                            let o = win.inner_position().ok()?;
+                            let sz = win.inner_size();
+                            let x = p[0] as i64 + origin.x as i64 - o.x as i64;
+                            let y = p[1] as i64 + origin.y as i64 - o.y as i64;
+                            ((0..sz.width as i64).contains(&x)
+                                && (0..sz.height as i64).contains(&y))
+                            .then_some((k, [x as i32, y as i32]))
+                        })
+                    })
+            };
+            if self.transfer.map(|t| t.1) != destination.map(|v| v.0) {
+                self.clear_transfer()
+            }
+            if let Some((k, point)) = destination {
+                self.clients[src].as_mut().unwrap().scene.drag_leave();
+                let c = self.clients[k].as_mut().unwrap();
+                c.scene.drag_over(&offer, point);
+                if let Some(w) = &c.window {
+                    w.request_redraw()
+                }
+                self.transfer = Some((src, k, point));
+            }
+        }
+    }
     fn close(&mut self, i: usize) {
+        if self.transfer.is_some_and(|(a, b, _)| a == i || b == i) {
+            self.clear_transfer()
+        }
         for k in i + 1..self.clients.len() {
             if self.clients[k].as_ref().is_some_and(|c| c.owner == Some(i)) {
                 self.close(k)
@@ -199,7 +280,9 @@ impl ApplicationHandler<Message> for Windows {
         if self.blocked(i)
             && matches!(
                 event,
-                WindowEvent::MouseInput { .. }
+                WindowEvent::Touch(..)
+                    | WindowEvent::DroppedFile(..)
+                    | WindowEvent::MouseInput { .. }
                     | WindowEvent::MouseWheel { .. }
                     | WindowEvent::CursorMoved { .. }
                     | WindowEvent::Ime(_)
@@ -213,11 +296,67 @@ impl ApplicationHandler<Message> for Windows {
             self.close(i);
             return;
         }
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                button: winit::event::MouseButton::Left,
+                state: winit::event::ElementState::Released,
+                ..
+            }
+        ) && let Some((src, dest, p)) = self.transfer.take()
+        {
+            let offer = self.clients[src]
+                .as_ref()
+                .and_then(|c| c.scene.drag_offer().cloned());
+            if !self.blocked(dest)
+                && let Some(o) = offer
+                && let Some(c) = self.clients[dest].as_mut()
+            {
+                c.scene.drop_offer(&o, p);
+                if let Some(w) = &c.window {
+                    w.request_redraw()
+                }
+            } else if let Some(c) = self.clients[dest].as_mut() {
+                c.scene.drag_leave()
+            }
+            if let Some(c) = &mut self.clients[src] {
+                c.scene.cancel_drag();
+                c.update_cursor(e);
+                if let Some(w) = &c.window {
+                    w.request_redraw()
+                }
+            }
+            return;
+        }
+        let movement = match &event {
+            WindowEvent::CursorMoved { position, .. } => Some(*position),
+            _ => None,
+        };
+        if let Some(position) = movement
+            && self.clients[i]
+                .as_ref()
+                .is_some_and(|c| c.scene.drag_offer().is_none())
+        {
+            self.forward_drag(i, position)
+        }
         if let Some(c) = &mut self.clients[i] {
             c.window_event(e, id, event);
             if c.error.is_some() {
                 self.error = c.error.take()
             }
+        }
+        if let Some(position) = movement
+            && self.clients[i]
+                .as_ref()
+                .is_some_and(|c| c.scene.drag_offer().is_some())
+        {
+            self.forward_drag(i, position);
+        } else if self.transfer.is_some_and(|(src, _, _)| {
+            self.clients[src]
+                .as_ref()
+                .is_none_or(|c| c.scene.drag_offer().is_none())
+        }) {
+            self.clear_transfer()
         }
     }
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
@@ -273,6 +412,7 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
                 gate: Default::default(),
                 adapter: None,
                 activate: s.activate,
+                last_cursor: None,
                 cursor: None,
                 modifiers: Default::default(),
                 clipboard: None,
@@ -296,6 +436,7 @@ pub fn run_windows(specs: Vec<WindowSpec>) -> Result<(), String> {
         })
         .collect();
     let mut windows = Windows {
+        transfer: None,
         clients,
         error: None,
     };

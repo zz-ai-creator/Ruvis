@@ -336,6 +336,11 @@ impl Scene {
     pub fn wheel(&mut self, x: i32, y: i32, delta: f64) -> bool {
         self.wheel_xy(x, y, 0., delta)
     }
+    /// Scroll by fractional physical pixels, applying the current scale exactly once.
+    pub fn wheel_pixels(&mut self, x: i32, y: i32, dx: f64, dy: f64) -> bool {
+        let scale = f64::from(self.scale);
+        self.wheel_xy(x, y, dx / scale, dy / scale)
+    }
     /// Route horizontal and vertical movement independently up the ancestor chain.
     pub fn wheel_xy(&mut self, x: i32, y: i32, mut dx: f64, mut dy: f64) -> bool {
         let mut moved = false;

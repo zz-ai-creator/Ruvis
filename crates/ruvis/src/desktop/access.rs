@@ -7,6 +7,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     root.set_label(title);
     let mut nodes: Vec<(accesskit::NodeId, Node)> = Vec::new();
     let mut indices = std::collections::HashMap::<_, usize>::new();
+    let mut runs = Vec::new();
     for d in scene.display_list() {
         if d.node == scene.root() || !scene.in_scope(d.node) || scene.accessibility_hidden(d.node) {
             continue;
@@ -195,7 +196,28 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 AriaCurrent::False => accesskit::AriaCurrent::False,
             });
         }
+        if scene.grid(d.node).is_some() && !scene.control_state(d.node).is_ok_and(|s| s.disabled) {
+            for a in [
+                Action::ScrollDown,
+                Action::ScrollUp,
+                Action::ScrollLeft,
+                Action::ScrollRight,
+            ] {
+                n.add_action(a)
+            }
+        }
         if let Some(e) = scene.editor(d.node) {
+            if !e.is_password()
+                && !e.composing()
+                && let Some((rid, run, range)) = text_run(d.node, e, d.clip.edges())
+            {
+                n.push_child(rid);
+                n.set_text_selection(range);
+                if !scene.control_state(d.node).is_ok_and(|s| s.disabled) {
+                    n.add_action(Action::SetTextSelection);
+                }
+                runs.push((rid, run));
+            }
             if let Some(hint) = e.placeholder() {
                 n.set_placeholder(hint);
             }
@@ -222,6 +244,21 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         push(n);
     }
+    nodes.extend(runs);
+    if let Some((message, urgent, sequence)) = scene.announcement()
+        && !message.is_empty()
+    {
+        let aid = accesskit::NodeId(u64::MAX - (sequence & 1));
+        let mut live = Node::new(accesskit::Role::Label);
+        live.set_live(if urgent {
+            accesskit::Live::Assertive
+        } else {
+            accesskit::Live::Polite
+        });
+        live.set_value(message);
+        root.push_child(aid);
+        nodes.push((aid, live));
+    }
     nodes.push((id, root));
     TreeUpdate {
         nodes,
@@ -233,6 +270,98 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             .unwrap_or(scene.root())
             .access_id(),
     }
+}
+fn run_id(h: crate::ui::Handle) -> accesskit::NodeId {
+    accesskit::NodeId(h.access_id().0 ^ (1u64 << 63))
+}
+fn text_run(
+    h: crate::ui::Handle,
+    e: &crate::ui::Editor,
+    edges: [i32; 4],
+) -> Option<(accesskit::NodeId, Node, accesskit::TextSelection)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let id = run_id(h);
+    let mut run = Node::new(accesskit::Role::TextRun);
+    let [x0, y0, x1, y1] = edges.map(f64::from);
+    run.set_bounds(Rect { x0, y0, x1, y1 });
+    run.set_value(e.text());
+    let lengths = e
+        .text()
+        .graphemes(true)
+        .map(|g| u8::try_from(g.len()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    run.set_character_lengths(lengths);
+    let [anchor, focus] = e.selection_offsets().map(|i| accesskit::TextPosition {
+        node: id,
+        character_index: e.text()[..i].graphemes(true).count(),
+    });
+    Some((id, run, accesskit::TextSelection { anchor, focus }))
+}
+pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    if req.target_tree != TreeId::ROOT {
+        return false;
+    }
+    let Some(h) = scene
+        .display_list()
+        .iter()
+        .find(|d| d.node.access_id() == req.target_node)
+        .map(|d| d.node)
+    else {
+        return false;
+    };
+    if scene.accessibility_hidden(h)
+        || !scene.input_scope(h)
+        || !scene.control_state(h).is_ok_and(|s| !s.disabled)
+    {
+        return false;
+    }
+    if scene.grid(h).is_some() {
+        let Some((x, _)) = scene.horizontal_range(h) else {
+            return false;
+        };
+        let Some((y, _)) = scene.scroll_range(h) else {
+            return false;
+        };
+        let Ok(Some([_, _, w, t])) = scene.layout_bounds(h) else {
+            return false;
+        };
+        let (dx, dy) = match req.action {
+            Action::ScrollLeft => (-w, 0.),
+            Action::ScrollRight => (w, 0.),
+            Action::ScrollUp => (0., -t),
+            Action::ScrollDown => (0., t),
+            _ => return false,
+        };
+        return scene.scroll_xy(h, x + dx as f64, y + dy as f64).is_ok();
+    }
+    let Some(e) = scene
+        .editor(h)
+        .filter(|e| !e.is_password() && !e.composing())
+    else {
+        return false;
+    };
+    if req.action != Action::SetTextSelection {
+        return false;
+    }
+    let Some(accesskit::ActionData::SetTextSelection(s)) = &req.data else {
+        return false;
+    };
+    let byte = |pos: accesskit::TextPosition| {
+        if pos.node == run_id(h) {
+            e.text()
+                .grapheme_indices(true)
+                .map(|v| v.0)
+                .chain([e.text().len()])
+                .nth(pos.character_index)
+        } else {
+            None
+        }
+    };
+    let (Some(a), Some(b)) = (byte(s.anchor), byte(s.focus)) else {
+        return false;
+    };
+    scene.set_editor_selection(h, a, b).is_ok()
 }
 pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
     if req.target_tree != TreeId::ROOT {
@@ -279,6 +408,44 @@ mod tests {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
     }
 
+    #[test]
+    fn accessible_graphemes_actions_live_and_privacy() {
+        let mut s = Scene::new(180, 96, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Title", "a\u{301}中文").unwrap();
+        s.announce("Updated", true);
+        s.render().unwrap();
+        let t = tree(&s, "App");
+        let run = t.nodes.iter().find(|v| v.0 == run_id(h)).unwrap();
+        assert_eq!(run.1.character_lengths(), [3, 3, 3]);
+        assert!(
+            t.nodes
+                .iter()
+                .any(|v| v.1.live() == Some(accesskit::Live::Assertive))
+        );
+        let point = |character_index| accesskit::TextPosition {
+            node: run_id(h),
+            character_index,
+        };
+        let request = |i| ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            action: Action::SetTextSelection,
+            data: Some(accesskit::ActionData::SetTextSelection(
+                accesskit::TextSelection {
+                    anchor: point(1),
+                    focus: point(i),
+                },
+            )),
+        };
+        assert!(range_action(&mut s, &request(2)));
+        assert_eq!(s.editor(h).unwrap().selected(), "中");
+        assert!(!range_action(&mut s, &request(4)));
+        s.set_password(h, true).unwrap();
+        s.render().unwrap();
+        assert!(!tree(&s, "App").nodes.iter().any(|v| v.0 == run_id(h)));
+        assert!(!range_action(&mut s, &request(2)));
+    }
     #[test]
     fn visible_grid_reports_absolute_headers_and_merged_cells() {
         use crate::ui::{GridRange, VirtualGrid};

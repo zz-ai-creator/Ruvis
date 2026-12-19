@@ -21,6 +21,7 @@
 ## 交互
 
 - [指针、键盘与焦点](input.zh-CN.md)
+- [输入设备、选区与数据传递](devices.zh-CN.md)
 - [文本编辑与输入法](editor.zh-CN.md)
 - [无障碍与辅助技术](accessibility.zh-CN.md)
 - [弹层、对话框与提示](overlays.zh-CN.md)

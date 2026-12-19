@@ -54,6 +54,9 @@ impl Scene {
     pub fn set_clock_time(&mut self, time: Option<Instant>) {
         self.clocks.time = time;
     }
+    pub(super) fn clock_now(&self) -> Instant {
+        self.clocks.time.unwrap_or_else(now)
+    }
     fn schedule(
         &mut self,
         owner: Handle,
@@ -189,6 +192,7 @@ impl Scene {
             .values()
             .filter(|j| j.run.is_some())
             .map(|j| j.due)
+            .chain(self.edge_deadline())
             .min()
     }
     /// Dispatch due callbacks once each. Return the number invoked.
@@ -207,7 +211,7 @@ impl Scene {
             .map(|(&id, j)| (j.due, id))
             .collect();
         due.sort_unstable();
-        let mut count = 0;
+        let mut count = usize::from(self.tick_edge(now));
         for (_, id) in due {
             let Some(j) = self.clocks.jobs.get_mut(&id) else {
                 continue;

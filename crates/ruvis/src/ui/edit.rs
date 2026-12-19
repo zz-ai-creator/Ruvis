@@ -303,6 +303,10 @@ impl Editor {
     pub fn text(&self) -> &str {
         &self.state.text
     }
+    /// Directed anchor and caret offsets in UTF-8 bytes.
+    pub fn selection_offsets(&self) -> [usize; 2] {
+        [self.state.anchor, self.state.pos]
+    }
     /// Selected committed text for the application, including plaintext passwords.
     pub fn selected(&self) -> &str {
         &self.state.text[self.state.range()]
@@ -825,6 +829,32 @@ impl Scene {
             n.clear_layer();
             self.invalidate_control(Some(h));
         }
+    }
+    /// Set a directed selection at grapheme boundaries. Provisional IME text owns its range.
+    pub fn set_editor_selection(
+        &mut self,
+        h: Handle,
+        anchor: usize,
+        caret: usize,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .and_then(|n| n.editor.as_mut())
+            .ok_or(Error::Invalid)?;
+        if e.composing()
+            || ![anchor, caret]
+                .into_iter()
+                .all(|i| selection::boundary(e.text(), i))
+        {
+            return Err(Error::Invalid);
+        }
+        e.typing = None;
+        e.state.anchor = anchor;
+        e.state.pos = caret;
+        self.refresh_field(h);
+        Ok(())
     }
     /// Apply an editing command to the focused field.
     pub fn edit(&mut self, cmd: Edit) -> bool {

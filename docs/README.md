@@ -21,6 +21,7 @@ Choose a guide by the part of the application you are building. Examples use the
 ## Interaction
 
 - [Pointer, keyboard and focus](input.md)
+- [Input devices, selection and data transfer](devices.md)
 - [Text editing and IME](editor.md)
 - [Accessibility and assistive technology](accessibility.md)
 - [Popups, dialogs and tooltips](overlays.md)

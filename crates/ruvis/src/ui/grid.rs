@@ -774,6 +774,20 @@ impl Scene {
         }
         Some(g.area(p).start)
     }
+    /// Query one logical cell without scrolling or mounting nodes. Merged addresses
+    /// use the anchor. A hidden or out-of-scope grid does not call the provider.
+    pub fn accessible_grid_cell(&self, h: Handle, address: [usize; 2]) -> Option<(Role, String)> {
+        let g = self.grids.get(&h)?;
+        if self.accessibility_hidden(h)
+            || self.hidden(h)
+            || !self.in_scope(h)
+            || (0..2).any(|i| address[i] >= g.config.axes[i].count)
+        {
+            return None;
+        }
+        let range = g.area(address);
+        Some((g.paint(range).0, (g.provider)(range.start)))
+    }
     /// Reveal an address using the smallest scroll required on each unfrozen axis.
     pub fn reveal_grid_cell(&mut self, h: Handle, p: [usize; 2]) -> Result<bool, Error> {
         let g = self.grids.get(&h).ok_or(Error::Invalid)?;
@@ -868,6 +882,13 @@ impl Scene {
         self.grid_drag = Some(drag);
         self.focus_control(Some(h));
         true
+    }
+    pub(super) fn grid_select_owner(&self) -> Option<Handle> {
+        if let Some(Drag::Select(h, ..)) = self.grid_drag {
+            Some(h)
+        } else {
+            None
+        }
     }
     pub(super) fn grid_motion(&mut self, x: i32, y: i32) {
         match self.grid_drag {

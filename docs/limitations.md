@@ -9,7 +9,7 @@
 | Linux ANGLE windows | No native Wayland EGL surface | X11 with Vulkan, or software rendering |
 | Native child surfaces | `surface-hwnd` requires Windows desktop | Composited bitmap frames |
 | Shared hardware textures | Direct import requires D3D11 on the same adapter | CPU RGBA8 bitmap submission |
-| Assistive text editing | Character-level operations need additional platform integration | Expose field semantics, value, selection behavior and keyboard access separately |
+| Assistive text ranges | No individual glyph rectangles or wrapped-line navigation | [Grapheme selection and field bounds](devices.md) |
 
 ## Verification boundaries
 

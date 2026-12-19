@@ -33,6 +33,12 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |
 | paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG, SVG, JPEG or static WebP). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |
 | batch | 1 | `apply(Vec<Change>)` validates handles and visual parameters before writing in order. | Layout and Visual report writes, Accent reports a changed value. Invalid batches emit no writes. |
+| input-devices | 1 | Contact capture, cursor inheritance, shortcuts and fractional wheels. | [Input devices, selection and data transfer](devices.md) |
+| drag-transfer | 1 | Clipboard adapters, sources, targets and window handoff. | [Input devices, selection and data transfer](devices.md) |
+| system-clipboard | 1 | Native clipboard formats with the desktop feature. | [Input devices, selection and data transfer](devices.md) |
+| text-selection | 1 | Plain text and editor grapheme ranges. | [Input devices, selection and data transfer](devices.md) |
+| auto-scroll | 1 | Clock-driven edge scrolling. | [Input devices, selection and data transfer](devices.md) |
+| accessible-ranges | 1 | Virtual cell queries, live announcements and editor selection actions. | [Input devices, selection and data transfer](devices.md) |
 | input | 1 | `control` registers a label and role. `dispatch(Input)` accepts physical pointer coordinates, Tab direction, activation, focus and cancellation. | `focused`, `captured` and optional activated handle. |
 | editor | 1 | `text_field` initializes single-line text. `Edit` operates on grapheme clusters. | SetText marks initialization. Edited marks committed changes through the editing path. Preedit stays provisional. |
 | scroll | 1 | `scroll_area` or `virtual_list` with logical vertical offset, initially zero. | `scroll_range` and `Scroll(handle,offset)` for explicit moves. |

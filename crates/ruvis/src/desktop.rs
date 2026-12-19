@@ -10,8 +10,10 @@ use win_access as platform_access;
 mod targets;
 mod windows;
 pub use windows::{WindowCommand, WindowSpec, run_windows};
+mod devices;
 mod edit;
 use crate::ui::{Change, Handle, Input, Scene, Stats};
+pub use devices::SystemClipboard;
 use softbuffer::{Context, Surface};
 use std::time::{Duration, Instant};
 use std::{format, num::NonZeroU32, prelude::rust_2021::*, sync::Arc};
@@ -131,6 +133,7 @@ struct Host<F, G> {
     queued: Option<Instant>,
     adapter: Option<platform_access::Adapter>,
     activate: G,
+    last_cursor: Option<crate::ui::Cursor>,
     cursor: Option<(i32, i32)>,
     modifiers: winit::keyboard::ModifiersState,
     clipboard: Option<arboard::Clipboard>,
@@ -165,6 +168,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         }
         self.sync_ime();
         if self.editing()
+            || self.scene.dirty
+            || self.scene.selecting_text()
             || action.is_some()
             || before
                 != (
@@ -394,7 +399,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                         self.window.as_ref().unwrap().request_redraw()
                     }
                     platform_access::WindowEvent::ActionRequested(req) => {
-                        if let Some(ev) = access::input(&self.scene, req) {
+                        if access::range_action(&mut self.scene, &req) {
+                            self.sync_ime();
+                            self.window.as_ref().unwrap().request_redraw();
+                        } else if let Some(ev) = access::input(&self.scene, req) {
                             self.route(ev)
                         }
                     }
@@ -483,10 +491,22 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 self.route(Input::Blur);
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.scene.desktop_mouse(
+                    crate::ui::PointerPhase::Move,
+                    position.x.floor() as i32,
+                    position.y.floor() as i32,
+                ) {
+                    self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
+                    self.window.as_ref().unwrap().request_redraw();
+                    return;
+                }
                 let old = self.scene.interaction_flags().0;
                 self.scene
                     .pointer_move(position.x.floor() as i32, position.y.floor() as i32);
-                if self.scene.dirty || self.scene.captured().is_some() {
+                if self.scene.dirty
+                    || self.scene.captured().is_some()
+                    || self.scene.selecting_text()
+                {
                     self.window.as_ref().unwrap().request_redraw();
                 }
                 if old
@@ -506,21 +526,52 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     self.window.as_ref().unwrap().request_redraw();
                 }
             }
+            WindowEvent::Touch(t) => {
+                use crate::ui::{Contact, PointerDevice, PointerPhase};
+                use winit::event::TouchPhase;
+                let phase = match t.phase {
+                    TouchPhase::Started => PointerPhase::Start,
+                    TouchPhase::Moved => PointerPhase::Move,
+                    TouchPhase::Ended => PointerPhase::End,
+                    TouchPhase::Cancelled => PointerPhase::Cancel,
+                };
+                let sample = Contact {
+                    id: t.id,
+                    device: PointerDevice::Touch,
+                    phase,
+                    position: [t.location.x, t.location.y],
+                    pressure: t.force.map(|f| f.normalized().clamp(0., 1.) as f32),
+                    tilt: None,
+                };
+                if let Ok(Some(h)) = self.scene.dispatch_contact(sample)
+                    && self.scene.editor(h).is_none()
+                {
+                    (self.activate)(&mut self.scene, h)
+                }
+                self.sync_ime();
+                self.window.as_ref().unwrap().request_redraw()
+            }
+            WindowEvent::DroppedFile(path) => {
+                if let Some((x, y)) = self.cursor
+                    && let Ok(o) =
+                        crate::ui::DragOffer::new(crate::ui::Transfer::Files(std::vec![path]), None)
+                {
+                    self.scene.drop_offer(&o, [x, y]);
+                    self.window.as_ref().unwrap().request_redraw();
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let (Some((x, y)), Some(w)) = (self.cursor, &self.window) {
-                    let (dx, dy) = match delta {
+                    let moved = match delta {
                         winit::event::MouseScrollDelta::LineDelta(dx, dy) => {
-                            (dx as f64 * 36., dy as f64 * 36.)
+                            self.scene
+                                .wheel_xy(x, y, -f64::from(dx) * 36., -f64::from(dy) * 36.)
                         }
                         winit::event::MouseScrollDelta::PixelDelta(p) => {
-                            let scale = self
-                                .fixed_scale
-                                .map(f64::from)
-                                .unwrap_or_else(|| w.scale_factor());
-                            (p.x / scale, p.y / scale)
+                            self.scene.wheel_pixels(x, y, -p.x, -p.y)
                         }
                     };
-                    if self.scene.wheel_xy(x, y, -dx, -dy) {
+                    if moved {
                         w.request_redraw();
                     }
                 }
@@ -548,6 +599,18 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 ..
             } => {
                 let (x, y) = self.cursor.unwrap_or((-1, -1));
+                if self.scene.desktop_mouse(
+                    if state == ElementState::Pressed {
+                        crate::ui::PointerPhase::Start
+                    } else {
+                        crate::ui::PointerPhase::End
+                    },
+                    x,
+                    y,
+                ) {
+                    self.window.as_ref().unwrap().request_redraw();
+                    return;
+                }
                 self.route(if state == ElementState::Pressed {
                     Input::Down(x, y)
                 } else {
@@ -587,6 +650,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             }
             _ => {}
         }
+        self.update_cursor(e);
     }
 }
 /// Run one native window on the main thread. The callback follows a successful presentation.
@@ -667,6 +731,7 @@ fn run_frame_loop(
         gate: Default::default(),
         adapter: None,
         activate,
+        last_cursor: None,
         cursor: None,
         modifiers: Default::default(),
         clipboard: None,

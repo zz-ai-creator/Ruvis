@@ -1,0 +1,743 @@
+//! Host-neutral input and transfer protocols. Coordinates are physical client pixels.
+use super::*;
+use std::{path::PathBuf, time::Duration};
+
+/// Owned transfer data. RGBA uses straight alpha and tightly packed rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    /// Unicode plain text.
+    Text(String),
+    /// Width, height and RGBA8 bytes.
+    Image(u32, u32, Arc<[u8]>),
+    /// Native paths, preserved without UTF-8 conversion.
+    Files(Vec<PathBuf>),
+    /// Application-defined format and opaque bytes.
+    Custom(String, Arc<[u8]>),
+}
+impl Transfer {
+    /// Validate before accepting data from another host.
+    pub fn validate(&self) -> Result<(), Error> {
+        let valid = match self {
+            Self::Image(w, h, b) => {
+                *w > 0
+                    && *h > 0
+                    && (*w as usize)
+                        .checked_mul(*h as usize)
+                        .and_then(|n| n.checked_mul(4))
+                        == Some(b.len())
+            }
+            Self::Custom(f, _) => {
+                !matches!(
+                    f.as_str(),
+                    "text/plain" | "image/rgba8" | "application/x-file-list"
+                ) && !f.trim().is_empty()
+                    && !f.contains('\0')
+            }
+            Self::Files(f) => !f.is_empty() && f.iter().all(|p| !p.as_os_str().is_empty()),
+            Self::Text(_) => true,
+        };
+        if valid { Ok(()) } else { Err(Error::Invalid) }
+    }
+}
+/// A clipboard adapter for embedded hosts and private formats.
+pub trait Clipboard {
+    /// Replace the current contents atomically on success.
+    fn write(&mut self, data: Transfer) -> Result<(), String>;
+    /// Read a format such as text/plain, image/rgba8 or application/x-file-list.
+    fn read(&mut self, format: &str) -> Result<Transfer, String>;
+}
+impl Transfer {
+    /// Clipboard format identifier.
+    pub fn format(&self) -> &str {
+        match self {
+            Self::Text(_) => "text/plain",
+            Self::Image(..) => "image/rgba8",
+            Self::Files(_) => "application/x-file-list",
+            Self::Custom(f, _) => f,
+        }
+    }
+}
+/// Process-local clipboard. Clones of images and opaque bytes share storage.
+#[derive(Default)]
+pub struct MemoryClipboard(Option<Transfer>);
+impl Clipboard for MemoryClipboard {
+    fn write(&mut self, d: Transfer) -> Result<(), String> {
+        d.validate().map_err(|_| String::from("invalid transfer"))?;
+        self.0 = Some(d);
+        Ok(())
+    }
+    fn read(&mut self, f: &str) -> Result<Transfer, String> {
+        self.0
+            .as_ref()
+            .filter(|d| d.format() == f)
+            .cloned()
+            .ok_or_else(|| "format unavailable".into())
+    }
+}
+/// Pointer device class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerDevice {
+    /// Mouse button stream.
+    Mouse,
+    /// Touchscreen finger.
+    Touch,
+    /// Stylus or eraser.
+    Pen,
+}
+/// End and Cancel release only this contact's capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerPhase {
+    /// Initial press.
+    Start,
+    /// Position or pressure changed.
+    Move,
+    /// Released normally.
+    End,
+    /// Capture lost.
+    Cancel,
+}
+/// Independent contact. Pressure is normalized and tilt uses degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    /// Host contact ID, unique while active.
+    pub id: u64,
+    /// Source class.
+    pub device: PointerDevice,
+    /// Lifecycle edge.
+    pub phase: PointerPhase,
+    /// Physical client point.
+    pub position: [f64; 2],
+    /// Normalized force, if reported.
+    pub pressure: Option<f32>,
+    /// Horizontal and vertical tilt in degrees.
+    pub tilt: Option<[f32; 2]>,
+}
+/// Pointer icon inherited by descendants. Custom hotspots are in image pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    /// Platform arrow.
+    Default,
+    /// Link pointer.
+    Pointer,
+    /// Text insertion.
+    Text,
+    /// Ready to pan.
+    Grab,
+    /// Pan in progress.
+    Grabbing,
+    /// Precise aiming.
+    Crosshair,
+    /// Move in two dimensions.
+    Move,
+    /// Resize columns.
+    Horizontal,
+    /// Resize rows.
+    Vertical,
+    /// Rejected drop.
+    Forbidden,
+    /// Hide until the next cursor change.
+    Hidden,
+    /// Custom image up to 256 pixels per side.
+    Custom {
+        /// Pixel width.
+        width: u16,
+        /// Pixel height.
+        height: u16,
+        /// Straight RGBA8 pixels.
+        rgba: Arc<[u8]>,
+        /// Hotspot inside the image.
+        hotspot: [u16; 2],
+    },
+}
+/// Drag lifecycle. A target accepts Enter/Over by returning true.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropPhase {
+    /// First sample on this target.
+    Enter,
+    /// Subsequent sample.
+    Over,
+    /// Exited or cancelled.
+    Leave,
+    /// Commit accepted data.
+    Drop,
+}
+/// Window-independent drag payload. A preview is an optional RGBA image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragOffer {
+    /// Shared transfer payload.
+    pub(crate) data: Arc<Transfer>,
+    /// Optional drag image.
+    pub(crate) preview: Option<Arc<Transfer>>,
+}
+impl DragOffer {
+    /// The immutable payload shared between drag events.
+    pub fn data(&self) -> &Transfer {
+        &self.data
+    }
+    /// Optional image used for visual feedback.
+    pub fn preview(&self) -> Option<&Transfer> {
+        self.preview.as_deref()
+    }
+    /// Prepare a transferable offer without retaining a scene or platform handles.
+    pub fn new(data: Transfer, preview: Option<Transfer>) -> Result<Self, Error> {
+        data.validate()?;
+        if let Some(v) = &preview {
+            v.validate()?;
+            if !matches!(v, Transfer::Image(..)) {
+                return Err(Error::Invalid);
+            }
+        }
+        Ok(Self {
+            data: Arc::new(data),
+            preview: preview.map(Arc::new),
+        })
+    }
+}
+/// Shortcut identity. Physical names follow the host's key codes, e.g. KeyQ.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyMatch {
+    /// Logical character or named key.
+    Logical(String),
+    /// Physical location code.
+    Physical(String),
+}
+/// Exact modifier chord scoped to a node and its descendants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    /// Primary key.
+    pub key: KeyMatch,
+    /// Require Control.
+    pub ctrl: bool,
+    /// Require Alt.
+    pub alt: bool,
+    /// Require Shift.
+    pub shift: bool,
+    /// Require the system modifier.
+    pub meta: bool,
+    /// Fire again on repeated key presses.
+    pub repeat: bool,
+}
+type Command = Box<dyn FnMut(Handle)>;
+type Receiver = Box<dyn FnMut(DropPhase, [i32; 2], &Transfer) -> bool>;
+type ContactHandler = Box<dyn FnMut(Contact)>;
+#[derive(Default)]
+pub(super) struct Devices {
+    shortcuts: HashMap<Handle, Vec<(Shortcut, Command)>>,
+    cursors: HashMap<Handle, Cursor>,
+    pointers: HashMap<Handle, ContactHandler>,
+    active: HashMap<u64, (Contact, Option<Handle>)>,
+    primary: Option<u64>,
+    sources: HashMap<Handle, DragOffer>,
+    receivers: HashMap<Handle, Receiver>,
+    pending: Option<(Handle, [i32; 2])>,
+    dragging: Option<(Handle, DragOffer)>,
+    target: Option<(Handle, DragOffer, [i32; 2], bool)>,
+    edge: Option<(Handle, [i32; 2], clock::Instant)>,
+    pub(super) selection: selection::Selection,
+    pub(crate) announcement: Option<(String, bool, u64)>,
+}
+impl Scene {
+    pub(super) fn retire_devices(&mut self, h: Handle) {
+        self.clear_text_owner(h);
+        if self.devices.dragging.as_ref().is_some_and(|v| v.0 == h) {
+            self.cancel_drag();
+        }
+        if self.devices.target.as_ref().is_some_and(|v| v.0 == h) {
+            self.drag_leave();
+        }
+        let d = &mut self.devices;
+        if d.pending.is_some_and(|v| v.0 == h) {
+            d.pending = None
+        }
+        if d.edge.is_some_and(|v| v.0 == h) {
+            d.edge = None
+        }
+        d.shortcuts.remove(&h);
+        d.cursors.remove(&h);
+        d.sources.remove(&h);
+        d.receivers.remove(&h);
+        d.active.retain(|id, (c, target)| {
+            if *target != Some(h) {
+                return true;
+            }
+            if let Some(f) = d.pointers.get_mut(&h) {
+                f(Contact {
+                    phase: PointerPhase::Cancel,
+                    ..*c
+                })
+            }
+            if d.primary == Some(*id) {
+                d.primary = None
+            }
+            false
+        });
+        d.pointers.remove(&h);
+    }
+    pub(super) fn device_hit(&self, p: [i32; 2]) -> Option<Handle> {
+        self.hit_where(p[0], p[1], |h| self.input_scope(h) && !self.hidden(h))
+    }
+    fn ancestor_device(&self, mut h: Handle, accept: impl Fn(Handle) -> bool) -> Option<Handle> {
+        loop {
+            if !self.input_scope(h) || self.nodes[&h.1].disabled {
+                return None;
+            }
+            if accept(h) {
+                return Some(h);
+            }
+            h = Handle(self.id, self.layout.parent(h.1)?)
+        }
+    }
+    /// Install or replace a chord. Focused listeners take precedence in the same scope.
+    pub fn on_shortcut(
+        &mut self,
+        h: Handle,
+        chord: Shortcut,
+        f: impl FnMut(Handle) + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let a = self.devices.shortcuts.entry(h).or_default();
+        a.retain(|(c, _)| c != &chord);
+        a.push((chord, Box::new(f)));
+        Ok(())
+    }
+    /// Remove all shortcuts owned by a scope.
+    pub fn clear_shortcuts(&mut self, h: Handle) {
+        self.devices.shortcuts.remove(&h);
+    }
+    pub(super) fn shortcut(
+        &mut self,
+        h: Handle,
+        target: Handle,
+        e: &KeyInput,
+        code: Option<&str>,
+    ) -> bool {
+        if !e.pressed {
+            return false;
+        }
+        if let Some(list) = self.devices.shortcuts.get_mut(&h) {
+            for (c, f) in list {
+                if (c.ctrl, c.alt, c.shift, c.meta) != (e.ctrl, e.alt, e.shift, e.meta) {
+                    continue;
+                }
+                if match &c.key {
+                    KeyMatch::Logical(k) => k.eq_ignore_ascii_case(&e.key),
+                    KeyMatch::Physical(k) => Some(k.as_str()) == code,
+                } {
+                    if !e.repeat || c.repeat {
+                        f(target)
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    /// Register a contact handler. Contacts stay with their initial handler until release.
+    pub fn on_contact(&mut self, h: Handle, f: impl FnMut(Contact) + 'static) -> Result<(), Error> {
+        self.check(h)?;
+        self.devices.pointers.insert(h, Box::new(f));
+        Ok(())
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn desktop_mouse(&mut self, phase: PointerPhase, x: i32, y: i32) -> bool {
+        let id = u64::MAX;
+        if phase == PointerPhase::Start {
+            if self.devices.pointers.is_empty()
+                || self
+                    .device_hit([x, y])
+                    .and_then(|h| {
+                        self.ancestor_device(h, |a| self.devices.pointers.contains_key(&a))
+                    })
+                    .is_none()
+            {
+                return false;
+            }
+        } else if !self
+            .contact(id)
+            .is_some_and(|v| v.device == PointerDevice::Mouse)
+        {
+            return false;
+        }
+        self.dispatch_contact(Contact {
+            id,
+            device: PointerDevice::Mouse,
+            phase,
+            position: [x as f64, y as f64],
+            pressure: None,
+            tilt: None,
+        })
+        .is_ok()
+    }
+    /// Last sample for a live contact.
+    pub fn contact(&self, id: u64) -> Option<Contact> {
+        self.devices.active.get(&id).map(|v| v.0)
+    }
+    /// Deliver a contact. Unclaimed primary contacts follow the ordinary click path.
+    pub fn dispatch_contact(&mut self, c: Contact) -> Result<Option<Handle>, Error> {
+        use PointerPhase::*;
+        if !c.position.iter().all(|v| v.is_finite())
+            || c.pressure.is_some_and(|v| !(0.0..=1.).contains(&v))
+            || c.tilt
+                .is_some_and(|a| a.iter().any(|v| !(-90.0..=90.).contains(v)))
+        {
+            return Err(Error::Invalid);
+        }
+        let [x, y] = c.position.map(|v| v.floor() as i32);
+        let target = if c.phase == Start {
+            if self.contact(c.id).is_some() {
+                return Err(Error::Invalid);
+            }
+            let t = self
+                .device_hit([x, y])
+                .and_then(|h| self.ancestor_device(h, |a| self.devices.pointers.contains_key(&a)));
+            if t.is_none() && self.devices.active.is_empty() {
+                self.devices.primary = Some(c.id)
+            }
+            t
+        } else {
+            let (old, t) = self.devices.active.get(&c.id).ok_or(Error::Invalid)?;
+            if old.device != c.device {
+                return Err(Error::Invalid);
+            }
+            *t
+        };
+        let primary = self.devices.primary == Some(c.id);
+        if matches!(c.phase, End | Cancel) {
+            self.devices.active.remove(&c.id);
+            if primary {
+                self.devices.primary = None
+            }
+        } else {
+            self.devices.active.insert(c.id, (c, target));
+        }
+        if let Some(f) = target.and_then(|h| self.devices.pointers.get_mut(&h)) {
+            f(c)
+        }
+        Ok(if primary {
+            match c.phase {
+                Start => self.dispatch(Input::Down(x, y)),
+                Move => {
+                    self.pointer_move(x, y);
+                    None
+                }
+                End => self.dispatch(Input::Up(x, y)),
+                Cancel => self.dispatch(Input::Cancel),
+            }
+        } else {
+            None
+        })
+    }
+    /// Assign a cursor or inherit from the parent.
+    pub fn set_cursor(&mut self, h: Handle, c: Option<Cursor>) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(Cursor::Custom {
+            width: w,
+            height: t,
+            rgba,
+            hotspot: [x, y],
+        }) = &c
+            && (*w > 256
+                || *t > 256
+                || x >= w
+                || y >= t
+                || rgba.len() != *w as usize * *t as usize * 4)
+        {
+            return Err(Error::Invalid);
+        }
+        if let Some(c) = c {
+            self.devices.cursors.insert(h, c);
+        } else {
+            self.devices.cursors.remove(&h);
+        }
+        Ok(())
+    }
+    pub(super) fn reconcile_devices(&mut self) {
+        let invalid =
+            |h: Handle| self.hidden(h) || !self.input_scope(h) || self.nodes[&h.1].disabled;
+        if self.devices.pending.is_some_and(|v| invalid(v.0))
+            || self.devices.dragging.as_ref().is_some_and(|v| invalid(v.0))
+        {
+            self.cancel_drag()
+        } else if self.devices.target.as_ref().is_some_and(|v| invalid(v.0)) {
+            self.drag_leave()
+        }
+    }
+    /// Resolve cursor inheritance, locking the source during a drag.
+    pub fn cursor(&self) -> Cursor {
+        if self.devices.cursors.is_empty() && self.devices.dragging.is_none() {
+            return Cursor::Default;
+        }
+        self.devices
+            .dragging
+            .as_ref()
+            .map(|v| v.0)
+            .or_else(|| self.captured())
+            .or_else(|| self.hovered_node())
+            .and_then(|h| self.ancestor_device(h, |a| self.devices.cursors.contains_key(&a)))
+            .map(|h| self.devices.cursors[&h].clone())
+            .unwrap_or(if self.drag_offer().is_some() {
+                Cursor::Grabbing
+            } else {
+                Cursor::Default
+            })
+    }
+    /// Publish a live announcement. Repeated messages have distinct sequence numbers.
+    pub fn announce(&mut self, text: impl Into<String>, assertive: bool) {
+        let seq = self
+            .devices
+            .announcement
+            .as_ref()
+            .map_or(1, |v| v.2.wrapping_add(1));
+        self.devices.announcement = Some((text.into(), assertive, seq));
+        self.dirty = true;
+    }
+    /// Latest message, urgency and sequence number.
+    pub fn announcement(&self) -> Option<(&str, bool, u64)> {
+        self.devices
+            .announcement
+            .as_ref()
+            .map(|v| (v.0.as_str(), v.1, v.2))
+    }
+}
+impl Scene {
+    /// Arm a source for primary-pointer drags. Remove it with None.
+    pub fn set_drag_source(&mut self, h: Handle, offer: Option<DragOffer>) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(o) = offer {
+            o.data.validate()?;
+            self.devices.sources.insert(h, o);
+        } else {
+            self.devices.sources.remove(&h);
+            if self.devices.dragging.as_ref().is_some_and(|v| v.0 == h) {
+                self.cancel_drag();
+            }
+        }
+        Ok(())
+    }
+    /// Receive physical client points. Rejecting an offer prevents Drop.
+    pub fn on_drop(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(DropPhase, [i32; 2], &Transfer) -> bool + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        self.devices.receivers.insert(h, Box::new(f));
+        Ok(())
+    }
+    /// Current outbound offer. A second window can consume a clone.
+    pub fn drag_offer(&self) -> Option<&DragOffer> {
+        self.devices.dragging.as_ref().map(|v| &v.1)
+    }
+    /// End hover in this window, retaining the source session.
+    pub fn drag_leave(&mut self) {
+        if let Some((h, o, p, _)) = self.devices.target.take() {
+            if let Some(f) = self.devices.receivers.get_mut(&h) {
+                f(DropPhase::Leave, p, &o.data);
+            }
+            self.dirty = true;
+        }
+        self.devices.edge = None;
+    }
+    /// Resolve the deepest registered target within the active scope.
+    pub fn drag_over(&mut self, o: &DragOffer, p: [i32; 2]) -> bool {
+        if o.data.validate().is_err() {
+            self.drag_leave();
+            return false;
+        }
+        let hit = self.device_hit(p);
+        let dest =
+            hit.and_then(|h| self.ancestor_device(h, |a| self.devices.receivers.contains_key(&a)));
+        let same = self
+            .devices
+            .target
+            .as_ref()
+            .is_some_and(|v| Some(v.0) == dest && Arc::ptr_eq(&v.1.data, &o.data));
+        if !same {
+            self.drag_leave()
+        }
+        self.track_edge(hit, p);
+        let Some(h) = dest else { return false };
+        let ok = self.devices.receivers.get_mut(&h).unwrap()(
+            if same {
+                DropPhase::Over
+            } else {
+                DropPhase::Enter
+            },
+            p,
+            &o.data,
+        );
+        self.devices.target = Some((h, o.clone(), p, ok));
+        self.dirty = true;
+        ok
+    }
+    /// Recheck the release position and deliver at most one Drop.
+    pub fn drop_offer(&mut self, o: &DragOffer, p: [i32; 2]) -> bool {
+        if !self.drag_over(o, p) {
+            self.drag_leave();
+            return false;
+        }
+        let (h, _, _, _) = self.devices.target.take().unwrap();
+        self.devices.edge = None;
+        self.devices.receivers.get_mut(&h).unwrap()(DropPhase::Drop, p, &o.data)
+    }
+    /// End a source session without synthesizing an activation.
+    pub fn cancel_drag(&mut self) {
+        self.drag_leave();
+        self.devices.pending = None;
+        self.devices.dragging = None;
+    }
+    pub(super) fn device_edge(&mut self, e: Input, now: clock::Instant) -> bool {
+        match e {
+            Input::Blur | Input::Cancel | Input::Tab(_) => {
+                let consumed = self.drag_offer().is_some() && e == Input::Cancel;
+                self.cancel_drag();
+                self.devices.selection.anchor = None;
+                if e == Input::Blur {
+                    for (_, (mut c, t)) in self.devices.active.drain() {
+                        c.phase = PointerPhase::Cancel;
+                        if let Some(f) = t.and_then(|h| self.devices.pointers.get_mut(&h)) {
+                            f(c)
+                        }
+                    }
+                    self.devices.primary = None;
+                }
+                return consumed;
+            }
+            Input::Down(x, y) => {
+                let p = [x, y];
+                let hit = if self.devices.sources.is_empty()
+                    && self.devices.selection.enabled.is_empty()
+                {
+                    None
+                } else {
+                    self.device_hit(p)
+                };
+                self.devices.pending = hit
+                    .and_then(|h| {
+                        self.ancestor_device(h, |a| self.devices.sources.contains_key(&a))
+                    })
+                    .map(|h| (h, p));
+                self.selection_press(hit, p, now);
+            }
+            Input::Up(x, y) => {
+                self.devices.pending = None;
+                self.devices.edge = None;
+                self.devices.selection.anchor = None;
+                if let Some((_, offer)) = self.devices.dragging.take() {
+                    self.drop_offer(&offer, [x, y]);
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+    pub(super) fn devices_move(&mut self, p: [i32; 2]) -> bool {
+        if let Some((h, start)) = self.devices.pending
+            && (0..2).any(|i| p[i].abs_diff(start[i]) as f32 >= 4. * self.scale)
+            && let Some(o) = self.devices.sources.get(&h).cloned()
+        {
+            self.devices.pending = None;
+            self.cancel_pointer_press();
+            self.clear_text_selection();
+            self.devices.dragging = Some((h, o));
+            self.dirty = true;
+        }
+        if let Some(o) = self.drag_offer().cloned() {
+            self.drag_over(&o, p);
+            return true;
+        }
+        if let Some((h, _)) = self.devices.selection.anchor {
+            self.track_edge(Some(h), p);
+            self.selection_motion(p);
+        } else if let Some(h) = self.grid_select_owner() {
+            self.track_edge(Some(h), p);
+        }
+        false
+    }
+    fn track_edge(&mut self, hit: Option<Handle>, p: [i32; 2]) {
+        let owner = hit.and_then(|h| self.ancestor_device(h, |a| self.scrolls.contains_key(&a)));
+        self.devices.edge = owner.and_then(|h| {
+            let v = self.edge_speed(h, p)?;
+            if v == [0., 0.] {
+                return None;
+            }
+            let time = self
+                .devices
+                .edge
+                .filter(|v| v.0 == h)
+                .map_or_else(|| self.clock_now(), |v| v.2);
+            Some((h, p, time))
+        })
+    }
+    fn edge_speed(&self, h: Handle, p: [i32; 2]) -> Option<[f64; 2]> {
+        if self.hidden(h) || !self.input_scope(h) {
+            return None;
+        }
+        let r = self.nodes.get(&h.1)?.draw?.clip.edges();
+        let mut v = [0.; 2];
+        for i in 0..2 {
+            let margin = (24. * self.scale as f64).min((r[i + 2] as f64 - r[i] as f64) / 2.);
+            if margin <= 0. {
+                continue;
+            }
+            let a = p[i] as f64 - r[i] as f64;
+            let b = r[i + 2] as f64 - p[i] as f64;
+            v[i] = ((margin - b).max(0.) - (margin - a).max(0.)).clamp(-margin, margin) * 960.
+                / margin;
+        }
+        Some(v)
+    }
+    /// Scroll an edge zone by elapsed time. Speed is in logical pixels per second.
+    pub fn auto_scroll(
+        &mut self,
+        h: Handle,
+        p: [i32; 2],
+        elapsed: Duration,
+    ) -> Result<bool, Error> {
+        self.check(h)?;
+        let (x, _) = self.horizontal_range(h).ok_or(Error::Invalid)?;
+        let (y, _) = self.scroll_range(h).ok_or(Error::Invalid)?;
+        let Some([vx, vy]) = self.edge_speed(h, p) else {
+            return Ok(false);
+        };
+        let dt = elapsed.as_secs_f64().min(0.1);
+        self.scroll_xy(h, x + vx * dt, y + vy * dt)
+    }
+    pub(super) fn refresh_edge_selection(&mut self) {
+        let Some((h, [x, y], _)) = self.devices.edge else {
+            return;
+        };
+        let Some(d) = self.nodes.get(&h.1).and_then(|n| n.draw) else {
+            self.devices.edge = None;
+            return;
+        };
+        let [l, t, r, b] = d.clip.edges();
+        let p = [x.clamp(l, r - 1), y.clamp(t, b - 1)];
+        if self.grid_select_owner() == Some(h) {
+            self.grid_motion(p[0], p[1])
+        } else if self.selecting_text() {
+            self.selection_motion(p)
+        }
+    }
+    pub(super) fn edge_deadline(&self) -> Option<clock::Instant> {
+        self.devices.edge?.2.checked_add(Duration::from_millis(16))
+    }
+    pub(super) fn tick_edge(&mut self, now: clock::Instant) -> bool {
+        let Some((h, p, t)) = self.devices.edge else {
+            return false;
+        };
+        if self.edge_deadline().is_none_or(|v| now < v) {
+            return false;
+        }
+        if !self
+            .auto_scroll(h, p, clock::since(now, t))
+            .unwrap_or(false)
+        {
+            self.devices.edge = None;
+            return false;
+        }
+        self.devices.edge = Some((h, p, now));
+        true
+    }
+}

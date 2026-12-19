@@ -773,7 +773,12 @@ impl Scene {
         }
         (!self.nodes[&hit.1].disabled || self.eligible(hit)).then_some(hit)
     }
-    fn hit_where(&self, x: i32, y: i32, accept: impl Fn(Handle) -> bool) -> Option<Handle> {
+    pub(super) fn hit_where(
+        &self,
+        x: i32,
+        y: i32,
+        accept: impl Fn(Handle) -> bool,
+    ) -> Option<Handle> {
         self.list
             .iter()
             .rev()
@@ -907,6 +912,7 @@ impl Scene {
     }
     pub(super) fn reconcile(&mut self) {
         self.sync_native_hover();
+        self.reconcile_devices();
         self.input.pressed_node = self.pressed_node();
         if self.captured().is_some_and(|h| !self.activatable(h)) {
             self.capture_control(None)
@@ -951,9 +957,17 @@ impl Scene {
             self.invalidate_control(after);
         }
     }
+    pub(super) fn cancel_pointer_press(&mut self) {
+        self.capture_control(None);
+        self.input.pressed_node = None;
+        self.route_gesture(Input::Cancel, self.clock_now());
+    }
     /// Update the physical pointer position.
     pub fn pointer_move(&mut self, x: i32, y: i32) {
         self.update_pointer(Some((x, y)));
+        if self.devices_move([x, y]) {
+            return;
+        }
         if self.grid_drag.is_some() {
             self.grid_motion(x, y);
         } else {
@@ -1067,6 +1081,10 @@ impl Scene {
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: clock::Instant) -> Option<Handle> {
         self.clear_on_dismiss = None;
+        if event == Input::Cancel && self.drag_offer().is_some() {
+            self.cancel_drag();
+            return None;
+        }
         match event {
             Input::Cancel if self.dismiss_hint() => return None,
             Input::Blur => {
@@ -1090,7 +1108,7 @@ impl Scene {
             Input::Cancel | Input::Blur | Input::Tab(_) => self.input.pressed_node = None,
             _ => {}
         }
-        if self.route_gesture(event, now) {
+        if self.device_edge(event, now) || self.route_gesture(event, now) {
             return None;
         }
         let keyboard = self.input.keyboard;
