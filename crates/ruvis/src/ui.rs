@@ -1453,7 +1453,9 @@ impl Scene {
             && child_clip.is_none()
             && !transformed
             && paint_shift == 0.
-            && axes == [false; 2]
+            // A descendant with visible overflow still cannot escape an
+            // empty ancestor clip. Recheck its own axes if the clip reopens.
+            && (parent.is_none() || axes == [false; 2])
             && node.editor.is_none()
             && node.outer_outline.is_none()
             && node.shadows().is_empty()

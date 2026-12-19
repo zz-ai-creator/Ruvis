@@ -452,6 +452,23 @@ struct SceneFrame {
 }
 
 #[test]
+fn invisible_parent_prunes_visible_overflow_leaf() {
+    let mut s = Scene::new(120, 60, 1.).unwrap();
+    s.set_render_timing(true);
+    let parent = s.append(s.root(), at(130., 40.), Visual::Empty).unwrap();
+    let mut position = at(-115., 20.);
+    position.inset.top = length(0.);
+    let leaf = s.append(parent, position, red()).unwrap();
+    s.set_overflow_visible(leaf, true, true).unwrap();
+    s.render().unwrap();
+    s.resize(120, 61, 1.).unwrap();
+    assert_eq!(s.render().unwrap().culled_roots, 1);
+    s.set_overflow_visible(parent, true, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[15 * 120 + 17], 0xff0000);
+}
+
+#[test]
 fn clipped_branches_revalidate_when_paint_and_geometry_change() {
     use ruvis::ui::{Affine, Shadow};
     let mut s = Scene::new(120, 60, 1.).unwrap();
