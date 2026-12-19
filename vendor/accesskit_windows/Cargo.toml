@@ -11,7 +11,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "AccessKit UI accessibility infrastructure: Windows adapter"
+description = "Windows accessibility adapter for Ruvis, derived from AccessKit"
 readme = "README.md"
 keywords = [
     "gui",

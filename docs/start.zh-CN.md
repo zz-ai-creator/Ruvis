@@ -8,11 +8,11 @@
 cargo run --locked -p ruvis --features ui --example trace
 ```
 
-示例会记录一次激活。在仓库同级目录创建 Rust 二进制项目，引用本地源码即可运行下面的最小示例。
+示例会记录一次激活。创建 Rust 二进制项目并启用 ui 特性即可运行下面的最小示例。
 
 ```toml
 [dependencies]
-ruvis = { path = "../Ruvis/crates/ruvis", features = ["ui"] }
+ruvis = { version = "0.1.0", features = ["ui"] }
 ```
 
 将以下内容写入 `src/main.rs`，执行 `cargo run`。面板有无障碍名称，未绘制文字。最后一条断言检查中心像素。

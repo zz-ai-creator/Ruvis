@@ -2,6 +2,8 @@
 
 # Ruvis
 
+[crates.io](https://crates.io/crates/ruvis) · [API](https://docs.rs/ruvis/latest/ruvis/)
+
 **面向 Rust 应用和 UI 框架的保留模式 UI 引擎。**
 
 应用创建场景后，可以单独更新节点。Ruvis 负责布局、文字、输入、无障碍和绘制，并根据变化区域局部重绘。可以直接使用 Rust，也可以通过[场景接口](docs/integration.zh-CN.md)接入框架。

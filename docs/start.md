@@ -8,11 +8,11 @@ Run the [trace example](../crates/ruvis/examples/trace.rs) from the repository r
 cargo run --locked -p ruvis --features ui --example trace
 ```
 
-The example records one activation. To see how it works, create a binary crate beside the checkout and depend on the local source.
+The example records one activation. To see how it works, create a binary crate and enable the UI feature.
 
 ```toml
 [dependencies]
-ruvis = { path = "../Ruvis/crates/ruvis", features = ["ui"] }
+ruvis = { version = "0.1.0", features = ["ui"] }
 ```
 
 Put this in `src/main.rs` and run `cargo run`. The panel has an accessible name and no visible text. The last assertion checks the center pixel.

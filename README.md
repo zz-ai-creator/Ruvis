@@ -2,6 +2,8 @@
 
 # Ruvis
 
+[crates.io](https://crates.io/crates/ruvis) · [API](https://docs.rs/ruvis/latest/ruvis/)
+
 **A retained-mode UI engine for Rust applications and UI frameworks.**
 
 Build a scene once, update individual nodes and redraw the regions that changed. Ruvis handles layout, text, input, accessibility and rendering. Use it from Rust directly or connect a framework through the [scene API](docs/integration.md).
