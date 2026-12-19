@@ -1,5 +1,6 @@
 """Compare identical scenes in Chromium. Pass the browser executable as argv[1]."""
 import io
+import json
 import os
 import sys
 import threading
@@ -22,6 +23,7 @@ class Handler(SimpleHTTPRequestHandler):
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 reference = {}
+results = {}
 with sync_playwright() as pw:
     browser = pw.chromium.launch(
         executable_path=sys.argv[1], headless=True,
@@ -34,6 +36,7 @@ with sync_playwright() as pw:
             page.goto(f"http://127.0.0.1:{server.server_port}/?test&{mode}&{backend}")
             page.wait_for_function("!!window.run", timeout=15000)
             result = page.evaluate("run()")
+            results[mode + "-" + backend] = result
             print(mode, backend, result, flush=True)
             if backend == "gpu":
                 assert result["calls"] > 0
@@ -48,3 +51,5 @@ with sync_playwright() as pw:
             page.close()
     browser.close()
 server.shutdown()
+if len(sys.argv) > 2:
+    Path(sys.argv[2]).write_text(json.dumps(results, indent=2))

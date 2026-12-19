@@ -1,5 +1,6 @@
 #version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 in vec2 pixel;
 flat in vec4 box;
@@ -120,6 +121,206 @@ float pathCoverage() {
     }
     return sum;
 }
+#ifdef RUVIS_CANVAS
+// Isolated canvas program. Addresses are vec4 indices in the byte atlas.
+highp ivec2 addressOf(highp int i) {
+    highp int w=int(data.z);
+    return ivec2(data.xy)+ivec2(i%w,i/w);
+}
+vec4 recordAt(highp int i) {
+    highp ivec2 p=addressOf(i*4);
+    return vec4(componentAt(p),componentAt(p+ivec2(1,0)),componentAt(p+ivec2(2,0)),componentAt(p+ivec2(3,0)));
+}
+vec4 quantize8(vec4 v){return floor(clamp(v,0.,1.)*255.+.5)/255.;}
+vec4 premul(vec4 v){return vec4(v.rgb*v.a,v.a);}
+float coverageAt(highp int i,vec2 p){
+    vec4 b=recordAt(i+1);
+    if(any(lessThan(p,b.xy-.5))||any(greaterThan(p,b.zw+.5)))return 0.;
+    vec4 head=recordAt(i);
+    vec4 jitter=vec4(-.375,-.125,.125,.375);
+    vec4 counts[4];
+    for(int j=0;j<4;j++) counts[j]=vec4(0.);
+    for(highp int k=0;k<int(head.x);k++){
+        vec4 edge=recordAt(i+2+k);
+        if(p.y+.375<min(edge.y,edge.w)||p.y-.375>=max(edge.y,edge.w))continue;
+        vec4 ys=p.y+jitter;
+        vec4 cut=edge.x+(ys-edge.y)*((edge.z-edge.x)/(edge.w-edge.y));
+        vec4 dir=step(edge.y,ys)-step(edge.w,ys);
+        for(int j=0;j<4;j++)counts[j]+=dir*(1.-step(cut,vec4(p.x+jitter[j])));
+    }
+    float sum=0.;
+    for(int j=0;j<4;j++){
+        vec4 n=abs(counts[j]);
+        sum+=dot(head.y>0.?mod(n,2.):min(n,1.),vec4(.0625));
+    }
+    return sum;
+}
+vec4 bitmapAt(vec4 b,float tiling,vec2 p){
+    if(tiling==0.)p=clamp(p,vec2(0.),b.yz-1.);
+    if(tiling==1.||tiling==2.)p.x=mod(p.x,b.y);
+    if(tiling==1.||tiling==3.)p.y=mod(p.y,b.z);
+    if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,b.yz)))return vec4(0.);
+    return texelFetch(source,addressOf(int(b.x)*4+int(p.x)+int(p.y)*int(b.y)),0);
+}
+vec4 brushAt(highp int i,float kind,vec2 p){
+    vec4 b=recordAt(i+3);
+    if(kind==0.)return premul(b);
+    vec4 x=recordAt(i+1),y=recordAt(i+2);
+    vec2 uv=vec2(dot(x.xyz,vec3(p,1.)),dot(y.xyz,vec3(p,1.)));
+    if(kind==4.){
+        if(x.w==0.)return bitmapAt(b,y.w,floor(uv));
+        vec2 cell=floor(uv-.5),f=fract(uv-.5);
+        return mix(quantize8(mix(bitmapAt(b,y.w,cell),bitmapAt(b,y.w,cell+vec2(1,0)),f.x)),
+                   quantize8(mix(bitmapAt(b,y.w,cell+vec2(0,1)),bitmapAt(b,y.w,cell+1.),f.x)),f.y);
+    }
+    vec2 d=b.zw-b.xy,v=uv-b.xy;
+    float t;
+    if(kind==1.){
+        if(dot(d,d)==0.)return vec4(0.);
+        t=dot(v,d)/dot(d,d);
+    }else if(kind==2.){
+        vec2 radius=recordAt(i+4).xy;
+        float r=radius.x,dr=radius.y-r;
+        float a=dot(d,d)-dr*dr,h=dot(v,d)+r*dr,c=dot(v,v)-r*r;
+        if(a==0.){
+            if(h==0.)return vec4(0.);
+            t=c/(2.*h);
+        }else{
+            float disc=h*h-a*c;
+            if(disc<0.)return vec4(0.);
+            float delta=sign(a)*sqrt(disc);
+            t=(h+delta)/a;
+            if(r+dr*t<0.)t=(h-delta)/a;
+        }
+        if(r+dr*t<0.)return vec4(0.);
+    }else{
+        float angle=all(equal(v,vec2(0.)))?0.:atan(v.y,v.x);
+        t=fract((angle-b.z)/6.28318530718);
+    }
+    vec4 stops=recordAt(i+5);
+    vec4 prev=vec4(0.);float last=0.;
+    for(highp int k=0;k<int(stops.y);k++){
+        highp int addr=int(stops.x)+2*k;
+        float at=recordAt(addr).x;
+        vec4 col=recordAt(addr+1);
+        if(t<at)return premul(quantize8(k==0?col:mix(prev,col,(t-last)/(at-last))));
+        prev=col;last=at;
+    }
+    return premul(prev);
+}
+vec4 sourceAt(highp int i,vec4 head,vec4 path,vec4 fx,vec2 p){
+    float coverage=coverageAt(int(path.x),p);
+    if(coverage==0.)return vec4(0.);
+    vec4 s=quantize8(quantize8(quantize8(brushAt(i,head.y,p))*coverage)*head.z);
+    for(highp int k=0;k<int(path.w)&&s.a>0.;k++){
+        highp int a=int(fx.x)+k*5;
+        vec4 v=vec4(s.rgb/s.a,s.a);
+        vec4 u=vec4(dot(recordAt(a),v),dot(recordAt(a+1),v),dot(recordAt(a+2),v),dot(recordAt(a+3),v))+recordAt(a+4);
+        s=quantize8(premul(clamp(u,0.,1.)));
+    }
+    return s;
+}
+// Three box passes, expressed as a compact separable kernel.
+float triCount(float x){return x<0.?0.:(x+1.)*(x+2.)*.5;}
+float weight(float x,float r){
+    float n=r*2.+1.,k=3.*r-abs(x);
+    return (triCount(k)-3.*triCount(k-n))/(n*n*n);
+}
+vec4 filteredAt(highp int i,vec4 head,vec4 path,vec4 fx,vec2 p){
+    float radius=max(fx.y,fx.z);
+    vec2 q=fx.z>=0.?p-recordAt(i+8).xy:p;
+    vec4 b=recordAt(int(path.x)+1);
+    vec4 result=vec4(0.),original=vec4(0.);
+    bool shadow=fx.z>=0.;
+    int support=int(radius)*3,side=2*support+1;
+    bool nearSource=all(greaterThanEqual(q,b.xy-3.*radius-.5))&&all(lessThanEqual(q,b.zw+3.*radius+.5));
+    int taps=nearSource?side*side:0;
+    // Share one source evaluator between the kernel and the foreground.
+    for(int k=0;k<taps+(shadow?1:0);k++){
+        vec2 delta=vec2(k%side-support,k/side-support);
+        vec4 ink=sourceAt(i,head,path,fx,k==taps?p:q+delta);
+        if(k==taps)original=ink;
+        else result+=ink*(weight(delta.y,radius)*weight(delta.x,radius));
+    }
+    if(shadow)result=original+premul(recordAt(i+9))*result.a*(1.-original.a);
+    return quantize8(result);
+}
+float lum(vec3 v){return dot(v,vec3(.30,.59,.11));}
+float sat(vec3 v){return max(v.x,max(v.y,v.z))-min(v.x,min(v.y,v.z));}
+vec3 setSat(vec3 v,float s){float a=sat(v);return a>0.?(v-min(v.x,min(v.y,v.z)))*s/a:vec3(0.);}
+vec3 setLum(vec3 v,float l){
+    v+=l-lum(v);
+    float lo=min(v.x,min(v.y,v.z)),hi=max(v.x,max(v.y,v.z));
+    if(lo<0.)v=l+(v-l)*l/(l-lo);
+    if(hi>1.)v=l+(v-l)*(1.-l)/(hi-l);
+    return v;
+}
+float channel(float op,float s,float d){
+    if(op==11.)return s*d;
+    if(op==12.)return s+d-s*d;
+    if(op==13.)return d<=.5?2.*s*d:1.-2.*(1.-s)*(1.-d);
+    if(op==14.)return min(s,d);
+    if(op==15.)return max(s,d);
+    if(op==16.)return d==0.?0.:s==1.?1.:min(1.,d/(1.-s));
+    if(op==17.)return d==1.?1.:s==0.?0.:1.-min(1.,(1.-d)/s);
+    if(op==18.)return s<=.5?2.*s*d:1.-2.*(1.-s)*(1.-d);
+    if(op==19.)return s<=.5?d-(1.-2.*s)*d*(1.-d):d+(2.*s-1.)*((d<=.25?((16.*d-12.)*d+4.)*d:sqrt(d))-d);
+    if(op==20.)return abs(d-s);
+    return s+d-2.*s*d;
+}
+vec4 composeAt(float op,vec4 s,vec4 d){
+    float a=s.a,b=d.a;
+    if(op==0.)return s+d*(1.-a);
+    if(op==1.)return s*b;
+    if(op==2.)return s*(1.-b);
+    if(op==3.)return s*b+d*(1.-a);
+    if(op==4.)return d+s*(1.-b);
+    if(op==5.)return d*a;
+    if(op==6.)return d*(1.-a);
+    if(op==7.)return d*a+s*(1.-b);
+    if(op==8.)return min(s+d,1.);
+    if(op==9.)return s;
+    if(op==10.)return s*(1.-b)+d*(1.-a);
+    if(op==26.)return vec4(0.);
+    if(op==27.)return d;
+    if(op==28.)return s*d;
+    vec3 x=a>0.?s.rgb/a:vec3(0.),y=b>0.?d.rgb/b:vec3(0.);
+    vec3 c;
+    if(op==22.)c=setLum(setSat(x,sat(y)),lum(y));
+    else if(op==23.)c=setLum(setSat(y,sat(x)),lum(y));
+    else if(op==24.)c=setLum(x,lum(y));
+    else if(op==25.)c=setLum(y,lum(x));
+    else c=vec3(channel(op,x.r,y.r),channel(op,x.g,y.g),channel(op,x.b,y.b));
+    return vec4(c,1.)*a*b+s*(1.-b)+d*(1.-a);
+}
+vec4 canvasAt(vec2 p){
+    vec4 dst=vec4(0.);
+    highp int i=0;
+    for(highp int n=0;n<int(data.w);n++){
+        vec4 head=recordAt(i),path=recordAt(i+6),fx=recordAt(i+7);
+        float mask=1.;
+        highp int j=int(path.y);
+        for(highp int k=0;k<int(path.z);k++){
+            mask*=coverageAt(j,p);
+            j+=int(recordAt(j).x)+2;
+        }
+        if(mask>0.){
+            vec4 s=filteredAt(i,head,path,fx,p);
+            dst=quantize8(mix(dst,composeAt(head.w,s,dst),mask));
+        }
+        i=int(head.x);
+    }
+    return dst;
+}
+void main(){
+    {
+        vec2 p=vec2(dot(c1.xyz,vec3(pixel,1.)),dot(axis.xyz,vec3(pixel,1.)));
+        if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy)))discard;
+        color=canvasAt(p)*mode.y;
+        return;
+    }
+}
+#else
 void main(){
     if(mode.x==8.) {
         color=c0*(mode.y*pathCoverage());
@@ -214,3 +415,5 @@ void main(){
     vec4 edge=ink*(coverage-insideCoverage);
     color=(edge+fill*(1.-edge.a))*opacity;
 }
+
+#endif

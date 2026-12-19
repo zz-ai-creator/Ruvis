@@ -614,6 +614,10 @@ impl Export {
     pub fn png(&self) -> Result<Vec<u8>, Error> {
         self.0.encode_png().map_err(|_| Error::Image)
     }
+    /// Encode the exported region, including explicit JPEG matte selection.
+    pub fn encode(&self, format: canvas::Encoding) -> Result<Vec<u8>, Error> {
+        format.encode(&self.0)
+    }
     /// Reuse the pixels in a scene without encoding.
     pub fn into_image(self) -> Image {
         Image(Arc::new(Source::Bitmap(self.0)))

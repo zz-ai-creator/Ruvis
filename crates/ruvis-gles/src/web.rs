@@ -65,3 +65,12 @@ impl Driver {
         unsafe { restore_box(&q) }
     }
 }
+
+impl Driver {
+    pub fn canvas(&mut self, q: Instance) -> Result<(), String> {
+        self.flush();
+        self.add(q);
+        self.flush();
+        Ok(())
+    }
+}

@@ -12,10 +12,17 @@ use super::*;
 use resvg::tiny_skia as sk;
 pub use sk::{FillRule, LineCap, LineJoin, Path, PathBuilder, Stroke, StrokeDash};
 mod brush;
+mod export;
+pub use export::Encoding;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker;
+#[cfg(not(target_arch = "wasm32"))]
+pub use worker::{FrameWorker, WorkerFrame};
 /// Color filter constructors for the ordered effect chain.
 pub mod filters;
 mod lettering;
 mod paths;
+pub(super) mod program;
 mod recording;
 pub use brush::{Brush, Gradient, Repeat};
 pub use lettering::{Baseline, Font, Metrics};
@@ -61,6 +68,7 @@ pub struct State {
     /// Single-line text settings.
     pub font: Font,
     clip: Option<Arc<sk::Mask>>,
+    clip_paths: Vec<(Option<Path>, FillRule)>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -80,6 +88,7 @@ impl Default for State {
             smoothing: true,
             font: Font::default(),
             clip: None,
+            clip_paths: Vec::new(),
         }
     }
 }

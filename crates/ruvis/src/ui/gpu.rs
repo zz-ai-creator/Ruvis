@@ -198,6 +198,7 @@ enum Resource {
     Lcd(CacheKey, u32),
     Layer(Handle),
     Vector(u64),
+    Canvas(u64),
     Chevron(u32, u32),
 }
 #[derive(Clone, Copy)]
@@ -391,6 +392,37 @@ impl Graphics {
         };
         match &n.visual {
             Visual::Vector(v) if n.editor.is_none() => {
+                if let primitives::Geometry::Canvas(program) = v.0.as_ref() {
+                    let key = Resource::Canvas(program.id);
+                    let e = if let Some(entry) = self.atlas.slots.get(&key) {
+                        *entry
+                    } else {
+                        self.upload(
+                            key,
+                            [
+                                program.width as i32,
+                                (program.bytes.len() / (program.width * 4)) as i32,
+                            ],
+                            [0; 2],
+                            &program.bytes,
+                            stats,
+                        )?
+                    };
+                    let mut q = quad(local, clip, 9., opacity);
+                    let m = n.inverse;
+                    q[3] = [m.sx, m.kx, m.tx - n.shift_phase() - x as f32, 0.];
+                    q[4] = [m.ky, m.sy, m.ty - y as f32, 0.];
+                    q[8] = [
+                        e.pos[0] as f32,
+                        e.pos[1] as f32,
+                        e.size[0] as f32,
+                        program.count as f32,
+                    ];
+                    self.driver.canvas(q).map_err(|_| Error::Surface)?;
+                    stats.gpu_paths += program.count;
+                    stats.painted += 1;
+                    return Ok(());
+                }
                 for (shape, placement) in v.instances() {
                     if shape.edges.is_empty() || paint::alpha(shape.ink) == 0 {
                         continue;
@@ -1650,6 +1682,14 @@ impl WebGlRenderer {
     }
 }
 
+/// A completed asynchronous offscreen transfer.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Readback {
+    /// Physical dimensions when queued.
+    pub size: [u32; 2],
+    /// Opaque RGBA8, top row first.
+    pub rgba: Vec<u8>,
+}
 /// Persistent offscreen GLES renderer. Frames keep GPU resources and pixels
 /// between calls. Keep it on the creating thread and request readback only
 /// when a CPU snapshot of the entire framebuffer is required.
@@ -1672,6 +1712,18 @@ impl AngleRenderer {
             token: NEXT.fetch_add(1, Ordering::Relaxed),
             scene: None,
         })
+    }
+    /// Enqueue one RGBA8 framebuffer transfer and return its byte count.
+    /// A second request before completion returns an error.
+    pub fn request_readback(&mut self) -> Result<usize, String> {
+        self.gpu.driver.request_pixels()
+    }
+    /// Poll the pending transfer without waiting. Output is top-down RGBA8.
+    pub fn poll_readback(&mut self) -> Result<Option<Readback>, String> {
+        Ok(self.gpu.driver.poll_pixels()?.map(|(size, rgba)| Readback {
+            size: size.map(|v| v as u32),
+            rgba,
+        }))
     }
     /// Render dirty regions without software fallback. When readback is false,
     /// Scene::pixels continues to hold the last CPU-visible image.

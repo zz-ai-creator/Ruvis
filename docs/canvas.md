@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](canvas.zh-CN.md) · [Rust API](../crates/ruvis/src/ui/canvas.rs) · [Tests](../crates/ruvis/tests/canvas.rs)
 
-Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 2. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
+Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 3. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
 
 ## Draw once and present
 
@@ -77,3 +77,45 @@ Use `canvas::filters` for brightness, contrast, grayscale, hue rotation, inversi
 Run `cargo test --locked -p ruvis --features ui --test canvas`. The cross-model fixture compares premultiplied bytes after a transform, clip, blur and shadow. On Windows with ANGLE available and `RUVIS_TEST_LUID` set to a decimal adapter LUID, run `cargo test --locked -p ruvis --features desktop,gles --test canvas canvas_angle -- --ignored --nocapture`. This checks hardware selection, rejects fallback and compares the entire RGB output at three scales.
 
 Use `Canvas2D::recording` and `sync` to submit compatible paths to the scene renderer. The regular `new`, `snapshot` and `finish` APIs use software bitmaps. Browser DOM bindings and full JavaScript CanvasRenderingContext2D compatibility are outside the Rust API. See [Drawing models and renderers](path-submission.md).
+
+## Isolated GPU painting
+
+Use `Canvas2D::accelerated(w, h)` with `sync(&mut scene, leaf)` for an explicitly sized leaf. Match its physical size to the backing store. Keep a renderer alive across frames. `CanvasSubmission::Paths` describes submitted geometry. Confirm hardware use with the actual renderer, `gpu_paths`, `gpu_layer_bytes` and fallback flags. A software backend can replay the same submission.
+
+Solid source-over paths reuse the compact path pipeline. Moving or removing a cached path invalidates its old and new bounds. Changes to an isolated paint batch invalidate the leaf. Repeated sync without a mutation reuses its compiled data and atlas key. The first advanced paint compiles a separate fragment program on demand. Cold driver compilation can take seconds. Measure it separately from steady-state drawing.
+
+The isolated shader starts with transparent black and applies operations in order before blending the result over the scene. It supports linear, radial and conic gradients, bitmap patterns, cropped images, nearest and bilinear sampling, clip intersections, partial clears, global alpha, Porter-Duff and artistic blending, color matrices, blur and shadows. Path flattening, stroke expansion, text outlines and software replay masks use the CPU. The GPU evaluates coverage and paint per fragment. Source bitmap bytes travel with a changed batch. Avoid resubmitting large changing images through this path.
+
+| Resource | Direct batch limit |
+| --- | --- |
+| Operations and serialized data | 64 operations, 2 MiB in total |
+| Shape or clip | 1,024 nonhorizontal edges each, eight clip paths per operation |
+| Paint | 128 gradient stops, 1 MiB per bitmap |
+| Effects | Eight filters, at most one final spatial effect with radius up to four backing pixels and 32 source edges |
+
+Unsupported batches, SVG paints and pixel writes use software pixels. Inspect `CanvasSubmission::Bitmap`. Reset or clear the whole unclipped backing store to resume recording. Driver failures remain renderer errors. Pixel queries and exports use software replay and may differ from hardware coverage.
+
+## Offscreen work and transfer
+
+On native targets, create `canvas::FrameWorker::new([w,h], wake)`. Each `submit(sequence, job)` draws an independent frame from transparent black on one thread. It returns the replaced pending sequence if present. An active job can finish. The next completed result overwrites an unread result. Use a nonblocking wake callback and call `take()` on the owner thread. Compare the returned sequence with the current view before installing the image. `join()` discards pending work and waits for the active job.
+
+Use `Canvas2D::encode`, `Image::encode_bitmap` or `drawing::Export::encode` with `canvas::Encoding`. PNG and lossless WebP preserve alpha. JPEG requires quality 1–100 and an RGB matte. Encoding is synchronous on the calling thread. Move a snapshot to a worker to keep it off the UI thread.
+
+For the actual desktop framebuffer, call `AngleRenderer::request_readback()` after rendering. Poll `poll_readback()` on the owning thread in subsequent ticks. One pixel pack buffer may be outstanding. The zero-timeout fence check returns `None` while pending. A successful result contains the original size and top-down RGBA8 even after a resize. Count the returned request bytes separately from synchronous frame statistics. Mapping and copying completed pixels still take CPU time.
+
+The [worker example](../tools/canvas/worker.js) owns a transferred OffscreenCanvas and its own WASM instance. The WebGL2 host uses a pixel pack buffer, a fence and asynchronous polling for explicit exports. Ordinary presentation never calls readback. The worker requires module workers, transferable canvases and the selected context. Missing WebGL2 fails the GPU run.
+
+## Reproduce the comparisons
+
+Run from the repository root with the WASM target, Pillow, Playwright and Chrome available.
+
+```sh
+cargo test --locked -p ruvis --features ui --test canvas_pipeline
+python tools/canvas/build.py
+python tools/canvas/test.py <chrome>
+python tools/path_frames/build.py
+python tools/path_frames/test.py <chrome> target/run1.json
+python tools/path_frames/gate.py --before target/base1.json target/base2.json target/base3.json --after target/run1.json target/run2.json target/run3.json
+```
+
+The matrix issues the same commands to browser Canvas2D and both workers. It checks five reference renders per case and compares RGB over white. Any nonzero difference fails. Inspect originals, difference images and channel peaks under `$CARGO_TARGET_DIR/canvas/results` (default `target/canvas/results`). Curve coverage, font outlines, gradient quantization and filter kernels can differ. Run the dynamic chart at least three times per build on the same renderer. The gate compares median P95 submission time (default maximum increase 20%), WASM memory and warmed atlas upload bytes (no increase). Each run excludes 30 warm-up frames and samples 180 updates. These timings exclude GPU completion. For the native transfer test set `RUVIS_TEST_LUID` and run the ignored `accelerated` test with `gles` and the ANGLE libraries available.

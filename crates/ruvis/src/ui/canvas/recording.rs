@@ -11,8 +11,11 @@ pub enum CanvasSubmission {
 }
 #[derive(Default)]
 pub(super) struct Recording {
-    packet: Packet,
-    raster: bool,
+    pub(super) packet: Packet,
+    pub(super) raster: bool,
+    pub(super) advanced: bool,
+    pub(super) compiled: std::sync::OnceLock<Option<Vector>>,
+    pub(super) ops: Vec<super::program::Op>,
     // Reuse immutable edges across frame resets. Bound both packet and cache.
     cache: Vec<Vector>,
     edges: usize,
@@ -32,6 +35,25 @@ impl Canvas2D {
         let (visual, kind) = if let Some(r) = &self.recording
             && !r.raster
         {
+            if !r.ops.is_empty() {
+                let program = r.compiled.get_or_init(|| {
+                    super::program::Program::build(&r.ops, self.size())
+                        .map(|p| Vector(Arc::new(primitives::Geometry::Canvas(p))))
+                });
+                let (visual, kind) = if let Some(program) = program {
+                    let kind = CanvasSubmission::Paths(r.ops.len());
+                    if let Visual::Vector(current) = &scene.nodes[&node.1].visual
+                        && Arc::ptr_eq(&current.0, &program.0)
+                    {
+                        return Ok(kind);
+                    }
+                    (Visual::Vector(program.clone()), kind)
+                } else {
+                    (Visual::Picture(self.snapshot()), CanvasSubmission::Bitmap)
+                };
+                scene.apply(std::vec![Change::Visual(node, visual)])?;
+                return Ok(kind);
+            }
             let k = 1. / scene.scale;
             let parts = r
                 .packet
@@ -46,6 +68,39 @@ impl Canvas2D {
         } else {
             (Visual::Picture(self.snapshot()), CanvasSubmission::Bitmap)
         };
+        let n = &scene.nodes[&node.1];
+        if !scene.dirty
+            && n.surface_base.is_none()
+            && !n.native
+            && let Some(draw) = n.draw
+            && let (Visual::Vector(a), Visual::Vector(b)) = (&n.visual, &visual)
+            && let (primitives::Geometry::Packet(old), primitives::Geometry::Packet(new)) =
+                (a.0.as_ref(), b.0.as_ref())
+        {
+            let mut changed = false;
+            for i in 0..old.0.len().max(new.0.len()) {
+                let pair = [old.0.get(i), new.0.get(i)];
+                if pair[0] == pair[1] {
+                    continue;
+                }
+                changed = true;
+                for (v, m) in pair.into_iter().flatten() {
+                    for shape in v.shapes() {
+                        let bounds = shape.screen_bounds(n, scene.scale, *m).unwrap_or(draw.clip);
+                        if let Some(r) = bounds.intersection(draw.clip) {
+                            scene.damage.invalidate(r)
+                        }
+                    }
+                }
+            }
+            if changed {
+                let n = scene.nodes.get_mut(&node.1).unwrap();
+                n.clear_layer();
+                n.visual = visual;
+                scene.record(Event::Visual(node));
+            }
+            return Ok(kind);
+        }
         scene.apply(std::vec![Change::Visual(node, visual)])?;
         Ok(kind)
     }
@@ -55,6 +110,7 @@ impl Canvas2D {
         {
             let mut dst = self.pixels.clone();
             r.packet.paint(&mut dst, self.state.accent);
+            super::program::replay(&r.ops, &mut dst);
             Cow::Owned(dst)
         } else {
             Cow::Borrowed(&self.pixels)
@@ -65,6 +121,9 @@ impl Canvas2D {
             && !r.raster
         {
             r.packet.paint(&mut self.pixels, self.state.accent);
+            super::program::replay(&r.ops, &mut self.pixels);
+            r.compiled.take();
+            r.ops.clear();
             r.packet.0.clear();
             r.raster = true;
         }
@@ -73,6 +132,8 @@ impl Canvas2D {
         if let Some(r) = &mut self.recording {
             r.packet.0.clear();
             r.edges = 0;
+            r.compiled.take();
+            r.ops.clear();
             if !r.raster {
                 return;
             }
@@ -84,7 +145,7 @@ impl Canvas2D {
         let Some(r) = &mut self.recording else {
             return false;
         };
-        if r.raster || r.packet.0.len() >= 4096 {
+        if r.raster || !r.ops.is_empty() || r.packet.0.len() >= 4096 {
             return false;
         }
         let ink = Ink::Rgba(u32::from_be_bytes(color));

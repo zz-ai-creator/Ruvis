@@ -81,13 +81,13 @@ mod flow;
     )
 ))]
 pub(crate) mod gpu;
+#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
+pub use gpu::WebGlRenderer;
 #[cfg(all(
     feature = "gles",
     any(windows, target_os = "linux", target_os = "macos")
 ))]
-pub use gpu::AngleRenderer;
-#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
-pub use gpu::WebGlRenderer;
+pub use gpu::{AngleRenderer, Readback};
 #[cfg(windows)]
 mod lcd;
 mod paint;

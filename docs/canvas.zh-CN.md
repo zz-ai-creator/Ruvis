@@ -2,7 +2,7 @@
 
 [文档索引](README.zh-CN.md) · [English](canvas.md) · [Rust 接口](../crates/ruvis/src/ui/canvas.rs) · [测试](../crates/ruvis/tests/canvas.rs)
 
-`ui::Canvas2D` 适合在位图上逐笔绘制草图、图表或生成纹理。启用 `ui` 特性，检查 `canvas2d` 能力版本 2。默认核心保持零依赖。绘图上下文拥有像素缓冲区，无需窗口和事件循环。
+`ui::Canvas2D` 适合在位图上逐笔绘制草图、图表或生成纹理。启用 `ui` 特性，检查 `canvas2d` 能力版本 3。默认核心保持零依赖。绘图上下文拥有像素缓冲区，无需窗口和事件循环。
 
 ## 绘制并显示
 
@@ -77,3 +77,38 @@ Parley 负责单行整形。可选择系统字体，也可在测量前用 `regis
 运行 `cargo test --locked -p ruvis --features ui --test canvas`。跨模式测试对变换、裁剪、模糊和阴影组合后的预乘像素逐字节比较。Windows 上准备好 ANGLE 并将 `RUVIS_TEST_LUID` 设为目标适配器的十进制 LUID 后，运行 `cargo test --locked -p ruvis --features desktop,gles --test canvas canvas_angle -- --ignored --nocapture`。测试要求指定硬件，拒绝回退，在三档缩放下比较整幅 RGB 图像。
 
 使用 `Canvas2D::recording` 与 `sync` 可让兼容路径直接交给场景后端。普通 `new`、`snapshot` 和 `finish` 使用软件位图。浏览器 DOM 绑定和 JavaScript CanvasRenderingContext2D 完整兼容性不在此 Rust 接口范围内。详见[绘制模式和渲染后端](path-submission.zh-CN.md)。
+
+## GPU 隔离绘制
+
+调用 `Canvas2D::accelerated(w, h)`，用 `sync(&mut scene, leaf)` 同步到明确指定尺寸的叶节点。物理尺寸应与画布一致，跨帧保留渲染器。`CanvasSubmission::Paths` 表示已经提交几何数据，软件后端也能重放。确认硬件加速时还要检查实际渲染器、`gpu_paths`、`gpu_layer_bytes` 和回退标志。
+
+纯色源覆盖复用紧凑路径管线。移动或删除缓存路径时，旧位置和新位置都失效。隔离批次发生变化时整个叶节点失效。连续同步未修改的批次会复用已编译的数据和图集键。第一次高级绘制按需编译独立片元程序，驱动冷编译可能需要数秒，应与稳态绘制分开计量。
+
+着色器从透明黑开始按顺序计算，再把结果合成到场景上。支持线性、径向和锥形渐变、位图图案、图片裁切、最近邻与双线性采样、裁剪交集、局部清除、全局透明度、Porter-Duff 和艺术混合、颜色矩阵、模糊与阴影。CPU 负责路径展平、描边扩展、文字轮廓与软件重放遮罩。GPU 逐片元计算覆盖和着色。源位图随变更的批次重新上传，频繁更新大图时应避免这条路径。
+
+| 资源 | 直接绘制的上限 |
+| --- | --- |
+| 操作与序列化数据 | 64 个操作，共 2 MiB |
+| 路径和裁剪 | 单条路径 1024 条非水平边，每个操作 8 条裁剪路径 |
+| 画笔 | 128 个渐变停点，单张位图 1 MiB |
+| 效果 | 8 个滤镜，至多一个放在末尾的空间效果，半径最多 4 个物理像素，源路径最多 32 条边 |
+
+超限批次、SVG 画笔和像素写入使用软件位图，检查 `CanvasSubmission::Bitmap`。重置或无裁剪完整清空画布可恢复记录。驱动失败返回渲染错误。像素查询和导出走软件重放，边缘覆盖可能与硬件不同。
+
+## 离屏绘制和传输
+
+原生平台用 `canvas::FrameWorker::new([w,h], wake)` 创建后台线程。每次 `submit(sequence, job)` 从透明黑独立绘制，返回被替换的待执行序号。正在执行的任务可以完成，新结果会覆盖未取走的旧结果。唤醒回调应尽快返回。宿主线程调用 `take()`，核对序号后再安装图片。`join()` 放弃待执行任务并等待当前任务结束。
+
+`Canvas2D::encode`、`Image::encode_bitmap` 和 `drawing::Export::encode` 共用 `canvas::Encoding`。PNG 与无损 WebP 保留透明度。JPEG 需要指定 1–100 的质量和 RGB 底色。编码在调用线程同步执行，可将快照交给后台线程编码。
+
+读取桌面实际帧缓冲时，渲染后调用 `AngleRenderer::request_readback()`，随后在所属线程逐帧调用 `poll_readback()`。同时只允许一笔传输。零等待查询同步栅栏，未完成返回 `None`。即使窗口改变大小，结果也保留请求时的尺寸与自上而下的 RGBA8。请求返回的字节量与同步帧统计分开核算。完成后的映射和复制仍有 CPU 成本。
+
+[浏览器工作线程示例](../tools/canvas/worker.js) 独占转移的 OffscreenCanvas 和独立 WASM 实例。WebGL2 宿主显式读回时使用像素缓冲区、栅栏与异步轮询。普通呈现不读回。浏览器需支持模块工作线程、画布转移和相应上下文。无法创建 WebGL2 时 GPU 测试直接失败。
+
+## 复现对照
+
+安装 WASM 目标、Pillow、Playwright 和 Chrome 后，在仓库根目录运行[英文版命令](canvas.md#reproduce-the-comparisons)。原生传输测试还需设置 `RUVIS_TEST_LUID`，提供 ANGLE 运行库并用 `gles` 特性运行默认忽略的 `accelerated` 用例。
+
+对照矩阵向浏览器 Canvas2D 和两个工作线程发送相同指令。每项重复绘制五次参考图，在白底上比较 RGB，任一像素不同即失败。原图、差异图与通道峰值保存在 `$CARGO_TARGET_DIR/canvas/results`，默认目录为 `target/canvas/results`。曲线覆盖、字形轮廓、渐变量化和滤镜卷积核都可能造成差异。
+
+动态图表在相同渲染器上每版至少执行三轮，各轮预热 30 帧后采集 180 次更新。门禁比较各轮 P95 提交耗时的中位数，默认最多增加 20%，WASM 内存和预热后的图集上传量均不允许增加。提交耗时不包含 GPU 完成等待。

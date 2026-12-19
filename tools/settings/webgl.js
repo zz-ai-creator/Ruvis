@@ -10,27 +10,27 @@ export async function connect(c, memory) {
   const renderer = ext
     ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL)
     : g.getParameter(g.RENDERER);
-  const p = g.createProgram();
-  for (const [type, file] of [
-    [g.VERTEX_SHADER, "quad.vert"],
-    [g.FRAGMENT_SHADER, "quad.frag"],
-  ]) {
-    const s = g.createShader(type);
-    g.shaderSource(
-      s,
-      (await (await fetch(file)).text()).replace(
-        "#version 300 es",
-        "#version 300 es\n#define RUVIS_WEBGL",
-      ),
-    );
-    g.compileShader(s);
-    if (!g.getShaderParameter(s, g.COMPILE_STATUS))
-      throw Error(g.getShaderInfoLog(s));
-    g.attachShader(p, s);
+  const sources = await Promise.all(["quad.vert", "quad.frag"].map(async file =>
+    (await fetch(file)).text()));
+  function link(defines) {
+    const p = g.createProgram();
+    for (const [i, type] of [g.VERTEX_SHADER, g.FRAGMENT_SHADER].entries()) {
+      const shader = g.createShader(type);
+      g.shaderSource(shader, sources[i].replace("#version 300 es",
+        "#version 300 es\n#define RUVIS_WEBGL\n" + defines));
+      g.compileShader(shader);
+      if (!g.getShaderParameter(shader, g.COMPILE_STATUS))
+        throw Error(g.getShaderInfoLog(shader));
+      g.attachShader(p, shader);
+      g.deleteShader(shader);
+    }
+    g.linkProgram(p);
+    if (!g.getProgramParameter(p, g.LINK_STATUS))
+      throw Error(g.getProgramInfoLog(p));
+    return p;
   }
-  g.linkProgram(p);
-  if (!g.getProgramParameter(p, g.LINK_STATUS))
-    throw Error(g.getProgramInfoLog(p));
+  const p = link("");
+  let canvasProgram;
   g.useProgram(p);
 
   g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer());
@@ -78,6 +78,12 @@ export async function connect(c, memory) {
     stack = [];
   const stats = { calls: 0, instances: 0, uploads: 0, bytes: 0 };
   function draw(ptr, n, tex) {
+    const isolated = n === 1 && new Float32Array(memory().buffer, ptr + 112, 1)[0] === 9;
+    if (isolated) {
+      canvasProgram ??= link("#define RUVIS_CANVAS\n");
+      g.useProgram(canvasProgram);
+      g.uniform2f(g.getUniformLocation(canvasProgram, "viewport"), w, -h);
+    }
     bind(tex);
     g.bufferData(
       g.ARRAY_BUFFER,
@@ -85,6 +91,7 @@ export async function connect(c, memory) {
       g.STREAM_DRAW,
     );
     g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, n);
+    if (isolated) g.useProgram(p);
     stats.calls++;
     stats.instances += n;
   }
@@ -140,5 +147,33 @@ export async function connect(c, memory) {
     g.bindFramebuffer(g.DRAW_FRAMEBUFFER, fb);
   }
   check();
-  return { env, renderer, present, resize, stats, check };
+  // Explicit diagnostic/export path. Never read the default framebuffer.
+  async function readback() {
+    const buffer = g.createBuffer();
+    const pixels = new Uint8Array(w * h * 4);
+    let fence;
+    try {
+      g.bindBuffer(g.PIXEL_PACK_BUFFER, buffer);
+      g.bufferData(g.PIXEL_PACK_BUFFER, pixels.length, g.STREAM_READ);
+      g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, 0);
+      g.bindBuffer(g.PIXEL_PACK_BUFFER, null);
+      fence = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      g.flush();
+      for (;;) {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        const status = g.clientWaitSync(fence, 0, 0);
+        if (status === g.WAIT_FAILED || g.isContextLost()) throw Error("Readback failed");
+        if (status !== g.TIMEOUT_EXPIRED) break;
+      }
+      g.bindBuffer(g.PIXEL_PACK_BUFFER, buffer);
+      g.getBufferSubData(g.PIXEL_PACK_BUFFER, 0, pixels);
+      check();
+      return pixels;
+    } finally {
+      g.bindBuffer(g.PIXEL_PACK_BUFFER, null);
+      if (fence) g.deleteSync(fence);
+      g.deleteBuffer(buffer);
+    }
+  }
+  return { env, renderer, present, resize, stats, check, readback };
 }

@@ -11,6 +11,7 @@ pub(super) struct Packet(pub Vec<(Vector, Matrix)>);
 pub(super) enum Geometry {
     Path(Vec<Shape>),
     Packet(Packet),
+    Canvas(canvas::program::Program),
 }
 impl Packet {
     pub fn visual(self) -> Visual {

@@ -13,7 +13,7 @@ pub enum Repeat {
     None,
 }
 #[derive(Clone)]
-enum Geometry {
+pub(super) enum Geometry {
     Linear(P, P),
     Radial(P, f32, P, f32),
     Conic(P, f32),
@@ -21,8 +21,8 @@ enum Geometry {
 /// Ordered straight RGBA8 stops. Equal offsets form hard edges.
 #[derive(Clone)]
 pub struct Gradient {
-    geometry: Geometry,
-    stops: Vec<(f32, Rgba)>,
+    pub(super) geometry: Geometry,
+    pub(super) stops: Vec<(f32, Rgba)>,
 }
 impl Gradient {
     fn new(geometry: Geometry) -> Self {
@@ -232,8 +232,19 @@ impl Canvas2D {
         let Some(path) = PathBuilder::from_rect(r).transform(m) else {
             return Ok(());
         };
+        if self.record_image(&path, image, m) {
+            return Ok(());
+        }
+        self.image_layer(&path, image, m)
+    }
+    pub(super) fn image_layer(
+        &mut self,
+        path: &Path,
+        image: &Image,
+        m: Matrix,
+    ) -> Result<(), Error> {
         let pad = self.padding();
-        let mask = self.coverage(Some(&path), FillRule::Winding, pad);
+        let mask = self.coverage(Some(path), FillRule::Winding, pad);
         let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(m);
         let pixels = raster(image).ok_or(Error::Surface)?;
         if let Some(layer) = shade(&mask, m, |p| sample(&pixels, p, None, self.state.smoothing)) {

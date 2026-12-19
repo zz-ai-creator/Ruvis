@@ -221,10 +221,13 @@ impl Canvas2D {
         }
         mask
     }
-    fn paint_path(&mut self, p: Option<Path>, rule: FillRule, stroke: bool) {
+    pub(super) fn paint_path(&mut self, p: Option<Path>, rule: FillRule, stroke: bool) {
         let Some(p) = p.and_then(|p| if stroke { self.outline(p) } else { Some(p) }) else {
             return;
         };
+        if self.record_advanced(&p, rule, stroke) {
+            return;
+        }
         let brush = if stroke {
             &self.state.stroke
         } else {
@@ -306,6 +309,9 @@ impl Canvas2D {
             self.clear_storage();
             return;
         }
+        if self.record_clear(&p) {
+            return;
+        }
         self.materialize();
         self.pixels.fill_path(
             &p,
@@ -319,6 +325,9 @@ impl Canvas2D {
         )
     }
     fn intersect(&mut self, p: Option<Path>, rule: FillRule) {
+        if self.recording.as_ref().is_some_and(|r| r.advanced) && self.state.clip_paths.len() < 9 {
+            self.state.clip_paths.push((p.clone(), rule))
+        }
         let mut mask = self.coverage(p.as_ref(), rule, 0);
         if let Some(old) = &self.state.clip {
             for (a, b) in mask.data_mut().iter_mut().zip(old.data()) {

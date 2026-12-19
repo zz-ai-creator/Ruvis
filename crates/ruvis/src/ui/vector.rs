@@ -113,10 +113,14 @@ impl Vector {
     pub(super) fn shapes(&self) -> &[Shape] {
         match self.0.as_ref() {
             Geometry::Path(shapes) => shapes,
-            Geometry::Packet(_) => &[],
+            Geometry::Packet(_) | Geometry::Canvas(_) => &[],
         }
     }
     pub(super) fn paint(&self, layer: &mut Pixmap, scale: f32, accent: u32) {
+        if let Geometry::Canvas(program) = self.0.as_ref() {
+            program.paint(layer);
+            return;
+        }
         self.paint_at(layer, Matrix::from_scale(scale, scale), accent)
     }
     /// Test the painted shape at a local logical point, before scene clipping.
@@ -140,13 +144,6 @@ impl Vector {
 }
 
 impl Shape {
-    #[cfg(any(
-        all(
-            feature = "gles",
-            any(windows, target_os = "linux", target_os = "macos")
-        ),
-        all(feature = "webgl2", target_arch = "wasm32")
-    ))]
     pub(super) fn screen_bounds(&self, n: &Node, scale: f32, placement: Matrix) -> Option<Rect> {
         let [l, t, _, _] = n.local?.edges();
         let b = self.path.bounds().transform(placement)?;

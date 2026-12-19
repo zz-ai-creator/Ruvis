@@ -29,6 +29,7 @@ pub struct Driver {
     streams: std::collections::HashMap<u64, texture::Stream>,
     pub renderer: String,
     program: gl::NativeProgram,
+    canvas_program: Option<gl::NativeProgram>,
     fill: gl::NativeProgram,
     mesh: gl::NativeProgram,
     filling: bool,
@@ -42,6 +43,7 @@ pub struct Driver {
     depth: usize,
     batch: Vec<Instance>,
     pub calls: usize,
+    pending_read: Option<(gl::NativeBuffer, gl::Fence, Size, i32)>,
 }
 
 fn storage(g: &gl::Context, tex: Texture, [w, h]: Size) {
@@ -116,24 +118,7 @@ impl Driver {
             if !renderer.contains("Direct3D11") || renderer.contains("Microsoft Basic Render") {
                 return Err(format!("Expected hardware D3D11, received {renderer}"));
             }
-            let link = |vert: &str, frag: &str| -> Result<gl::NativeProgram, String> {
-                let program = g.create_program()?;
-                for (kind, src) in [(gl::VERTEX_SHADER, vert), (gl::FRAGMENT_SHADER, frag)] {
-                    let shader = g.create_shader(kind)?;
-                    g.shader_source(shader, src);
-                    g.compile_shader(shader);
-                    if !g.get_shader_compile_status(shader) {
-                        return Err(g.get_shader_info_log(shader));
-                    }
-                    g.attach_shader(program, shader);
-                    g.delete_shader(shader);
-                }
-                g.link_program(program);
-                if !g.get_program_link_status(program) {
-                    return Err(g.get_program_info_log(program));
-                }
-                Ok(program)
-            };
+            let link = |v: &str, f: &str| link_program(&g, v, f);
             let fragment = include_str!("quad.frag");
             #[cfg(all(windows, feature = "texture-d3d11"))]
             let fragment = &fragment.replacen(
@@ -175,6 +160,7 @@ impl Driver {
                 streams: Default::default(),
                 renderer,
                 program,
+                canvas_program: None,
                 fill,
                 mesh,
                 filling: false,
@@ -188,6 +174,7 @@ impl Driver {
                 depth: 0,
                 batch: Vec::new(),
                 calls: 0,
+                pending_read: None,
             })
         }
     }
@@ -418,6 +405,81 @@ impl Driver {
         self.add(q);
         self.flush_with(self.pool[self.depth].0);
     }
+    /// Queue a read from the offscreen framebuffer. Keep at most one PBO live.
+    pub fn request_pixels(&mut self) -> Result<usize, String> {
+        let [w, h] = self.size;
+        if self.egl.partial || w <= 0 || h <= 0 || self.pending_read.is_some() {
+            return Err("Offscreen read unavailable or busy".into());
+        }
+        let bytes = w
+            .checked_mul(h)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("Read size overflow")?;
+        self.egl.bind(self.size)?;
+        let g = &self.gl;
+        // SAFETY: the owner context is current. Allocate exactly four bytes per
+        // pixel and restore the pack binding before any client-memory reads.
+        unsafe {
+            let pbo = g.create_buffer()?;
+            g.bind_framebuffer(gl::FRAMEBUFFER, Some(self.fbo));
+            g.bind_buffer(gl::PIXEL_PACK_BUFFER, Some(pbo));
+            g.buffer_data_size(gl::PIXEL_PACK_BUFFER, bytes, gl::STREAM_READ);
+            g.read_pixels(
+                0,
+                0,
+                w,
+                h,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                gl::PixelPackData::BufferOffset(0),
+            );
+            g.bind_buffer(gl::PIXEL_PACK_BUFFER, None);
+            if g.get_error() != gl::NO_ERROR {
+                g.delete_buffer(pbo);
+                return Err("Pixel transfer failed".into());
+            }
+            let fence = g
+                .fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0)
+                .inspect_err(|_| g.delete_buffer(pbo))?;
+            g.flush();
+            self.pending_read = Some((pbo, fence, self.size, bytes));
+        }
+        Ok(bytes as usize)
+    }
+    /// Poll once with a zero timeout. Results retain the submitted frame size.
+    pub fn poll_pixels(&mut self) -> Result<Option<(Size, Vec<u8>)>, String> {
+        let Some((pbo, fence, size, bytes)) = self.pending_read else {
+            return Ok(None);
+        };
+        self.egl.bind(self.size)?;
+        let g = &self.gl;
+        // SAFETY: the fence protects this context's immutable pack allocation.
+        // Copy only after successful mapping and release it before returning.
+        unsafe {
+            let status = g.client_wait_sync(fence, 0, 0);
+            if status == gl::TIMEOUT_EXPIRED {
+                return Ok(None);
+            }
+            self.pending_read = None;
+            g.delete_sync(fence);
+            if status != gl::ALREADY_SIGNALED && status != gl::CONDITION_SATISFIED {
+                g.delete_buffer(pbo);
+                return Err("Transfer fence failed".into());
+            }
+            g.bind_buffer(gl::PIXEL_PACK_BUFFER, Some(pbo));
+            let ptr = g.map_buffer_range(gl::PIXEL_PACK_BUFFER, 0, bytes, gl::MAP_READ_BIT);
+            let result = if ptr.is_null() {
+                Err("Pixel mapping failed".into())
+            } else {
+                let data = std::slice::from_raw_parts(ptr, bytes as usize).to_vec();
+                g.unmap_buffer(gl::PIXEL_PACK_BUFFER);
+                Ok(Some((size, data)))
+            };
+            g.bind_buffer(gl::PIXEL_PACK_BUFFER, None);
+            g.delete_buffer(pbo);
+            result
+        }
+    }
     /// Synchronous diagnostics only. The retained canvas uses top-down rows, window surfaces bottom-up.
     pub fn read_rgb(&mut self, target: &mut [u32]) -> Result<(), String> {
         self.flush();
@@ -529,5 +591,63 @@ mod tests {
             }
             driver.present().unwrap();
         }
+    }
+}
+
+fn link_program(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::NativeProgram, String> {
+    // SAFETY: the caller has made this context current on the rendering thread.
+    unsafe {
+        let program = g.create_program()?;
+        for (kind, src) in [(gl::VERTEX_SHADER, vert), (gl::FRAGMENT_SHADER, frag)] {
+            let shader = g.create_shader(kind)?;
+            g.shader_source(shader, src);
+            g.compile_shader(shader);
+            if !g.get_shader_compile_status(shader) {
+                return Err(g.get_shader_info_log(shader));
+            }
+            g.attach_shader(program, shader);
+            g.delete_shader(shader);
+        }
+        g.link_program(program);
+        if !g.get_program_link_status(program) {
+            return Err(g.get_program_info_log(program));
+        }
+        Ok(program)
+    }
+}
+impl Driver {
+    /// Compile the isolated paint pipeline only on first use.
+    pub fn canvas(&mut self, q: Instance) -> Result<(), String> {
+        self.flush();
+        let p = if let Some(p) = self.canvas_program {
+            p
+        } else {
+            let frag = include_str!("quad.frag").replacen(
+                "#version 300 es",
+                "#version 300 es\n#define RUVIS_CANVAS",
+                1,
+            );
+            let p = link_program(&self.gl, include_str!("quad.vert"), &frag)?;
+            self.canvas_program = Some(p);
+            p
+        };
+        // SAFETY: both programs share the instance layout and current context.
+        unsafe {
+            self.gl.use_program(Some(p));
+            let [w, h] = self.size;
+            self.gl.uniform_2_f32(
+                self.gl.get_uniform_location(p, "viewport").as_ref(),
+                w as f32,
+                if self.egl.partial { h } else { -h } as f32,
+            );
+            self.batch.push(q);
+            self.flush();
+            self.gl.use_program(Some(if self.filling {
+                self.fill
+            } else {
+                self.program
+            }));
+        }
+        Ok(())
     }
 }

@@ -38,7 +38,8 @@ Use physical canvas dimensions equal to the leaf's logical size times the scene 
 | Operation | Representation |
 | --- | --- |
 | Solid source-over fill, outline, dashed stroke or outline text at unit global alpha without local clip or filters | Direct path packet, including transformed paths and per-color alpha |
-| Pattern, gradient, image drawing, global opacity, special blend, local clip on a paint, filter, shadow, partial clear or pixel write | Replay preceding commands into CPU pixels and continue as a bitmap until reset or full clear |
+| Gradients, bitmaps, clips, blending, partial clears and bounded effects with `accelerated` | [Isolated batch](canvas.md#isolated-gpu-painting) with bitmap fallback outside the limits |
+| `recording` with pattern, gradient, image drawing, global opacity, special blend, local clip on a paint, filter, shadow, partial clear or pixel write | Replay preceding commands into CPU pixels and continue as a bitmap until reset or full clear |
 | Pixel query, snapshot or finish | Replay into CPU pixels on demand. A query or snapshot keeps the recording usable |
 | Drawing with ordinary source-over graphics at unit group opacity | Direct packet per dirty tile |
 | Drawing tile touching a graphic with a clip, filter, non-default group blend or opacity | Rasterize the complete tile to maintain order. Other tiles keep their own path |
