@@ -26,6 +26,40 @@ For a browser build, follow [WebAssembly Settings](docs/web-settings.md). For a 
 
 Use `--snapshot` to write a frame without opening a window. See [the development guide](CONTRIBUTING.md#check-a-change) for the interactive window smoke test.
 
+## Build a desktop counter
+
+In a new Rust binary project, add Ruvis and replace `src/main.rs` with the code below.
+Run `cargo run` and click the counter, or press Tab and then Enter.
+
+```sh
+cargo add ruvis@0.1.0 --features desktop
+```
+
+```rust
+use ruvis::desktop;
+use ruvis::ui::{Change, Ink, Role, Scene, Visual};
+
+fn main() -> Result<(), String> {
+    let mut scene = Scene::new(320, 120, 1.0).unwrap();
+    let label = |n| Visual::Text(format!("Clicks: {n}"), 24.0, 600, Ink::Accent);
+    let button = scene.append(scene.root(), Default::default(), label(0)).unwrap();
+    scene.control(button, "Increment counter", Role::Button).unwrap();
+
+    let mut count = 0;
+    desktop::run_interactive(
+        "Counter",
+        scene,
+        move |scene, target| {
+            if target == button {
+                count += 1;
+                scene.apply(vec![Change::Visual(button, label(count))]).unwrap();
+            }
+        },
+        |_, _, _| {},
+    )
+}
+```
+
 ## Choose a feature
 
 | Cargo feature | What it enables |
@@ -47,22 +81,6 @@ Use `--snapshot` to write a frame without opening a window. See [the development
 | Browser | WebAssembly + Canvas 2D | WebGL2, implemented by the browser |
 
 ANGLE is loaded at runtime and distributed separately. An enabled feature alone does not prove a GPU is active. See [renderer checks and limitations](docs/platforms.md) for the tested configurations and [Windows deployment](docs/gles.md) for driver setup.
-
-## Track a moving element
-
-Invalidate its old and new bounds. A single bounding box may include unchanged pixels between distant updates.
-
-```rust
-use ruvis::{Damage, Rect};
-
-let mut damage = Damage::new(100, 80);
-damage.invalidate(Rect::new(-5, 8, 15, 28).unwrap());
-damage.invalidate(Rect::new(10, 8, 30, 28).unwrap());
-assert_eq!(damage.take(), Rect::new(0, 8, 30, 28));
-assert_eq!(damage.take(), None);
-```
-
-Coordinates are physical pixels from the top left. Right and bottom edges are exclusive. After resizing, create a new tracker and invalidate the whole surface.
 
 ## Contributing
 

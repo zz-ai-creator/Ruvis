@@ -24,6 +24,39 @@ cargo run --locked -p ruvis --features desktop --example settings
 
 使用 `--snapshot` 生成无窗口截图。有关桌面窗口自动验证的步骤，见[贡献指南](CONTRIBUTING.md)。
 
+## 创建桌面计数器
+
+在新的 Rust 二进制项目中添加 Ruvis，用下方代码替换 `src/main.rs`。运行 `cargo run`，点击计数器，或按 Tab 聚焦后按 Enter。
+
+```sh
+cargo add ruvis@0.1.0 --features desktop
+```
+
+```rust
+use ruvis::desktop;
+use ruvis::ui::{Change, Ink, Role, Scene, Visual};
+
+fn main() -> Result<(), String> {
+    let mut scene = Scene::new(320, 120, 1.0).unwrap();
+    let label = |n| Visual::Text(format!("Clicks: {n}"), 24.0, 600, Ink::Accent);
+    let button = scene.append(scene.root(), Default::default(), label(0)).unwrap();
+    scene.control(button, "Increment counter", Role::Button).unwrap();
+
+    let mut count = 0;
+    desktop::run_interactive(
+        "Counter",
+        scene,
+        move |scene, target| {
+            if target == button {
+                count += 1;
+                scene.apply(vec![Change::Visual(button, label(count))]).unwrap();
+            }
+        },
+        |_, _, _| {},
+    )
+}
+```
+
 ## 选择 Cargo 特性
 
 | 特性 | 能力 |
@@ -36,9 +69,5 @@ cargo run --locked -p ruvis --features desktop --example settings
 | `texture` / `texture-d3d11` | 共享帧协议及 Windows D3D11 纹理导入 |
 
 Windows、Linux、macOS 可使用桌面软件渲染。可选的 ANGLE 后端分别使用 D3D11、Vulkan 和 Metal，其中 Linux X11 和 macOS 仍为实验性支持。ANGLE 需单独部署。浏览器使用 Canvas 2D 或 WebGL2，实际加速方式由浏览器决定。
-
-## 局部重绘
-
-移动元素时，将旧位置和新位置都标记为失效。`Damage::take` 返回覆盖变化范围的矩形并清空记录。矩形以左上角为原点，单位为物理像素，右边界与下边界不计入。尺寸变化后重建跟踪器并使整个画布失效。[Rust 示例](README.md#track-a-moving-element)展示了这一过程。
 
 参见[贡献指南](CONTRIBUTING.md)和[文档导航](docs/README.zh-CN.md)。

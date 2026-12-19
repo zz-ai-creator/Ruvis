@@ -2,6 +2,12 @@
 
 [Documentation](README.md) · [简体中文](rendering.zh-CN.md)
 
+## Moving an element
+
+When managing a pixel buffer directly, pass both the old and new bounds to `Damage::invalidate`. This clears the previous position and repaints the new one on the next redraw. `Damage::take` returns one clipped bounding rectangle and clears the tracker. Distant changes can include unchanged pixels between them. After resizing, create a new tracker and call `invalidate_all`.
+
+The [Damage example](../crates/ruvis/src/geometry.rs) uses physical pixels and half-open edges.
+
 ## Reading frame statistics
 
 `Stats::painted` counts entries intersecting damage. `rasterized` counts raster cache misses. A direct solid fill may repaint with zero misses. When diagnosing a partial update, compare the damage union, individual presentation regions and final pixels. Check both the old and new bounds of moved elements.

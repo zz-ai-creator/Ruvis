@@ -46,6 +46,22 @@ impl Rect {
 }
 
 /// Accumulates one clipped redraw rectangle per frame.
+///
+/// # Moving an element
+///
+/// Invalidate its old and new bounds. A single bounding box may include unchanged pixels between distant updates.
+///
+/// ```rust
+/// use ruvis::{Damage, Rect};
+///
+/// let mut damage = Damage::new(100, 80);
+/// damage.invalidate(Rect::new(-5, 8, 15, 28).unwrap());
+/// damage.invalidate(Rect::new(10, 8, 30, 28).unwrap());
+/// assert_eq!(damage.take(), Rect::new(0, 8, 30, 28));
+/// assert_eq!(damage.take(), None);
+/// ```
+///
+/// Coordinates are physical pixels from the top left. Right and bottom edges are exclusive. After resizing, create a new tracker and invalidate the whole surface.
 #[derive(Clone, Debug)]
 pub struct Damage {
     surface: Option<Rect>,
