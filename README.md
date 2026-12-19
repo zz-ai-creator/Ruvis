@@ -4,6 +4,15 @@
 
 **A cross-platform UI and 2D graphics engine for Rust.**
 
+> [!TIP]
+> **Building a native application? Start with [Ruvue](https://github.com/zz-ai-creator/Ruvue).**
+>
+> Write app logic in **Rust or JavaScript** and build cross-platform native interfaces with Vue-inspired templates and CSS.
+>
+> **UI hot reload** lets you edit templates and styles in a running Rust app. Save to see changes without recompiling Rust or losing your Rust application state.
+>
+> [Explore Ruvue →](https://github.com/zz-ai-creator/Ruvue)
+
 Build native apps, interactive graphics and editors, or use Ruvis as the rendering and input layer of a UI framework. Combine a retained UI tree, indexed vector objects and immediate drawing in one application.
 
 [简体中文](README.zh-CN.md) · [Quick start](#run-settings) · [Guides](docs/README.md) · [Examples](crates/ruvis/examples) · [crates.io](https://crates.io/crates/ruvis) · [Published API](https://docs.rs/ruvis/latest/ruvis/)

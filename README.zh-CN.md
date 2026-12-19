@@ -4,6 +4,15 @@
 
 **面向 Rust 的跨平台 UI 与二维图形引擎。**
 
+> [!TIP]
+> **正在开发原生应用？推荐从 [Ruvue](https://github.com/zz-ai-creator/Ruvue) 开始。**
+>
+> 用 **Rust 或 JavaScript** 编写应用逻辑，结合 Vue 风格的模板和 CSS 构建跨平台原生界面。
+>
+> **UI 热重载**让你在 Rust 应用运行时修改模板和样式。保存后即可看到变化，无需重新编译 Rust，并保留 Rust 应用状态。
+>
+> [了解 Ruvue →](https://github.com/zz-ai-creator/Ruvue)
+
 用 Ruvis 开发原生应用、交互式图形和专业编辑器，也可以把它接入 UI 框架，负责渲染和输入。同一个应用可以组合使用保留式 UI 树、带空间索引的矢量对象和即时绘图。
 
 [English](README.md) · [快速开始](#运行设置示例) · [技术文档](docs/README.zh-CN.md) · [示例源码](crates/ruvis/examples) · [crates.io](https://crates.io/crates/ruvis) · [已发布版本的 API](https://docs.rs/ruvis/latest/ruvis/)
