@@ -23,10 +23,13 @@ pub use contract::*;
 mod clock;
 mod popup;
 pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
+/// Indexed vector scenes, cameras and transparent region rendering.
+pub mod drawing;
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
 mod vector;
+pub use drawing::{BlendMode, Camera, Drawing, DrawingFrame, Effect, Graphic, Matrix};
 pub use vector::Vector;
 pub(crate) mod surface;
 #[cfg(all(feature = "texture-d3d11", windows))]
@@ -309,6 +312,7 @@ struct Node {
     opacity: f32,
     translate_fraction: f32,
     paint_shift: f32,
+    matrix: Option<Transform>,
     affine: Affine,
     world: Transform,
     inverse: Transform,
@@ -455,6 +459,7 @@ impl Node {
             opacity: 1.,
             translate_fraction: 0.,
             paint_shift: 0.,
+            matrix: None,
             affine: Default::default(),
             world: Transform::identity(),
             inverse: Transform::identity(),
@@ -1050,12 +1055,14 @@ impl Scene {
         let s = self.scale;
         let p = self.layout.parent(key).map(|id| &self.nodes[&id]);
         let affine = self.nodes[&key].affine;
+        let matrix = self.nodes[&key].matrix;
         // Translate paint and hit geometry together, without feeding the shift
         // into the next layout pass or forcing a transformed GPU subtree.
         let shift = self.nodes[&key].translate_fraction * l.size.width * s;
         let paint_shift = p.map_or(0., |node| node.paint_shift) + shift;
         let dx = Node::shift_pixels(paint_shift) as i32;
-        let transformed = p.is_some_and(|v| v.transformed) || affine != Affine::default();
+        let transformed =
+            p.is_some_and(|v| v.transformed) || affine != Affine::default() || matrix.is_some();
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
         let edges = |start: f32, size: f32| {
@@ -1079,7 +1086,16 @@ impl Scene {
         let bounds = Rect::new(left, top, right, bottom);
         let world = p
             .map_or(Transform::identity(), |p| p.world)
-            .pre_concat(bounds.map_or(Transform::identity(), |b| affine.matrix(b, s)));
+            .pre_concat(bounds.map_or(Transform::identity(), |b| {
+                if let Some(mut m) = matrix {
+                    let [x, y, ..] = b.edges().map(|v| v as f32);
+                    m.tx *= s;
+                    m.ty *= s;
+                    m.pre_translate(-x, -y).post_translate(x, y)
+                } else {
+                    affine.matrix(b, s)
+                }
+            }));
         let inverse = world.invert();
         let draw = bounds
             .filter(|_| inverse.is_some())

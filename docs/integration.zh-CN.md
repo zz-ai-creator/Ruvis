@@ -28,6 +28,9 @@
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` 需要 `desktop`。 | 参见[同帧更新示例](../crates/ruvis/examples/frame.rs)。 |
 | native-style | 1 | `ui` 提供隐藏、裁剪、自动滚动、面板、文本、状态和外观。系统外观跟踪需要 `desktop`。 | [调用方式和限制](style-api.zh-CN.md) |
 | vector | 1 | [Visual::Vector](vectors.zh-CN.md) | 几何、绘制、变换与路径命中 |
+| drawing | 1 | [带空间索引的绘图与编辑器视口](drawing.zh-CN.md) | 保留图元、相机、选择、滤镜和图块更新 |
+| affine-matrix | 1 | [带空间索引的绘图与编辑器视口](drawing.zh-CN.md) | 可继承的逻辑矩阵与双向坐标换算 |
+| region-export | 1 | [带空间索引的绘图与编辑器视口](drawing.zh-CN.md) | 透明世界区域、RGBA8 与 PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.zh-CN.md) | 可见槽位、合并范围、选区与表格语义 |
 | scene | 1 | `Scene::new` 接受物理宽高和缩放，初始白底、空根节点 | 句柄、挂载与销毁 |
 | layout | 1 | 替换 Taffy `Style`，默认 Flex，逻辑像素 | `properties`、物理边界与裁剪区域 |

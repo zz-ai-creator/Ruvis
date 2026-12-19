@@ -1,6 +1,6 @@
 # Retained vector graphics
 
-[Documentation](README.md) · [简体中文](vectors.zh-CN.md) · [Interactive example](../crates/ruvis/examples/vectors.rs)
+[Documentation](README.md) · [简体中文](vectors.zh-CN.md) · [Interactive example](../crates/ruvis/examples/vectors.rs) · [Indexed drawings and editor viewports](drawing.md)
 
 Enable `ui` with Rust 1.96 or later. Use `Visual::Vector` for geometry that needs independent updates, transforms or input. A `Canvas` remains useful when many operations produce one static image. Hosts can check `("vector", 1)` in `CAPABILITIES`. Exhaustive matches on `Visual` must handle the new variant.
 

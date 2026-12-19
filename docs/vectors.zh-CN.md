@@ -1,6 +1,6 @@
 # 保留模式矢量绘图
 
-[文档导航](README.zh-CN.md) · [English](vectors.md) · [交互示例](../crates/ruvis/examples/vectors.rs)
+[文档导航](README.zh-CN.md) · [English](vectors.md) · [交互示例](../crates/ruvis/examples/vectors.rs) · [带空间索引的绘图与编辑器视口](drawing.zh-CN.md)
 
 使用 Rust 1.96 或更新版本并启用 `ui`。需要独立更新、变换或响应输入的几何图形可使用 `Visual::Vector`。多次绘制后只需要一张静态图时可继续使用 `Canvas`。宿主可在 `CAPABILITIES` 中查询 `("vector", 1)`。对 `Visual` 做穷举匹配的代码需要处理新变体。
 

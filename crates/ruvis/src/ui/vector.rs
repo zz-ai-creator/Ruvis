@@ -27,7 +27,8 @@ impl PartialEq for Vector {
 pub(super) struct Shape {
     #[allow(dead_code)]
     pub id: u64,
-    path: Path,
+    pub(super) path: Path,
+    pub(super) horizontal: Vec<[f32; 4]>,
     pub ink: Ink,
     pub rule: FillRule,
     pub edges: Vec<[f32; 4]>,
@@ -205,6 +206,12 @@ impl Shape {
             }
         }
         edge(&mut edges, prev, start)?;
+        // Horizontal spans are needed for boundary distances but never cross a winding ray.
+        let horizontal = edges.iter().copied().filter(|e| e[1] == e[3]).collect();
+        edges.retain(|e| e[1] != e[3]);
+        if edges.len() > 4096 {
+            return Err(Error::Invalid);
+        }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -212,12 +219,13 @@ impl Shape {
             ink,
             rule,
             edges,
+            horizontal,
         })
     }
 }
 fn edge(out: &mut Vec<[f32; 4]>, a: Point, b: Point) -> Result<(), Error> {
-    if a.y != b.y {
-        if out.len() >= 4096 {
+    if a != b {
+        if out.len() >= 8192 {
             return Err(Error::Invalid);
         }
         out.push([a.x, a.y, b.x, b.y]);

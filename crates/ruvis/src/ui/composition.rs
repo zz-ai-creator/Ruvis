@@ -175,7 +175,8 @@ impl Scene {
         if !value.valid() {
             return Err(Error::Invalid);
         }
-        if self.nodes[&h.1].affine != value {
+        if self.nodes[&h.1].affine != value || self.nodes[&h.1].matrix.is_some() {
+            self.nodes.get_mut(&h.1).unwrap().matrix = None;
             self.invalidate_style(h);
             self.nodes.get_mut(&h.1).unwrap().affine = value;
         }

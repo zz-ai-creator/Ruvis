@@ -28,6 +28,9 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `desktop`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
 | vector | 1 | [Visual::Vector](vectors.md) | Geometry, paint, transforms and path hits |
+| drawing | 1 | [Indexed drawings and editor viewports](drawing.md) | Retained objects, camera, selection, effects and tile updates |
+| affine-matrix | 1 | [Indexed drawings and editor viewports](drawing.md) | Inherited logical matrices and bidirectional point mapping |
+| region-export | 1 | [Indexed drawings and editor viewports](drawing.md) | Transparent world regions, RGBA8 and PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.md) | Visible slots, merged ranges, selection and table semantics |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |

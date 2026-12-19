@@ -130,7 +130,7 @@ impl Slot {
             && scene
                 .nodes
                 .values()
-                .any(|n| n.draw.is_some() && n.affine != Affine::default())
+                .any(|n| n.draw.is_some() && (n.affine != Affine::default() || n.matrix.is_some()))
         {
             return Some("Transformed subtree".into());
         }
