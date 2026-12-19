@@ -2,7 +2,7 @@
 
 [文档索引](README.zh-CN.md) · [English](canvas.md) · [Rust 接口](../crates/ruvis/src/ui/canvas.rs) · [测试](../crates/ruvis/tests/canvas.rs)
 
-`ui::Canvas2D` 适合在位图上逐笔绘制草图、图表或生成纹理。启用 `ui` 特性，检查 `canvas2d` 能力版本 3。默认核心保持零依赖。绘图上下文拥有像素缓冲区，无需窗口和事件循环。
+`ui::Canvas2D` 适合在位图上逐笔绘制草图、图表或生成纹理。启用 `ui` 特性，检查 `canvas2d` 能力版本 4。默认核心保持零依赖。绘图上下文拥有像素缓冲区，无需窗口和事件循环。
 
 ## 绘制并显示
 
@@ -77,6 +77,16 @@ Parley 负责单行整形。可选择系统字体，也可在测量前用 `regis
 运行 `cargo test --locked -p ruvis --features ui --test canvas`。跨模式测试对变换、裁剪、模糊和阴影组合后的预乘像素逐字节比较。Windows 上准备好 ANGLE 并将 `RUVIS_TEST_LUID` 设为目标适配器的十进制 LUID 后，运行 `cargo test --locked -p ruvis --features desktop,gles --test canvas canvas_angle -- --ignored --nocapture`。测试要求指定硬件，拒绝回退，在三档缩放下比较整幅 RGB 图像。
 
 使用 `Canvas2D::recording` 与 `sync` 可让兼容路径直接交给场景后端。普通 `new`、`snapshot` 和 `finish` 使用软件位图。浏览器 DOM 绑定和 JavaScript CanvasRenderingContext2D 完整兼容性不在此 Rust 接口范围内。详见[绘制模式和渲染后端](path-submission.zh-CN.md)。
+
+## 资源生命周期与诊断
+
+重复绘制时可克隆同一个不可变的 `Image`。同一加速程序中的图片和图案按来源共享一份像素数据，裁切、变换、重复方式和采样仍由各次操作独立指定。像素相同但独立创建的图片不会合并。程序变化后可能重新上传数据。
+
+录制画布对符合条件的整数纯色矩形源覆盖操作，缓存最近一个不超过 4,096 像素的读取区域。含滤镜、阴影或非局部合成的复杂读取会重放到不可变的完整快照。程序编译失败时，重复提交也会复用快照。修改像素会使两类缓存失效。即时画布直接读取底图。上述读取均不触发 GPU 帧缓冲回读。
+
+上下文各保留一个覆盖率遮罩、绘制图层和裁剪前副本，每个最多 8,388,608 像素。更大的临时缓冲用后释放。调用 `release_buffers()` 可释放读取和临时缓存，保留画面、绘制状态、待执行指令和已经返回的快照。
+
+同步后调用 `Canvas2D::stats()` 可查看当前回退原因及程序大小。`shared_image_bytes` 为当前程序免于重复打包的原始图片字节。快照、命中、重放和临时缓冲计数跨重置累加。`buffer_bytes` 只统计新建快照、局部读取和临时缓冲的容量，不包含初始底图、返回的 RGBA、分配器开销及底层库内部申请。渲染器每帧的 `Stats::gpu_canvas_upload_bytes` 是 `gpu_upload_bytes` 中属于画布程序的部分，不包含位图回退。通过 `cargo test -p ruvis --features ui --test canvas_resources` 验证重放和资源行为。
 
 ## GPU 隔离绘制
 

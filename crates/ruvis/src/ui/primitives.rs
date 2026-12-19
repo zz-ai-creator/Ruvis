@@ -1,6 +1,6 @@
 //! Shared path packets. A standalone vector never allocates an object list.
 //! Only viewport tiles and recorded canvases use the ordered packet variant.
-mod effects;
+pub(super) mod effects;
 use super::vector::Shape;
 use super::*;
 pub use effects::Effect;

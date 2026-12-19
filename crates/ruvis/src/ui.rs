@@ -277,6 +277,9 @@ pub struct Stats {
     /// Bytes uploaded into the atlas, including geometry and sprites.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_upload_bytes: usize,
+    /// Subset of atlas upload bytes used by packed Canvas2D programs.
+    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    pub gpu_canvas_upload_bytes: usize,
     /// Bytes uploaded for CPU-rasterized scene layers.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_layer_bytes: usize,

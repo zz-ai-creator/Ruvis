@@ -158,10 +158,14 @@ fn sample(p: &Pixmap, [x, y]: P, repeat: Option<Repeat>, smooth: bool) -> Rgba {
     let row = |j| premix(at(a, j), at(a.saturating_add(1), j), x - x.floor());
     premix(row(b), row(b.saturating_add(1)), y - y.floor())
 }
-fn shade(mask: &sk::Mask, m: Matrix, shader: impl Fn(P) -> Rgba) -> Option<Pixmap> {
+fn shade(
+    mut layer: Pixmap,
+    mask: &sk::Mask,
+    m: Matrix,
+    shader: impl Fn(P) -> Rgba,
+) -> Option<Pixmap> {
     let inverse = m.invert()?;
     let w = mask.width();
-    let mut layer = Pixmap::new(w, mask.height())?;
     for (i, &a) in mask.data().iter().enumerate() {
         if a == 0 {
             continue;
@@ -176,16 +180,22 @@ fn shade(mask: &sk::Mask, m: Matrix, shader: impl Fn(P) -> Rgba) -> Option<Pixma
     Some(layer)
 }
 impl Brush {
-    pub(super) fn layer(&self, mask: &sk::Mask, m: Matrix, smooth: bool) -> Option<Pixmap> {
+    pub(super) fn layer(
+        &self,
+        layer: Pixmap,
+        mask: &sk::Mask,
+        m: Matrix,
+        smooth: bool,
+    ) -> Option<Pixmap> {
         match self {
             Self::Solid(c) => {
                 let color = premultiply(*c);
-                shade(mask, Matrix::identity(), |_| color)
+                shade(layer, mask, Matrix::identity(), |_| color)
             }
-            Self::Gradient(g) => shade(mask, m, |p| premultiply(g.sample(p))),
+            Self::Gradient(g) => shade(layer, mask, m, |p| premultiply(g.sample(p))),
             Self::Pattern(img, repeat, t) => {
                 let pixels = raster(img)?;
-                shade(mask, m.pre_concat(*t), |p| {
+                shade(layer, mask, m.pre_concat(*t), |p| {
                     sample(&pixels, p, Some(*repeat), smooth)
                 })
             }
@@ -244,10 +254,17 @@ impl Canvas2D {
         m: Matrix,
     ) -> Result<(), Error> {
         let pad = self.padding();
-        let mask = self.coverage(Some(path), FillRule::Winding, pad);
+        let mask = self
+            .resources
+            .coverage(self.size(), Some(path), FillRule::Winding, pad);
         let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(m);
         let pixels = raster(image).ok_or(Error::Surface)?;
-        if let Some(layer) = shade(&mask, m, |p| sample(&pixels, p, None, self.state.smoothing)) {
+        let buf = self.resources.layer(&mask).ok_or(Error::Surface)?;
+        let layer = shade(buf, &mask, m, |p| {
+            sample(&pixels, p, None, self.state.smoothing)
+        });
+        self.resources.recycle_mask(mask);
+        if let Some(layer) = layer {
             self.composite(layer)
         }
         Ok(())

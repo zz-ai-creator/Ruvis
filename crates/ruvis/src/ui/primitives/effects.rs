@@ -124,3 +124,33 @@ pub(in crate::ui) fn apply(layer: &mut Pixmap, fx: &Effect, scale: f32, accent: 
         }
     }
 }
+
+pub(in crate::ui) fn axis_rect(path: &sk::Path) -> Option<[f32; 4]> {
+    let mut points = Vec::with_capacity(5);
+    if path.len() > 6 {
+        return None;
+    }
+    let mut segments = path.segments();
+    while let Some(segment) = segments.next() {
+        match segment {
+            sk::PathSegment::MoveTo(p) if points.is_empty() => points.push(p),
+            sk::PathSegment::LineTo(p) if points.len() < 5 => points.push(p),
+            sk::PathSegment::Close if segments.next().is_none() => break,
+            _ => return None,
+        }
+    }
+    if (points.len() == 5 && points.pop() != points.first().copied()) || points.len() != 4 {
+        return None;
+    }
+    let b = path.bounds();
+    let mut seen = 0;
+    for i in 0..4 {
+        let p = points[i];
+        let q = points[(i + 1) % 4];
+        if p.x != q.x && p.y != q.y {
+            return None;
+        }
+        seen |= 1 << ((p.x == b.left()) as u8 + 2 * (p.y == b.top()) as u8);
+    }
+    (seen == 15).then_some([b.left(), b.top(), b.right(), b.bottom()])
+}

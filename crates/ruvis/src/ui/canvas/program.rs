@@ -4,9 +4,9 @@ use super::*;
 use brush::Geometry;
 #[derive(Clone)]
 pub(super) struct Op {
-    shape: Vector,
-    state: State,
-    image: Option<Image>,
+    pub(super) shape: Vector,
+    pub(super) state: State,
+    pub(super) image: Option<Image>,
 }
 impl Canvas2D {
     /// Record solid paths and opt into bounded GPU paint and compositing batches.
@@ -72,6 +72,7 @@ impl Canvas2D {
     fn push_op(&mut self, path: &Path, rule: FillRule, state: State, image: Option<Image>) -> bool {
         let r = self.recording.as_mut().unwrap();
         if r.packet.0.len() + r.ops.len() >= 64 {
+            self.resources.fallback(CanvasFallback::RecordingLimit);
             return false;
         }
         let Ok(shape) = Vector::path(path.clone(), Some((Ink::Rgb(0), rule)), None) else {
@@ -90,6 +91,7 @@ impl Canvas2D {
                 image: None,
             });
         }
+        self.resources.invalidate();
         r.compiled.take();
         r.ops.push(Op {
             shape,
@@ -99,11 +101,12 @@ impl Canvas2D {
         true
     }
 }
-pub(super) fn replay(ops: &[Op], dst: &mut Pixmap) {
+pub(super) fn replay(ops: &[Op], dst: &mut Pixmap) -> CanvasStats {
     if ops.is_empty() {
-        return;
+        return CanvasStats::default();
     }
-    let mut c = Canvas2D::new(dst.width(), dst.height()).unwrap();
+    // The destination becomes the backing store immediately below.
+    let mut c = Canvas2D::new(1, 1).unwrap();
     core::mem::swap(&mut c.pixels, dst);
     for op in ops {
         c.state = op.state.clone();
@@ -114,13 +117,15 @@ pub(super) fn replay(ops: &[Op], dst: &mut Pixmap) {
             c.paint_path(Some(s.path.clone()), s.rule, false)
         }
     }
-    core::mem::swap(&mut c.pixels, dst)
+    core::mem::swap(&mut c.pixels, dst);
+    c.stats()
 }
 #[allow(dead_code)]
 pub(in crate::ui) struct Program {
     pub id: u64,
     pub size: [u32; 2],
     pub count: usize,
+    pub saved_image_bytes: usize,
     pub width: usize,
     pub bytes: Vec<u8>,
     ops: Vec<Op>,
@@ -181,7 +186,13 @@ fn geometry(data: &mut Vec<Box4>, v: &Vector) -> Option<()> {
     data.extend_from_slice(&s.edges);
     Some(())
 }
-fn pack(data: &mut Vec<Box4>, op: &Op) -> Option<()> {
+#[derive(Default)]
+struct Images {
+    offsets: std::collections::HashMap<usize, usize>,
+    saved: usize,
+    failure: Option<CanvasFallback>,
+}
+fn pack(data: &mut Vec<Box4>, op: &Op, images: &mut Images) -> Option<()> {
     let state = &op.state;
     if state.clip_paths.len() > 8 || state.filters.len() > 8 || !state.alpha.is_finite() {
         return None;
@@ -247,20 +258,33 @@ fn pack(data: &mut Vec<Box4>, op: &Op) -> Option<()> {
     header[2] = [inv.ky, inv.sy, inv.ty, tile];
     if let Some(img) = bitmap {
         let Source::Bitmap(p) = img.0.as_ref() else {
+            images.failure = Some(CanvasFallback::UnsupportedImage);
             return None;
         };
         if p.data().len() > 1024 * 1024 {
+            images.failure = Some(CanvasFallback::ImageLimit);
             return None;
         }
         header[0][1] = 4.;
-        header[3] = [data.len() as f32, p.width() as f32, p.height() as f32, 0.];
-        for bytes in p.data().chunks(16) {
-            let mut raw = [0; 16];
-            raw[..bytes.len()].copy_from_slice(bytes);
-            data.push(core::array::from_fn(|i| {
-                f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap())
-            }))
-        }
+        // The operations own these immutable sources throughout packing.
+        // Only the bytes are shared. Each placement retains its own header.
+        let id = Arc::as_ptr(&img.0) as usize;
+        let offset = if let Some(&offset) = images.offsets.get(&id) {
+            images.saved += p.data().len();
+            offset
+        } else {
+            let offset = data.len();
+            images.offsets.insert(id, offset);
+            for bytes in p.data().chunks(16) {
+                let mut raw = [0; 16];
+                raw[..bytes.len()].copy_from_slice(bytes);
+                data.push(core::array::from_fn(|i| {
+                    f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap())
+                }))
+            }
+            offset
+        };
+        header[3] = [offset as f32, p.width() as f32, p.height() as f32, 0.];
     }
     header[6][0] = data.len() as f32;
     geometry(data, &op.shape)?;
@@ -317,13 +341,18 @@ fn pack(data: &mut Vec<Box4>, op: &Op) -> Option<()> {
     Some(())
 }
 impl Program {
-    pub(super) fn build(ops: &[Op], size: [u32; 2]) -> Option<Self> {
+    pub(super) fn build(ops: &[Op], size: [u32; 2]) -> Result<Self, CanvasFallback> {
+        let mut images = Images::default();
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut data = Vec::new();
         for op in ops {
-            pack(&mut data, op)?;
+            pack(&mut data, op, &mut images).ok_or_else(|| {
+                images
+                    .failure
+                    .unwrap_or(CanvasFallback::UnsupportedOperation)
+            })?;
             if data.len() > 131072 {
-                return None;
+                return Err(CanvasFallback::ProgramLimit);
             }
         }
         let width = (data.len() * 4).min(1024);
@@ -333,7 +362,8 @@ impl Program {
             .flat_map(|n| n.to_le_bytes())
             .collect();
         bytes.resize(bytes.len().div_ceil(width * 4) * width * 4, 0);
-        Some(Self {
+        Ok(Self {
+            saved_image_bytes: images.saved,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             size,
             count: ops.len(),

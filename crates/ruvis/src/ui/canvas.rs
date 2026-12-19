@@ -24,6 +24,8 @@ mod lettering;
 mod paths;
 pub(super) mod program;
 mod recording;
+mod resources;
+pub use self::resources::{CanvasFallback, CanvasStats};
 pub use brush::{Brush, Gradient, Repeat};
 pub use lettering::{Baseline, Font, Metrics};
 pub use recording::CanvasSubmission;
@@ -95,6 +97,7 @@ impl Default for State {
 /// Immediate software context. Snapshot or finish to present as a scene picture.
 pub struct Canvas2D {
     pixels: Pixmap,
+    resources: resources::Resources,
     recording: Option<recording::Recording>,
     /// Currently active drawing properties.
     pub state: State,
@@ -110,6 +113,7 @@ impl Canvas2D {
         valid_size([width, height])?;
         Ok(Self {
             recording: None,
+            resources: Default::default(),
             pixels: Pixmap::new(width, height).ok_or(Error::Surface)?,
             state: State::default(),
             stack: Vec::new(),
@@ -186,16 +190,22 @@ impl Canvas2D {
     }
     /// Copy the current pixels into an immutable image.
     pub fn snapshot(&self) -> Image {
-        Image(Arc::new(Source::Bitmap(self.read_pixels().into_owned())))
+        self.cached_snapshot().clone()
     }
     /// Transfer pixels without copying.
     pub fn finish(mut self) -> Image {
+        if let Some(snapshot) = self.resources.snapshot.take() {
+            return snapshot;
+        }
         self.materialize();
         Image(Arc::new(Source::Bitmap(self.pixels)))
     }
     /// Read straight RGBA8, with transparent black outside the bitmap.
     pub fn get_image_data(&self, at: [i32; 2], size: [u32; 2]) -> Result<Vec<u8>, Error> {
         let mut data = std::vec![0;valid_size(size)?];
+        if self.read_region(at, size, &mut data) {
+            return Ok(data);
+        }
         let pixels = self.read_pixels();
         transfer(at, size, self.size(), |i, j| {
             let p = pixels.pixels()[j].demultiply();
@@ -212,6 +222,9 @@ impl Canvas2D {
     ) -> Result<(), Error> {
         if valid_size(size)? != data.len() {
             return Err(Error::Invalid);
+        }
+        if self.recording.as_ref().is_some_and(|r| !r.raster) {
+            self.resources.fallback(CanvasFallback::PixelAccess);
         }
         self.materialize();
         transfer(at, size, self.size(), |i, j| {
@@ -268,7 +281,17 @@ impl Canvas2D {
         {
             primitives::apply(&mut layer, &Effect::Shadow([x, y], r, ink), 1., s.accent)
         }
-        let before = s.clip.as_ref().map(|_| self.pixels.clone());
+        if s.clip.is_some() {
+            let bytes = self.pixels.data();
+            if self.resources.previous.capacity() < bytes.len() {
+                self.resources
+                    .update(|st| st.buffer_bytes += bytes.len() as u64);
+            } else {
+                self.resources.update(|st| st.buffer_reuses += 1);
+            }
+            self.resources.previous.clear();
+            self.resources.previous.extend_from_slice(bytes);
+        }
         self.pixels.draw_pixmap(
             -pad,
             -pad,
@@ -280,11 +303,18 @@ impl Canvas2D {
             Matrix::identity(),
             None,
         );
-        if let (Some(old), Some(mask)) = (before, &s.clip) {
+        if let Some(mask) = &s.clip {
+            let old = &self.resources.previous;
             for (i, v) in self.pixels.data_mut().iter_mut().enumerate() {
                 let a = mask.data()[i / 4] as u32;
-                *v = ((*v as u32 * a + old.data()[i] as u32 * (255 - a) + 127) / 255) as u8
+                *v = ((*v as u32 * a + old[i] as u32 * (255 - a) + 127) / 255) as u8
             }
+            if old.len() > 4 * resources::RETAIN_PIXELS {
+                self.resources.previous = Vec::new();
+            }
+        }
+        if layer.data().len() <= 4 * resources::RETAIN_PIXELS {
+            self.resources.layer = Some(layer);
         }
     }
 }

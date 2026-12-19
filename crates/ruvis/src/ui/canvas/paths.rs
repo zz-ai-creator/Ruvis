@@ -208,19 +208,6 @@ impl Canvas2D {
         }
         p.stroke(&self.state.line, scale)?.transform(m)
     }
-    pub(super) fn coverage(&self, path: Option<&Path>, rule: FillRule, pad: u32) -> sk::Mask {
-        let [w, h] = self.size();
-        let mut mask = sk::Mask::new(w + 2 * pad, h + 2 * pad).unwrap();
-        if let Some(p) = path {
-            mask.fill_path(
-                p,
-                rule,
-                true,
-                Matrix::from_translate(pad as f32, pad as f32),
-            )
-        }
-        mask
-    }
     pub(super) fn paint_path(&mut self, p: Option<Path>, rule: FillRule, stroke: bool) {
         let Some(p) = p.and_then(|p| if stroke { self.outline(p) } else { Some(p) }) else {
             return;
@@ -255,9 +242,14 @@ impl Canvas2D {
             return;
         }
         let pad = self.padding();
-        let mask = self.coverage(Some(&p), rule, pad);
+        let mask = self.resources.coverage(self.size(), Some(&p), rule, pad);
         let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(self.state.transform);
-        if let Some(layer) = brush.layer(&mask, m, self.state.smoothing) {
+        let layer = self
+            .resources
+            .layer(&mask)
+            .and_then(|buf| brush.layer(buf, &mask, m, self.state.smoothing));
+        self.resources.recycle_mask(mask);
+        if let Some(layer) = layer {
             self.composite(layer)
         }
     }
@@ -328,7 +320,7 @@ impl Canvas2D {
         if self.recording.as_ref().is_some_and(|r| r.advanced) && self.state.clip_paths.len() < 9 {
             self.state.clip_paths.push((p.clone(), rule))
         }
-        let mut mask = self.coverage(p.as_ref(), rule, 0);
+        let mut mask = self.resources.coverage(self.size(), p.as_ref(), rule, 0);
         if let Some(old) = &self.state.clip {
             for (a, b) in mask.data_mut().iter_mut().zip(old.data()) {
                 *a = ((*a as u16 * *b as u16 + 127) / 255) as u8

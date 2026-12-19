@@ -69,7 +69,7 @@ impl Encoding {
 impl Canvas2D {
     /// Encode a software snapshot without changing the path, stack or recording.
     pub fn encode(&self, format: Encoding) -> Result<Vec<u8>, Error> {
-        format.encode(&self.read_pixels())
+        format.encode(self.read_pixels())
     }
     /// Encode a transparent PNG.
     pub fn png(&self) -> Result<Vec<u8>, Error> {

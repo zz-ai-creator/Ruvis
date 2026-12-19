@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [简体中文](canvas.zh-CN.md) · [Rust API](../crates/ruvis/src/ui/canvas.rs) · [Tests](../crates/ruvis/tests/canvas.rs)
 
-Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 3. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
+Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 4. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
 
 ## Draw once and present
 
@@ -77,6 +77,16 @@ Use `canvas::filters` for brightness, contrast, grayscale, hue rotation, inversi
 Run `cargo test --locked -p ruvis --features ui --test canvas`. The cross-model fixture compares premultiplied bytes after a transform, clip, blur and shadow. On Windows with ANGLE available and `RUVIS_TEST_LUID` set to a decimal adapter LUID, run `cargo test --locked -p ruvis --features desktop,gles --test canvas canvas_angle -- --ignored --nocapture`. This checks hardware selection, rejects fallback and compares the entire RGB output at three scales.
 
 Use `Canvas2D::recording` and `sync` to submit compatible paths to the scene renderer. The regular `new`, `snapshot` and `finish` APIs use software bitmaps. Browser DOM bindings and full JavaScript CanvasRenderingContext2D compatibility are outside the Rust API. See [Drawing models and renderers](path-submission.md).
+
+## Resource lifetime and diagnostics
+
+Clone an immutable `Image` to draw it repeatedly. Within one accelerated program, placements and patterns referring to the same source share one packed payload. Crops, transforms, repetition and sampling remain per operation. Equal pixels in separate images do not share storage. A changed program can upload the payload again.
+
+A recording caches one small read rectangle (up to 4,096 pixels) for eligible integer solid rectangles using source-over. Complex reads, including filters, shadows and nonlocal composition, replay into an immutable full snapshot. A failed program also reuses that snapshot across submissions. Pixel mutations invalidate both caches. Immediate canvases read their backing pixels directly. No read triggers framebuffer transfer.
+
+The context reuses one coverage mask, paint layer and pre-clip copy, each up to 8,388,608 pixels. Larger scratch is temporary. Call `release_buffers()` to discard read and scratch caches without changing the image, active state, pending commands or previously returned snapshots.
+
+`Canvas2D::stats()` reports the current fallback and program size after sync. `shared_image_bytes` counts raw payload bytes avoided in the current program. Snapshot, hit, replay and scratch counters accumulate across resets. `buffer_bytes` covers new snapshot, region and scratch storage only. It excludes the original backing store, returned RGBA data, allocator overhead, and internal library allocations. For actual renderer traffic, `Stats::gpu_canvas_upload_bytes` is the packed-program subset of per-frame `gpu_upload_bytes`. Bitmap fallback is outside that subset. Run `cargo test -p ruvis --features ui --test canvas_resources` for replay and resource checks.
 
 ## Isolated GPU painting
 

@@ -397,7 +397,7 @@ impl Graphics {
                     let e = if let Some(entry) = self.atlas.slots.get(&key) {
                         *entry
                     } else {
-                        self.upload(
+                        let entry = self.upload(
                             key,
                             [
                                 program.width as i32,
@@ -406,7 +406,9 @@ impl Graphics {
                             [0; 2],
                             &program.bytes,
                             stats,
-                        )?
+                        )?;
+                        stats.gpu_canvas_upload_bytes += program.bytes.len();
+                        entry
                     };
                     let mut q = quad(local, clip, 9., opacity);
                     let m = n.inverse;

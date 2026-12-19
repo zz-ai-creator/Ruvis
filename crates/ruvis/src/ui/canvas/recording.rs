@@ -1,6 +1,6 @@
 use super::super::primitives::Packet;
 use super::*;
-use std::borrow::Cow;
+
 /// Representation delivered to the scene, before renderer selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanvasSubmission {
@@ -14,7 +14,7 @@ pub(super) struct Recording {
     pub(super) packet: Packet,
     pub(super) raster: bool,
     pub(super) advanced: bool,
-    pub(super) compiled: std::sync::OnceLock<Option<Vector>>,
+    pub(super) compiled: std::sync::OnceLock<Result<Vector, CanvasFallback>>,
     pub(super) ops: Vec<super::program::Op>,
     // Reuse immutable edges across frame resets. Bound both packet and cache.
     cache: Vec<Vector>,
@@ -40,7 +40,7 @@ impl Canvas2D {
                     super::program::Program::build(&r.ops, self.size())
                         .map(|p| Vector(Arc::new(primitives::Geometry::Canvas(p))))
                 });
-                let (visual, kind) = if let Some(program) = program {
+                let (visual, kind) = if let Ok(program) = program {
                     let kind = CanvasSubmission::Paths(r.ops.len());
                     if let Visual::Vector(current) = &scene.nodes[&node.1].visual
                         && Arc::ptr_eq(&current.0, &program.0)
@@ -49,7 +49,13 @@ impl Canvas2D {
                     }
                     (Visual::Vector(program.clone()), kind)
                 } else {
-                    (Visual::Picture(self.snapshot()), CanvasSubmission::Bitmap)
+                    let snapshot = self.snapshot();
+                    if let Visual::Picture(current) = &scene.nodes[&node.1].visual
+                        && Arc::ptr_eq(&snapshot.0, &current.0)
+                    {
+                        return Ok(CanvasSubmission::Bitmap);
+                    }
+                    (Visual::Picture(snapshot), CanvasSubmission::Bitmap)
                 };
                 scene.apply(std::vec![Change::Visual(node, visual)])?;
                 return Ok(kind);
@@ -69,6 +75,11 @@ impl Canvas2D {
             (Visual::Picture(self.snapshot()), CanvasSubmission::Bitmap)
         };
         let n = &scene.nodes[&node.1];
+        if let (Visual::Picture(a), Visual::Picture(b)) = (&n.visual, &visual)
+            && Arc::ptr_eq(&a.0, &b.0)
+        {
+            return Ok(kind);
+        }
         if !scene.dirty
             && n.surface_base.is_none()
             && !n.native
@@ -104,24 +115,38 @@ impl Canvas2D {
         scene.apply(std::vec![Change::Visual(node, visual)])?;
         Ok(kind)
     }
-    pub(super) fn read_pixels(&self) -> Cow<'_, Pixmap> {
-        if let Some(r) = &self.recording
-            && !r.raster
-        {
-            let mut dst = self.pixels.clone();
-            r.packet.paint(&mut dst, self.state.accent);
-            super::program::replay(&r.ops, &mut dst);
-            Cow::Owned(dst)
+    pub(super) fn read_pixels(&self) -> &Pixmap {
+        if self.recording.as_ref().is_some_and(|r| !r.raster) {
+            let Source::Bitmap(p) = self.cached_snapshot().0.as_ref() else {
+                unreachable!()
+            };
+            p
         } else {
-            Cow::Borrowed(&self.pixels)
+            &self.pixels
         }
     }
     pub(super) fn materialize(&mut self) {
+        let snapshot = self.resources.snapshot.take();
+        self.resources.region.get_mut().take();
         if let Some(r) = &mut self.recording
             && !r.raster
         {
-            r.packet.paint(&mut self.pixels, self.state.accent);
-            super::program::replay(&r.ops, &mut self.pixels);
+            self.resources.update(|s| {
+                s.fallback
+                    .get_or_insert(CanvasFallback::UnsupportedOperation);
+            });
+            if let Some(image) = snapshot {
+                let Source::Bitmap(p) = image.0.as_ref() else {
+                    unreachable!()
+                };
+                self.pixels.data_mut().copy_from_slice(p.data());
+                self.resources.update(|s| s.cache_hits += 1);
+            } else {
+                self.resources.update(|s| s.full_replays += 1);
+                r.packet.paint(&mut self.pixels, self.state.accent);
+                self.resources
+                    .charge_scratch(super::program::replay(&r.ops, &mut self.pixels));
+            }
             r.compiled.take();
             r.ops.clear();
             r.packet.0.clear();
@@ -129,6 +154,8 @@ impl Canvas2D {
         }
     }
     pub(super) fn clear_storage(&mut self) {
+        self.resources.invalidate();
+        self.resources.update(|s| s.fallback = None);
         if let Some(r) = &mut self.recording {
             r.packet.0.clear();
             r.edges = 0;
@@ -145,7 +172,11 @@ impl Canvas2D {
         let Some(r) = &mut self.recording else {
             return false;
         };
-        if r.raster || !r.ops.is_empty() || r.packet.0.len() >= 4096 {
+        if r.packet.0.len() >= 4096 {
+            self.resources.fallback(CanvasFallback::RecordingLimit);
+            return false;
+        }
+        if r.raster || !r.ops.is_empty() {
             return false;
         }
         let ink = Ink::Rgba(u32::from_be_bytes(color));
@@ -171,8 +202,10 @@ impl Canvas2D {
         };
         r.edges += v.shapes()[0].edges.len();
         if r.edges > 65536 {
+            self.resources.fallback(CanvasFallback::RecordingLimit);
             return false;
         }
+        self.resources.invalidate();
         r.packet.0.push((v, Matrix::identity()));
         true
     }
