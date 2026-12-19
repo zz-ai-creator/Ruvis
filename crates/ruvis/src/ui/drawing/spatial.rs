@@ -157,7 +157,7 @@ impl Graphic {
             .ok_or(Error::Invalid)?;
         for f in &self.effects {
             bounds = match *f {
-                Effect::Blur(r) => bounds.expand(3. * r),
+                Effect::GaussianBlur(r) | Effect::Blur(r) => bounds.expand(3. * r),
                 Effect::Shadow([x, y], r, _) => {
                     bounds.union(bounds.expand(3. * r).mapped(Matrix::from_translate(x, y)))
                 }

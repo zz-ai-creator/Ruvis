@@ -64,11 +64,21 @@ fn panel() -> Result<ruvis::ui::Image, ruvis::ui::Error> {
 
 Parley 负责单行整形。可选择系统字体，也可在测量前用 `register_font` 给画布注册字体数据，浏览器中尤其需要注意这一点。`measure_text` 返回文字前进宽度、上升部、下降部和相对锚点的可选墨迹边界。支持左、中、右对齐以及顶部、中部、字母和底部基线。填充和描边使用 Swash 提供的未微调字形轮廓。纯位图字形没有可用轮廓。结果可能与原生编辑器的 LCD 文字和浏览器的字体匹配存在差异。
 
+使用 `text_path(value, at)` 可按当前字体和锚点取得未变换的文字轮廓。通过 `Vector::path` 和 `Graphic::new` 可将其作为 Drawing 的保留对象。文字或字体变化时重新生成轮廓。
+
+Canvas2D 默认绘制矢量轮廓。设置 `canvas.state.text_masks = true` 后，纯平移下的不透明纯色文字可复用字形缓存。填充和描边分别缓存未微调字形，缓存键包含字体实例、字号、字形和水平四分之一像素相位。CPU 生成覆盖率并按墨迹边界打包成图像，加速画布可上传纹理并在 GPU 合成。字形光栅化仍由 CPU 完成。普通路径记录器保留矢量轮廓。超过 256 个字形、字号超过 96 像素、墨迹矩形超过 262,144 像素、虚线或不支持的描边均回到轮廓路径。此选项随画布状态保存、恢复和重置。扩展浏览器测试分别对照两条路径。
+
 ### 合成与资源边界
 
 普通纯色源覆盖直接绘制。其他操作先生成覆盖率，再采样画笔，应用全局透明度，依次运行滤镜，将阴影置于源内容后方，再把整组结果合成到裁剪区域。`BlendMode::Source` 对应 copy，`Plus` 对应 lighter。图形外的透明像素也参与合成，因此 copy 可能清除裁剪区内的其他像素。混合枚举覆盖 Canvas 2D 的 26 种合成操作。
 
-`canvas::filters` 提供亮度、对比度、灰度、色相旋转、反色、透明度、饱和度和褐色效果。`Effect` 还可传入非预乘颜色矩阵、模糊和投影。空间效果以物理像素为单位，阴影偏移取整，模糊沿每个轴执行三次盒式滤波。每层投影取前一层输出的透明度。超出 0–4096 的半径会跳过。画布外源区域每边最多扩展 2048 像素，扩展后超过 3200 万像素时取消扩展，大范围效果可能在边缘截断。
+`canvas::filters` 提供亮度、对比度、灰度、色相旋转、反色、透明度、饱和度和褐色效果。`Effect` 还可传入非预乘颜色矩阵、模糊和投影。空间效果以物理像素为单位，阴影偏移取整。按半径指定的模糊沿每个轴执行三次盒式滤波。`Effect::GaussianBlur(sigma)` 在标准差不超过 16 个物理像素时使用可分离卷积，超过后采用盒式近似。画布阴影的标准差为模糊值的一半。每层投影取前一层输出的透明度。超出 0–4096 的半径会跳过。画布外源区域每边最多扩展 2048 像素，扩展后超过 3200 万像素时取消扩展，大范围效果可能在边缘截断。
+
+需要 CSS 的离散通道转换时，可用 `canvas::filters::css` 设置对比度、亮度、反色和透明度。浮点颜色矩阵的取整结果可能不同。渐变默认关闭抖动，调用 `Gradient::set_dither(true)` 可按画布像素坐标启用有序抖动。
+
+简单纯色填充可对相似变换下的整圆、旋转矩形和以弦闭合的单段二次曲线计算解析覆盖率。复合路径使用通用光栅化。构建浏览器测试示例后，运行 `python tools/canvas/test.py <chrome> --extended` 可增加旋转角度、圆半径、阴影宽度和高斯核的覆盖范围。报告分别列出软件及 WebGL2 与浏览器参考图的差异。
+
+文字报告单独记录排版宽度、填充和描边的 RGB 差异。要隔离浏览器文字光栅化路径，在 Playwright 环境中安装 FontTools，构建示例后运行 `python tools/canvas/glyphs.py <chrome>`。每个样本通过浏览器文字 API 和独立提取的相同光学字号的 Inter 轮廓绘制一个字形。`glyphs.json` 以默认文字为基准，记录默认路径、频繁读回模式的文字及路径三者的 alpha 绝对差总和。频繁读回提示不能证明实际使用了哪种设备。该诊断不替换原始参考图。
 
 `get_image_data` 和 `put_image_data` 按从上到下的非预乘 RGBA8 读写，不受绘图状态影响。越界读取返回透明黑，越界写入丢弃。低透明度颜色在预乘转换时可能有舍入误差。单张位图或单次传输允许 1 到 3200 万像素。每个 RGBA 图层每像素占 4 字节，裁剪蒙版每像素占 1 字节，滤镜另需临时空间。保存在栈中的裁剪会持续持有对应蒙版。
 
@@ -122,3 +132,36 @@ Parley 负责单行整形。可选择系统字体，也可在测量前用 `regis
 对照矩阵向浏览器 Canvas2D 和两个工作线程发送相同指令。每项重复绘制五次参考图，在白底上比较 RGB，任一像素不同即失败。原图、差异图与通道峰值保存在 `$CARGO_TARGET_DIR/canvas/results`，默认目录为 `target/canvas/results`。曲线覆盖、字形轮廓、渐变量化和滤镜卷积核都可能造成差异。
 
 动态图表在相同渲染器上每版至少执行三轮，各轮预热 30 帧后采集 180 次更新。门禁比较各轮 P95 提交耗时的中位数，默认最多增加 20%，WASM 内存和预热后的图集上传量均不允许增加。提交耗时不包含 GPU 完成等待。
+
+## Drawing 与 Canvas2D 回归
+
+在相同的 Cargo 目标目录下先运行 `python -B tools/canvas/build.py`，再运行 `python -B tools/canvas/test.py <chrome> --extended --strikes --drawing`。测试在 96 × 64 白底上逐像素对比 RGB，每组 Chrome 基准连续采集五次并检查稳定性。Drawing 使用 `Graphic` 和 `Drawing::sync_paths` 独立回放支持的命令。报告分别列出排除原因、GPU 路径提交和由 WebGL2 合成的软件图层。后者只验证最终显示结果。
+
+Drawing 第 3 版和 Canvas2D 第 5 版将 `Effect::Shadow` 从多次盒式模糊改为高斯阴影，标准差等于模糊宽度的一半。单个不透明轴对齐矩形的首个阴影可以直接积分计算覆盖率。`Effect::Blur` 仍使用三次盒式模糊。
+
+## 五端透明 RGBA 回归
+
+~~~sh
+python -B tools/canvas/build.py
+python -B tools/canvas/test.py <chrome> --rgba
+~~~
+
+独立的 RGBA 测试保留原有 197 组场景，另将 16 组场景分别按 100%、125%、150%、200% 设备缩放运行。新场景尺寸为 288 × 144 CSS 像素，覆盖透明背景、半透明合成、复杂轮廓、嵌套变换和跨图块绘制。Chrome 与 Ruvis 使用相同的设备像素尺寸。
+
+完整的 `--rgba` 测试还会运行 300 个固定种子生成的独立样本，分布在 12 类场景和四档缩放下，每条渲染路径共 561 组对照。可用 `--random` 单独运行这批样本。生成器在绘制前校验输入摘要。自交三次曲线需单独核对透明度，白底 RGB 一致不能证明覆盖率相同。
+
+这批样本按场景名称独立派生随机种子。每类 25 组，每档缩放 75 组，画布为 160 × 96 CSS 像素。报告中的 `fixtureSha256` 对应原始命令集，`inputs.json` 可用于复查。测试要求两条 WebGL2 路径均提交绘制，并检查 Drawing 未上传软件位图图块。
+
+修复前首次测量使用 Chrome 159.0.8154.59 和 Intel UHD 0x9A60 的 ANGLE D3D11。300 组中有 273 组五端完全一致。两个软件端各差 8,298 个像素，两个 WebGL2 端各差 7,765 个像素。后续对这批样本的复测衡量回归情况。若要再次独立评估泛化能力，应另建种子版本并保留现有样本。
+
+以 Chrome getImageData 为基准，分别测试 Canvas2D 和 Drawing 的软件与 WebGL2 后端。软件端直接读取预乘像素或通过 Drawing 导出，WebGL2 使用透明清屏的离屏 RGBA8 目标。Worker 通过浏览器读回转换为直通 RGBA，并验证转回预乘格式后每个字节均与原始数据一致。构建目录下的 canvas/rgba-results 保存 PNG、差异掩码和 report.json。vsCanvas 表示同后端 Drawing 与 Canvas2D 的差异像素数。任一通道与 Chrome 不同即判失败。白底 RGB 测试独立运行。
+
+### 三角形插值精度
+
+公共绘制层根据设备空间轮廓生成抗锯齿边带，参考 Skia 的 [GrAATriangulator](https://github.com/google/skia/blob/main/src/gpu/ganesh/geometry/GrAATriangulator.cpp)、[GrTriangulator](https://github.com/google/skia/blob/main/src/gpu/ganesh/geometry/GrTriangulator.cpp)、[QuadPerEdgeAA](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/QuadPerEdgeAA.cpp)、[StrokeRectOp](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/StrokeRectOp.cpp) 与 [GrOvalOpFactory](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/GrOvalOpFactory.cpp)。未覆盖的轮廓继续使用原有绕数绘制路径。软件与 GPU 共用插值权重平面。
+
+归一化行列式倒数使用 Intel UHD 0x9A60 D3D11 光栅器的实测模型。独立 WebGL2 程序通过改变三角形几何属性，在 4096 个均匀网格点测量倒数，不读取场景或基准图片。每个区间用二次多项式最小化最大误差，共 256 个区间。各平台使用同一份固定参数，其他显卡、驱动和未覆盖几何形状仍可能存在差异。在参考机器上使用 NumPy 和 Playwright 运行下列独立命令，即可将输出与 crates/ruvis/src/ui/primitives/reciprocal.rs 比对。
+
+~~~sh
+python -B tools/canvas/reciprocal.py <chrome> target/check-table.rs
+~~~

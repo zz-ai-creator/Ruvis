@@ -64,11 +64,21 @@ Solid colors and stops are straight RGBA8. Gradients sample the current user spa
 
 Parley shapes a single line. Select installed families or register bytes on this context with `register_font` before measuring, especially in a browser. `measure_text` returns advance, ascent, descent and optional tight ink bounds relative to the anchor. Left, center and right alignment combine with top, middle, alphabetic and bottom baselines. Swash supplies unhinted outlines for fill and stroke. Bitmap-only glyphs have no outline. Native editor LCD rendering and browser font matching can differ.
 
+Use `text_path(value, at)` to capture an untransformed outline at the current font and anchor. Pass it to `Vector::path` and `Graphic::new` for a retained Drawing object. Regenerate geometry when the label or font changes.
+
+By default Canvas2D draws vector outlines. Set `canvas.state.text_masks = true` to reuse the glyph cache for opaque solid text under translation. Fill and stroke have separate unhinted strikes. The cache keys include the font instance, size, glyph and horizontal quarter-pixel phase. The CPU produces coverage and packs the ink bounds into an image. An accelerated canvas can composite that image on the GPU. This is a texture upload, not direct GPU glyph rasterization. The ordinary path recorder keeps outlines. Runs above 256 glyphs, sizes above 96 pixels, ink rectangles above 262,144 pixels, dashes and unsupported strokes fall back to outlines. The option follows save, restore and reset. The extended browser matrix compares both paths separately.
+
 ### Composition and bounds
 
 The common solid source-over path paints directly. Other operations rasterize coverage, sample paint, multiply global alpha, apply the filter list in order, add the optional shadow behind the source and composite the group into the clipped destination. `BlendMode::Source` implements copy and `Plus` implements lighter. The source includes transparent pixels outside the shape, so copy can clear pixels within the clip. The blend enum includes all 26 Canvas 2D compositing operations.
 
-Use `canvas::filters` for brightness, contrast, grayscale, hue rotation, inversion, opacity, saturation and sepia. `Effect` also accepts a custom straight-color matrix, blur and drop shadow. Spatial effects use backing pixels, snapped shadow offsets and three box passes per axis. Each drop shadow uses the preceding output. A radius outside 0–4096 is skipped. Offscreen source padding is capped at 2048 pixels per side and omitted if it exceeds the 32 million pixel layer limit. Large effects can therefore truncate at edges.
+Use `canvas::filters` for brightness, contrast, grayscale, hue rotation, inversion, opacity, saturation and sepia. `Effect` also accepts a custom straight-color matrix, blur and drop shadow. Spatial effects use backing pixels and snapped shadow offsets. The radius-based blur uses three box passes per axis. `Effect::GaussianBlur(sigma)` uses a separable kernel through 16 backing pixels of standard deviation and a box approximation above that. Canvas shadow blur maps to half its value in standard deviation. Each drop shadow uses the preceding output. A radius outside 0–4096 is skipped. Offscreen source padding is capped at 2048 pixels per side and omitted if it exceeds the 32 million pixel layer limit. Large effects can therefore truncate at edges.
+
+For discrete CSS channel transfers, use `canvas::filters::css` for contrast, brightness, inversion and opacity. A floating-point color matrix can round differently. Call `Gradient::set_dither(true)` to enable ordered dithering in backing coordinates. It is off by default.
+
+Simple solid fills can use analytic edge coverage for a full circle under a similarity transform, a rotated rectangle or a single quadratic closed by its chord. Compound paths use general rasterization. Run `python tools/canvas/test.py <chrome> --extended` with the browser fixtures built to check additional rotations, radii, shadow widths and Gaussian kernels. The report separates software and WebGL2 differences from the browser reference.
+
+The text report records advance width separately from fill and stroke RGB differences. To isolate the browser rasterizer, install FontTools alongside Playwright and run `python tools/canvas/glyphs.py <chrome>` after building the fixtures. Each sample draws a single glyph with the browser text API and with an independently extracted Inter outline at the same optical size. `glyphs.json` reports sums of absolute alpha differences against default text for the default path, frequent-read text and frequent-read path. The readback hint does not identify the physical device. This diagnostic never replaces the reference image.
 
 `get_image_data` and `put_image_data` use top-down straight RGBA8, independent of all state. Outside reads are transparent black and outside writes are discarded. Premultiplication rounds low-alpha colors. Each bitmap or transfer must contain between 1 and 32,000,000 pixels. Budget four bytes per pixel per RGBA layer, one byte per pixel per clip mask and temporary space for filters. Repeated clips retain masks while saved.
 
@@ -129,3 +139,36 @@ python tools/path_frames/gate.py --before target/base1.json target/base2.json ta
 ```
 
 The matrix issues the same commands to browser Canvas2D and both workers. It checks five reference renders per case and compares RGB over white. Any nonzero difference fails. Inspect originals, difference images and channel peaks under `$CARGO_TARGET_DIR/canvas/results` (default `target/canvas/results`). Curve coverage, font outlines, gradient quantization and filter kernels can differ. Run the dynamic chart at least three times per build on the same renderer. The gate compares median P95 submission time (default maximum increase 20%), WASM memory and warmed atlas upload bytes (no increase). Each run excludes 30 warm-up frames and samples 180 updates. These timings exclude GPU completion. For the native transfer test set `RUVIS_TEST_LUID` and run the ignored `accelerated` test with `gles` and the ANGLE libraries available.
+
+## Drawing and Canvas2D regression
+
+Build with `python -B tools/canvas/build.py` and run `python -B tools/canvas/test.py <chrome> --extended --strikes --drawing` with the same Cargo target directory. The report compares RGB on white at 96 × 64. Each reference must be stable across five captures. Drawing replays supported commands independently with `Graphic` and `Drawing::sync_paths`. The report lists excluded operations, GPU path submissions and CPU layers presented by WebGL2. A composited layer verifies the displayed result only.
+
+Drawing revision 3 and Canvas2D revision 5 use Gaussian shadows with sigma equal to half the requested blur width for `Effect::Shadow`. Earlier versions used box passes for this effect. The first shadow on a single opaque axis-aligned rectangle can integrate its coverage directly. `Effect::Blur` retains the three box passes.
+
+## Five-way transparent RGBA regression
+
+~~~sh
+python -B tools/canvas/build.py
+python -B tools/canvas/test.py <chrome> --rgba
+~~~
+
+The independent RGBA suite retains the 197 original scenes and runs 16 additional scenes at device scale factors 1, 1.25, 1.5 and 2. The 288 × 144 CSS pixel scenes cover transparency, translucent composites, complex contours, nested transforms and tile boundaries. Chrome and Ruvis use matching device sizes.
+
+The full `--rgba` run also checks 300 deterministic holdout scenes across 12 families and four scales, for 561 comparisons per rendering path. Use `--random` to run only the holdout set. The generator checks the input digest before rendering. Inspect alpha separately for self-intersecting cubic paths. Matching RGB on a white background does not establish equivalent coverage.
+
+Each scene derives its own seed from its name. The 160 × 96 CSS pixel fixtures include 25 scenes per family and 75 per scale. Inspect `inputs.json` and the report's `fixtureSha256` to verify the command set. Both WebGL2 backends must submit paths, and Drawing must report zero uploaded software bitmap tiles for these fixtures.
+
+The first run on Chrome 159.0.8154.59 with ANGLE D3D11 on Intel UHD 0x9A60 matched all five outputs in 273 of 300 cases. Each software backend differed by 8,298 pixels and each WebGL2 backend by 7,765. Subsequent runs measure regression on the same data. For another independent estimate, add a new seed version while retaining these fixtures.
+
+Chrome getImageData is the reference. Canvas2D and Drawing each render with software and WebGL2. Software reads premultiplied pixels directly or via Drawing export. WebGL2 clears a transparent offscreen RGBA8 target. The worker converts to straight RGBA using browser readback and verifies that every premultiplied byte survives the round trip. The suite saves PNGs, difference masks and report.json in the build's canvas/rgba-results directory. The vsCanvas field compares Drawing to Canvas2D on the same backend. Any RGBA difference from Chrome fails the run. The white RGB suite remains separate.
+
+### Triangle interpolation profile
+
+The shared renderer builds antialiasing strips from device-space contours. The reference implementations are Skia's [GrAATriangulator](https://github.com/google/skia/blob/main/src/gpu/ganesh/geometry/GrAATriangulator.cpp), [GrTriangulator](https://github.com/google/skia/blob/main/src/gpu/ganesh/geometry/GrTriangulator.cpp), [QuadPerEdgeAA](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/QuadPerEdgeAA.cpp), [StrokeRectOp](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/StrokeRectOp.cpp) and [GrOvalOpFactory](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/GrOvalOpFactory.cpp). Unsupported contours retain the existing winding renderer. Both backends consume the same weight planes.
+
+The normalized determinant reciprocal is an empirical model of the Intel UHD 0x9A60 D3D11 rasterizer. An offline WebGL2 probe varies triangle geometry to recover a normalized reciprocal on a uniform 4096-point grid. It uses no scene references or screenshots. Each of 256 intervals has a quadratic minimax approximation. The shared renderer uses this fixed profile on all hosts. Other devices, driver versions and untested geometry can differ. To reproduce the coefficients on the reference machine with NumPy and Playwright, compare the generated file with crates/ruvis/src/ui/primitives/reciprocal.rs. This step is independent of the visual tests.
+
+~~~sh
+python -B tools/canvas/reciprocal.py <chrome> target/check-table.rs
+~~~

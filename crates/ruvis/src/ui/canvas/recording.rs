@@ -28,6 +28,26 @@ impl Canvas2D {
         c.recording = Some(Recording::default());
         Ok(c)
     }
+    /// Resolve an isolated retained tile without mounting an intermediate scene.
+    pub(in crate::ui) fn tile_visual(mut self, scale: f32) -> Visual {
+        if let Some(r) = &mut self.recording
+            && !r.raster
+        {
+            if r.ops.is_empty() {
+                for (_, m) in &mut r.packet.0 {
+                    *m = m.post_scale(1. / scale, 1. / scale);
+                }
+                return core::mem::take(&mut r.packet).visual();
+            }
+            if let Ok(program) = primitives::batch::Program::build(
+                &r.ops,
+                [self.pixels.width(), self.pixels.height()],
+            ) {
+                return Visual::Vector(Vector(Arc::new(primitives::Geometry::Canvas(program))));
+            }
+        }
+        Visual::Picture(self.finish())
+    }
     fn sync_bitmap(&self, scene: &mut Scene, node: Handle) -> bool {
         // Only one-to-one backing stores admit exact texel damage. A scaled
         // image can involve a wider filter footprint and needs normal invalidation.
@@ -230,7 +250,7 @@ impl Canvas2D {
             &self.pixels
         }
     }
-    pub(super) fn materialize(&mut self) {
+    pub(in crate::ui) fn materialize(&mut self) {
         let snapshot = self.resources.snapshot.take();
         self.resources.region.get_mut().take();
         if let Some(r) = &mut self.recording
@@ -273,7 +293,13 @@ impl Canvas2D {
         }
         self.pixels.data_mut().fill(0)
     }
-    pub(super) fn record_path(&mut self, path: &Path, rule: FillRule, color: Rgba) -> bool {
+    pub(super) fn record_path(
+        &mut self,
+        path: &Path,
+        rule: FillRule,
+        color: Rgba,
+        raster: Option<primitives::analytic::Raster>,
+    ) -> bool {
         let Some(r) = &mut self.recording else {
             return false;
         };
@@ -289,13 +315,16 @@ impl Canvas2D {
         let v = if let Some(v) = r.cache.get(index)
             && {
                 let s = &v.shapes()[0];
-                s.ink == ink && s.rule == rule && s.path == *path
+                s.raster == raster && s.ink == ink && s.rule == rule && s.path == *path
             } {
             v.clone()
         } else {
-            let Ok(v) = Vector::path(path.clone(), Some((ink, rule)), None) else {
+            let Ok(mut v) = Vector::path(path.clone(), Some((ink, rule)), None) else {
                 return false;
             };
+            if let Some(primitives::Geometry::Path(shapes)) = Arc::get_mut(&mut v.0) {
+                shapes[0].raster = raster;
+            }
             if index < 128 && path.len() <= 256 {
                 if index < r.cache.len() {
                     r.cache[index] = v.clone()

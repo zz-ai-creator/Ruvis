@@ -4,7 +4,9 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::ui) enum Key {
     RawGaussian(u32),
+    PairedGaussian(u32),
     RectFalloff(usize),
+    IntegratedAlpha(usize),
 }
 type Tables = VecDeque<(Key, Rc<[f32]>)>;
 std::thread_local! {
@@ -52,7 +54,7 @@ const fn thresholds() -> [f32; 64] {
     }
     table
 }
-pub(in crate::ui) const DITHER: [f32; 64] = thresholds();
+pub(super) const DITHER: [f32; 64] = thresholds();
 
 #[cfg(test)]
 mod tests {

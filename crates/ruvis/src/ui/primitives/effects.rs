@@ -5,10 +5,15 @@ use super::*;
 pub enum Effect {
     /// Three box passes per axis with a transparent exterior.
     Blur(f32),
-    /// Offset, blur radius and ink applied behind the previous result.
+    /// Offset, Gaussian blur width (twice sigma) and ink behind the previous result.
     Shadow([f32; 2], f32, Ink),
     /// Row-major 4 by 5 matrix on straight normalized RGBA with a bias column.
     ColorMatrix([f32; 20]),
+    /// Linear transfer functions (slopes, normalized intercepts) on straight
+    /// RGBA channels. Lookup entries truncate to bytes before premultiplication.
+    ComponentTransfer([f32; 4], [f32; 4]),
+    /// Gaussian standard deviation in local units.
+    GaussianBlur(f32),
 }
 fn pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, vertical: bool) {
     let (lines, len, step, stride) = if vertical {
@@ -53,6 +58,117 @@ fn rgba(ink: Ink, accent: u32) -> [u8; 4] {
     let c = paint::solid(ink, accent);
     [(c >> 16) as u8, (c >> 8) as u8, c as u8, paint::alpha(ink)]
 }
+fn transfer(p: &mut Pixmap, slope: [f32; 4], bias: [f32; 4]) {
+    let lut: [[u8; 256]; 4] = core::array::from_fn(|i| {
+        core::array::from_fn(|v| (v as f32 * slope[i] + 255. * bias[i]) as u8)
+    });
+    for pixel in p.pixels_mut() {
+        let c = pixel.demultiply();
+        *pixel = sk::ColorU8::from_rgba(
+            lut[0][c.red() as usize],
+            lut[1][c.green() as usize],
+            lut[2][c.blue() as usize],
+            lut[3][c.alpha() as usize],
+        )
+        .premultiply();
+    }
+}
+const MAX_2D_TAPS: usize = 28;
+
+pub(in crate::ui) fn gaussian_kernel(sigma: f32) -> std::rc::Rc<[f32]> {
+    tables::get(tables::Key::PairedGaussian(sigma.to_bits()), || {
+        let mut weights = tables::gaussian(sigma).to_vec();
+        let sum = weights.iter().sum::<f32>();
+        for v in &mut weights {
+            *v /= sum
+        }
+        // Ganesh packs up to 28 coefficients in seven vec4 uniforms.
+        // Small kernels use one 2D convolution without bilinear tap pairing.
+        if weights.len().pow(2) <= MAX_2D_TAPS {
+            return weights;
+        }
+        // Pair adjacent taps as a linearly sampled texture would. An odd
+        // radius splits the central weight between the two mirrored samples.
+        let center = weights.len() / 2;
+        let start = if center % 2 == 1 { 0 } else { 1 };
+        for k in (start..center).step_by(2) {
+            let left = weights[center + k] * if k == 0 { 0.5 } else { 1. };
+            let right = weights[center + k + 1];
+            let total = left + right;
+            if total == 0. {
+                continue;
+            }
+            let phase = tables::phase(right / total);
+            let a = total * (1. - phase) * if k == 0 { 2. } else { 1. };
+            let b = total * phase;
+            weights[center + k] = a;
+            weights[center - k] = a;
+            weights[center + k + 1] = b;
+            weights[center - k - 1] = b;
+        }
+        weights
+    })
+}
+fn gaussian(p: &mut Pixmap, sigma: f32) {
+    if sigma <= 0. {
+        return;
+    }
+    if sigma > 16. {
+        // Three boxes of radius r have combined variance r*(r+1).
+        blur(p, ((sigma * sigma + 0.25).sqrt() - 0.5).round() as usize);
+        return;
+    }
+    let kernel = gaussian_kernel(sigma);
+    let (w, h) = (p.width() as usize, p.height() as usize);
+    if kernel.len().pow(2) <= MAX_2D_TAPS {
+        let radius = kernel.len() / 2;
+        let src = p.data().to_vec();
+        for (i, pixel) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let mut sum = [0.; 4];
+            for (dy, &wy) in kernel.iter().enumerate() {
+                let y = (i / w + dy).wrapping_sub(radius);
+                if y >= h {
+                    continue;
+                }
+                for (dx, &wx) in kernel.iter().enumerate() {
+                    let x = (i % w + dx).wrapping_sub(radius);
+                    if x >= w {
+                        continue;
+                    }
+                    let j = (y * w + x) * 4;
+                    for c in 0..4 {
+                        sum[c] += src[j + c] as f32 * (wx * wy);
+                    }
+                }
+            }
+            *pixel = sum.map(|v| super::truncate_unorm8(v / 255.));
+        }
+        return;
+    }
+    let mut tmp = std::vec![0;p.data().len()];
+    for vertical in [false, true] {
+        let (src, dst) = if vertical {
+            (&tmp[..], p.data_mut())
+        } else {
+            (p.data(), &mut tmp[..])
+        };
+        let (len, step) = if vertical { (h, w) } else { (w, 1) };
+        for (i, pixel) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let pos = (i / step) % len;
+            let mut sums = [0.; 4];
+            for (k, &weight) in kernel.iter().enumerate() {
+                let at = (pos + k).wrapping_sub(kernel.len() / 2);
+                if at < len {
+                    let j = (i - pos * step + at * step) * 4;
+                    for c in 0..4 {
+                        sums[c] += src[j + c] as f32 * weight
+                    }
+                }
+            }
+            *pixel = sums.map(|x| super::mesh_unorm8(x / 255.));
+        }
+    }
+}
 fn matrix(layer: &mut Pixmap, m: &[f32; 20]) {
     for pixel in layer.data_mut().as_chunks_mut::<4>().0 {
         if pixel[3] == 0 {
@@ -81,13 +197,28 @@ fn matrix(layer: &mut Pixmap, m: &[f32; 20]) {
     }
 }
 pub(in crate::ui) fn apply_group(p: &mut Pixmap, fx: &Effect, scale: f32, accent: u32) {
-    apply(p, fx, scale, accent)
+    apply(p, fx, scale, accent, None)
 }
-pub(in crate::ui) fn apply(layer: &mut Pixmap, fx: &Effect, scale: f32, accent: u32) {
+pub(in crate::ui) fn apply(
+    layer: &mut Pixmap,
+    fx: &Effect,
+    scale: f32,
+    accent: u32,
+    opaque_rect: Option<[f32; 4]>,
+) {
     match *fx {
+        Effect::ComponentTransfer(s, b) => transfer(layer, s, b),
+        Effect::GaussianBlur(s) => gaussian(layer, s * scale),
         Effect::Blur(r) => blur(layer, (r * scale) as usize),
         Effect::ColorMatrix(ref m) => matrix(layer, m),
         Effect::Shadow([x, y], r, ink) => {
+            let sigma = r * scale * 0.5;
+            if let Some(bounds) = opaque_rect
+                && sigma > 0.
+            {
+                rect_shadow(layer, bounds, [x * scale, y * scale], sigma, ink, accent);
+                return;
+            }
             let original = layer.clone();
             let color = rgba(ink, accent);
             let w = layer.width() as i32;
@@ -115,7 +246,7 @@ pub(in crate::ui) fn apply(layer: &mut Pixmap, fx: &Effect, scale: f32, accent: 
                     pixel[3] = a as u8
                 }
             }
-            blur(layer, (r * scale) as usize);
+            gaussian(layer, sigma);
             layer.draw_pixmap(
                 0,
                 0,
@@ -128,6 +259,29 @@ pub(in crate::ui) fn apply(layer: &mut Pixmap, fx: &Effect, scale: f32, accent: 
     }
 }
 
+// Quantized integral of the normal distribution across +/- three sigma.
+// See Skia's BlurUtils integral texture. Integrate the density from zero
+// by Simpson quadrature so this stays portable without a platform erf.
+pub(in crate::ui) fn integral(sigma: f32) -> std::rc::Rc<[f32]> {
+    let n = (2 * (6. * sigma).ceil() as usize)
+        .next_power_of_two()
+        .max(32);
+    tables::get(tables::Key::IntegratedAlpha(n), || {
+        let mut table = std::vec![0.;n];
+        let density = |x: f64| (-0.5 * x * x).exp() / (2. * std::f64::consts::PI).sqrt();
+        let mut prev = 0.;
+        let mut area = 0.5;
+        for j in n / 2..n - 1 {
+            let x = 6. * (j as f64 + 0.5) / n as f64 - 3.;
+            area += (x - prev) * (density(prev) + 4. * density((x + prev) / 2.) + density(x)) / 6.;
+            table[j] = (area * 255.).round() as f32 / 255.;
+            table[n - 1 - j] = 1. - table[j];
+            prev = x;
+        }
+        table[n - 1] = 1.;
+        table
+    })
+}
 pub(in crate::ui) fn axis_rect(path: &sk::Path) -> Option<[f32; 4]> {
     let mut points = Vec::with_capacity(5);
     if path.len() > 6 {
@@ -156,4 +310,55 @@ pub(in crate::ui) fn axis_rect(path: &sk::Path) -> Option<[f32; 4]> {
         seen |= 1 << ((p.x == b.left()) as u8 + 2 * (p.y == b.top()) as u8);
     }
     (seen == 15).then_some([b.left(), b.top(), b.right(), b.bottom()])
+}
+pub(in crate::ui) fn rect_shadow(
+    layer: &mut Pixmap,
+    bounds: [f32; 4],
+    offset: [f32; 2],
+    sigma: f32,
+    ink: Ink,
+    accent: u32,
+) {
+    let t = integral(sigma);
+    let cdf = |d: f32| {
+        let p = ((0.5 + d / (6. * sigma)) * t.len() as f32 - 0.5).clamp(0., (t.len() - 1) as f32);
+        let i = p as usize;
+        let phase = tables::phase(p.fract());
+        t[i] + (t[(i + 1).min(t.len() - 1)] - t[i]) * phase
+    };
+    let axis = |i: usize, len: u32| {
+        (0..len)
+            .map(|k| {
+                let p = k as f32 + 0.5 - offset[i];
+                (cdf(p - bounds[i]) + cdf(bounds[i + 2] - p) - 1.).max(0.)
+            })
+            .collect::<Vec<_>>()
+    };
+    let xs = axis(0, layer.width());
+    let ys = axis(1, layer.height());
+    let color = rgba(ink, accent);
+    for (i, p) in layer.pixels_mut().iter_mut().enumerate() {
+        if p.alpha() == 255 {
+            continue;
+        }
+        let alpha = xs[i % xs.len()] * ys[i / xs.len()] * color[3] as f32 / 255.;
+        let ch = |n: usize| truncate_unorm8(color[n] as f32 / 255. * alpha);
+        let shadow =
+            sk::PremultipliedColorU8::from_rgba(ch(0), ch(1), ch(2), truncate_unorm8(alpha))
+                .unwrap();
+        *p = paint::source_over_a8(shadow, *p, 255);
+    }
+}
+
+#[test]
+fn small_gaussian_quantizes_once() {
+    let mut image = Pixmap::new(9, 9).unwrap();
+    for y in 2..7 {
+        for x in 2..7 {
+            let i = (y * 9 + x) * 4;
+            image.data_mut()[i..i + 4].copy_from_slice(&[76, 161, 19, 255]);
+        }
+    }
+    gaussian(&mut image, 0.5);
+    assert_eq!(&image.data()[80..84], &[61, 128, 15, 203]);
 }

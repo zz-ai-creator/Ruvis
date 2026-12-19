@@ -8,9 +8,10 @@ impl Graphic {
             pad += match *f {
                 Effect::Blur(r) => 3. * (r * scale).floor(),
                 Effect::Shadow([x, y], r, _) => {
-                    3. * (r * scale).floor() + (x.abs().max(y.abs()) * scale).ceil()
+                    (3. * r * scale).ceil() + (x.abs().max(y.abs()) * scale).ceil()
                 }
-                Effect::ColorMatrix(_) => 0.,
+                Effect::ColorMatrix(_) | Effect::ComponentTransfer(..) => 0.,
+                Effect::GaussianBlur(s) => (3. * s * scale).ceil(),
             }
         }
         if pad > 2048. {
@@ -90,8 +91,19 @@ impl Graphic {
         for part in &self.parts {
             part.paint_at(&mut group, t, accent);
         }
+        let mut rect = match (self.effects.first(), self.parts.as_slice()) {
+            (Some(Effect::Shadow(..)), [part]) => match part.shapes() {
+                [shape] if paint::alpha(shape.ink) == 255 => shape
+                    .path
+                    .clone()
+                    .transform(t)
+                    .and_then(|p| primitives::effects::axis_rect(&p)),
+                _ => None,
+            },
+            _ => None,
+        };
         for fx in &self.effects {
-            apply(&mut group, fx, scale, accent)
+            apply(&mut group, fx, scale, accent, rect.take())
         }
         if let Some(((first, rule), tail)) = self.clips.split_first() {
             let mut mask = sk::Mask::new(w, h).ok_or(Error::Surface)?;
@@ -143,6 +155,11 @@ impl Drawing {
                     .expand(item.g.fringe())
                     .intersects(tile)
         });
+        if !self.global.is_empty() {
+            ids.extend(self.global.iter().copied());
+            ids.sort_unstable_by_key(|id| (self.items[id].g.z, *id));
+            ids.dedup();
+        }
         Ok(ids)
     }
     pub(super) fn render_tile(
@@ -153,6 +170,10 @@ impl Drawing {
         cache: &mut LayerCache,
     ) -> Result<(Pixmap, usize), Error> {
         let ids = self.tile_ids(view, size)?;
+        if self.uses_paint_batch(&ids, view) {
+            let tile = self.paint_tile(view, size, accent, &ids, false, cache)?;
+            return Ok((tile.pixels, ids.len()));
+        }
         self.render_ids(view, size, accent, cache, &ids)
     }
     pub(super) fn render_ids(
@@ -164,6 +185,18 @@ impl Drawing {
         ids: &[u64],
     ) -> Result<(Pixmap, usize), Error> {
         let mut target = Pixmap::new(w, h).ok_or(Error::Surface)?;
+        self.composite_ids(&mut target, view, accent, cache, ids)?;
+        Ok((target, ids.len()))
+    }
+    pub(super) fn composite_ids(
+        &self,
+        target: &mut Pixmap,
+        view: Matrix,
+        accent: u32,
+        cache: &mut LayerCache,
+        ids: &[u64],
+    ) -> Result<(), Error> {
+        let (w, h) = (target.width(), target.height());
         for id in ids {
             let item = &self.items[id];
             let (x, y, layer) = item
@@ -182,7 +215,7 @@ impl Drawing {
                 None,
             );
         }
-        Ok((target, ids.len()))
+        Ok(())
     }
 }
 

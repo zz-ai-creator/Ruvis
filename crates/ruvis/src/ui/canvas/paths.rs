@@ -11,6 +11,7 @@ fn rect_path([x, y, w, h]: Box4) -> Option<Path> {
 impl Canvas2D {
     /// Discard the current path.
     pub fn begin_path(&mut self) {
+        self.circle = None;
         self.path.clear();
         self.current = None;
         self.start = None
@@ -22,6 +23,7 @@ impl Canvas2D {
     /// Start a subpath.
     pub fn move_to(&mut self, x: f32, y: f32) {
         let p = map(self.state.transform, [x, y]);
+        self.circle = None;
         self.path.move_to(p[0], p[1]);
         self.current = Some(p);
         self.start = Some(p)
@@ -32,6 +34,7 @@ impl Canvas2D {
             return self.move_to(x, y);
         }
         let p = map(self.state.transform, [x, y]);
+        self.circle = None;
         self.path.line_to(p[0], p[1]);
         self.current = Some(p)
     }
@@ -42,6 +45,7 @@ impl Canvas2D {
         }
         let [a, b] = map(self.state.transform, c);
         let p = map(self.state.transform, end);
+        self.circle = None;
         self.path.quad_to(a, b, p[0], p[1]);
         self.current = Some(p)
     }
@@ -54,6 +58,7 @@ impl Canvas2D {
         let [x, y] = map(m, a);
         let [u, v] = map(m, b);
         let p = map(m, end);
+        self.circle = None;
         self.path.cubic_to(x, y, u, v, p[0], p[1]);
         self.current = Some(p)
     }
@@ -107,6 +112,7 @@ impl Canvas2D {
             let y = ry * (v + k * u);
             [cx + c * x - s * y, cy + s * x + c * y]
         };
+        let empty = self.current.is_none();
         let [x, y] = pt(start, 0.);
         self.line_to(x, y);
         let n = (d.abs() / FRAC_PI_2).ceil().max(1.) as usize;
@@ -116,6 +122,9 @@ impl Canvas2D {
             let a = start + i as f32 * step;
             let b = a + step;
             self.bezier_curve_to(pt(a, k), pt(b, -k), pt(b, 0.))
+        }
+        if empty && rx == ry && d.abs() == TAU {
+            self.circle = primitives::Boundary::circle(self.state.transform, [cx, cy], rx);
         }
         Ok(())
     }
@@ -201,18 +210,36 @@ impl Canvas2D {
     }
     fn outline(&self, path: Path) -> Option<Path> {
         let m = self.state.transform;
-        let mut p = path.transform(m.invert()?)?;
+        let p = path.transform(m.invert()?)?;
         let scale = m.sx.hypot(m.ky).max(m.sy.hypot(m.kx)).clamp(1., 1024.);
-        if let Some(d) = &self.state.line.dash {
-            p = p.dash(d, scale)?
-        }
-        p.stroke(&self.state.line, scale)?.transform(m)
+        primitives::stroke_path(p, &self.state.line, scale)?.transform(m)
     }
     pub(super) fn paint_path(&mut self, p: Option<Path>, rule: FillRule, stroke: bool) {
+        self.paint_boundary(p, rule, stroke, None)
+    }
+    pub(in crate::ui) fn paint_boundary(
+        &mut self,
+        p: Option<Path>,
+        rule: FillRule,
+        stroke: bool,
+        boundary: Option<primitives::Boundary>,
+    ) {
         let Some(p) = p.and_then(|p| if stroke { self.outline(p) } else { Some(p) }) else {
             return;
         };
-        if self.record_advanced(&p, rule, stroke) {
+        let boundary = if !stroke
+            && self.state.clip.is_none()
+            && self.state.filters.is_empty()
+            && self.state.shadow.is_none()
+            && self.state.alpha == 1.
+            && self.state.composite == BlendMode::SourceOver
+            && matches!(self.state.fill, Brush::Solid(_))
+        {
+            boundary.or_else(|| primitives::Boundary::path(&p))
+        } else {
+            None
+        };
+        if self.record_advanced(&p, rule, stroke, boundary) {
             return;
         }
         let brush = if stroke {
@@ -220,16 +247,39 @@ impl Canvas2D {
         } else {
             &self.state.fill
         };
+        if let Brush::Solid(color) = *brush
+            && self.state.composite == BlendMode::SourceOver
+            && self.state.clip.is_none()
+            && self.state.filters.is_empty()
+            && self.state.shadow.is_none()
+            && self.state.alpha.is_finite()
+            && let Some(bounds) = primitives::effects::axis_rect(&p)
+            && (self.state.alpha != 1. || color[3] != 255 || bounds.iter().any(|x| x.fract() != 0.))
+        {
+            if self.state.alpha == 1. && self.record_path(&p, rule, color, None) {
+                return;
+            }
+            self.materialize();
+            primitives::analytic::solid_rect(&mut self.pixels, bounds, color, self.state.alpha);
+            return;
+        }
         if let Brush::Solid([r, g, b, a]) = *brush
             && self.state.composite == BlendMode::SourceOver
             && self.state.filters.is_empty()
             && self.state.shadow.is_none()
             && self.state.alpha == 1.
         {
-            if self.state.clip.is_none() && self.record_path(&p, rule, [r, g, b, a]) {
+            let raster = primitives::analytic::Raster::select(&p, boundary);
+            if self.state.clip.is_none() && self.record_path(&p, rule, [r, g, b, a], raster) {
                 return;
             }
             self.materialize();
+            if self.state.clip.is_none()
+                && raster
+                    .is_some_and(|raster| raster.draw(&mut self.pixels, &p, rule, [r, g, b, a]))
+            {
+                return;
+            }
             let mut paint = sk::Paint::default();
             paint.set_color_rgba8(r, g, b, a);
             self.pixels.fill_path(
@@ -241,62 +291,72 @@ impl Canvas2D {
             );
             return;
         }
-        // Integer-aligned solid rectangles have full coverage. Apply global
-        // alpha after premultiplication, just like the general layer compositor.
-        if let Brush::Solid([r, g, b, a]) = *brush
-            && self.state.composite == BlendMode::SourceOver
-            && self.state.clip.is_none()
-            && self.state.filters.is_empty()
-            && self.state.shadow.is_none()
-            && self.state.alpha.is_finite()
-            && primitives::effects::axis_rect(&p).is_some()
-        {
-            let bnd = p.bounds();
-            let edges = [bnd.left(), bnd.top(), bnd.right(), bnd.bottom()];
-            if edges.iter().all(|v| v.fract() == 0.) {
-                let [x, y, right, bottom] = edges.map(|v| v as u32);
-                let [w, h] = self.size();
-                let width = right.min(w).saturating_sub(x);
-                let height = bottom.min(h).saturating_sub(y);
-                if width == 0 || height == 0 {
-                    return;
-                }
-                if let Some(mut tile) = Pixmap::new(width, height) {
-                    let color = sk::ColorU8::from_rgba(r, g, b, a).premultiply();
-                    let alpha = self.state.alpha.clamp(0., 1.);
-                    let rgba = [color.red(), color.green(), color.blue(), a]
-                        .map(|c| (c as f32 * alpha).round() as u8);
-                    for pixel in tile.data_mut().as_chunks_mut::<4>().0 {
-                        pixel.copy_from_slice(&rgba);
-                    }
-                    self.materialize();
-                    self.pixels.draw_pixmap(
-                        x as i32,
-                        y as i32,
-                        tile.as_ref(),
-                        &sk::PixmapPaint::default(),
-                        Matrix::identity(),
-                        None,
-                    );
-                    return;
-                }
-            }
-        }
         let pad = self.padding();
+        if let Brush::Gradient(g) = brush
+            && pad == 0
+            && g.dither
+            && g.stops.iter().all(|s| s.1[3] == 255)
+            && let Some(bounds) = primitives::effects::axis_rect(&p)
+            && bounds.iter().any(|x| x.fract() != 0.)
+            && let Some(mut layer) = self.resources.empty_layer(self.size())
+        {
+            if g.paint_rect(&mut layer, bounds, self.state.transform)
+                .is_some()
+            {
+                self.composite(layer, None)
+            }
+            return;
+        }
+        if let Brush::Solid(color) = *brush
+            && let Some(bounds) = primitives::effects::axis_rect(&p)
+            && bounds.iter().any(|x| x.fract() != 0.)
+        {
+            if self.state.composite == BlendMode::Multiply
+                && self.state.clip.is_none()
+                && self.state.filters.is_empty()
+                && self.state.shadow.is_none()
+                && self.state.alpha.is_finite()
+            {
+                self.materialize();
+                primitives::analytic::blend_rect(
+                    &mut self.pixels,
+                    bounds,
+                    color,
+                    self.state.alpha,
+                    self.state.composite,
+                );
+                return;
+            }
+            if let Some(mut layer) = self.resources.empty_layer(self.size().map(|d| d + 2 * pad)) {
+                primitives::analytic::solid_rect(
+                    &mut layer,
+                    bounds.map(|x| x + pad as f32),
+                    color,
+                    1.,
+                );
+                self.composite(layer, (color[3] == 255).then_some(bounds));
+            }
+            return;
+        }
         let mask = self.resources.coverage(self.size(), Some(&p), rule, pad);
         let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(self.state.transform);
         let layer = self
             .resources
             .layer(&mask)
-            .and_then(|buf| brush.layer(buf, &mask, m, self.state.smoothing));
+            .and_then(|buf| brush.layer(buf, &mask, m, self.state.smoothing, pad));
         self.resources.recycle_mask(mask);
         if let Some(layer) = layer {
-            self.composite(layer)
+            let rect = if matches!(brush, Brush::Solid([_, _, _, 255])) {
+                primitives::effects::axis_rect(&p)
+            } else {
+                None
+            };
+            self.composite(layer, rect)
         }
     }
     /// Paint the current path.
     pub fn fill(&mut self, rule: FillRule) {
-        self.paint_path(self.current_path(), rule, false)
+        self.paint_boundary(self.current_path(), rule, false, self.circle)
     }
     /// Stroke the current path using the current pen.
     pub fn stroke(&mut self) {
@@ -331,6 +391,17 @@ impl Canvas2D {
         let Some(p) = rect_path(r).and_then(|p| p.transform(self.state.transform)) else {
             return;
         };
+        // Clearing uses pixel-center membership, including a sample on
+        // the leading edge and excluding one on the trailing edge.
+        let p = if let Some(edges) = primitives::effects::axis_rect(&p) {
+            let [l, t, r, b] = edges.map(|v| (v - 0.5).ceil());
+            let Some(rect) = sk::Rect::from_ltrb(l, t, r, b) else {
+                return;
+            };
+            PathBuilder::from_rect(rect)
+        } else {
+            p
+        };
         let bounds = p.bounds();
         if self.state.transform.is_identity()
             && self.state.clip.is_none()
@@ -358,6 +429,7 @@ impl Canvas2D {
         )
     }
     fn intersect(&mut self, p: Option<Path>, rule: FillRule) {
+        let p = p.map(|path| primitives::analytic::snap_clip(&path).unwrap_or(path));
         if self.recording.as_ref().is_some_and(|r| r.advanced) && self.state.clip_paths.len() < 9 {
             self.state.clip_paths.push((p.clone(), rule))
         }

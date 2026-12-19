@@ -195,6 +195,7 @@ impl Canvas2D {
         for op in &r.ops {
             let s = &op.state;
             if op.image.is_some()
+                || op.boundary.is_some()
                 || s.clip.is_some()
                 || s.shadow.is_some()
                 || !s.filters.is_empty()
@@ -215,7 +216,9 @@ impl Canvas2D {
 pub(super) const RETAIN_PIXELS: usize = 8 * 1024 * 1024;
 impl Resources {
     pub fn layer(&mut self, mask: &sk::Mask) -> Option<Pixmap> {
-        let (w, h) = (mask.width(), mask.height());
+        self.empty_layer([mask.width(), mask.height()])
+    }
+    pub fn empty_layer(&mut self, [w, h]: [u32; 2]) -> Option<Pixmap> {
         if let Some(mut old) = self
             .layer
             .take()

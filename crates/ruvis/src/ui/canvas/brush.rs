@@ -13,7 +13,7 @@ pub enum Repeat {
     None,
 }
 #[derive(Clone)]
-pub(super) enum Geometry {
+pub(in crate::ui) enum Geometry {
     Linear(P, P),
     Radial(P, f32, P, f32),
     Conic(P, f32),
@@ -21,15 +21,22 @@ pub(super) enum Geometry {
 /// Ordered straight RGBA8 stops. Equal offsets form hard edges.
 #[derive(Clone)]
 pub struct Gradient {
-    pub(super) geometry: Geometry,
-    pub(super) stops: Vec<(f32, Rgba)>,
+    pub(in crate::ui) dither: bool,
+    pub(in crate::ui) geometry: Geometry,
+    pub(in crate::ui) stops: Vec<(f32, Rgba)>,
 }
 impl Gradient {
     fn new(geometry: Geometry) -> Self {
         Self {
             geometry,
+            dither: false,
             stops: Vec::new(),
         }
+    }
+    /// Enable ordered RGB dithering in backing coordinates. Disabled by
+    /// default to preserve exact channel interpolation for pixel queries.
+    pub fn set_dither(&mut self, enabled: bool) {
+        self.dither = enabled
     }
     /// Gradient along a line segment.
     pub fn linear(start: P, end: P) -> Self {
@@ -55,11 +62,24 @@ impl Gradient {
         self.stops.insert(i, (at, color));
         Ok(())
     }
-    fn sample(&self, [x, y]: P) -> Rgba {
+    fn sample(&self, p: P, threshold: f32) -> Rgba {
+        self.covered(p, threshold, 1.)
+    }
+    fn covered(&self, [x, y]: P, threshold: f32, coverage: f32) -> Rgba {
         let t = match self.geometry {
             Geometry::Linear([a, b], [c, d]) => {
                 let (u, v) = (c - a, d - b);
-                ((x - a) * u + (y - b) * v) / (u * u + v * v)
+                // Skia linear layout advances the projected parameter before
+                // selecting color stops, including coincident hard stops.
+                let projected = ((x - a) * u + (y - b) * v) / (u * u + v * v);
+                if self.dither {
+                    projected + 1e-5
+                } else {
+                    projected
+                }
+            }
+            Geometry::Conic([a, b], angle) if self.dither => {
+                (primitives::shader_atan2(y - b, x - a) - angle).rem_euclid(TAU) / TAU
             }
             Geometry::Conic([a, b], angle) => ((y - b).atan2(x - a) - angle).rem_euclid(TAU) / TAU,
             Geometry::Radial([a, b], r, [c, d], s) => {
@@ -92,15 +112,55 @@ impl Gradient {
         if !t.is_finite() || self.stops.is_empty() {
             return [0; 4];
         }
+        let resolve = |a: Rgba, b: Rgba, u: f32| {
+            if !self.dither {
+                return premix(a, b, u);
+            }
+            let value = |i: usize| a[i] as f32 + (b[i] as f32 - a[i] as f32) * u;
+            core::array::from_fn(|i| {
+                if i == 3 {
+                    return if coverage == 1. {
+                        value(i).round() as u8
+                    } else {
+                        primitives::truncate_unorm8(value(i) / 255. * coverage)
+                    };
+                }
+                let v = ((value(i) + threshold - 0.5) / 255.).clamp(0., 1.) * coverage;
+                if coverage == 1. {
+                    primitives::mesh_unorm8(v)
+                } else {
+                    primitives::truncate_unorm8(v)
+                }
+            })
+        };
         let i = self.stops.partition_point(|s| s.0 <= t);
         if i == 0 {
-            return self.stops[0].1;
+            return resolve(self.stops[0].1, self.stops[0].1, 0.);
         }
         let (lo, a) = self.stops[i - 1];
         let Some(&(hi, b)) = self.stops.get(i) else {
-            return a;
+            return resolve(a, a, 0.);
         };
-        premix(a, b, (t - lo) / (hi - lo))
+        resolve(a, b, (t - lo) / (hi - lo))
+    }
+    pub(super) fn paint_rect(&self, layer: &mut Pixmap, bounds: Box4, m: Matrix) -> Option<()> {
+        let inv = m.invert()?;
+        let [l, t, r, b] = bounds;
+        let w = layer.width() as usize;
+        for y in t as usize..(layer.height() as usize).min(b.ceil() as usize) {
+            for x in l as usize..w.min(r.ceil() as usize) {
+                let p = [x as f32 + 0.5, y as f32 + 0.5];
+                let cov = primitives::strips::rect(bounds, p);
+                let color = self.covered(
+                    map(inv, p),
+                    primitives::gradient_threshold(x as i32, y as i32),
+                    cov,
+                );
+                let i = (y * w + x) * 4;
+                layer.data_mut()[i..i + 4].copy_from_slice(&color);
+            }
+        }
+        Some(())
     }
 }
 use primitives::images::{premix, raster, sample};
@@ -122,7 +182,7 @@ fn shade(
     mut layer: Pixmap,
     mask: &sk::Mask,
     m: Matrix,
-    shader: impl Fn(P) -> Rgba,
+    shader: impl Fn(P, i32, i32) -> Rgba,
 ) -> Option<Pixmap> {
     let inverse = m.invert()?;
     let w = mask.width();
@@ -134,7 +194,8 @@ fn shade(
             inverse,
             [(i % w as usize) as f32 + 0.5, (i / w as usize) as f32 + 0.5],
         );
-        let color = shader(p).map(|v| ((v as u16 * a as u16 + 127) / 255) as u8);
+        let color = shader(p, (i % w as usize) as i32, (i / w as usize) as i32)
+            .map(|v| ((v as u16 * a as u16 + 127) / 255) as u8);
         layer.data_mut()[4 * i..4 * i + 4].copy_from_slice(&color);
     }
     Some(layer)
@@ -146,16 +207,22 @@ impl Brush {
         mask: &sk::Mask,
         m: Matrix,
         smooth: bool,
+        pad: u32,
     ) -> Option<Pixmap> {
         match self {
             Self::Solid(c) => {
                 let color = premultiply(*c);
-                shade(layer, mask, Matrix::identity(), |_| color)
+                shade(layer, mask, Matrix::identity(), |_, _, _| color)
             }
-            Self::Gradient(g) => shade(layer, mask, m, |p| premultiply(g.sample(p))),
+            Self::Gradient(g) => shade(layer, mask, m, |p, x, y| {
+                premultiply(g.sample(
+                    p,
+                    primitives::gradient_threshold(x - pad as i32, y - pad as i32),
+                ))
+            }),
             Self::Pattern(img, repeat, t) => {
                 let pixels = raster(img)?;
-                shade(layer, mask, m.pre_concat(*t), |p| {
+                shade(layer, mask, m.pre_concat(*t), |p, _, _| {
                     sample(&pixels, p, Some(*repeat), smooth)
                 })
             }
@@ -207,7 +274,7 @@ impl Canvas2D {
         }
         self.image_layer(&path, image, m)
     }
-    pub(super) fn image_layer(
+    pub(in crate::ui) fn image_layer(
         &mut self,
         path: &Path,
         image: &Image,
@@ -220,13 +287,38 @@ impl Canvas2D {
         let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(m);
         let pixels = raster(image).ok_or(Error::Surface)?;
         let buf = self.resources.layer(&mask).ok_or(Error::Surface)?;
-        let layer = shade(buf, &mask, m, |p| {
+        let layer = shade(buf, &mask, m, |p, _, _| {
             sample(&pixels, p, None, self.state.smoothing)
         });
         self.resources.recycle_mask(mask);
         if let Some(layer) = layer {
-            self.composite(layer)
+            self.composite(layer, None)
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dithered_projection_matches_chrome_rgba8() {
+        let sample = |mut gradient: Gradient, x: i32, y: i32| {
+            gradient.set_dither(true);
+            gradient.add_stop(0., [255, 0, 0, 255]).unwrap();
+            gradient.add_stop(1., [0, 0, 255, 255]).unwrap();
+            gradient.sample(
+                [x as f32 + 0.5, y as f32 + 0.5],
+                primitives::gradient_threshold(x, y),
+            )
+        };
+        let linear = Gradient::linear([0., 0.], [64., 0.]);
+        assert_eq!(sample(linear.clone(), 0, 0), [253, 0, 2, 255]);
+        assert_eq!(sample(linear, 43, 0), [81, 0, 173, 255]);
+        assert_eq!(
+            sample(Gradient::conic([32., 32.], 0.), 10, 14),
+            [99, 0, 155, 255]
+        );
     }
 }

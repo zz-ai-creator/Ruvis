@@ -80,3 +80,30 @@ pub fn hue_rotate(angle: f32) -> Effect {
         1.,
     )
 }
+
+/// CSS component-transfer filters use discrete channel tables, unlike the
+/// floating point color matrices in the parent module.
+pub mod css {
+    use super::Effect;
+    fn rgb(s: f32, b: f32) -> Effect {
+        Effect::ComponentTransfer([s, s, s, 1.], [b, b, b, 0.])
+    }
+    /// Apply a brightness multiplier.
+    pub fn brightness(f: f32) -> Effect {
+        rgb(f.max(0.), 0.)
+    }
+    /// Scale contrast around the channel midpoint.
+    pub fn contrast(f: f32) -> Effect {
+        let f = f.max(0.);
+        rgb(f, 0.5 * (1. - f))
+    }
+    /// Invert each color component by a fraction.
+    pub fn invert(f: f32) -> Effect {
+        let f = f.clamp(0., 1.);
+        rgb(1. - 2. * f, f)
+    }
+    /// Scale alpha independently of color.
+    pub fn opacity(f: f32) -> Effect {
+        Effect::ComponentTransfer([1., 1., 1., f.clamp(0., 1.)], [0.; 4])
+    }
+}

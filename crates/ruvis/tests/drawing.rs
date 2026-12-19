@@ -391,3 +391,87 @@ fn view_ownership_and_dpi_change() {
         .unwrap();
     other.render().unwrap();
 }
+
+#[test]
+fn source_replaces_outside_ink_and_removal_restores_every_tile() {
+    use drawing::{Paint, PaintSource};
+    let (mut s, h) = scene(1.);
+    let mut d = Drawing::new();
+    let base = Paint::new(PaintSource::Fill(
+        box_path(0., 0., 384., 256.),
+        FillRule::Winding,
+    ));
+    d.set_paint(1, base).unwrap();
+    d.sync_paths(&mut s, h, [384, 256], Camera::default())
+        .unwrap();
+    s.render().unwrap();
+    let original = s.pixels().to_vec();
+    let mut replace = Paint::new(PaintSource::Fill(
+        box_path(4., 5., 10., 12.),
+        FillRule::Winding,
+    ));
+    replace.state.composite = BlendMode::Source;
+    replace.state.fill = canvas::Brush::Solid([255, 0, 0, 255]);
+    d.set_paint(2, replace).unwrap();
+    let frame = d
+        .sync_paths(&mut s, h, [384, 256], Camera::default())
+        .unwrap();
+    assert_eq!((frame.frame.tiles, frame.bitmap_tiles), (6, 0));
+    s.render().unwrap();
+    assert_ne!(s.pixels(), original);
+    let export = d.export([0., 0., 384., 256.], 1., 0).unwrap();
+    assert_eq!(pixel(&export, 6, 7), [255, 0, 0, 255]);
+    assert_eq!(pixel(&export, 300, 211), [0; 4]);
+    assert!(d.remove(2));
+    assert_eq!(
+        d.sync_paths(&mut s, h, [384, 256], Camera::default())
+            .unwrap()
+            .frame
+            .tiles,
+        6
+    );
+    s.render().unwrap();
+    assert!(s.pixels() == original);
+}
+
+#[test]
+fn rgba_patch_and_gradient_preserve_alpha_across_tile_boundaries() {
+    use drawing::{Paint, PaintSource};
+    let mut d = Drawing::new();
+    let mut gradient = canvas::Gradient::linear([0., 0.], [320., 0.]);
+    gradient.add_stop(0., [12, 24, 36, 255]).unwrap();
+    gradient.add_stop(1., [97, 116, 131, 255]).unwrap();
+    let mut paint = Paint::new(PaintSource::Fill(
+        box_path(0., 0., 320., 16.),
+        FillRule::Winding,
+    ));
+    paint.state.fill = canvas::Brush::Gradient(gradient);
+    d.set_paint(1, paint.clone()).unwrap();
+    let bytes = [0, 0, 0, 0, 255, 0, 0, 128];
+    d.set_paint(2, Paint::pixels([255, 4], [2, 1], &bytes).unwrap())
+        .unwrap();
+    let mut c = Canvas2D::new(320, 16).unwrap();
+    c.state = paint.state;
+    c.fill_rect([0., 0., 320., 16.]);
+    c.put_image_data([255, 4], [2, 1], &bytes).unwrap();
+    let out = d.export([0., 0., 320., 16.], 1., 0).unwrap();
+    assert_eq!(pixel(&out, 255, 4), [0; 4]);
+    assert_eq!(pixel(&out, 256, 4), [128, 0, 0, 128]);
+    let mut expected = c.get_image_data([0, 0], [320, 16]).unwrap();
+    for [r, g, b, a] in expected.as_chunks_mut::<4>().0 {
+        for channel in [r, g, b] {
+            *channel = ((u16::from(*channel) * u16::from(*a) + 127) / 255) as u8;
+        }
+    }
+    assert!(out.pixels() == expected);
+    let (mut s, h) = scene(1.);
+    let frame = d
+        .sync_paths(&mut s, h, [384, 256], Camera::default())
+        .unwrap();
+    assert_eq!(frame.bitmap_tiles, 0);
+    s.render().unwrap();
+    let replay = s.pixels().to_vec();
+    d.sync(&mut s, h, [384, 256], Camera::default()).unwrap();
+    s.render().unwrap();
+    assert!(s.pixels() == replay);
+}

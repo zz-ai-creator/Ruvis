@@ -9,7 +9,7 @@ readme.workspace = true
 description = "Retained UI engine for Rust with layout, text, accessibility, software rendering and optional GPU backends"
 keywords = ["gui", "ui", "rendering", "geometry", "no-std"]
 categories = ["gui", "no-std"]
-include = ["src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "Cargo.toml"]
+include = ["src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "LICENSE-Skia", "Cargo.toml"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -24,7 +24,7 @@ texture = []
 texture-d3d11 = ["texture", "gles", "ruvis-gles/texture-d3d11"]
 webgl2 = ["ui", "dep:ruvis-gles"]
 gles = ["desktop", "dep:ruvis-gles"]
-ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:parley", "dep:fontique", "dep:swash", "dep:unicode-segmentation"]
+ui = ["dep:ruvis-dwrite", "dep:image", "dep:taffy", "dep:resvg", "dep:parley", "dep:fontique", "dep:swash", "dep:read-fonts", "dep:unicode-segmentation"]
 desktop = ["ui", "dep:ruvis-surface-win", "dep:winit", "dep:softbuffer", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows", "dep:arboard", "dep:clipboard-win"]
 
 [target.'cfg(not(windows))'.dependencies]
@@ -53,6 +53,7 @@ accesskit = { version = "0.25.2", optional = true }
 taffy = { version = "0.16.1", optional = true, features = ["block_layout", "float_layout", "flexbox_balance"] }
 resvg = { version = "0.49", optional = true, default-features = false }
 parley = { version = "0.14", optional = true }
+read-fonts = { version = "0.47", optional = true, default-features = false }
 swash = { version = "0.2", optional = true }
 winit = { version = "0.30.13", optional = true }
 softbuffer = { version = "0.4.8", optional = true }

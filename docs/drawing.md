@@ -62,3 +62,29 @@ cargo test --locked -p ruvis --features ui --test drawing
 ```
 
 Drag a disc to move it or drag empty space to pan. Use + and - to zoom, 0 to reset. On Windows the ignored `drawing_angle` test requires ANGLE next to the executable and an explicit decimal `RUVIS_TEST_LUID`. It checks full RGB for composited tiles and interior points for direct transformed geometry at three display scales.
+
+## Retained paint operations
+
+Drawing revision 4 adds `set_paint` and `get_paint`. Paints and graphics share IDs, depth ordering, selection and removal. Use `set_paint` to replace a complete operation. Use `get` and `replace_part` for vector graphics. The paint state accepts Canvas2D brushes, pens, filters, shadow and composite modes. Spatial parameters are in world units. Store local clips in `Paint::clips`, since a clip mask from a different backing store cannot be reused.
+
+```rust
+use ruvis::ui::{Drawing, canvas::{Brush, FillRule, Gradient, PathBuilder},
+                drawing::{Paint, PaintSource}};
+
+let mut drawing = Drawing::new();
+let mut path = PathBuilder::new();
+path.move_to(8., 8.);
+path.line_to(88., 8.);
+path.line_to(48., 56.);
+path.close();
+let mut ramp = Gradient::linear([8., 8.], [88., 8.]);
+ramp.add_stop(0., [26, 99, 218, 255]).unwrap();
+ramp.add_stop(1., [20, 180, 120, 255]).unwrap();
+let mut paint = Paint::new(PaintSource::Fill(path.finish().unwrap(), FillRule::Winding));
+paint.state.fill = Brush::Gradient(ramp);
+drawing.set_paint(10, paint).unwrap();
+```
+
+Use `PaintSource::Image` for a cropped image, `Brush::Pattern` for tiling, `Paint::pixels` for a clipped RGBA replacement and `PaintSource::Clear` to erase. Register fonts before inserting text. `PaintSource::Text(value, anchor, stroke)` selects fill when stroke is false. Selection uses the unhinted outline. Text must yield a nonempty indexable outline. Cached masks use CPU glyph rasterization and GPU sampling. Vector runs evaluate coverage in the fragment shader.
+
+`sync_paths` compiles compatible operations in tile order using the same bounded paint program as Canvas2D. Nonlocal destination modes such as copy invalidate the entire viewport. Isolated groups and batches exceeding the recorder or shader limits may require software tiles. Inspect `PathFrame::bitmap_tiles`, `image_ops`, `glyph_runs` and renderer submission statistics together. See the [browser regression](canvas.md#drawing-and-canvas2d-regression).

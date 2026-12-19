@@ -138,7 +138,7 @@ fn nonlocal_replay_and_clip_scratch_do_not_leak() {
         canvas.rect([2., 2., 41., 42.]);
         canvas.clip(FillRule::Winding);
         canvas.state.shadow = Some(([4., 0.], 2., Ink::Rgb(0x003388)));
-        canvas.state.filters = vec![Effect::Blur(1.)];
+        canvas.state.filters = vec![Effect::GaussianBlur(1.)];
         canvas.fill_rect([20., 8., 39., 20.]);
         canvas.fill_rect([4., 12., 9., 11.]);
     }

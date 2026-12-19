@@ -9,7 +9,7 @@ const modes = ("source-over source-in source-out source-atop destination-over de
 const filters = ["invert(1)", "grayscale(1)", "sepia(1)", "contrast(.5)", "brightness(.5)",
   "saturate(2)", "opacity(.5)", "hue-rotate(90deg)", "blur(1px)"];
 const paint = [[1, 32, 92, 240, 255], [2, 8, 8, 48, 32]];
-const cases = {
+let cases = {
   rect: paint, clear: [...paint,[3,10,12,12,18]], pixel:[[22]],
   transform:[[4],[6,32,10],[7,.2],...paint,[5],[2,0,0,8,8]],
   clip:[[8,4,4,36,24],[8,14,8,12,8],[9],...paint],
@@ -22,8 +22,65 @@ for (const [i,name] of ["linear","radial","conic"].entries())
   cases[name] = [[11,i],[2,0,0,64,64]];
 filters.forEach((f,i) => cases["filter-"+i] = [[19,i],...paint]);
 modes.forEach((name,i) => cases[name] = [...paint,[10,i],[1,240,64,32,255],[2,32,20,48,32]]);
+if (new URLSearchParams(location.search).has("extended")) {
+  cases["text-masks"] = [[21,1]];
+  for (const [i, radius] of [.5, 1, 1.5, 2, 3, 4].entries()) {
+    cases["shadow-" + i] = [[20,radius],[1,76,161,19,255],[2,14,13,27,35]];
+    cases["gaussian-" + i] = [[19,filters.length,radius],[1,76,161,19,255],[2,14,13,27,35]];
+    filters.push("blur(" + radius + "px)");
+    cases["disc-" + i] = [[13,27,27,3+radius*4],[14]];
+    cases["rotation-" + i] = [[6,26,18],[7,radius*.2],[1,121,20,66,255],[2,0,0,32,18]];
+  }
+  for (let i = 0; i < 4; i++) {
+    cases["contrast-" + i] = [[19,3],[1,11+i,69+i,145+i,255],[2,7,9,31,26]];
+    cases["alpha-" + i] = [[19,6],[1,11+i,69+i,145+i,255],[2,7,9,31,26]];
+  }
+}
+if (new URLSearchParams(location.search).has("strikes")) {
+  for (const size of [14,18,24,32]) for (const ch of "RHoiuvs") {
+    for (let phase = 0; phase < 4; ++phase) {
+      cases[`strike-${size}-${ch}-${phase}`] = [[23,ch.codePointAt(0),size,6+phase/4,40]];
+    }
+  }
+}
+const suite=new URLSearchParams(location.search).get("rgba");
+const rgba=suite!==null, wide=rgba && suite!=="base";
+const holdout=wide && window.holdout;
+const [width,height]=holdout?holdout.size:wide?[288,144]:[96,64];
+const scale=wide?Number(suite):1;
+const W=width*scale, H=height*scale;
+if(holdout) cases=holdout.cases;
+else if(wide) {
+  const red=[1,218,47,103,137], blue=[1,29,114,241,171], green=[1,15,224,76,89];
+  const layers=[red,[2,22,17,192,89],blue,[2,100,43,168,92]];
+  const ring=[[8,15,9,260,130],[8,45,32,201,73]];
+  const star=Array.from({length:14},(_,i)=>{
+    const a=Math.PI*i/7,r=i%2?27:67;
+    return [i?25:16,139+1.8*r*Math.cos(a),72+r*Math.sin(a)];
+  });
+  cases={
+    transparent:[[1,12,89,220,0],[2,10,9,266,118]],
+    translucent:[red,[2,4,7,276,131]],
+    overlap:[...layers,green,[2,61,50,204,34]],
+    erase:[...layers,[3,118,56,148,39]],
+    multiply:[red,[2,12,13,162,93],[10,11],blue,[2,99,38,171,94]],
+    sourceIn:[red,[2,10,7,251,129],[10,1],blue,[2,124,18,77,113]],
+    opacity:[[12,.625],...layers],
+    star:[...star,[26],[14]],
+    cubic:[[16,8,76],[29,273,73],[28,70,-59,184,193],[25,255,128],[25,36,116],[26],[14]],
+    holes:[...ring,[14]],
+    nested:[[4],[6,124,64],[7,.27],[4],[27,1.25,.75],[6,-48,-40],[2,0,0,96,80],[5],[5],[2,4,6,12,8]],
+    reflected:[[4],[6,263,30],[27,-1,1],[4],[6,20,8],[7,.12],[2,0,0,191,64],[5],[5]],
+    tileDisc:[[13,128,79,62],[14]],
+    tileClip:[...ring,[9],red,[2,8,6,272,135]],
+    tileShadow:[[20,4],[1,76,161,19,255],[2,115,24,141,101]],
+    tileGradient:[[6,104,0],[11,0],[2,-90,12,258,120]]
+  };
+}
 function reference(commands) {
-  const c = new OffscreenCanvas(96,64).getContext("2d");
+  const c = new OffscreenCanvas(W,H).getContext("2d");
+  c.scale(scale,scale);
+  let end;
   for (const [op,x,y,w,h] of commands) {
     switch (op) {
       case 1: c.fillStyle = `rgba(${x},${y},${w},${h/255})`; break;
@@ -45,6 +102,11 @@ function reference(commands) {
       case 13: c.arc(x,y,w,0,Math.PI*2); break;
       case 14: c.fill("evenodd"); break;
       case 15: c.setLineDash([6,4]); c.lineTo(x,y); c.stroke(); break;
+      case 25: c.lineTo(x,y); break;
+      case 26: c.closePath(); break;
+      case 27: c.scale(x,y); break;
+      case 28: c.bezierCurveTo(x,y,w,h,...end); break;
+      case 29: end=[x,y]; break;
       case 16: c.moveTo(x,y); break;
       case 17: c.quadraticCurveTo(x,y,w,h); break;
       case 18: {
@@ -56,22 +118,29 @@ function reference(commands) {
         break;
       }
       case 19: c.filter = filters[x]; break;
-      case 20: c.shadowColor = "#123456"; c.shadowBlur = x; c.shadowOffsetX=8; c.shadowOffsetY=4; break;
+      case 20: c.shadowColor = "#123456"; c.shadowBlur = x*scale; c.shadowOffsetX=8*scale; c.shadowOffsetY=4*scale; break;
       case 21: c.font="18px Inter"; c.fillText("Ruvis",6,24); c.strokeText("Ruvis",6,50); break;
+      case 23: c.font=y+"px Inter"; c.fillText(String.fromCodePoint(x),w,h); break;
       case 22: c.putImageData(new ImageData(new Uint8ClampedArray([255,0,0,255]),1),3,5); break;
       default: throw Error("Unknown command");
     }
   }
+  if(rgba) return c.getImageData(0,0,W,H).data;
   c.resetTransform();
   const out=new OffscreenCanvas(96,64).getContext("2d");
   out.fillStyle="white"; out.fillRect(0,0,96,64); out.drawImage(c.canvas,0,0);
   return out.getImageData(0,0,96,64).data;
 }
-function encode(pixels) {return btoa(String.fromCharCode(...pixels))}
-function capture(gpu) {
+function encode(pixels) {
+  let binary="";
+  for(let i=0;i<pixels.length;i+=32768)
+    binary+=String.fromCharCode(...pixels.subarray(i,i+32768));
+  return btoa(binary);
+}
+function capture(gpu, drawing=false) {
   return new Promise((resolve,reject)=>{
     const node=document.body.appendChild(document.createElement("canvas"));
-    node.width=96; node.height=64;
+    node.width=W; node.height=H;
     const canvas=node.transferControlToOffscreen();
     const worker=new Worker("./worker.js",{type:"module"});
     const frames={};
@@ -82,7 +151,7 @@ function capture(gpu) {
       else {frames[data.name]={...data,pixels:encode(data.pixels)};return}
       worker.terminate();
     };
-    worker.postMessage({canvas,gpu,cases},[canvas]);
+    worker.postMessage({canvas,gpu,cases,drawing,width,height,scale,rgba},[canvas]);
   });
 }
 window.results=(async()=>{
@@ -95,6 +164,28 @@ window.results=(async()=>{
   }
   const software=await capture(false), gpu=await capture(true);
   document.querySelector("output").value=Object.keys(web).length+" cases · "+gpu.renderer;
-  return {web,software,gpu};
+  const metrics = new OffscreenCanvas(1,1).getContext("2d");
+  metrics.font="18px Inter";
+  const extra={};
+  if(rgba || new URLSearchParams(location.search).has("drawing")){
+    extra.excluded={};
+    extra.drawingSoftware=await capture(false,true);
+    extra.drawingGpu=await capture(true,true);
+  }
+  if(rgba) {
+    const compress=async encoded=>{
+      const bytes=Uint8Array.fromBase64(encoded);
+      const stream=new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate"));
+      return encode(new Uint8Array(await new Response(stream).arrayBuffer()));
+    };
+    for(const name of Object.keys(web)){
+      web[name]=await compress(web[name]);
+      for(const backend of [software,gpu,extra.drawingSoftware,extra.drawingGpu]){
+        const frame=backend.frames[name];
+        frame.pixels=await compress(frame.pixels);
+      }
+    }
+  }
+  return {...extra,web,software,gpu,W,H,scale,textWidth:metrics.measureText("Ruvis").width};
 })();
 </script>

@@ -62,3 +62,29 @@ cargo test --locked -p ruvis --features ui --test drawing
 ```
 
 拖动圆盘可移动对象，拖动空白处可平移。按 + 和 - 缩放，按 0 重置。Windows 的可选 `drawing_angle` 测试需要将 ANGLE 放在测试程序旁，并通过 `RUVIS_TEST_LUID` 指定十进制适配器 LUID。它对三档显示比例检查图块合成的整图 RGB，并验证直接变换矢量的内外采样点。
+
+## 保留绘制操作
+
+Drawing 第 4 版增加 `set_paint` 和 `get_paint`。绘制操作与普通图形共用 ID、层级顺序、选择和删除机制。使用 `set_paint` 替换完整操作。普通矢量图形仍用 `get` 和 `replace_part`。绘制状态支持 Canvas2D 的画笔、描边、滤镜、阴影和合成模式。空间参数使用世界坐标单位。局部裁剪路径放在 `Paint::clips`，其他画布的像素遮罩无法直接复用。
+
+```rust
+use ruvis::ui::{Drawing, canvas::{Brush, FillRule, Gradient, PathBuilder},
+                drawing::{Paint, PaintSource}};
+
+let mut drawing = Drawing::new();
+let mut path = PathBuilder::new();
+path.move_to(8., 8.);
+path.line_to(88., 8.);
+path.line_to(48., 56.);
+path.close();
+let mut ramp = Gradient::linear([8., 8.], [88., 8.]);
+ramp.add_stop(0., [26, 99, 218, 255]).unwrap();
+ramp.add_stop(1., [20, 180, 120, 255]).unwrap();
+let mut paint = Paint::new(PaintSource::Fill(path.finish().unwrap(), FillRule::Winding));
+paint.state.fill = Brush::Gradient(ramp);
+drawing.set_paint(10, paint).unwrap();
+```
+
+用 `PaintSource::Image` 裁切图片，用 `Brush::Pattern` 平铺，用 `Paint::pixels` 在指定区域覆盖 RGBA 数据，用 `PaintSource::Clear` 清除。插入文字前先注册字体。`PaintSource::Text(value, anchor, stroke)` 的最后一个参数为假时填充，为真时描边。文字需要有可索引的非空轮廓。选区使用未微调轮廓。缓存遮罩由 CPU 生成、GPU 采样，矢量文字由片元着色器计算覆盖率。
+
+`sync_paths` 按图块内的绘制顺序编译操作，与 Canvas2D 共用有容量上限的绘制程序。复制等影响源图形范围外像素的合成操作会使整个视口失效。隔离组和超过记录或着色器上限的批次可能回退到软件图块。核验时结合 `PathFrame::bitmap_tiles`、`image_ops`、`glyph_runs` 和渲染器提交统计。浏览器验证流程见 [Canvas2D 回归](canvas.zh-CN.md)。

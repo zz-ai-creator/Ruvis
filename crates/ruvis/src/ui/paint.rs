@@ -65,8 +65,7 @@ pub(super) fn mix_ink(a: Ink, b: Ink, t: f32, accent: u32) -> Ink {
 fn gradient_threshold(x: i32, y: i32, tile: i32) -> f32 {
     let y = y.rem_euclid(tile - 2);
     let y = if y == tile - 3 { y + 2 } else { y };
-    let bits = |n: i32| ((n & 1) << 4) | ((n & 2) << 1) | ((n & 4) >> 2);
-    primitives::tables::DITHER[(bits(x) | (bits(y) << 1)) as usize]
+    super::primitives::gradient_threshold(x, y)
 }
 
 impl BackgroundGradient {
@@ -299,6 +298,36 @@ fn resolve_channel(channel: u8, coverage: f32, alpha: u8) -> u32 {
     } else {
         quantize_channel(value, 0.5)
     }
+}
+
+#[cfg(test)]
+use super::primitives::mesh_unorm8;
+
+/// Apply fractional mesh coverage to premultiplied RGBA before blending.
+/// The supplied coverage is in [0, 1], without an intermediate A8 conversion.
+pub(super) fn mesh_source(src: [u8; 4], coverage: f32) -> [u8; 4] {
+    src.map(|channel| super::primitives::truncate_unorm8((channel as f32 / 255.) * coverage))
+}
+
+/// Source-over with A8 geometric coverage. Inputs and output are premultiplied.
+/// Retain both coverage and source opacity until the final channel rounding.
+/// Other blend modes require their own compositing equations.
+pub(super) fn source_over_a8(
+    dst: sk::PremultipliedColorU8,
+    src: sk::PremultipliedColorU8,
+    coverage: u8,
+) -> sk::PremultipliedColorU8 {
+    let mask = u32::from(coverage);
+    let inv = 255 * 255 - mask * u32::from(src.alpha());
+    let mix =
+        |d: u8, s: u8| ((u32::from(d) * inv + u32::from(s) * mask * 255 + 32512) / 65025) as u8;
+    sk::PremultipliedColorU8::from_rgba(
+        mix(dst.red(), src.red()),
+        mix(dst.green(), src.green()),
+        mix(dst.blue(), src.blue()),
+        mix(dst.alpha(), src.alpha()),
+    )
+    .unwrap()
 }
 
 fn blend_single(dst: &mut u32, src: [u8; 4], coverage: f32) {
@@ -1370,6 +1399,17 @@ impl Scene {
         let mut skip = first;
 
         let stride = self.width as usize;
+        // GPU tiles include a guard texel on either side and are rounded
+        // up in blocks of 32. Wide surfaces split horizontally.
+        let width = if self.width > 1280 {
+            self.width.div_ceil(2)
+        } else {
+            self.width
+        };
+        let arc_tile = [
+            ((width + 2).div_ceil(32) * 32).min(self.width.div_ceil(64) * 64) as f32,
+            ((self.height.div_ceil(4) + 2).div_ceil(32) * 32).clamp(256, 512) as f32,
+        ];
         let tile = (self.height.div_ceil(128) * 32).clamp(256, 512) as i32;
         let [left, top, right, bottom] = area.edges();
         let base = match self.nodes[&self.root].visual {
@@ -2008,6 +2048,7 @@ impl Scene {
                                     p.x,
                                     p.y,
                                     d,
+                                    arc_tile,
                                 )
                             } else {
                                 coverage::edge(d)
@@ -2059,6 +2100,7 @@ impl Scene {
                                 p.x,
                                 p.y,
                                 d,
+                                arc_tile,
                             )
                         } else {
                             coverage::edge(d)
@@ -2092,7 +2134,13 @@ impl Scene {
                             continue;
                         }
                         if cover > 0. && cover < 1. {
-                            blend_single(dst, premultiplied(ink, self.accent, 1.), cover);
+                            let color = premultiplied(ink, self.accent, 1.);
+                            if stroke == 0. && radii != [radii[0]; 4] {
+                                let src = mesh_source(color, cover);
+                                blend_premul(dst, src, 1., 255 - u32::from(src[3]));
+                            } else {
+                                blend_single(dst, color, cover);
+                            }
                         } else {
                             blend(dst, ink, self.accent, cover);
                         }
@@ -2591,6 +2639,94 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mesh_quantization_respects_grid_boundaries() {
+        for code in 0..255 {
+            let threshold = (code as f32 + 0.5) / 255.;
+            // The transition approaches the grid point from below.
+            let binade = f32::from_bits(threshold.next_down().to_bits() & 0x7f80_0000);
+            let step = binade.max(1. / 16.) / 16384.;
+            let upper = (threshold / step).ceil() * step;
+            let transition = if binade < 1. / 16. {
+                upper
+            } else {
+                upper - step / 128.
+            };
+            assert_eq!(super::mesh_unorm8(transition.next_down()), code as u8);
+            assert_eq!(super::mesh_unorm8(transition), code as u8 + 1);
+        }
+    }
+
+    #[test]
+    fn a8_source_over_rounds_translucent_channels_once() {
+        use super::sk::PremultipliedColorU8 as Color;
+        let dst = Color::from_rgba(0, 0, 128, 128).unwrap();
+        let src = Color::from_rgba(128, 0, 0, 128).unwrap();
+        assert_eq!(super::source_over_a8(dst, src, 0), dst);
+        assert_eq!(
+            super::source_over_a8(dst, src, 128),
+            Color::from_rgba(64, 0, 96, 160).unwrap()
+        );
+        assert_eq!(
+            super::source_over_a8(dst, src, 255),
+            Color::from_rgba(128, 0, 64, 192).unwrap()
+        );
+        for mask in 0..=255u8 {
+            let opaque = Color::from_rgba(255, 0, 0, 255).unwrap();
+            let pixel = super::source_over_a8(dst, opaque, mask);
+            assert_eq!(pixel.red(), mask);
+            assert_eq!(
+                pixel.blue(),
+                ((128 * (255 - u32::from(mask)) + 127) / 255) as u8
+            );
+        }
+    }
+
+    #[test]
+    fn full_precision_mesh_output_truncates_before_unorm_conversion() {
+        for code in 0..255 {
+            let threshold = (code as f32 + 0.5) / 255.;
+            let binade = f32::from_bits(threshold.next_down().to_bits() & 0x7f80_0000);
+            let step = binade.max(1. / 16.) / 16384.;
+            let boundary = (threshold / step).ceil() * step;
+            assert_eq!(
+                super::mesh_source([255; 4], boundary.next_down()),
+                [code; 4]
+            );
+            assert_eq!(super::mesh_source([255; 4], boundary), [code + 1; 4]);
+        }
+    }
+
+    #[test]
+    fn mesh_source_uses_fixed_spacing_in_dark_range() {
+        // Adjacent grid points bracketing each half-code boundary.
+        let step = 1. / 262144.;
+        for code in 0..15u8 {
+            let threshold = (code as f32 + 0.5) / 255.;
+            let lower = (threshold / step).floor() * step;
+            assert_eq!(super::mesh_source([255; 4], lower), [code; 4]);
+            assert_eq!(super::mesh_source([255; 4], lower + step), [code + 1; 4]);
+        }
+    }
+
+    #[test]
+    fn mesh_source_preserves_endpoints_and_premultiplication() {
+        for alpha in 0..=255u8 {
+            let src = [alpha, alpha / 2, 0, alpha];
+            assert_eq!(super::mesh_source(src, 0.), [0; 4]);
+            assert_eq!(super::mesh_source(src, 1.), src);
+            let mut previous = 0;
+            for n in 0..=256 {
+                let [r, g, b, a] = super::mesh_source(src, n as f32 / 256.);
+                assert!(a >= previous && a <= alpha);
+                assert_eq!(r, a);
+                assert!(g <= r);
+                assert_eq!(b, 0);
+                previous = a;
+            }
+        }
+    }
+
     #[test]
     fn dither_is_balanced_and_repeats_across_tiles() {
         let mut seen = [false; 64];

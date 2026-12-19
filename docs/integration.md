@@ -27,10 +27,10 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | stacking | 1 | `ui` provides `Scene::set_z_index(handle, i32)`, initially zero. | Painting, hit testing and Tab traversal follow the display list. |
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `desktop`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
-| vector | 1 | [Visual::Vector](vectors.md) | Geometry, paint, transforms and path hits |
+| vector | 2 | [Visual::Vector](vectors.md) | Geometry, paint, transforms and path hits |
 | path-submission | 2 | [Drawing models and renderers](path-submission.md) | Path packets, ordered segments and tile fallback |
-| canvas2d | 4 | [Immediate drawing with Canvas2D](canvas.md) | Paths, text, images, compositing and pixel access |
-| drawing | 2 | [Indexed drawings and editor viewports](drawing.md) | Retained objects, camera, selection, effects and tile updates |
+| canvas2d | 6 | [Immediate drawing with Canvas2D](canvas.md) | Paths, text, images, compositing and pixel access |
+| drawing | 4 | [Indexed drawings and editor viewports](drawing.md) | Retained objects, camera, selection, effects and tile updates |
 | affine-matrix | 1 | [Indexed drawings and editor viewports](drawing.md) | Inherited logical matrices and bidirectional point mapping |
 | region-export | 1 | [Indexed drawings and editor viewports](drawing.md) | Transparent world regions, RGBA8 and PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.md) | Visible slots, merged ranges, selection and table semantics |

@@ -2333,6 +2333,7 @@ dependencies = [
  "image",
  "moxcms",
  "parley",
+ "read-fonts",
  "resvg",
  "ruvis-accesskit-windows",
  "ruvis-dwrite",

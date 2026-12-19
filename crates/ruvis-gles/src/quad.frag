@@ -85,7 +85,8 @@ highp float componentAt(highp ivec2 pos) {
     return uintBitsToFloat(b.x | (b.y<<8u) | (b.z<<16u) | (b.w<<24u));
 }
 float pathCoverage() {
-    vec2 local=vec2(dot(c1.xyz,vec3(pixel,1.)),dot(axis.xyz,vec3(pixel,1.)));
+    vec3 center=vec3(floor(pixel)+.5,1.);
+    vec2 local=vec2(dot(c1.xyz,center),dot(axis.xyz,center));
     if(any(lessThan(local,vec2(0)))||any(greaterThanEqual(local,box.zw-box.xy))) return 0.;
     mat2 basis=mat2(radii.x,border.x,radii.y,border.y);
     vec2 p=basis*(local/mode.z)+vec2(radii.z,border.z);
@@ -121,8 +122,7 @@ float pathCoverage() {
     }
     return sum;
 }
-#ifdef RUVIS_CANVAS
-// Isolated canvas program. Addresses are vec4 indices in the byte atlas.
+// Shared device-space boundary and color evaluation. Addresses are vec4 indices in the byte atlas.
 highp ivec2 addressOf(highp int i) {
     highp int w=int(data.z);
     return ivec2(data.xy)+ivec2(i%w,i/w);
@@ -133,10 +133,163 @@ vec4 recordAt(highp int i) {
 }
 vec4 quantize8(vec4 v){return floor(clamp(v,0.,1.)*255.+.5)/255.;}
 vec4 premul(vec4 v){return vec4(v.rgb*v.a,v.a);}
-float coverageAt(highp int i,vec2 p){
+float cross2(vec2 a,vec2 b){return a.x*b.y-a.y*b.x;}
+float area2(vec2 a,vec2 b,vec2 c){return cross2(b-a,c-a);}
+bool scanBefore(vec2 a,vec2 b){return a.y<b.y||(a.y==b.y&&a.x<b.x);}
+// Split each coefficient into two 12-bit significands so the partial
+// products preserve subpixel offsets before the final addition.
+float planeDot(vec2 gradient,vec2 delta){
+    vec2 high=uintBitsToFloat(floatBitsToUint(gradient)&uvec2(0xfffff000u));
+    vec2 low=gradient-high;
+    return dot(high,delta)+dot(low,delta);
+}
+float stripTriangle(vec2 p,vec2 a,vec2 b,vec2 c,float alpha,int planes){
+    vec3 h=vec3(alpha,alpha,1.-alpha);
+    if(scanBefore(b,a)&&scanBefore(b,c)){
+        vec2 q=a;a=b;b=c;c=q;h=h.yzx;
+    }else if(scanBefore(c,a)){
+        vec2 q=c;c=b;b=a;a=q;h=h.zxy;
+    }
+    vec2 u=b-a,v=c-a,w=p-a;
+    float den=cross2(u,v);
+    vec2 xy=vec2(cross2(w,v),cross2(u,w))*sign(den);
+    if(den==0.||min(xy.x,xy.y)<0.||xy.x+xy.y>abs(den)) return -1.;
+    vec4 gradients=recordAt(planes);
+    vec2 sPlane=gradients.xy,tPlane=gradients.zw;
+    float s=planeDot(sPlane,w);
+    float t=planeDot(tPlane,w);
+    return clamp(h.x+s*(h.y-h.x)+t*(h.z-h.x),0.,1.);
+}
+bool ownsEdge(vec2 p,vec2 u,vec2 v,vec2 w){
+    vec2 e=v-u;
+    return area2(u,v,p)!=0.||((e.y<0.||(e.y==0.&&e.x>0.))==(area2(u,v,w)>0.));
+}
+bool meshOwns(vec2 p,vec2 a,vec2 b){
+    vec2 e=b-a;
+    float s=cross2(e,p-a);
+    return s>0. || (s==0. && (e.y<0. || (e.y==0. && e.x>0.)));
+}
+float stripCoverage(vec2 p){
+    bool mesh=all(equal(recordAt(0),vec4(0.))) && all(equal(recordAt(1),vec4(0.)));
+    bool fill=false;
+    for(highp int i=0;i<int(data.w);i+=4){
+        vec4 ab=recordAt(i),cd=recordAt(i+1);
+        if(mesh){
+            vec2 a=ab.xy,b=ab.zw,c=cd.xy;
+            if(meshOwns(p,a,b)&&meshOwns(p,b,c)&&meshOwns(p,c,a)){
+                vec4 g=recordAt(i+3);
+                vec2 w=p-a;
+                return clamp(cd.z+planeDot(g.xy,w)*(cd.w-cd.z)+planeDot(g.zw,w)*(recordAt(i+2).x-cd.z),0.,1.);
+            }
+            continue;
+        }
+        vec2 a=ab.xy,b=ab.zw,c=cd.xy,d=cd.zw;
+        if((c.y>p.y)!=(d.y>p.y) && (area2(c,d,p)>0.)==(d.y>c.y)) fill=!fill;
+        if(p.y<min(min(a.y,b.y),min(c.y,d.y))||p.y>max(max(a.y,b.y),max(c.y,d.y))) continue;
+        if(!ownsEdge(p,b,c,a)||!ownsEdge(p,d,a,c))continue;
+        bool second=area2(a,c,p)==0. && ((c.y>a.y)==(area2(a,b,c)<0.));
+        float t=second?-1.:stripTriangle(p,a,b,c,0.,i+2);
+        if(t>=0.)return t;
+        t=stripTriangle(p,c,d,a,1.,i+3);
+        if(t>=0.)return t;
+    }
+    return float(fill);
+}
+float implicitCoverage(int i,vec2 p){
+    vec4 b=recordAt(i+1);
+    {
+        vec2 q=p-b.yz;
+        vec4 basis=recordAt(i+2);
+        float d;
+        if(b.x==1.){
+            vec2 center=roundEven(b.yz*256.)/256.;
+            q=p-center;
+            for(int j=0;j<8;j++){
+                vec4 s=recordAt(i+3+j),t=recordAt(i+3+(j+1)%8);
+                vec2 a=s.xy-center,c=t.xy-center;
+                vec2 weights=vec2(cross2(q,c),cross2(a,q));
+                if(all(greaterThanEqual(weights,vec2(0.)))){
+                    vec4 o=vec4(center,0.,0.);
+                    if(scanBefore(t.xy,s.xy)&&scanBefore(t.xy,o.xy)){
+                        vec4 tmp=s;s=t;t=o;o=tmp;
+                    }else if(scanBefore(o.xy,s.xy)){
+                        vec4 tmp=o;o=t;t=s;s=tmp;
+                    }
+                    vec4 g=recordAt(i+11+j);
+                    vec2 w=p-s.xy;
+                    vec2 uv=s.zw+planeDot(g.xy,w)*(t.zw-s.zw)+planeDot(g.zw,w)*(o.zw-s.zw);
+                    return clamp((basis.x+.5)*(1.-length(uv)),0.,1.);
+                }
+            }
+            return 0.;
+        }else if(b.x==2.){
+            vec2 lo=min(basis.xy,vec2(0.))+min(basis.zw,vec2(0.));
+            vec2 hi=max(basis.xy,vec2(0.))+max(basis.zw,vec2(0.));
+            vec2 dist=clamp(q-lo+.5,0.,1.)+clamp(hi-q+.5,0.,1.)-1.;
+            float winding=sign(cross2(basis.xy,basis.zw)),f=b.w>0.?dist.x*dist.y:1.;
+            for(int j=0;j<4;j++){
+                vec4 s=recordAt(i+3+j),t=recordAt(i+3+(j+1)%4);
+                vec2 a=s.xy,h=t.xy,c=t.zw,l=s.zw;
+                float outer=area2(a,h,p);
+                if(winding*outer<=0.)return 0.;
+                if(winding*area2(l,c,p)>=0.)continue;
+                bool first=j==1?winding*area2(a,c,p)<=0.:winding*area2(h,l,p)>=0.;
+                float value=first?outer/area2(a,h,j==1?c:l):1.-area2(c,l,p)/area2(c,l,j==1?a:h);
+                f=min(f,value);
+            }
+            return clamp(f,0.,1.);
+        }else{
+            for(int j=0;j<3;j++){
+                vec4 a=recordAt(i+5+j);
+                vec4 h=recordAt(i+(j==0?3:5))-a;
+                vec4 l=recordAt(i+(j==2?6:4))-a;
+                float det=cross2(h.xy,l.xy);
+                if(det==0.)continue;
+                vec2 delta=p-a.xy;
+                vec2 w=vec2(cross2(delta,l.xy),cross2(h.xy,delta))/det;
+                if(min(w.x,w.y)<0.||w.x+w.y>1.)continue;
+                vec2 uv=a.zw+w.x*h.zw+w.y*l.zw;
+                vec2 gradient=2.*uv.x*vec2(h.z,l.z)-vec2(h.w,l.w);
+                float magnitude=length(gradient.x*l.xy-gradient.y*h.xy)/abs(det);
+                return clamp(.5+(uv.y-uv.x*uv.x)/magnitude,0.,1.);
+            }
+            float u=dot(q,basis.xy),v=dot(q,basis.zw);
+            if(u<0.||u>1.||u>=v)return 0.;
+            d=(u-v)/length(basis.xy-basis.zw);
+        }
+        return clamp(.5+d,0.,1.);
+    }
+}
+float meshChannel(float v,bool guard){
+    v=clamp(v,0.,1.);
+    uint b=floatBitsToUint(v);
+    float product=v<.0625?floor(v*262144.)/262144.:
+        uintBitsToFloat((guard?b+3u+((b>>3u)&1u):b)&~511u);
+    return roundEven(product*255.)/255.;
+}
+vec4 meshPixel(vec4 v,bool guard){
+    return vec4(meshChannel(v.r,guard),meshChannel(v.g,guard),meshChannel(v.b,guard),meshChannel(v.a,guard));
+}
+vec4 meshPixel(vec4 v){return meshPixel(v,true);}
+#ifdef RUVIS_CANVAS
+float coverageAt(int i,vec2 p){
     vec4 b=recordAt(i+1);
     if(any(lessThan(p,b.xy-.5))||any(greaterThan(p,b.zw+.5)))return 0.;
     vec4 head=recordAt(i);
+    if(head.w>0.){
+        vec2 span=min(min(p+.5-b.xy,b.zw-p+.5),b.zw-b.xy);
+        float cov=clamp(min(span.x,span.y),0.,1.);
+        if(head.w<2.||cov<=0.||cov>=1.||any(lessThanEqual(b.zw-b.xy,vec2(1.))))return cov;
+        vec4 o=b+vec4(-.5,-.5,.5,.5),h=b-vec4(-.5,-.5,.5,.5);
+        vec2 a,d,c,e;int base=i+2;
+        if(cov==b.z-p.x+.5){base+=4;a=o.zy;d=o.zw;c=h.zw;e=h.zy;}
+        else if(cov==p.y+.5-b.y){base+=2;a=o.zy;d=o.xy;c=h.xy;e=h.zy;}
+        else if(cov==b.w-p.y+.5){base+=6;a=o.xw;d=o.zw;c=h.zw;e=h.xw;}
+        else{a=o.xy;d=o.xw;c=h.xw;e=h.xy;}
+        bool second=area2(a,c,p)==0. && ((c.y>a.y)==(area2(a,d,c)<0.));
+        float s=second?-1.:stripTriangle(p,a,d,c,0.,base);
+        return s>=0.?s:max(0.,stripTriangle(p,c,e,a,1.,base+1));
+    }
     vec4 jitter=vec4(-.375,-.125,.125,.375);
     vec4 counts[4];
     for(int j=0;j<4;j++) counts[j]=vec4(0.);
@@ -162,7 +315,15 @@ vec4 bitmapAt(vec4 b,float tiling,vec2 p){
     if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,b.yz)))return vec4(0.);
     return texelFetch(source,addressOf(int(b.x)*4+int(p.x)+int(p.y)*int(b.y)),0);
 }
-vec4 brushAt(highp int i,float kind,vec2 p){
+int orderedBits(int n){return ((n&1)<<4)|((n&2)<<1)|((n&4)>>2);}
+vec4 gradientPixel(vec4 v,vec2 p,float coverage){
+    ivec2 cell=ivec2(floor(p));
+    int order=orderedBits(cell.x)|(orderedBits(cell.y)<<1);
+    float threshold=floor((float(order)+.5)*255./64.+.5)/255.;
+    if(coverage<1.)return meshPixel(premul(vec4(clamp(v.rgb+(threshold-.5)/255.,0.,1.),v.a))*coverage,false);
+    return premul(vec4(meshPixel(v+vec4((threshold-.5)/255.)).rgb,quantize8(v).a));
+}
+vec4 brushAt(highp int i,float kind,vec2 p,float coverage){
     vec4 b=recordAt(i+3);
     if(kind==0.)return premul(b);
     vec4 x=recordAt(i+1),y=recordAt(i+2);
@@ -177,7 +338,9 @@ vec4 brushAt(highp int i,float kind,vec2 p){
     float t;
     if(kind==1.){
         if(dot(d,d)==0.)return vec4(0.);
+        // Same stop selection as Skia's linear gradient layout.
         t=dot(v,d)/dot(d,d);
+        if(recordAt(i+5).z>0.)t+=1e-5;
     }else if(kind==2.){
         vec2 radius=recordAt(i+4).xy;
         float r=radius.x,dr=radius.y-r;
@@ -203,18 +366,33 @@ vec4 brushAt(highp int i,float kind,vec2 p){
         highp int addr=int(stops.x)+2*k;
         float at=recordAt(addr).x;
         vec4 col=recordAt(addr+1);
-        if(t<at)return premul(quantize8(k==0?col:mix(prev,col,(t-last)/(at-last))));
+        if(t<at){
+            vec4 v=k==0?col:mix(prev,col,(t-last)/(at-last));
+            return stops.z>0.?gradientPixel(v,p,coverage):premul(quantize8(v));
+        }
         prev=col;last=at;
     }
-    return premul(prev);
+    return coverage<1.?gradientPixel(prev,p,coverage):premul(prev);
 }
 vec4 sourceAt(highp int i,vec4 head,vec4 path,vec4 fx,vec2 p){
     float coverage=coverageAt(int(path.x),p);
     if(coverage==0.)return vec4(0.);
-    vec4 s=quantize8(quantize8(quantize8(brushAt(i,head.y,p))*coverage)*head.z);
+
+    bool gradientEdge=head.y>=1.&&head.y<=3.&&coverage<1.&&recordAt(i+5).z>0.&&recordAt(int(path.x)).w>0.;
+    vec4 ink=brushAt(i,head.y,p,gradientEdge?coverage:1.);
+    if(gradientEdge)coverage=1.;
+    if(head.y==0. && path.w==0. && fx.y==0. && recordAt(int(path.x)).w>0.)
+        return meshPixel(recordAt(i+4)*coverage,false);
+    vec4 s=quantize8(quantize8(quantize8(ink)*coverage)*head.z);
     for(highp int k=0;k<int(path.w)&&s.a>0.;k++){
         highp int a=int(fx.x)+k*5;
         vec4 v=vec4(s.rgb/s.a,s.a);
+        if((int(fx.w)&(1<<k))!=0){
+            vec4 bytes=floor(v*255.+.5);
+            vec4 channels=floor(clamp(bytes*recordAt(a)+255.*recordAt(a+1),0.,255.));
+            s=quantize8(premul(channels/255.));
+            continue;
+        }
         vec4 u=vec4(dot(recordAt(a),v),dot(recordAt(a+1),v),dot(recordAt(a+2),v),dot(recordAt(a+3),v))+recordAt(a+4);
         s=quantize8(premul(clamp(u,0.,1.)));
     }
@@ -226,22 +404,52 @@ float weight(float x,float r){
     float n=r*2.+1.,k=3.*r-abs(x);
     return (triCount(k)-3.*triCount(k-n))/(n*n*n);
 }
+float integralAt(vec4 table,float d,float sigma){
+    float p=clamp((.5+d/(6.*sigma))*(-table.w)-.5,0.,-table.w-1.);
+    int i=int(p);
+    float phase=roundEven(fract(p)*256.)/256.;
+    return mix(recordAt(int(table.z)+i).x,recordAt(int(table.z)+min(i+1,int(-table.w)-1)).x,phase);
+}
 vec4 filteredAt(highp int i,vec4 head,vec4 path,vec4 fx,vec2 p){
     float radius=max(fx.y,fx.z);
     vec2 q=fx.z>=0.?p-recordAt(i+8).xy:p;
     vec4 b=recordAt(int(path.x)+1);
     vec4 result=vec4(0.),original=vec4(0.);
     bool shadow=fx.z>=0.;
-    int support=int(radius)*3,side=2*support+1;
+    vec4 kernel=recordAt(i+8);
+    bool analytic=kernel.w<0.;
+    if(analytic){
+        float x=integralAt(kernel,q.x-b.x,radius)+integralAt(kernel,b.z-q.x,radius)-1.;
+        float y=integralAt(kernel,q.y-b.y,radius)+integralAt(kernel,b.w-q.y,radius)-1.;
+        vec4 layer=meshPixel(premul(recordAt(i+9))*(max(x,0.)*max(y,0.)),false);
+        vec4 fg=meshPixel(recordAt(i+4)*coverageAt(int(path.x),p),false);
+        return quantize8(fg+layer*(1.-fg.a));
+    }
+    bool gaussian=kernel.w>0.;
+    int support=gaussian?int(kernel.w):int(radius)*3,side=2*support+1;
     bool nearSource=all(greaterThanEqual(q,b.xy-3.*radius-.5))&&all(lessThanEqual(q,b.zw+3.*radius+.5));
     int taps=nearSource?side*side:0;
+    vec4 row=vec4(0.);
     // Share one source evaluator between the kernel and the foreground.
     for(int k=0;k<taps+(shadow?1:0);k++){
         vec2 delta=vec2(k%side-support,k/side-support);
         vec4 ink=sourceAt(i,head,path,fx,k==taps?p:q+delta);
         if(k==taps)original=ink;
+        else if(gaussian){
+            // Small kernels fit in the single-pass 2D convolution budget.
+            if(side*side<=28){
+                result+=ink*(recordAt(int(kernel.z)+k%side).x*recordAt(int(kernel.z)+k/side).x);
+                continue;
+            }
+            row+=ink*recordAt(int(kernel.z)+k%side).x;
+            if(k%side==side-1){
+                result+=meshPixel(row)*recordAt(int(kernel.z)+k/side).x;
+                row=vec4(0.);
+            }
+        }
         else result+=ink*(weight(delta.y,radius)*weight(delta.x,radius));
     }
+    if(gaussian)result=meshPixel(result,side*side>28);
     if(shadow)result=original+premul(recordAt(i+9))*result.a*(1.-original.a);
     return quantize8(result);
 }
@@ -293,6 +501,43 @@ vec4 composeAt(float op,vec4 s,vec4 d){
     else c=vec3(channel(op,x.r,y.r),channel(op,x.g,y.g),channel(op,x.b,y.b));
     return vec4(c,1.)*a*b+s*(1.-b)+d*(1.-a);
 }
+// Integrate the same weighted subscanline intervals as coverage::Strike.
+float strikeCoverage(highp int base, vec2 q, highp int rows, bool stroke){
+    vec2 row=recordAt(rows+int(q.y)).xy;
+    if(stroke){
+        vec2 edges=row;
+        highp int delta[13];
+        for(highp int j=0;j<13;j++)delta[j]=0;
+        for(highp int k=0;k<int(edges.y);k++){
+            highp ivec3 edge=ivec3(recordAt(int(edges.x)+k).xyz);
+            highp int start=4*int(q.x)-4;
+            highp int l=max(0,edge.x-start),r=min(12,edge.y-start);
+            if(l<r){
+                delta[l]+=edge.z;
+                delta[r]-=edge.z;
+            }
+        }
+        highp int area=0;
+        highp ivec3 rgb=ivec3(0);
+        for(highp int k=0;k<12;k++){
+            area+=delta[k];
+            rgb+=ivec3(recordAt(base+65+k).xyz)*min(area,255);
+        }
+        rgb=min(rgb/256,255);
+        highp int gray=(rgb.x+rgb.y+rgb.z)/3;
+        return recordAt(base+1+gray/4)[gray%4];
+    }
+
+    highp ivec3 starts=ivec3(int(q.x)*6)+ivec3(-2,0,2);
+    highp ivec3 sums=ivec3(0);
+    for(highp int k=0;k<int(row.y);k++){
+        highp ivec3 span=ivec3(recordAt(int(row.x)+k).xyz);
+        sums+=max(min(starts+6,span.y)-max(starts,span.x),0)*span.z;
+    }
+    sums=(sums*255+108)/216;
+    highp int a=(sums.x+sums.y+sums.z)/3;
+    return recordAt(base+1+a/4)[a%4];
+}
 vec4 canvasAt(vec2 p){
     vec4 dst=vec4(0.);
     highp int i=0;
@@ -305,7 +550,32 @@ vec4 canvasAt(vec2 p){
             j+=int(recordAt(j).x)+2;
         }
         if(mask>0.){
-            vec4 s=filteredAt(i,head,path,fx,p);
+            vec4 s;
+            if(recordAt(int(path.x)).z<0.){
+                highp int base=int(path.x);
+                vec4 run=recordAt(base);
+                bool stroke=run.w<0.;
+                highp int boxes=base+(stroke?77:65);
+                vec4 ink=premul(recordAt(i+3));
+                for(highp int g=0;g<int(run.x);g++){
+                    highp int idx=boxes+2*g;
+                    vec4 box=recordAt(idx);
+                    vec2 q=floor(p)-box.xy;
+                    if(q.x<0.||q.y<0.||q.x>=box.z||q.y>=box.w)continue;
+                    float a=strikeCoverage(base,q,int(recordAt(idx+1).x),stroke);
+                    dst=quantize8(ink*a+dst*(1.-a));
+                }
+                i=int(head.x);
+                continue;
+            }else if(recordAt(int(path.x)).z>0.){
+                s=meshPixel(quantize8(premul(recordAt(i+3)))*implicitCoverage(int(path.x),p));
+            }else if(head.w==11. && head.y==0. && path.w==0. && fx.y==0. && fx.z<0. && recordAt(int(path.x)).w>0. && mask==1.){
+                float cov=coverageAt(int(path.x),p);
+                vec4 ink=recordAt(i+4);
+                dst=meshPixel(mix(dst,composeAt(head.w,ink,dst),cov),false);
+                i=int(head.x);
+                continue;
+            }else s=filteredAt(i,head,path,fx,p);
             dst=quantize8(mix(dst,composeAt(head.w,s,dst),mask));
         }
         i=int(head.x);
@@ -314,7 +584,10 @@ vec4 canvasAt(vec2 p){
 }
 void main(){
     {
-        vec2 p=vec2(dot(c1.xyz,vec3(pixel,1.)),dot(axis.xyz,vec3(pixel,1.)));
+        // Interpolated varyings can drift a few ULPs across tile boundaries.
+        // Evaluate transforms at the framebuffer sample center.
+        vec3 center=vec3(floor(pixel)+.5,1.);
+        vec2 p=vec2(dot(c1.xyz,center),dot(axis.xyz,center));
         if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy)))discard;
         color=canvasAt(p)*mode.y;
         return;
@@ -323,7 +596,13 @@ void main(){
 #else
 void main(){
     if(mode.x==8.) {
-        color=c0*(mode.y*pathCoverage());
+        if(c1.w>0.){
+            vec3 pos=vec3(floor(pixel)+.5,1.);
+            vec2 p=vec2(dot(c1.xyz,pos),dot(axis.xyz,pos));
+            if(any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy)))discard;
+            float coverage=c1.w==2.?stripCoverage(p+vec2(radii.z,border.z)):implicitCoverage(-1,p);
+            color=meshPixel(c0*coverage,false)*mode.y;
+        }else color=c0*(mode.y*pathCoverage());
         return;
     }
     float opacity=mode.y;

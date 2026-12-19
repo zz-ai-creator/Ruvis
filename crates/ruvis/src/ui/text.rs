@@ -1,4 +1,5 @@
 //! Parley layout and glyph placement shared by software and GLES.
+pub(super) mod design;
 use super::{TextAlign, TextStyle};
 use parley::{FontContext, FontData, LayoutContext, StyleProperty};
 use std::{collections::HashMap, prelude::rust_2021::*};
@@ -29,9 +30,18 @@ pub(super) struct Glyph {
     pub(super) x: f32,
     pub(super) y: f32,
 }
+/// Device-space phase used for horizontal glyph strikes.
+pub(super) fn strike_x(x: f32) -> f32 {
+    (x * 4. + 0.5).floor() * 0.25
+}
+// Convert the fractional quarter phase without a potentially large
+// device offset. A sixth of a pixel is not exactly representable in f32.
+pub(super) fn fill_phase(quarter: u8) -> f32 {
+    (quarter as f32 * 1.5).round() / 6.
+}
 impl Glyph {
     pub fn physical(&self, origin: (f32, f32)) -> PhysicalGlyph {
-        let x = ((origin.0 + self.x) * 4. + 0.5).floor() as i32;
+        let x = (strike_x(origin.0 + self.x) * 4.) as i32;
         PhysicalGlyph {
             x: x.div_euclid(4),
             y: (origin.1 + self.y).round() as i32,
@@ -143,6 +153,7 @@ impl Face {
 pub(super) struct FontSystem {
     pub context: FontContext,
     fallback: String,
+    pub(super) optical_sizing: bool,
     layout: LayoutContext<()>,
     pub faces: Vec<Face>,
     #[cfg(windows)]
@@ -289,6 +300,11 @@ impl FontSystem {
                 .ranged_builder(&mut self.context, part, 1., false);
             b.push_default(parley::FontFamily::from(stack.as_str()));
             b.push_default(StyleProperty::FontSize(size));
+            if self.optical_sizing {
+                b.push_default(StyleProperty::FontVariations(
+                    parley::FontVariations::Source(std::format!("'opsz' {size}").into()),
+                ));
+            }
             b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
                 weight as f32,
             )));
@@ -502,8 +518,239 @@ impl Color {
 #[derive(Default)]
 pub(super) struct GlyphCache {
     ctx: ScaleContext,
+    pub(super) unhinted: bool,
+    pub(super) stroke: Option<swash::zeno::Stroke<'static>>,
     pub image_cache: HashMap<CacheKey, Option<Image>>,
 }
+
+// Assemble only the ink bounds. Keep the strike cache independent of paint
+// color so repeated labels and different brushes can reuse the same masks.
+impl GlyphCache {
+    pub(super) fn solid_run(
+        &mut self,
+        system: &FontSystem,
+        line: &Line,
+        origin: [f32; 2],
+        rgba: [u8; 4],
+    ) -> Option<(super::Pixmap, [f32; 2])> {
+        if self.image_cache.len() >= 256 {
+            self.image_cache.clear();
+        }
+        let mut glyphs = Vec::new();
+        let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for g in &line.glyphs {
+            let x = origin[0] + g.x;
+            let y = origin[1] - g.y;
+            if ![x, y].iter().all(|n| n.abs() < 32768.) || self.image_cache.len() >= 512 {
+                return None;
+            }
+            let mut pos = g.physical((origin[0], 0.));
+            pos.y = (y + 0.5).floor() as i32;
+            let mask = self.get_image(system, pos.cache_key)?;
+            if mask.content != Content::Mask {
+                return None;
+            }
+            let p = mask.placement;
+            if p.width == 0 || p.height == 0 {
+                continue;
+            }
+            pos.x += p.left;
+            pos.y -= p.top;
+            l = l.min(pos.x);
+            t = t.min(pos.y);
+            r = r.max(pos.x + p.width as i32);
+            b = b.max(pos.y + p.height as i32);
+            glyphs.push(pos);
+        }
+        if glyphs.is_empty() || i64::from(r - l) * i64::from(b - t) > 262144 {
+            return None;
+        }
+        let mut pixels = super::Pixmap::new((r - l) as u32, (b - t) as u32)?;
+        let [red, green, blue, alpha] = rgba;
+        let color = resvg::tiny_skia::ColorU8::from_rgba(red, green, blue, alpha).premultiply();
+        let transfer = mask_transfer([red, green, blue]);
+        for pos in glyphs {
+            let mask = self.image_cache.get(&pos.cache_key)?.as_ref()?;
+            for (row, src) in mask
+                .data
+                .chunks_exact(mask.placement.width as usize)
+                .enumerate()
+            {
+                let i = ((pos.y - t) as usize + row) * (r - l) as usize + (pos.x - l) as usize;
+                for (dst, &a) in pixels.pixels_mut()[i..].iter_mut().zip(src) {
+                    if a != 0 {
+                        *dst = super::paint::source_over_a8(*dst, color, transfer[a as usize]);
+                    }
+                }
+            }
+        }
+        Some((pixels, [l as f32, t as f32]))
+    }
+}
+
+// Skia uses three bits per component for the mask transfer functions.
+fn canonical(channel: u8) -> u8 {
+    let level = channel >> 5;
+    (level << 5) | (level << 2) | (level >> 1)
+}
+
+pub(super) fn coverage_table(channel: u8) -> &'static [u8; 256] {
+    use std::sync::OnceLock;
+    static TABLES: [OnceLock<[u8; 256]>; 8] = [const { OnceLock::new() }; 8];
+    TABLES[(channel >> 5) as usize].get_or_init(|| table(canonical(channel)))
+}
+
+// A8 strikes use luminance of the canonical paint, then select a gray table.
+// Keep cached glyphs linear so the same strike works with any paint color.
+pub(super) fn mask_transfer(rgb: [u8; 3]) -> &'static [u8; 256] {
+    let [r, g, b] = rgb.map(|v| u32::from(canonical(v)));
+    coverage_table(((54 * r + 183 * g + 19 * b) >> 8) as u8)
+}
+
+// The display transfer function acts on coverage, before compositing.
+// Blend in linear light against the complementary background, then express
+// the result as an alpha usable on an sRGB render target.
+fn table(channel: u8) -> [u8; 256] {
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let srgb = |v: f32| {
+        if v <= 0.0031308 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1. / 2.4) - 0.055
+        }
+    };
+    let fg = channel as f32 / 255.;
+    let bg = 1. - fg;
+    let (a, b) = (linear(fg), linear(bg));
+    std::array::from_fn(|i| {
+        let t = i as f32 / 255.;
+        let alpha = t + t * (1. - t) * b;
+        let v = if (fg - bg).abs() <= 1. / 255. {
+            alpha
+        } else {
+            (srgb(a * alpha + b * (1. - alpha)) - bg) / (fg - bg)
+        };
+        (v * 255.).round() as u8
+    })
+}
+/// Append a font-space contour, flipping Y only for top-down destinations.
+pub(super) fn append_outline(
+    path: &mut resvg::tiny_skia::PathBuilder,
+    outline: &swash::scale::outline::Outline,
+    [u, v]: [f32; 2],
+    vertical_scale: f32,
+) {
+    use swash::zeno::{Command, PathData};
+    for command in outline.path().commands() {
+        match command {
+            Command::MoveTo(p) => path.move_to(u + p.x, v + vertical_scale * p.y),
+            Command::LineTo(p) => path.line_to(u + p.x, v + vertical_scale * p.y),
+            Command::QuadTo(a, b) => path.quad_to(
+                u + a.x,
+                v + vertical_scale * a.y,
+                u + b.x,
+                v + vertical_scale * b.y,
+            ),
+            Command::CurveTo(a, b, c) => path.cubic_to(
+                u + a.x,
+                v + vertical_scale * a.y,
+                u + b.x,
+                v + vertical_scale * b.y,
+                u + c.x,
+                v + vertical_scale * c.y,
+            ),
+            Command::Close => path.close(),
+        }
+    }
+}
+
+// Symmetric antialiasing on a six-by-five grid. Each RGB subpixel
+// integrates one pixel of coverage, shifted horizontally by a third.
+fn fill_strike(path: resvg::tiny_skia::Path, phase: u8) -> Option<Image> {
+    use resvg::tiny_skia as sk;
+    // The quarter-pixel origin is rounded on the sample grid before
+    // translating the outline, independently of its edge coordinates.
+    let origin = fill_phase(phase);
+    let path = path.transform(sk::Transform::from_translate(origin, 0.))?;
+    let rect = path.bounds().round_out()?;
+    let left = rect.left().checked_sub(1)?;
+    let width = rect.width().checked_add(2)?;
+    let height = rect.height();
+    if width.checked_mul(height)? > 262144 {
+        return None;
+    }
+    let mut samples = sk::Mask::new(width * 6, height * 5)?;
+    let transform = sk::Transform::from_row(
+        6.,
+        0.,
+        0.,
+        5.,
+        -(left as f32) * 6.,
+        -(rect.top() as f32) * 5.,
+    );
+    if super::coverage::scan_strike(&path, &mut samples, transform).is_none() {
+        samples.fill_path(&path, sk::FillRule::Winding, false, transform);
+    }
+    let data = super::coverage::symmetric_a8(&samples);
+    Some(Image {
+        source: Source::Outline,
+        content: Content::Mask,
+        placement: swash::zeno::Placement {
+            left,
+            top: rect.top().checked_neg()?,
+            width,
+            height,
+        },
+        data,
+    })
+}
+
+// Horizontal subpixel reconstruction for path-based glyph strikes.
+// Four samples per device pixel, three adjacent pixels per filter window.
+// Coefficients from Skia SkScalerContext.cpp (see LICENSE-Skia).
+fn filtered_strike(
+    path: resvg::tiny_skia::Path,
+    phase: u8,
+    stroke: swash::zeno::Stroke<'static>,
+) -> Option<Image> {
+    use resvg::tiny_skia as sk;
+    use swash::zeno::Join;
+
+    let style = sk::Stroke {
+        width: stroke.width,
+        miter_limit: stroke.miter_limit,
+        line_join: match stroke.join {
+            Join::Round => sk::LineJoin::Round,
+            Join::Bevel => sk::LineJoin::Bevel,
+            Join::Miter => sk::LineJoin::Miter,
+        },
+        ..Default::default()
+    };
+    let outline = path
+        .stroke(&style, 1.)?
+        .transform(sk::Transform::from_translate(phase as f32 / 4., 0.))?;
+    let strike = super::coverage::Strike::new(&outline, [0, 0, 0, 255], true)?;
+    let (data, [left, top], width, height) = strike.linear_mask();
+    let placement = swash::zeno::Placement {
+        left,
+        top: top.checked_neg()?,
+        width,
+        height,
+    };
+    Some(Image {
+        source: Source::Outline,
+        content: Content::Mask,
+        placement,
+        data,
+    })
+}
+
 impl GlyphCache {
     pub fn new() -> Self {
         Self::default()
@@ -517,17 +764,45 @@ impl GlyphCache {
                     .ctx
                     .builder(face.font())
                     .size(f32::from_bits(key.font_size_bits))
-                    .hint(true)
+                    .hint(!self.unhinted)
                     .normalized_coords(&face.coords)
                     .build();
-                Render::new(&[
+                if self.unhinted
+                    && !scaler.has_color_outlines()
+                    && !scaler.has_color_bitmaps()
+                    && let Some(path) = design::instance(
+                        face.data.data.data(),
+                        face.data.index,
+                        key.glyph_id,
+                        &face.coords,
+                        f32::from_bits(key.font_size_bits),
+                        self.stroke.is_none(),
+                    )
+                    .or_else(|| {
+                        let outline = scaler.scale_outline(key.glyph_id)?;
+                        let mut builder = resvg::tiny_skia::PathBuilder::new();
+                        append_outline(&mut builder, &outline, [0., 0.], -1.);
+                        builder.finish()
+                    })
+                    && let Some(mask) = (match self.stroke {
+                        Some(stroke) => filtered_strike(path, key.phase, stroke),
+                        None => fill_strike(path, key.phase),
+                    })
+                {
+                    return Some(mask);
+                }
+                let mut render = Render::new(&[
                     Source::ColorOutline(0),
                     Source::ColorBitmap(StrikeWith::BestFit),
                     Source::Outline,
-                ])
-                .format(swash::zeno::Format::Alpha)
-                .offset(swash::zeno::Vector::new(key.phase as f32 * 0.25, 0.))
-                .render(&mut scaler, key.glyph_id)
+                ]);
+                if let Some(stroke) = self.stroke {
+                    render.style(stroke);
+                }
+                render
+                    .format(swash::zeno::Format::Alpha)
+                    .offset(swash::zeno::Vector::new(key.phase as f32 * 0.25, 0.))
+                    .render(&mut scaler, key.glyph_id)
             })
             .as_ref()
     }
@@ -587,40 +862,35 @@ impl FontSystem {
     }
 }
 
-/// Append a font-space contour, flipping Y only for top-down destinations.
-pub(super) fn append_outline(
-    path: &mut resvg::tiny_skia::PathBuilder,
-    outline: &swash::scale::outline::Outline,
-    [u, v]: [f32; 2],
-    vertical_scale: f32,
-) {
-    use swash::zeno::{Command, PathData};
-    for command in outline.path().commands() {
-        match command {
-            Command::MoveTo(p) => path.move_to(u + p.x, v + vertical_scale * p.y),
-            Command::LineTo(p) => path.line_to(u + p.x, v + vertical_scale * p.y),
-            Command::QuadTo(a, b) => path.quad_to(
-                u + a.x,
-                v + vertical_scale * a.y,
-                u + b.x,
-                v + vertical_scale * b.y,
-            ),
-            Command::CurveTo(a, b, c) => path.cubic_to(
-                u + a.x,
-                v + vertical_scale * a.y,
-                u + b.x,
-                v + vertical_scale * b.y,
-                u + c.x,
-                v + vertical_scale * c.y,
-            ),
-            Command::Close => path.close(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strike_phase_transitions_match_device_grid() {
+        let transitions: Vec<_> = (1..=32)
+            .filter(|&i| strike_x(i as f32 / 32.) != strike_x((i - 1) as f32 / 32.))
+            .collect();
+        assert_eq!(transitions, [4, 12, 20, 28]);
+        assert_eq!(strike_x(-0.125), 0.);
+        assert_eq!(strike_x(-0.375), -0.25);
+    }
+
+    #[test]
+    fn strike_transfer_uses_canonical_paint_luminance() {
+        let black = mask_transfer([0; 3]);
+        let white = mask_transfer([255; 3]);
+        assert_eq!(
+            [black[1], black[128], white[1], white[128]],
+            [1, 119, 13, 188]
+        );
+        assert_eq!(mask_transfer([167, 84, 50]), coverage_table(93));
+        for v in (0..=224).step_by(32) {
+            let curve = coverage_table(v);
+            assert_eq!((curve[0], curve[255]), (0, 255));
+            assert!(curve.is_sorted());
+        }
+    }
 
     #[test]
     fn alignment_uses_logical_line_width_before_glyph_phase_selection() {

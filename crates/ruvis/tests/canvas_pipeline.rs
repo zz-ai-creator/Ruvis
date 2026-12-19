@@ -225,6 +225,217 @@ fn repeated_batch_reuses_program_until_mutation() {
 }
 
 #[test]
+fn css_tables_and_matrix_opacity_keep_distinct_precision() {
+    let mut c = Canvas2D::new(4, 4).unwrap();
+    for (effect, expected) in [
+        (filters::css::contrast(0.5), [63, 64, 127, 255]),
+        (filters::css::brightness(0.5), [0, 0, 64, 255]),
+        (filters::css::invert(1.), [255, 254, 127, 255]),
+    ] {
+        c.reset();
+        c.state.fill = Brush::Solid([0, 1, 128, 255]);
+        c.state.filters = vec![effect];
+        c.fill_rect([0., 0., 4., 4.]);
+        assert_eq!(c.get_image_data([0, 0], [1, 1]).unwrap(), expected);
+    }
+    for (effect, alpha) in [
+        (filters::css::opacity(0.5), 127),
+        (filters::opacity(0.5), 128),
+    ] {
+        c.reset();
+        c.state.filters = vec![effect];
+        c.fill_rect([0., 0., 4., 4.]);
+        assert_eq!(c.get_image_data([1, 1], [1, 1]).unwrap()[3], alpha);
+    }
+}
+
+#[test]
+fn ordered_gradient_follows_device_coordinates_and_ignores_filter_padding() {
+    let mut g = Gradient::linear([0., 0.], [16., 0.]);
+    g.add_stop(0., [0, 0, 0, 255]).unwrap();
+    g.add_stop(1., [255, 255, 255, 255]).unwrap();
+    g.set_dither(true);
+    let mut c = Canvas2D::new(24, 16).unwrap();
+    c.state.fill = Brush::Gradient(g);
+    c.translate(4., 0.);
+    c.fill_rect([0., 0., 16., 16.]);
+    let first = c.get_image_data([4, 0], [16, 8]).unwrap();
+    assert_eq!(first, c.get_image_data([4, 8], [16, 8]).unwrap());
+    assert!(
+        first
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .any(|row| row != &first[..64])
+    );
+    c.state.shadow = Some(([3., 1.], 2., Ink::Rgba(0)));
+    c.fill_rect([0., 0., 16., 16.]);
+    assert_eq!(first, c.get_image_data([4, 0], [16, 8]).unwrap());
+}
+
+#[test]
+fn circle_path_lifetime_and_gaussian_symmetry() {
+    let mut c = Canvas2D::new(32, 32).unwrap();
+    c.arc([16., 16.], 9., 0., std::f32::consts::TAU, false)
+        .unwrap();
+    c.fill(FillRule::Winding);
+    assert_eq!(c.get_image_data([16, 16], [1, 1]).unwrap()[3], 255);
+    c.clear_rect([0., 0., 32., 32.]);
+    c.rect([13., 13., 6., 6.]);
+    c.fill(FillRule::EvenOdd);
+    assert_eq!(c.get_image_data([16, 16], [1, 1]).unwrap()[3], 0);
+    c.reset();
+    c.state.filters = vec![Effect::GaussianBlur(1.5)];
+    c.fill_rect([12., 4., 8., 24.]);
+    for x in 0..16 {
+        assert_eq!(
+            c.get_image_data([x, 16], [1, 1]).unwrap(),
+            c.get_image_data([31 - x, 16], [1, 1]).unwrap()
+        );
+    }
+}
+
+#[test]
+fn quadratic_fill_replays_with_either_winding_and_rejects_zero_area() {
+    for (first, last) in [(4., 28.), (28., 4.)] {
+        for control_y in [2., 26.] {
+            let mut expected = None;
+            for mut c in [
+                Canvas2D::new(32, 32).unwrap(),
+                Canvas2D::accelerated(32, 32).unwrap(),
+            ] {
+                c.move_to(first, 26.);
+                c.quadratic_curve_to([16., control_y], [last, 26.]);
+                c.fill(FillRule::Winding);
+                let data = c.get_image_data([0, 0], [32, 32]).unwrap();
+                if control_y == 26. {
+                    assert!(data.iter().all(|&v| v == 0));
+                } else {
+                    assert_eq!(data[(20 * 32 + 16) * 4 + 3], 255);
+                    assert_eq!(data[(8 * 32 + 16) * 4 + 3], 0);
+                }
+                assert_eq!(expected.get_or_insert_with(|| data.clone()), &data);
+            }
+        }
+    }
+}
+
+#[test]
+fn text_strikes_follow_backing_coordinates_without_quantizing_metrics() {
+    let mut c = Canvas2D::new(48, 40).unwrap();
+    c.state.font.size = 18.;
+    let metrics = c.measure_text("R");
+    assert!(metrics.width > 0.);
+    for stroke in [false, true] {
+        let mut render = |x: f32, y: f32, tx: f32| {
+            c.reset_transform();
+            c.clear_rect([0., 0., 48., 40.]);
+            c.translate(tx, 0.);
+            assert_eq!(c.measure_text("R").ink, metrics.ink);
+            if stroke {
+                c.stroke_text("R", [x, y]);
+            } else {
+                c.fill_text("R", [x, y]);
+            }
+            c.get_image_data([0, 0], c.size()).unwrap()
+        };
+        let a = render(6., 24., 0.);
+        assert_eq!(a, render(6.09375, 24.46875, 0.));
+        let b = render(6.125, 24., 0.);
+        assert!(a != b);
+        assert_eq!(b, render(6.0625, 24., 0.0625));
+        assert!(a != render(6., 24.5, 0.));
+    }
+}
+
+#[test]
+fn cached_text_replays_and_keeps_strokes_separate() {
+    let mut outputs = Vec::new();
+    for mut c in [
+        Canvas2D::new(96, 64).unwrap(),
+        Canvas2D::accelerated(96, 64).unwrap(),
+    ] {
+        c.state.font.size = 18.;
+        let metrics = c.measure_text("Run");
+        c.save();
+        c.state.text_masks = true;
+        c.fill_text("Run", [4., 20.]);
+        c.state.fill = Brush::Solid([235, 12, 11, 255]);
+        c.fill_text("Run", [50., 20.]);
+        c.stroke_text("Run", [4., 48.]);
+        c.state.line.width = 3.;
+        c.stroke_text("Run", [50., 48.]);
+        assert_eq!(metrics.width, c.measure_text("Run").width);
+        c.restore();
+        assert!(!c.state.text_masks);
+        if !outputs.is_empty() {
+            let (mut scene, h) = host();
+            assert_eq!(c.sync(&mut scene, h).unwrap(), CanvasSubmission::Paths(4));
+        }
+        let data = c.get_image_data([0, 0], c.size()).unwrap();
+        let alpha = |x, y| {
+            c.get_image_data([x, y], [44, 28])
+                .unwrap()
+                .chunks_exact(4)
+                .map(|p| u32::from(p[3]))
+                .sum::<u32>()
+        };
+        assert!(alpha(4, 26) > 0 && alpha(50, 26) > alpha(4, 26));
+        assert!(data.chunks_exact(4).any(|p| p[0] > 200 && p[1] < 30));
+        outputs.push(data);
+    }
+    assert!(outputs[0] == outputs[1]);
+}
+
+#[test]
+fn text_geometry_is_reusable_without_raster_state() {
+    let mut c = Canvas2D::new(96, 64).unwrap();
+    c.state.font.size = 18.;
+    let p = c.text_path("Hi", [4., 22.]).unwrap();
+    c.state.text_masks = true;
+    c.scale(2., 2.);
+    assert_eq!(p, c.text_path("Hi", [4., 22.]).unwrap());
+    assert!(
+        c.get_image_data([0, 0], c.size())
+            .unwrap()
+            .iter()
+            .all(|&x| x == 0)
+    );
+    let v = Vector::path(p, Some((Ink::Rgb(0xff0000), FillRule::Winding)), None).unwrap();
+    let mut drawing = Drawing::new();
+    drawing.set(1, Graphic::new(v)).unwrap();
+    assert!(
+        drawing
+            .export([0., 0., 96., 64.], 1., 0)
+            .unwrap()
+            .pixels()
+            .iter()
+            .any(|&x| x != 0)
+    );
+}
+
+#[test]
+fn translated_vector_text_replays_over_prior_paint() {
+    let render = |mut c: Canvas2D| {
+        c.state.fill = Brush::Solid([25, 36, 51, 255]);
+        c.fill_rect([0., 0., 96., 64.]);
+        c.translate(-3.25, 0.5);
+        c.state.font.size = 24.;
+        c.state.fill = Brush::Solid([240, 160, 32, 255]);
+        c.fill_text("Ag", [0., 28.]);
+        c.state.stroke = Brush::Solid([23, 147, 205, 255]);
+        c.stroke_text("Ag", [0., 55.]);
+        let data = c.get_image_data([0, 0], c.size()).unwrap();
+        assert!(data.as_chunks::<4>().0.iter().any(|p| p[0] > 25));
+        data
+    };
+    assert_eq!(
+        render(Canvas2D::new(96, 64).unwrap()),
+        render(Canvas2D::accelerated(96, 64).unwrap())
+    );
+}
+
+#[test]
 fn translucent_integer_rects_match_general_coverage() {
     let mut fast = Canvas2D::new(47, 31).unwrap();
     let mut reference = Canvas2D::new(47, 31).unwrap();
@@ -247,5 +458,48 @@ fn translucent_integer_rects_match_general_coverage() {
             fast.get_image_data([0, 0], fast.size()).unwrap(),
             reference.get_image_data([0, 0], reference.size()).unwrap()
         );
+    }
+}
+
+#[test]
+fn stroke_text_integer_translation_preserves_edge_coverage() {
+    let render = |offset: i32| {
+        let mut c = Canvas2D::new(640, 96).unwrap();
+        c.state.font.size = 22.;
+        c.stroke_text("Qo", [5.25 + offset as f32, 34.]);
+        c.get_image_data([offset, 0], [72, 56]).unwrap()
+    };
+    let origin = render(0);
+    assert!(origin.iter().any(|&v| v != 0));
+    assert_eq!(origin, render(511));
+}
+
+#[test]
+fn overlapping_strokes_preserve_per_glyph_coverage() {
+    let render = |masks| {
+        let mut c = Canvas2D::new(160, 64).unwrap();
+        c.state.font.size = 24.;
+        c.state.line.width = 4.;
+        c.state.text_masks = masks;
+        c.stroke_text("AVAVA", [8., 38.]);
+        c.get_image_data([0, 0], c.size()).unwrap()
+    };
+    let vector = render(false);
+    assert!(vector.iter().any(|&v| v != 0));
+    let masks = render(true);
+    let different = vector.iter().zip(masks).filter(|(a, b)| **a != *b).count();
+    assert_eq!(different, 0);
+}
+
+#[test]
+fn fill_phase_is_independent_of_integer_translation() {
+    let render = |base: i32, phase: f32| {
+        let mut c = Canvas2D::new(1152, 48).unwrap();
+        c.state.font.size = 18.;
+        c.fill_text("Svo", [base as f32 + phase + 5., 28.]);
+        c.get_image_data([base, 0], [80, 48]).unwrap()
+    };
+    for phase in [0., 0.25, 0.5, 0.75] {
+        assert_eq!(render(0, phase), render(1024, phase));
     }
 }

@@ -376,3 +376,45 @@ fn color_filter_identities_and_layer_order() {
     c.fill_rect([0., 0., 2., 2.]);
     assert_eq!(pixel(&c, 0, 0), [0, 0, 0, 255]);
 }
+
+#[test]
+fn retained_and_immediate_circle_coverage() {
+    use ruvis::ui::{Drawing, Graphic, Vector};
+    let mut d = Drawing::new();
+    let circle = Vector::ellipse([4., 4., 20., 20.], Some(Ink::Rgb(0)), None).unwrap();
+    d.set(1, Graphic::new(circle)).unwrap();
+    let export = d.export([0., 0., 32., 32.], 1., 0).unwrap();
+    let mut c = Canvas2D::new(32, 32).unwrap();
+    c.arc([14., 14.], 10., 0., std::f32::consts::TAU, false)
+        .unwrap();
+    c.fill(FillRule::EvenOdd);
+    let pixels = c.get_image_data([0, 0], [32, 32]).unwrap();
+    assert_eq!(
+        pixels
+            .chunks_exact(4)
+            .zip(export.pixels().chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn translucent_geometry_rounds_paint_before_coverage() {
+    for mut c in [
+        Canvas2D::new(4, 4).unwrap(),
+        Canvas2D::accelerated(4, 4).unwrap(),
+    ] {
+        c.state.fill = Brush::Solid([218, 47, 103, 137]);
+        c.state.alpha = 0.625;
+        c.fill_rect([0.5, 0., 3., 3.]);
+        let row = &c.premultiplied_pixels()[..16];
+        assert_eq!(&row[4..8], &[73, 16, 35, 86]);
+        assert_eq!(&row[0..4], &[36, 8, 17, 43]);
+        c.clear_rect([0.5, 0., 1., 1.]);
+        assert_eq!(
+            &c.premultiplied_pixels()[0..8],
+            &[0, 0, 0, 0, 73, 16, 35, 86]
+        );
+    }
+}

@@ -11,7 +11,7 @@
 use super::*;
 use resvg::tiny_skia as sk;
 pub use sk::{FillRule, LineCap, LineJoin, Path, PathBuilder, Stroke, StrokeDash};
-mod brush;
+pub(super) mod brush;
 mod export;
 pub use export::Encoding;
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,8 +69,11 @@ pub struct State {
     pub smoothing: bool,
     /// Single-line text settings.
     pub font: Font,
-    clip: Option<Arc<sk::Mask>>,
-    clip_paths: Vec<(Option<Path>, FillRule)>,
+    /// Prefer cached CPU glyph masks for small, axis-aligned solid text.
+    /// Accelerated canvases composite the masks as images. Defaults to false.
+    pub text_masks: bool,
+    pub(super) clip: Option<Arc<sk::Mask>>,
+    pub(super) clip_paths: Vec<(Option<Path>, FillRule)>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -89,6 +92,7 @@ impl Default for State {
             accent: 0,
             smoothing: true,
             font: Font::default(),
+            text_masks: false,
             clip: None,
             clip_paths: Vec::new(),
         }
@@ -96,7 +100,7 @@ impl Default for State {
 }
 /// Immediate software context. Snapshot or finish to present as a scene picture.
 pub struct Canvas2D {
-    pixels: Pixmap,
+    pub(super) pixels: Pixmap,
     resources: resources::Resources,
     recording: Option<recording::Recording>,
     /// Currently active drawing properties.
@@ -104,8 +108,10 @@ pub struct Canvas2D {
     stack: Vec<State>,
     path: PathBuilder,
     start: Option<P>,
+    circle: Option<primitives::Boundary>,
     current: Option<P>,
-    fonts: Option<text::FontSystem>,
+    pub(super) fonts: Option<text::FontSystem>,
+    pub(super) strikes: [Option<Box<text::GlyphCache>>; 2],
 }
 impl Canvas2D {
     /// Allocate up to 32 million transparent pixels.
@@ -118,9 +124,11 @@ impl Canvas2D {
             state: State::default(),
             stack: Vec::new(),
             path: PathBuilder::new(),
+            circle: None,
             current: None,
             start: None,
             fonts: None,
+            strikes: [None, None],
         })
     }
     /// Backing width and height.
@@ -200,6 +208,11 @@ impl Canvas2D {
         self.materialize();
         Image(Arc::new(Source::Bitmap(self.pixels)))
     }
+    /// Read the whole backing store in premultiplied RGBA8, top row first.
+    /// Recorded commands are replayed into the cached software snapshot.
+    pub fn premultiplied_pixels(&self) -> &[u8] {
+        self.read_pixels().data()
+    }
     /// Read straight RGBA8, with transparent black outside the bitmap.
     pub fn get_image_data(&self, at: [i32; 2], size: [u32; 2]) -> Result<Vec<u8>, Error> {
         let mut data = std::vec![0;valid_size(size)?];
@@ -244,8 +257,9 @@ impl Canvas2D {
         {
             pad += match e {
                 Effect::Blur(r) => 3. * r.floor(),
-                Effect::Shadow([x, y], r, _) => 3. * r.floor() + x.abs().max(y.abs()).ceil(),
-                Effect::ColorMatrix(_) => 0.,
+                Effect::Shadow([x, y], r, _) => (3. * r).ceil() + x.abs().max(y.abs()).ceil(),
+                Effect::ColorMatrix(_) | Effect::ComponentTransfer(..) => 0.,
+                Effect::GaussianBlur(s) => (3. * s).ceil(),
             }
         }
         let [w, h] = self.size();
@@ -256,7 +270,7 @@ impl Canvas2D {
             0
         }
     }
-    fn composite(&mut self, mut layer: Pixmap) {
+    fn composite(&mut self, mut layer: Pixmap, rect: Option<Box4>) {
         self.materialize();
         let pad = ((layer.width() - self.pixels.width()) / 2) as i32;
         let s = &self.state;
@@ -266,12 +280,24 @@ impl Canvas2D {
         for v in layer.data_mut() {
             *v = (*v as f32 * s.alpha.clamp(0., 1.)).round() as u8
         }
+        let mut bounds = rect
+            .filter(|_| s.alpha == 1.)
+            .map(|b| b.map(|v| v + pad as f32));
         for fx in &s.filters {
             match fx {
-                Effect::Blur(r) | Effect::Shadow(_, r, _) if !(0.0..=4096.).contains(r) => continue,
+                Effect::GaussianBlur(r) | Effect::Blur(r) | Effect::Shadow(_, r, _)
+                    if !(0.0..=4096.).contains(r) =>
+                {
+                    continue;
+                }
                 Effect::Shadow([x, y], _, _) if !(x.abs() <= 1e8 && y.abs() <= 1e8) => continue,
+                Effect::ComponentTransfer(s, b)
+                    if !s.iter().chain(b).all(|x| x.is_finite()) || b[3] > 0. =>
+                {
+                    continue;
+                }
                 Effect::ColorMatrix(m) if m.iter().any(|v| !v.is_finite()) => continue,
-                _ => primitives::apply(&mut layer, fx, 1., s.accent),
+                _ => primitives::apply(&mut layer, fx, 1., s.accent, bounds.take()),
             }
         }
         if let Some(([x, y], r, ink)) = s.shadow
@@ -279,7 +305,13 @@ impl Canvas2D {
             && y.abs() <= 1e8
             && (0.0..=4096.).contains(&r)
         {
-            primitives::apply(&mut layer, &Effect::Shadow([x, y], r, ink), 1., s.accent)
+            primitives::apply(
+                &mut layer,
+                &Effect::Shadow([x, y], r, ink),
+                1.,
+                s.accent,
+                bounds,
+            );
         }
         if s.clip.is_some() {
             let bytes = self.pixels.data();

@@ -164,6 +164,27 @@ fn path_backend() {
         }
         let mut g = Graphic::new(shape.clone());
         g.opacity = 0.5;
+        // A single unclipped rectangle can fold opacity into its paint.
+        d.set(0, g.clone()).unwrap();
+        d.sync_paths(&mut s, h, [256, 128], Camera::default())
+            .unwrap();
+        let stats = renderer.render(&mut s, true).unwrap();
+        assert!(stats.gpu_paths > 0);
+        assert_eq!((stats.gpu_layer_bytes, stats.gpu_isolations), (0, 0));
+        let pixels = s.pixels().to_vec();
+        s.render().unwrap();
+        assert!(
+            pixels
+                .iter()
+                .zip(s.pixels())
+                .all(|(a, b)| (a ^ b) & 0xffffff == 0)
+        );
+
+        // A clipped group still needs a separate opacity pass.
+        g.clips.push((
+            PathBuilder::from_rect(resvg::tiny_skia::Rect::from_xywh(4., 4., 12., 12.).unwrap()),
+            FillRule::Winding,
+        ));
         d.set(0, g).unwrap();
         d.sync_paths(&mut s, h, [256, 128], Camera::default())
             .unwrap();

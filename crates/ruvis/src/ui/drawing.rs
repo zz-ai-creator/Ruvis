@@ -5,6 +5,8 @@ use resvg::tiny_skia as sk;
 pub use sk::{BlendMode, Transform as Matrix};
 use std::collections::{BTreeMap, BTreeSet};
 mod effects;
+mod paint_ops;
+pub use paint_ops::{Paint, PaintSource};
 mod spatial;
 use spatial::{Box2, Index};
 type P = [f32; 2];
@@ -194,7 +196,9 @@ impl Graphic {
         }
         for f in &self.effects {
             match f {
-                Effect::Blur(r) if (0.0..=256.).contains(r) => {}
+                Effect::ComponentTransfer(s, b)
+                    if s.iter().chain(b).all(|x| x.is_finite()) && b[3] <= 0. => {}
+                Effect::GaussianBlur(r) | Effect::Blur(r) if (0.0..=256.).contains(r) => {}
                 Effect::Shadow(o, r, _)
                     if finite(*o)
                         && o.iter().all(|x| x.abs() <= 4096.)
@@ -207,6 +211,7 @@ impl Graphic {
     }
 }
 struct Item {
+    paint: Option<Box<Paint>>,
     g: Graphic,
     bounds: Box2,
     clips: Vec<Vector>,
@@ -220,13 +225,20 @@ impl Item {
             .map(|(p, r)| Vector::path(p.clone(), Some((Ink::Rgb(0), *r)), None))
             .collect::<Result<Vec<_>, _>>()?;
         let bounds = g.extent(&g.parts)?;
-        Ok(Self { g, bounds, clips })
+        Ok(Self {
+            g,
+            bounds,
+            clips,
+            paint: None,
+        })
     }
 }
 /// Retained world with one optional scene attachment. Export is independent of that attachment.
 #[derive(Default)]
 pub struct Drawing {
     items: HashMap<u64, Item>,
+    global: BTreeSet<u64>,
+    fonts: std::sync::Mutex<paint_ops::FontCache>,
     index: Index,
     view: Option<View>,
 }
@@ -256,6 +268,10 @@ pub struct PathFrame {
     pub frame: DrawingFrame,
     /// Tiles queued as direct vector packets.
     pub vector_tiles: usize,
+    /// Image and pattern operations, including cached text masks, in encoded batches.
+    pub image_ops: usize,
+    /// Vector glyph runs evaluated by the fragment shader in encoded batches.
+    pub glyph_runs: usize,
     /// Tiles isolated into software images to preserve composition.
     pub bitmap_tiles: usize,
     /// Tiles with independently composited path and isolation segments.
@@ -270,9 +286,12 @@ impl Drawing {
     pub fn new() -> Self {
         Self::default()
     }
-    /// Retrieve the retained graphic for inspection or cloning.
+    /// Retrieve a vector graphic. For paint operations use [Self::get_paint].
     pub fn get(&self, id: u64) -> Option<&Graphic> {
-        self.items.get(&id).map(|i| &i.g)
+        self.items
+            .get(&id)
+            .filter(|i| i.paint.is_none())
+            .map(|i| &i.g)
     }
     /// Insert or replace a graphic. Validation precedes any change to the index.
     pub fn set(&mut self, id: u64, g: Graphic) -> Result<(), Error> {
@@ -290,6 +309,9 @@ impl Drawing {
     /// old and new part footprints including filter support.
     pub fn replace_part(&mut self, id: u64, index: usize, v: Vector) -> Result<(), Error> {
         let item = self.items.get_mut(&id).ok_or(Error::Invalid)?;
+        if item.paint.is_some() {
+            return Err(Error::Invalid);
+        }
         let old = item.g.parts.get(index).ok_or(Error::Invalid)?;
         if *old == v {
             return Ok(());
@@ -318,6 +340,9 @@ impl Drawing {
         };
         if let Some(view) = &mut self.view {
             view.cache.forget(id)
+        }
+        if self.global.remove(&id) {
+            self.damage_all();
         }
         self.index.remove(id, old.bounds);
         self.damage(old.bounds, old.g.fringe());
@@ -357,6 +382,8 @@ impl Drawing {
         Ok(self.sync_impl(scene, parent, size, camera, false)?.frame)
     }
     /// Submit simple graphics as reusable paths to software, ANGLE or WebGL2.
+    /// Retained paints use the shared bounded paint program. Unsupported batches
+    /// and tiles mixing paints with isolated graphics can fall back to software.
     /// Source-over tiles may interleave paths with isolated layers. Destination-dependent
     /// blends and tiles beyond segmentation limits use the CPU tile rasterizer.
     pub fn sync_paths(
@@ -494,7 +521,18 @@ impl Drawing {
                 .post_scale(scale, scale)
                 .post_translate(-px(x), -px(y));
             let ids = self.tile_ids(m, pixels)?;
-            let packet = if direct {
+            let packet = if self.uses_paint_batch(&ids, m) {
+                let tile = self.paint_tile(m, pixels, scene.accent, &ids, direct, &mut cache)?;
+                let visual = tile.tile_visual(scale);
+                if let Visual::Vector(v) = &visual
+                    && let primitives::Geometry::Canvas(batch) = v.0.as_ref()
+                {
+                    let [images, runs] = batch.sources();
+                    result.image_ops += images;
+                    result.glyph_runs += runs;
+                }
+                Some((visual, ids.len()))
+            } else if direct {
                 if ids.iter().all(|id| {
                     let g = &self.items[id].g;
                     g.opacity == 1.
@@ -516,7 +554,11 @@ impl Drawing {
                 None
             };
             let (visual, count) = if let Some(v) = packet {
-                result.vector_tiles += 1;
+                if matches!(v.0, Visual::Picture(_)) {
+                    result.bitmap_tiles += 1;
+                } else {
+                    result.vector_tiles += 1;
+                }
                 v
             } else if direct
                 && let Some(visual) =

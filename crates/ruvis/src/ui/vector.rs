@@ -26,6 +26,8 @@ impl PartialEq for Vector {
 }
 
 pub(super) struct Shape {
+    pub circle: Option<([f32; 2], f32)>,
+    pub raster: Option<primitives::analytic::Raster>,
     #[allow(dead_code)]
     pub id: u64,
     pub(super) path: Path,
@@ -69,15 +71,22 @@ impl Vector {
     ) -> Result<Self, Error> {
         let [x, y, w, h] = bounds;
         let oval = sk::Rect::from_xywh(x, y, w, h).ok_or(Error::Invalid)?;
-        Self::path(
+        let mut vector = Self::path(
             PathBuilder::from_oval(oval).ok_or(Error::Invalid)?,
             fill.map(|i| (i, FillRule::Winding)),
             stroke,
-        )
+        )?;
+        if fill.is_some()
+            && w == h
+            && let Geometry::Path(shapes) = Arc::get_mut(&mut vector.0).unwrap()
+        {
+            shapes[0].circle = Some(([x + w * 0.5, y + h * 0.5], w * 0.5));
+        }
+        Ok(vector)
     }
     /// Fill first, then stroke. Open contours close for filling only.
-    /// Supports solid strokes with configurable joins and caps. Dashed strokes,
-    /// missing paint, nonpositive widths, more than 4096 input verbs or more
+    /// Supports solid and dashed strokes with configurable joins and caps.
+    /// Missing paint, nonpositive widths, more than 4096 input verbs or more
     /// than 4096 nonhorizontal edges per paint return [Error::Invalid].
     pub fn path(
         path: Path,
@@ -97,12 +106,10 @@ impl Vector {
             shapes.push(Shape::new(path.clone(), ink, rule)?);
         }
         if let Some((ink, style)) = stroke {
-            if !(style.width > 0. && style.width <= 1e6 && style.miter_limit.is_finite())
-                || style.dash.is_some()
-            {
+            if !(style.width > 0. && style.width <= 1e6 && style.miter_limit.is_finite()) {
                 return Err(Error::Invalid);
             }
-            let outline = path.stroke(&style, 4.).ok_or(Error::Invalid)?;
+            let outline = primitives::stroke_path(path, &style, 4.).ok_or(Error::Invalid)?;
             shapes.push(Shape::new(outline, ink, FillRule::Winding)?);
         }
         if shapes.is_empty() {
@@ -204,11 +211,29 @@ impl Shape {
         let b = self.path.bounds().transform(placement)?;
         let x = l as f32 + n.shift_phase();
         let y = t as f32;
+        // Analytic coverage extends half a device pixel past the contour.
+        // Include it before rounding damage and submission bounds outwards.
+        let fringe = if self
+            .device_boundary(placement.post_scale(scale, scale))
+            .is_some()
+        {
+            0.5
+        } else if self
+            .path
+            .clone()
+            .transform(placement.post_scale(scale, scale))
+            .and_then(|path| super::primitives::strips::strips(&path, self.rule))
+            .is_some()
+        {
+            super::primitives::strips::FRINGE
+        } else {
+            0.
+        };
         let bounds = Rect::new(
-            (x + b.left() * scale).floor() as i32,
-            (y + b.top() * scale).floor() as i32,
-            (x + b.right() * scale).ceil() as i32,
-            (y + b.bottom() * scale).ceil() as i32,
+            (x + b.left() * scale - fringe).floor() as i32,
+            (y + b.top() * scale - fringe).floor() as i32,
+            (x + b.right() * scale + fringe).ceil() as i32,
+            (y + b.bottom() * scale + fringe).ceil() as i32,
         )?;
         composition::mapped(n.world, bounds)
     }
@@ -223,6 +248,8 @@ impl Shape {
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Self {
+            circle: None,
+            raster: None,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             path,
             ink,
@@ -243,7 +270,11 @@ fn edge(out: &mut Vec<[f32; 4]>, a: Point, b: Point) -> Result<(), Error> {
 }
 // Bound the chord error by the distance of each control to the linear
 // parameterization. This also handles loops with coincident endpoints.
-fn flatten(out: &mut Vec<[f32; 4]>, [a, b, c, d]: [Point; 4], depth: u8) -> Result<(), Error> {
+pub(super) fn flatten(
+    out: &mut Vec<[f32; 4]>,
+    [a, b, c, d]: [Point; 4],
+    depth: u8,
+) -> Result<(), Error> {
     let flat = |u: Point, v: Point, p: Point| {
         (2. * u.x + v.x - 3. * p.x)
             .abs()

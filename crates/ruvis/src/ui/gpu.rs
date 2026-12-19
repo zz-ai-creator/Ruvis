@@ -237,6 +237,8 @@ enum Resource {
     Layer(Handle),
     Tile(Handle, i32, i32),
     Vector(u64),
+    Boundary(u64, [u32; 6]),
+    ScaledEdges(u64, u32, bool),
     Isolated(u64),
     Canvas(u64),
     Chevron(u32, u32),
@@ -347,6 +349,8 @@ impl Mirrors {
     }
 }
 struct Graphics {
+    #[cfg(target_arch = "wasm32")]
+    transparent: bool,
     live_bytes: usize,
     driver: Driver,
     atlas: Atlas,
@@ -579,25 +583,80 @@ impl Graphics {
             else {
                 continue;
             };
-            let key = Resource::Vector(shape.id);
+            let device = placement.post_scale(s.scale, s.scale);
+            let boundary = shape.device_boundary(device);
+            // Flatten in device units at each uniform magnification, before
+            // tile translation. Panning can reuse the same atlas entry.
+            let uniform =
+                device.sx == device.sy && device.sx > 0. && device.kx == 0. && device.ky == 0.;
+            let key = if boundary.is_some() {
+                Resource::Boundary(
+                    shape.id,
+                    [
+                        device.sx, device.kx, device.tx, device.ky, device.sy, device.ty,
+                    ]
+                    .map(f32::to_bits),
+                )
+            } else if uniform {
+                Resource::ScaledEdges(
+                    shape.id,
+                    device.sx.to_bits(),
+                    device.tx.fract() == 0. && device.ty.fract() == 0.,
+                )
+            } else {
+                Resource::Vector(shape.id)
+            };
             // One RGBA8 texel per IEEE-754 component. Reuse immutable
             // geometry across placements, themes and damage rectangles.
             let entry = if let Some(&e) = self.atlas.lookup(&key) {
                 e
             } else {
-                let count = shape.edges.len()
-                    + if shape.edges.len() > 16 {
-                        shape.edges.len().div_ceil(16)
+                let strips = if matches!(key, Resource::ScaledEdges(_, _, true)) {
+                    shape
+                        .path
+                        .clone()
+                        .transform(Matrix::from_scale(device.sx, device.sy))
+                        .and_then(|p| {
+                            primitives::strips::rect_mesh(&p)
+                                .or_else(|| primitives::strips::strips(&p, shape.rule))
+                        })
+                } else {
+                    None
+                };
+                let strip_mesh = strips.is_some();
+                let implicit = boundary.map(primitives::Boundary::records).or(strips);
+                let scaled =
+                    if !strip_mesh && device.sx != 1. && matches!(key, Resource::ScaledEdges(..)) {
+                        shape
+                            .path
+                            .clone()
+                            .transform(Matrix::from_scale(device.sx, device.sy))
+                            .and_then(|path| vector::flattened(&path).ok())
+                            .and_then(|mut edges| {
+                                edges.retain(|e| e[1] != e[3]);
+                                (!edges.is_empty() && edges.len() <= 4096).then_some(edges)
+                            })
                     } else {
-                        0
+                        None
                     };
+                let edges = scaled.as_deref().unwrap_or(&shape.edges);
+                let count = if let Some(records) = &implicit {
+                    records.len()
+                } else {
+                    edges.len()
+                        + if edges.len() > 16 {
+                            edges.len().div_ceil(16)
+                        } else {
+                            0
+                        }
+                };
                 let width = count.min(128);
                 let height = count.div_ceil(width);
                 let bytes = if let Some(bytes) = self.atlas.mirrors.take(key) {
                     stats.gpu_geometry_hits += 1;
                     bytes
                 } else {
-                    let records = vector_records(&shape.edges);
+                    let records = implicit.unwrap_or_else(|| vector_records(edges));
                     let mut bytes = Vec::with_capacity(width * height * 16);
                     for number in records.iter().flatten() {
                         bytes.extend_from_slice(&number.to_le_bytes());
@@ -608,7 +667,14 @@ impl Graphics {
                 let entry = self.upload(
                     key,
                     [(width * 4) as i32, height as i32],
-                    [count as i32, 0],
+                    [
+                        count as i32,
+                        if strip_mesh {
+                            2
+                        } else {
+                            i32::from(scaled.is_some())
+                        },
+                    ],
                     &bytes,
                     stats,
                 )?;
@@ -621,6 +687,9 @@ impl Graphics {
             };
             let mut q = quad(local, region, 8., opacity);
             q[2] = rgba(shape.ink, s.accent);
+            if boundary.is_some() || entry.offset[1] == 2 {
+                q[2] = q[2].map(|v| (v * 255.).round() / 255.);
+            }
             let m = n.inverse;
             q[3] = [m.sx, m.kx, m.tx - n.shift_phase() - x as f32, 0.];
             q[4] = [m.ky, m.sy, m.ty - y as f32, 0.];
@@ -630,7 +699,19 @@ impl Graphics {
             q[5] = [inv.sx, inv.kx, inv.tx, 0.];
             q[6] = [inv.ky, inv.sy, inv.ty, 0.];
             stats.gpu_paths += 1;
+            if boundary.is_some() {
+                q[3][3] = 1.;
+            }
             q[7][2] = s.scale;
+            if uniform && entry.offset[1] == 2 && device.tx.fract() == 0. && device.ty.fract() == 0.
+            {
+                q[3][3] = 2.;
+            }
+            if uniform && (device.sx == 1. || entry.offset[1] != 0) {
+                q[5] = [1., 0., -device.tx, 0.];
+                q[6] = [0., 1., -device.ty, 0.];
+                q[7][2] = 1.;
+            }
             q[7][3] = if matches!(shape.rule, resvg::tiny_skia::FillRule::EvenOdd) {
                 1.
             } else {
@@ -1057,7 +1138,14 @@ impl Backend for Graphics {
             } else {
                 None
             };
-            self.driver.clear(area.edges(), base.unwrap_or([1.; 4]));
+            let background = [1.; 4];
+            #[cfg(target_arch = "wasm32")]
+            let background = if self.transparent {
+                [0.; 4]
+            } else {
+                background
+            };
+            self.driver.clear(area.edges(), base.unwrap_or(background));
             let mut groups: Vec<Group> = Vec::new();
             let mut bytes = 0;
             let mut pending: Option<(Rect, paint::GroupMask, usize)> = None;
@@ -1994,6 +2082,7 @@ impl WebGlRenderer {
     pub fn new() -> Result<Self, Error> {
         Ok(Self(
             Graphics {
+                transparent: false,
                 driver: Driver::offscreen(None).map_err(|_| Error::Surface)?,
                 atlas: Atlas::default(),
                 live_bytes: 0,
@@ -2001,9 +2090,19 @@ impl WebGlRenderer {
             None,
         ))
     }
+    /// Clear uncovered regions of the offscreen RGBA target to transparent
+    /// black. The default is opaque white. Changing this invalidates the target.
+    pub fn set_transparent(&mut self, enabled: bool) {
+        if self.0.transparent != enabled {
+            self.0.transparent = enabled;
+            self.1 = None;
+        }
+    }
     /// Call after the host has rebuilt its WebGL2 objects on context restoration.
     pub fn context_restored(&mut self) -> Result<(), Error> {
+        let transparent = self.0.transparent;
         *self = Self::new()?;
+        self.set_transparent(transparent);
         Ok(())
     }
     /// Invalidate the retained target before switching to software.

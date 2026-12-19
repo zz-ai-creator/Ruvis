@@ -10,41 +10,8 @@ pub(super) struct Cache {
     faces: HashMap<usize, Option<Face>>,
     masks: HashMap<CacheKey, Rc<Mask>>,
     bytes: usize,
-    tables: HashMap<u8, [u8; 256]>,
 }
 
-// The display transfer function acts on coverage, before RGB565 storage.
-// Blend in linear light against the complementary background, then express
-// the result as an alpha usable on an sRGB render target.
-fn table(channel: u8) -> [u8; 256] {
-    let linear = |v: f32| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let srgb = |v: f32| {
-        if v <= 0.0031308 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1. / 2.4) - 0.055
-        }
-    };
-    let fg = channel as f32 / 255.;
-    let bg = 1. - fg;
-    let (a, b) = (linear(fg), linear(bg));
-    std::array::from_fn(|i| {
-        let t = i as f32 / 255.;
-        let alpha = t + t * (1. - t) * b;
-        let v = if (fg - bg).abs() <= 1. / 255. {
-            alpha
-        } else {
-            (srgb(a * alpha + b * (1. - alpha)) - bg) / (fg - bg)
-        };
-        (v * 255.).round() as u8
-    })
-}
 pub(super) struct Glyph {
     pub key: CacheKey,
     pub x: i32,
@@ -52,7 +19,7 @@ pub(super) struct Glyph {
     pub mask: Rc<Mask>,
 }
 pub(super) struct Coverage {
-    tables: [[u8; 256]; 3],
+    tables: [&'static [u8; 256]; 3],
 }
 impl Coverage {
     pub fn rgb(&self, p: &[u8], size: f32) -> [u8; 3] {
@@ -72,19 +39,10 @@ impl Cache {
     pub fn len(&self) -> usize {
         self.masks.len()
     }
-    pub fn coverage(&mut self, color: u32) -> Coverage {
+    pub fn coverage(&self, color: u32) -> Coverage {
         let [_, r, g, b] = color.to_be_bytes();
         Coverage {
-            tables: [r, g, b].map(|c| {
-                // Use three luminance bits per channel for the LCD transfer tables.
-                // The final blend still uses the full foreground color.
-                let level = c >> 5;
-                let canonical = (level << 5) | (level << 2) | (level >> 1);
-                *self
-                    .tables
-                    .entry(canonical)
-                    .or_insert_with(|| table(canonical))
-            }),
+            tables: [r, g, b].map(super::text::coverage_table),
         }
     }
     pub fn glyph(&mut self, system: &FontSystem, g: PhysicalGlyph) -> Option<Glyph> {
