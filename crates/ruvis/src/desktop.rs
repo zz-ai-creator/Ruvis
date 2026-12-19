@@ -136,7 +136,25 @@ fn client_size(w: f32, h: f32, scale: Option<f32>) -> winit::dpi::Size {
         None => logical.into(),
     }
 }
+// Buffer age describes the backing store, not the window's visible contents.
+// A restored window may retain an age-one buffer but lose its entire client area.
+#[derive(Default)]
+struct SoftwarePresentation {
+    visible_copy_valid: bool,
+}
+impl SoftwarePresentation {
+    fn invalidate(&mut self) {
+        self.visible_copy_valid = false;
+    }
+    fn partial(&self, age: u8, has_damage: bool) -> bool {
+        self.visible_copy_valid && age == 1 && has_damage
+    }
+    fn presented(&mut self) {
+        self.visible_copy_valid = true;
+    }
+}
 struct Host<F, G> {
+    presentation: SoftwarePresentation,
     fixed_scale: Option<f32>,
     decorated: bool,
     transparent: bool,
@@ -245,6 +263,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             #[cfg(windows)]
             self.targets.hide();
+            self.presentation.invalidate();
             return Ok(());
         };
         self.scene
@@ -276,13 +295,17 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             return Err(reason.unwrap_or_else(|| "Texture surfaces require ANGLE".into()));
         }
         let mut stats = if let Some(stats) = hardware {
+            self.presentation.invalidate();
             stats
         } else {
             let stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
             surface.resize(w, h).map_err(|e| e.to_string())?;
             let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
             window.pre_present_notify();
-            let result = if !stats.regions.is_empty() && buffer.age() == 1 {
+            let result = if self
+                .presentation
+                .partial(buffer.age(), !stats.regions.is_empty())
+            {
                 let mut rects = Vec::with_capacity(stats.regions.len());
                 for d in &stats.regions {
                     let [l, t, r, b] = d.edges();
@@ -319,6 +342,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 buffer.present()
             };
             result.map_err(|e| e.to_string())?;
+            self.presentation.presented();
             stats
         };
         #[cfg(all(
@@ -642,6 +666,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             WindowEvent::CloseRequested => self.request_close(e),
             #[cfg(windows)]
             WindowEvent::Occluded(hidden) => {
+                self.presentation.invalidate();
                 if hidden {
                     self.targets.hide();
                 } else {
@@ -649,6 +674,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.presentation.invalidate();
                 #[cfg(windows)]
                 if self.window.as_ref().unwrap().is_minimized() == Some(true) {
                     self.targets.hide();
@@ -758,6 +784,7 @@ fn run_frame_loop(
         gpu: Default::default(),
         #[cfg(windows)]
         targets: Default::default(),
+        presentation: SoftwarePresentation::default(),
         surface: None,
         window: None,
         wake: Wake(events.create_proxy(), None),
@@ -779,6 +806,22 @@ fn appearance(t: winit::window::Theme) -> crate::ui::Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restored_surface_requires_one_successful_full_present() {
+        let mut presentation = SoftwarePresentation::default();
+        assert!(!presentation.partial(1, true));
+        for _ in 0..8 {
+            presentation.presented();
+            assert!(presentation.partial(1, true));
+            assert!(!presentation.partial(0, true));
+            assert!(!presentation.partial(2, true));
+            assert!(!presentation.partial(1, false));
+            presentation.invalidate();
+            // Minimized, skipped and failed frames cannot clear the invalidation.
+            assert!(!presentation.partial(1, true));
+            assert!(!presentation.partial(1, true));
+        }
+    }
     #[test]
     fn content_scale_is_independent_of_monitor_scale() {
         let size = |scale| client_size(800., 600., scale).to_physical::<u32>(1.25);

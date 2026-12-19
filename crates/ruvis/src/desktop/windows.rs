@@ -462,6 +462,7 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
         gpu: Default::default(),
         #[cfg(windows)]
         targets: Default::default(),
+        presentation: Default::default(),
         surface: None,
         window: None,
         wake: Wake(proxy, Some(i)),
