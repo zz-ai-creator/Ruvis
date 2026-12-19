@@ -565,6 +565,38 @@ impl GlyphCache {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl super::Scene {
+    /// Register browser-supplied font bytes before the first layout.
+    pub fn register_web_font(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
+        self.fonts
+            .system
+            .get_or_insert_with(FontSystem::new)
+            .register(family, bytes)
+    }
+}
+impl FontSystem {
+    pub(super) fn register(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
+        if family.trim().is_empty()
+            || self
+                .context
+                .collection
+                .register_fonts(
+                    parley::fontique::Blob::new(std::sync::Arc::new(bytes)),
+                    None,
+                )
+                .is_empty()
+        {
+            return Err(super::Error::Invalid);
+        }
+        if !self.fallback.is_empty() {
+            self.fallback.push_str(", ");
+        }
+        self.fallback.push_str(family);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,37 +701,5 @@ mod tests {
         let glyphs = &buffer.lines[0].glyphs;
         assert!(glyphs.iter().all(|g| g.glyph_id != 0));
         assert!(glyphs.iter().any(|g| g.font_id != glyphs[0].font_id));
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl super::Scene {
-    /// Register browser-supplied font bytes before the first layout.
-    pub fn register_web_font(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
-        self.fonts
-            .system
-            .get_or_insert_with(FontSystem::new)
-            .register(family, bytes)
-    }
-}
-impl FontSystem {
-    pub(super) fn register(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
-        if family.trim().is_empty()
-            || self
-                .context
-                .collection
-                .register_fonts(
-                    parley::fontique::Blob::new(std::sync::Arc::new(bytes)),
-                    None,
-                )
-                .is_empty()
-        {
-            return Err(super::Error::Invalid);
-        }
-        if !self.fallback.is_empty() {
-            self.fallback.push_str(", ");
-        }
-        self.fallback.push_str(family);
-        Ok(())
     }
 }
