@@ -77,6 +77,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("list-navigation", 1),
     ("click-settings", 1),
     ("physical-key-listener", 1),
+    ("clip-bounds", 1),
     ("pointer-group-gestures", 1),
     ("scroll-events", 1),
     ("frame-callbacks", 1),

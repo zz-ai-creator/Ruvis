@@ -18,6 +18,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | scroll-xy | 1 | `scroll_axes`, `scroll_xy`, `wheel_xy`, `reveal` | `horizontal_range`, `scrollbars`. |
 | click-settings | 1 | `double_click_settings`, `set_double_click_settings` | Windows desktop queries system time and half the double-click rectangle per axis. Other hosts default to 450 ms and 4 physical pixels per axis. Pass `None` to reset. |
 | physical-key-listener | 1 | `on_physical_key`, `listen_physical_key` | Shares the logical key listener slot. Optional host code, unchanged IME and scope rules. |
+| clip-bounds | 1 | `clip_bounds` | Reads the last physical draw clip by handle without a layout pass. Excludes pixel masks and sibling occlusion. |
 | pointer-group-gestures | 1 | `set_pointer_click` and `listen_gesture` | Enabled pointer groups accept Double on second press and Context on secondary press without keyboard focus. Coordinates are physical client pixels. |
 | scroll-events | 1 | `listen_scroll`, `unlisten` | Net logical XY changes after layout, before paint. Multiple writes coalesce. Range-only changes do not fire. Removing the range resets offsets to zero. |
 | frame-callbacks | 1 | `request_frame`, `cancel_frame`, `frame_pending` | Once before layout with a shared timestamp. Nested requests wait for the next render. Removing the owner cancels pending work. Desktop schedules visible windows automatically. Custom hosts must drive rendering. Delivery does not acknowledge presentation. |

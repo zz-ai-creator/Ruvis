@@ -623,3 +623,27 @@ fn clipped_structure_and_editor_registration_reopen_the_path() {
         assert_eq!(s.render().unwrap().collected, 4);
     }
 }
+
+#[test]
+fn clip_bounds_tracks_collected_physical_clip_without_layout() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(100 * scale, 50 * scale, scale as f32).unwrap();
+        let h = s.append(s.root(), at(90., 30.), red()).unwrap();
+        assert_eq!(s.clip_bounds(h).unwrap(), None);
+        s.render().unwrap();
+        let clip = s.clip_bounds(h).unwrap().unwrap();
+        assert_eq!(clip.edges(), [90, 10, 100, 30].map(|v| v * scale as i32));
+        assert_ne!(Some(clip), s.bounds(h).unwrap());
+        assert_eq!(
+            clip,
+            s.display_list().iter().find(|d| d.node == h).unwrap().clip
+        );
+        s.apply(vec![Change::Layout(h, Box::new(at(110., 30.)))])
+            .unwrap();
+        assert_eq!(s.clip_bounds(h).unwrap(), Some(clip));
+        s.render().unwrap();
+        assert_eq!(s.clip_bounds(h).unwrap(), None);
+        s.remove(h).unwrap();
+        assert!(s.clip_bounds(h).is_err());
+    }
+}

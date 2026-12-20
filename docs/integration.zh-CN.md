@@ -18,6 +18,7 @@
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
 | click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
 | physical-key-listener | 1 | `on_physical_key`、`listen_physical_key` | 与逻辑键监听共用一个槽位，提供可选物理键码，保留输入法与作用域规则。 |
+| clip-bounds | 1 | `clip_bounds` | 按句柄读取最近的物理绘制裁剪框，不触发布局，不计算像素遮罩或兄弟节点遮挡。 |
 | pointer-group-gestures | 1 | `set_pointer_click`、`listen_gesture` | 启用指针点击的组在第二次按下时收到 Double，右键按下时收到 Context。坐标为客户区物理像素，组不获得键盘焦点。 |
 | scroll-events | 1 | `listen_scroll`、`unlisten` | 布局后绘制前合并两个轴的逻辑偏移变化。仅范围变化不通知，移除滚动范围后偏移归零。 |
 | frame-callbacks | 1 | `request_frame`、`cancel_frame`、`frame_pending` | 布局前执行一次，同批共享时间戳。嵌套请求延至下一次渲染，移除所属节点时取消。桌面可见窗口自动调度，自定义宿主需主动驱动。回调不保证已呈现。 |

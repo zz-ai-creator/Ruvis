@@ -1110,6 +1110,13 @@ impl Scene {
         self.check(h)?;
         Ok(self.nodes[&h.1].draw.map(|d| d.bounds))
     }
+    /// Physical rectangular clip of the last collected [Draw], or None when
+    /// the node has no draw record. Like [Self::bounds], this does not force
+    /// layout or account for occlusion by siblings or per-pixel masks.
+    pub fn clip_bounds(&self, h: Handle) -> Result<Option<Rect>, Error> {
+        self.check(h)?;
+        Ok(self.nodes[&h.1].draw.map(|d| d.clip))
+    }
     /// Read the current visual and layout slots, including pending writes.
     pub fn properties(&self, h: Handle) -> Result<(&Visual, &Style), Error> {
         self.check(h)?;
