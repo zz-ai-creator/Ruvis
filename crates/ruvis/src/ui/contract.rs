@@ -107,6 +107,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("clip-bounds", 1),
     ("layout-boxes", 1),
     ("intersection-geometry", 1),
+    ("element-blur", 1),
     ("pointer-group-gestures", 1),
     ("pointer-group-drag", 1),
     ("overlay-point", 1),

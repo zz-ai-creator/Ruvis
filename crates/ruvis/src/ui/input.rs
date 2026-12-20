@@ -525,6 +525,17 @@ impl Scene {
     pub fn focused(&self) -> Option<Handle> {
         self.input.focus
     }
+    /// Clear focus only if this live handle still owns it. Returns whether focus changed.
+    /// Cancels preedit and pending Space activation without simulating window blur.
+    /// Call before hiding or removing the node. Modal focus confinement still applies.
+    pub fn blur_if_focused(&mut self, h: Handle) -> Result<bool, Error> {
+        self.check(h)?;
+        if self.focused() != Some(h) {
+            return Ok(false);
+        }
+        self.focus_control(None);
+        Ok(true)
+    }
     /// Primary pointer capture, if active.
     pub fn captured(&self) -> Option<Handle> {
         self.input.capture

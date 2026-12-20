@@ -1316,3 +1316,74 @@ fn empty_drag_has_no_mime_and_preserves_explicit_policy() {
     );
     assert_eq!(log.take(), [None, Some(DragEffects::ALL)]);
 }
+
+#[test]
+fn element_blur_preserves_window_interaction_and_new_focus() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    let next = button(&mut s, 60.);
+    s.render().unwrap();
+    s.pointer_move(5, 5);
+    s.dispatch(Input::Down(5, 5));
+    let hint = s
+        .anchored_hint(
+            next,
+            Visual::Empty,
+            HintOptions {
+                width: Some(60.),
+                height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hovered(), Some(h));
+    assert_eq!(s.captured(), Some(h));
+    let modality = s.last_input_modality();
+    s.trace(32);
+    assert_eq!(s.blur_if_focused(next), Ok(false));
+    assert_eq!(s.blur_if_focused(h), Ok(true));
+    assert_eq!(s.blur_if_focused(h), Ok(false));
+    assert_eq!(s.focused(), None);
+    assert_eq!(
+        s.records()
+            .filter(|r| r.event == Event::Focus(None))
+            .count(),
+        1
+    );
+    assert_eq!(s.hovered(), Some(h));
+    assert_eq!(s.captured(), Some(h));
+    assert_eq!(s.active_hint(), Some(hint));
+    assert_eq!(s.last_input_modality(), modality);
+    s.dispatch(Input::Up(5, 5));
+    s.dispatch(Input::Focus(next));
+    assert_eq!(s.blur_if_focused(h), Ok(false));
+    s.remove(h).unwrap();
+    assert_eq!(s.blur_if_focused(h), Err(Error::Stale));
+    assert_eq!(s.focused(), Some(next));
+}
+
+#[test]
+fn element_blur_cancels_preedit_and_pending_space() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    s.text_area(h, "field", "abc").unwrap();
+    let b = button(&mut s, 60.);
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    s.edit(Edit::Preedit("文".into(), None));
+    assert!(s.editor_selection(h).unwrap().composing);
+    assert_eq!(s.blur_if_focused(h), Ok(true));
+    assert!(!s.editor_selection(h).unwrap().composing);
+    let mut key = KeyInput {
+        key: "Space".into(),
+        pressed: true,
+        ..Default::default()
+    };
+    s.dispatch(Input::Focus(b));
+    assert_eq!(s.button_key(&key), Some(false));
+    assert_eq!(s.blur_if_focused(b), Ok(true));
+    s.dispatch(Input::Focus(b));
+    key.pressed = false;
+    assert_eq!(s.button_key(&key), Some(false));
+}
