@@ -97,6 +97,18 @@ The host can already map lists, headings, groups, descriptions, mixed checkbox s
 
 Four release and theme frames retained a one-pixel vertical shift despite passing the aggregate checks. A standalone test with registry Ruvis 0.2.1 translated a 160 × 40 panel down one logical pixel. Without a reset the translation persisted. Applying `set_transform(h, Affine::default())` restored the complete frame and hit target immediately and at 1 and 3 seconds. Hosts should compare previous and current transforms after resolving independent translation on both sides. Ruvue corrected the previous transform comparison on the 0.2.1 compatibility path. Mean absolute error returned to baseline in all four frames.
 
+**Inset shadow geometry (CSS-25, open)**
+
+`Scene::set_inset_shadows` accepts nonnegative spread and ink only. Neither axis offset nor blur is expressible. Compare `box-shadow: inset 0 0 6px rgba(0,0,0,.2)` with a separate asymmetric offset case on rounded and square boxes. Verify the padding edge, layer order and clearing on software and GLES.
+
+**Pointer targeting (CSS-26, open)**
+
+There is no independent pointer exclusion flag. `set_pointer_click` opts a group into click routing. An inert overlay can be skipped by `hit_test` yet still be returned by `hovered_node`. Verify two overlapping focusable buttons with `pointer-events: none` on the upper button. Hover, press, release and context should reach the lower button while Tab still reaches the upper button. Test an explicitly re-enabled descendant and dynamic removal of the rule. This behavior still needs an end-to-end comparison.
+
+**Text paint and tab stops (CSS-27, open)**
+
+Scene text has no public settings for `text-shadow`, `text-underline-offset` or `tab-size`. Font-derived underline placement does not expose an author offset. Compare each property separately using a blurred glyph shadow, underlined descenders and preserved tabs at two different starting advances. Check wrap positions, ink bounds and clearing. Ruvue owns whitespace processing and computed values. Ruvis owns shaping, positioning and painting.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
