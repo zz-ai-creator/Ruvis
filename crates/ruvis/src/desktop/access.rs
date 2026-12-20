@@ -254,12 +254,14 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
             n.set_disabled();
-            if role.interactive() && scene.focusable_disabled(d.node) {
+            if scene.focus_role(d.node) && scene.focusable_disabled(d.node) {
                 n.add_action(Action::Focus);
             }
-        } else if role.interactive() {
-            n.add_action(Action::Focus);
-            if !matches!(role, Role::Grid(_)) {
+        } else {
+            if scene.focus_role(d.node) {
+                n.add_action(Action::Focus);
+            }
+            if role.interactive() && !matches!(role, Role::Grid(_)) {
                 n.add_action(Action::Click);
             }
         }
@@ -393,10 +395,7 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
         .iter()
         .find(|d| d.node.access_id() == req.target_node)?
         .node;
-    if scene.accessibility_hidden(h)
-        || !scene.input_scope(h)
-        || !scene.semantics(h)?.1.interactive()
-    {
+    if scene.accessibility_hidden(h) || !scene.input_scope(h) {
         return None;
     }
     if scene.control_state(h).ok()?.disabled
@@ -405,8 +404,8 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
         return None;
     }
     match req.action {
-        Action::Click => Some(Input::Click(h)),
-        Action::Focus => Some(Input::Focus(h)),
+        Action::Click if scene.semantics(h)?.1.interactive() => Some(Input::Click(h)),
+        Action::Focus if scene.focus_role(h) => Some(Input::Focus(h)),
         _ => None,
     }
 }
@@ -1407,6 +1406,52 @@ mod tests {
         for i in [0, 2, 4] {
             assert!(!get(i).supports_action(Action::Focus));
             assert!(!get(i).supports_action(Action::Click));
+        }
+    }
+    #[test]
+    fn focus_and_invocation_are_independent() {
+        let mut s = Scene::new(240, 100, 1.).unwrap();
+        let mut controls = Vec::new();
+        for (role, focus) in [(Role::Button, false), (Role::Group, true)] {
+            let h = s
+                .append(
+                    s.root(),
+                    Style {
+                        size: Size {
+                            width: length(80.),
+                            height: length(40.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.control(h, "element", role).unwrap();
+            s.set_focusable(h, Some(focus)).unwrap();
+            s.set_keyboard_activation(h, false).unwrap();
+            controls.push((h, focus));
+        }
+        s.render().unwrap();
+        let t = tree(&s, "access");
+        for (h, focus) in controls {
+            let n = &t.nodes.iter().find(|x| x.0 == h.access_id()).unwrap().1;
+            for (action, allowed) in [(Action::Focus, focus), (Action::Click, !focus)] {
+                assert_eq!(n.supports_action(action), allowed);
+                let command = input(
+                    &s,
+                    ActionRequest {
+                        action,
+                        target_tree: TreeId::ROOT,
+                        target_node: h.access_id(),
+                        data: None,
+                    },
+                );
+                assert_eq!(command.is_some(), allowed);
+                if let Some(edge) = command {
+                    assert_eq!(s.dispatch(edge), (!focus).then_some(h));
+                    assert_eq!(s.focused(), focus.then_some(h));
+                }
+            }
         }
     }
     #[test]

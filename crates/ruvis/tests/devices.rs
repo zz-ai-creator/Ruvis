@@ -994,3 +994,63 @@ fn node_parent_preserves_raw_ancestry_and_checks_ownership() {
     assert_eq!(s.node_parent(child), None);
     assert_eq!(s.node_parent(leaf), None);
 }
+
+#[test]
+fn focus_policy_does_not_imply_keyboard_or_pointer_activation() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let button = node(&mut s, 0., Visual::Empty);
+    let group = node(&mut s, 40., Visual::Empty);
+    let next = node(&mut s, 80., Visual::Empty);
+    s.control(button, "Action", Role::Button).unwrap();
+    s.control(group, "", Role::Group).unwrap();
+    s.control(next, "Next", Role::Button).unwrap();
+    s.set_focusable(button, Some(false)).unwrap();
+    s.set_keyboard_activation(button, false).unwrap();
+    s.set_focusable(group, Some(true)).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(group));
+    assert_eq!(s.dispatch(Input::Activate), None);
+    s.dispatch(Input::Down(4, 44));
+    assert_eq!(s.dispatch(Input::Up(4, 44)), None);
+    s.set_pointer_click(group, true).unwrap();
+    s.dispatch(Input::Down(4, 44));
+    assert_eq!(s.dispatch(Input::Up(4, 44)), Some(group));
+    assert_eq!(s.focused(), Some(group));
+    s.dispatch(Input::Down(4, 4));
+    assert_eq!(s.dispatch(Input::Up(4, 4)), Some(button));
+    assert_eq!(s.focused(), None);
+    s.dispatch(Input::Focus(button));
+    assert_eq!(s.focused(), None);
+    s.set_tab_stop(group, false).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(next));
+    s.dispatch(Input::Focus(group));
+    assert_eq!(s.focused(), Some(group));
+    s.set_focusable(group, None).unwrap();
+    assert_eq!(s.focused(), None);
+    s.set_focusable(button, None).unwrap();
+    s.dispatch(Input::Focus(button));
+    assert_eq!(s.focused(), Some(button));
+    for key in ["Space", "Enter"] {
+        for pressed in [true, false] {
+            assert_eq!(
+                s.button_key(&KeyInput {
+                    key: key.into(),
+                    pressed,
+                    ..Default::default()
+                }),
+                Some(false)
+            );
+        }
+    }
+    assert_eq!(s.dispatch(Input::Activate), None);
+    assert_eq!(s.dispatch(Input::Click(button)), Some(button));
+    s.set_keyboard_activation(button, true).unwrap();
+    assert_eq!(s.dispatch(Input::Activate), Some(button));
+    s.set_disabled(button, true).unwrap();
+    assert_eq!(s.dispatch(Input::Click(button)), None);
+    s.remove(button).unwrap();
+    assert!(s.set_focusable(button, None).is_err());
+    assert!(s.set_keyboard_activation(button, true).is_err());
+}

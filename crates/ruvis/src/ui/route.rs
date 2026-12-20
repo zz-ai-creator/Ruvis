@@ -195,7 +195,7 @@ impl Scene {
                 | Gesture::Drag(..)
                 | Gesture::Drop(..)
                 | Gesture::Cancel
-        ) && self.pointer_group(target);
+        ) && self.activatable(target);
         if target != self.root()
             && (!(group || self.eligible(target)) || self.nodes[&target.1].disabled)
         {

@@ -17,6 +17,7 @@
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
 | raw-input | 1 | `on_raw_input`、`clear_raw_input`、`listen_scroll_end` | 桌面预派发输入法未接管的按键、鼠标、触点和滚轮。嵌入宿主在默认动作前调用 `preview_pointer` 或 `preview_wheel`，主键释放被拦截时调用 `cancel_pointer_action`。捕获只影响逻辑路由。鼠标 ID 为 `u64::MAX`，主、次、中键位分别为 1、2、4。通过 deadline 和 tick 驱动 120 ms 滚动静默检测。 |
+| element-behavior | 1 | `set_focusable`, `set_keyboard_activation` | 焦点资格与键盘默认激活独立。已注册的 Group 可单独获得焦点，使用 set_tab_stop 控制顺序导航。禁止按钮聚焦后仍保留指针和辅助技术激活。 |
 | node-parent | 1 | `node_parent` | 查询直接布局父级，保留匿名及无障碍隐藏节点。根节点、已失效或其他场景的句柄返回 None。 |
 | selection-events | 1 | `on_selection_change`, `editor_selection`, `text_selection` | 快照只含有向 UTF-8 字节端点及组合状态。选区变更后、编辑结果回调前通知。折叠仍保留光标，清空普通选区或卸载编辑器发送 None。注册与首次挂载不重放。 |
 | clipboard-preview | 1 | `on_clipboard_preview`, `dispatch_clipboard` | 仅粘贴成功读取后提供文本。Cancel 消费动作，Write 将复制或剪切替换为单独写入，并取消粘贴。适配器失败返回 Err 并通知 on_clipboard_error。密码框禁止复制和剪切，只读框禁止剪切和粘贴，均在读写前检查。适用于可信菜单命令及桌面快捷键。直接调用 Edit 或 Clipboard 会绕过该钩子。 |
