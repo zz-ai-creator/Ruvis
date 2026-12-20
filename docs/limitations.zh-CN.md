@@ -242,6 +242,8 @@ Ruvue 的 `tools/css-compat/background_stack.py` 第三个盒子从 (208, 0) 开
 
 Ruvue 的 `tools/css-compat/background_precision.py` 区分了 50% 与 128/255。Chrome 在两种透明度下的纯色以及 128/255 渐变均匀着色。只有 50% 渐变的红通道各占一半，有无透明上层均可复现，横移一个像素后数量不变。显式 `#ff000080` 在两种 Rust 宿主和两种脚本宿主中均与 Chrome 一致。保留原始 50% 用例。Ruvis 0.2.3 在预乘前将插值结果舍入为八位 Ink，需追踪从 CSS 解析到光栅化各阶段的精度再决定修复方案。
 
+另据 Ruvue 的 `tools/css-compat/linear_fields.py`，96 × 64 盒子内从 [1, 1] 到 [0, 0] 的对角线性场，黑色到透明遮罩差 17 像素，黑白背景差 1502 像素。初始与恢复时通道峰差均为 1，清除后及横向遮罩均零差。应单独核查渐变几何，避免与透明度精度混为同一原因。
+
 ## 桌面诊断与输入边界
 
 **已有能力。** 成功呈现后将 `Scene::snapshot()`、`display_list()` 与宿主 ID 关联。分别记录物理像素的 `Draw.bounds` 和 `Draw.clip`，以及逻辑单位的 `layout_bounds`、`scroll_range` 和 `horizontal_range`。快照含可见图元和语义字段，未挂载或完全裁掉的内容不在其中。编辑器值可能含敏感信息，导出前应脱敏。平台无障碍树应单独核对。Windows UI 自动化的后代查询可能包含所属子窗口，执行操作前应按最近的原生窗口句柄筛选。

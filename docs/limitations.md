@@ -242,6 +242,8 @@ In Ruvue's `tools/css-compat/background_stack.py`, inspect the 96 × 96 box star
 
 Ruvue's `tools/css-compat/background_precision.py` distinguishes 50% from 128/255. Chrome paints solids at both values and gradients at 128/255 uniformly. Only the 50% gradient splits the red channel evenly, with or without the transparent layer. Shifting the origin by one pixel preserves the counts. Explicit `#ff000080` matches Chrome in both Rust and both script hosts. Keep the original 50% test. Ruvis 0.2.3 rounds interpolated stops to eight-bit Ink before premultiplication. Trace precision from CSS parsing through rasterization before choosing a fix.
 
+Ruvue also reports a diagonal case in `tools/css-compat/linear_fields.py`. On a 96 × 64 box with a linear field from [1, 1] to [0, 0], the black-to-transparent mask differs at 17 pixels and the black-to-white background at 1,502. Peak channel error is one before and after restoration. Clearing the effect and using a horizontal mask both match. Check gradient geometry independently of alpha precision.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
