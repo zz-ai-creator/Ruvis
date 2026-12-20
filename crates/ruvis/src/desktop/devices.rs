@@ -140,3 +140,19 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         w.set_cursor(icon)
     }
 }
+
+#[cfg(feature = "clipboard")]
+impl crate::ui::Clipboard for Option<SystemClipboard> {
+    fn write(&mut self, data: Transfer) -> Result<(), String> {
+        if self.is_none() {
+            *self = Some(SystemClipboard::open()?);
+        }
+        self.as_mut().unwrap().write(data)
+    }
+    fn read(&mut self, format: &str) -> Result<Transfer, String> {
+        if self.is_none() {
+            *self = Some(SystemClipboard::open()?);
+        }
+        self.as_mut().unwrap().read(format)
+    }
+}

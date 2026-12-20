@@ -252,7 +252,7 @@ struct Host<F, G> {
     cursor: Option<(i32, i32)>,
     modifiers: winit::keyboard::ModifiersState,
     #[cfg(feature = "clipboard")]
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<SystemClipboard>,
     ime_allowed: bool,
     title: String,
     scene: Scene,

@@ -73,6 +73,8 @@ type Hook = Box<dyn FnMut(&Scene, &RawInput) -> RawReply>;
 pub(super) struct Preview {
     hook: Option<Hook>,
     activation: Option<ActivationHook>,
+    clipboard: Option<ClipboardHook>,
+    clipboard_error: Option<ClipboardErrorHook>,
     pub(super) before: Option<Before>,
     pub(super) after: Option<After>,
     active: HashMap<u64, ActivePointer>,
@@ -333,5 +335,120 @@ impl Scene {
     /// Detach the post-edit callback.
     pub fn clear_edit_result(&mut self) {
         self.preview.after = None
+    }
+}
+
+/// User-initiated text clipboard actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardCommand {
+    /// Copy selected text.
+    Copy,
+    /// Copy before requesting deletion.
+    Cut,
+    /// Read text before requesting insertion.
+    Paste,
+}
+/// Synchronous response to a clipboard command.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub enum ClipboardReply {
+    /// Continue the native action.
+    #[default]
+    Default,
+    /// Consume without writing or editing.
+    Cancel,
+    /// Replace copy/cut with a text write only. Cancels paste without writing.
+    Write(String),
+}
+type ClipboardHook = Box<dyn FnMut(Handle, ClipboardCommand, Option<&str>) -> ClipboardReply>;
+type ClipboardErrorHook = Box<dyn FnMut(Handle, ClipboardCommand, &str)>;
+impl Scene {
+    /// Only paste exposes text, after a successful host read.
+    pub fn on_clipboard_preview(
+        &mut self,
+        f: impl FnMut(Handle, ClipboardCommand, Option<&str>) -> ClipboardReply + 'static,
+    ) {
+        self.preview.clipboard = Some(Box::new(f))
+    }
+    /// Unregister clipboard preview.
+    pub fn clear_clipboard_preview(&mut self) {
+        self.preview.clipboard = None;
+    }
+    /// Observe failures reported by the host adapter.
+    pub fn on_clipboard_error(&mut self, f: impl FnMut(Handle, ClipboardCommand, &str) + 'static) {
+        self.preview.clipboard_error = Some(Box::new(f))
+    }
+    /// Unregister clipboard error reporting.
+    pub fn clear_clipboard_error(&mut self) {
+        self.preview.clipboard_error = None;
+    }
+    /// Dispatch a trusted shortcut or menu command. Returns true when consumed
+    /// (including cancellation), false when unavailable, or the adapter error.
+    pub fn dispatch_clipboard(
+        &mut self,
+        cmd: ClipboardCommand,
+        cb: &mut dyn Clipboard,
+    ) -> Result<bool, String> {
+        use ClipboardCommand::*;
+        let h = self.focused().unwrap_or(self.root());
+        let selection = if let Some(e) = self.editor(h) {
+            if e.composing()
+                || (cmd != Copy && e.is_read_only())
+                || (cmd != Paste && e.is_password())
+            {
+                return Ok(false);
+            }
+            e.clipboard_text()
+                .filter(|_| cmd != Paste)
+                .map(str::to_owned)
+        } else if cmd == Copy {
+            let text = self.selected_text("\n");
+            if text.is_empty() {
+                return Ok(false);
+            }
+            Some(text)
+        } else {
+            return Ok(false);
+        };
+        let result = (|| {
+            let data = if cmd == Paste {
+                let Transfer::Text(s) = cb.read("text/plain")? else {
+                    return Err(String::from("expected text/plain"));
+                };
+                Some(s)
+            } else {
+                None
+            };
+            match self
+                .preview
+                .clipboard
+                .as_mut()
+                .map(|f| f(h, cmd, data.as_deref()))
+                .unwrap_or_default()
+            {
+                ClipboardReply::Cancel => return Ok(true),
+                ClipboardReply::Write(text) => {
+                    if cmd != Paste {
+                        cb.write(Transfer::Text(text))?;
+                    }
+                    return Ok(true);
+                }
+                ClipboardReply::Default => {}
+            }
+            if let Some(text) = data {
+                self.edit(Edit::Paste(text));
+            } else if let Some(text) = selection {
+                cb.write(Transfer::Text(text))?;
+                if cmd == Cut {
+                    self.edit(Edit::Cut);
+                }
+            } else {
+                return Ok(false);
+            }
+            Ok(true)
+        })();
+        if let (Err(e), Some(f)) = (&result, &mut self.preview.clipboard_error) {
+            f(h, cmd, e);
+        }
+        result
     }
 }

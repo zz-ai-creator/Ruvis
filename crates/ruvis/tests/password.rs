@@ -129,3 +129,82 @@ fn opaque_editor_uses_label_lcd_coverage_for_masked_and_plain_text() {
         }
     }
 }
+
+#[test]
+fn clipboard_preview_guards_io_and_default_edits() {
+    use ruvis::ui::{Clipboard, ClipboardCommand::*, ClipboardReply, Transfer};
+    #[derive(Default)]
+    struct Adapter {
+        reads: usize,
+        writes: Vec<String>,
+        deny: bool,
+    }
+    impl Clipboard for Adapter {
+        fn read(&mut self, format: &str) -> Result<Transfer, String> {
+            assert_eq!(format, "text/plain");
+            self.reads += 1;
+            if self.deny {
+                return Err("read denied".into());
+            }
+            Ok(Transfer::Text("粘贴".into()))
+        }
+        fn write(&mut self, data: Transfer) -> Result<(), String> {
+            if self.deny {
+                return Err("write denied".into());
+            }
+            let Transfer::Text(t) = data else { panic!() };
+            self.writes.push(t);
+            Ok(())
+        }
+    }
+    let (mut s, h) = field("原文", false);
+    s.edit(Edit::All);
+    let mut cb = Adapter::default();
+    s.on_clipboard_preview(move |target, cmd, data| {
+        assert_eq!(target, h);
+        assert_eq!(data, (cmd == Paste).then_some("粘贴"));
+        ClipboardReply::Cancel
+    });
+    for cmd in [Copy, Cut, Paste] {
+        assert_eq!(s.dispatch_clipboard(cmd, &mut cb), Ok(true));
+    }
+    assert!(cb.writes.is_empty());
+    assert_eq!(cb.reads, 1);
+    s.on_clipboard_preview(|_, _, _| ClipboardReply::Write("替换".into()));
+    for cmd in [Copy, Cut, Paste] {
+        assert_eq!(s.dispatch_clipboard(cmd, &mut cb), Ok(true));
+    }
+    assert_eq!(cb.writes, ["替换", "替换"]);
+    assert_eq!(s.editor(h).unwrap().selected(), "原文");
+    s.clear_clipboard_preview();
+    cb.deny = true;
+    let errors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = errors.clone();
+    s.on_clipboard_error(move |_, cmd, _| log.borrow_mut().push(cmd));
+    for cmd in [Cut, Paste] {
+        assert!(s.dispatch_clipboard(cmd, &mut cb).is_err());
+    }
+    assert_eq!(*errors.borrow(), [Cut, Paste]);
+    assert_eq!(s.editor(h).unwrap().selected(), "原文");
+    cb.deny = false;
+    s.set_editor_read_only(h, true).unwrap();
+    for cmd in [Cut, Paste] {
+        assert_eq!(s.dispatch_clipboard(cmd, &mut cb), Ok(false));
+    }
+    assert_eq!(cb.reads, 3);
+    assert!(s.dispatch_clipboard(Copy, &mut cb).unwrap());
+    s.set_editor_read_only(h, false).unwrap();
+    s.set_password(h, true).unwrap();
+    s.on_clipboard_preview(|_, _, _| panic!());
+    for cmd in [Cut, Copy] {
+        assert_eq!(s.dispatch_clipboard(cmd, &mut cb), Ok(false));
+    }
+    s.clear_clipboard_preview();
+    s.set_password(h, false).unwrap();
+    s.edit(Edit::All);
+    assert!(s.dispatch_clipboard(Cut, &mut cb).unwrap());
+    assert_eq!(cb.writes, ["替换", "替换", "原文", "原文"]);
+    assert_eq!(s.editor(h).unwrap().text(), "");
+    assert!(s.dispatch_clipboard(Paste, &mut cb).unwrap());
+    assert_eq!(s.editor(h).unwrap().text(), "粘贴");
+}
