@@ -343,3 +343,38 @@ pub fn environment() -> (Option<bool>, [u32; 9], Option<[bool; 2]>) {
     })();
     (active, colors, pointers)
 }
+
+#[cfg(test)]
+#[test]
+fn environment_broadcasts_reach_window() {
+    use raw_window_handle::{Win32WindowHandle, WindowHandle};
+    use std::num::NonZeroIsize;
+    // SAFETY: this thread owns the hidden static window and all message sends are synchronous.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            0,
+            windows_sys::core::w!("STATIC"),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        let raw = Win32WindowHandle::new(NonZeroIsize::new(hwnd as isize).unwrap());
+        {
+            let window = WindowHandle::borrow_raw(RawWindowHandle::Win32(raw));
+            assert!(watch_environment(&window));
+            for msg in [WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DEVICECHANGE] {
+                let rev = environment_revision();
+                SendMessageW(hwnd, msg, 0, 0);
+                assert_ne!(environment_revision(), rev);
+            }
+        }
+        assert_ne!(DestroyWindow(hwnd), 0);
+    }
+}
