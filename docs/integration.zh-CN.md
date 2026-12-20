@@ -31,6 +31,7 @@
 | click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
 | activation-modifiers | 1 | `activation_modifiers`、`dispatch_with_modifiers` | 在激活回调入口复制 Shift、Ctrl、Alt、Meta。桌面鼠标释放和键盘激活使用触发时的状态，普通分派和辅助功能激活均不携带修饰键。 |
 | physical-key-listener | 1 | `on_physical_key`、`listen_physical_key` | 与逻辑键监听共用一个槽位，提供可选物理键码，保留输入法与作用域规则。 |
+| layout-boxes | 1 | `layout_boxes`, `LayoutBoxes` | 查询最近一次布局，包含离屏盒。首次布局前及 display:none 子树返回 None。内容偏移不含边框，设备尺寸按未滚动、变换前的内容两端分别吸附后相减。仅能查询已挂载节点。 |
 | clip-bounds | 1 | `clip_bounds` | 按句柄读取最近的物理绘制裁剪框，不触发布局，不计算像素遮罩或兄弟节点遮挡。 |
 | pointer-group-gestures | 1 | `set_pointer_click`、`listen_gesture` | 启用指针点击的组在第二次按下时收到 Double，右键按下时收到 Context。坐标为客户区物理像素，组不获得键盘焦点。 |
 | pointer-group-drag | 1 | `set_pointer_click` 与 `listen_gesture` | 启用指针点击的组可在不获得键盘焦点时接管 Drag，随后收到 Drop 或 Cancel。接管拖动后释放不触发点击。 |

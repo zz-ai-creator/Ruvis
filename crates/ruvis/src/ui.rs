@@ -391,8 +391,20 @@ pub struct Stats {
     /// Disjoint presentation regions, in physical pixels.
     pub regions: Vec<Rect>,
 }
+/// Untransformed geometry from a completed layout, independent of paint visibility.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutBoxes {
+    /// Logical border-box width and height.
+    pub border_size: [f32; 2],
+    /// Content x and y relative to the padding edge, then logical width and height.
+    pub content_rect: [f32; 4],
+    /// Difference of independently snapped content edges in physical pixels.
+    pub device_content_size: [u32; 2],
+}
+
 struct Node {
     grid_box: Option<Box<grid::GridBox>>,
+    has_layout_box: bool,
     // A full walk saw an empty clip throughout this branch. Every node in a
     // certified branch carries this bit, so invalidation can stop at a gap.
     clipped_branch: bool,
@@ -576,6 +588,7 @@ impl Node {
     }
     fn new(visual: Visual) -> Self {
         Self {
+            has_layout_box: false,
             clipped_branch: false,
             tracks: [None; 6],
             layer_density: 1,
@@ -684,6 +697,7 @@ pub struct Scene {
     list: Vec<Draw>,
     width: u32,
     height: u32,
+    layout_scale: f32,
     scale: f32,
     render_timing: bool,
     paint_only_updates: bool,
@@ -765,6 +779,7 @@ impl Scene {
             list: Vec::new(),
             width: 0,
             height: 0,
+            layout_scale: 1.,
             scale: 1.,
             render_timing: false,
             paint_only_updates: true,
@@ -1158,6 +1173,61 @@ impl Scene {
         }
         Ok(())
     }
+    /// Read the last layout without forcing a pass. Returns None before first
+    /// layout or under display:none. A zero-sized or clipped box remains observable.
+    /// Walks ancestors for the unscrolled pixel phase, ignoring paint transforms.
+    pub fn layout_boxes(&self, h: Handle) -> Result<Option<LayoutBoxes>, Error> {
+        self.check(h)?;
+        let l = self.layout.layout(h.1).unwrap();
+        let mut size = [l.size.width, l.size.height];
+        let mut origin = [0f64; 2];
+        let mut key = h.1;
+        loop {
+            let n = &self.nodes[&key];
+            if !n.has_layout_box {
+                return Ok(None);
+            }
+            let a = self.layout.layout(key).unwrap();
+            let overlay = self.popup.iter().chain(&self.hint).any(|p| p.root.1 == key);
+            let [x, y, w, height] = if overlay || n.grid_box.is_some() {
+                n.layout_bounds
+            } else {
+                [a.location.x, a.location.y, a.size.width, a.size.height]
+            };
+            if key == h.1 {
+                size = [w, height];
+            }
+            origin[0] += f64::from(x);
+            origin[1] += f64::from(y);
+            if overlay {
+                break;
+            }
+            let Some(parent) = self.layout.parent(key) else {
+                break;
+            };
+            key = parent;
+        }
+        let p = l.padding;
+        let b = l.border;
+        let w = (size[0] - p.left - p.right - b.left - b.right - l.scrollbar_size.width).max(0.);
+        let height =
+            (size[1] - p.top - p.bottom - b.top - b.bottom - l.scrollbar_size.height).max(0.);
+        let snap = |start: f64, inset: f32, length: f32| {
+            let x = start + f64::from(inset);
+            let scale = f64::from(self.layout_scale);
+            let edge = |v: f64| (v * scale + 0.5).floor();
+            (edge(x + f64::from(length)) - edge(x)) as u32
+        };
+        Ok(Some(LayoutBoxes {
+            border_size: size,
+            content_rect: [p.left, p.top, w, height],
+            device_content_size: [
+                snap(origin[0], b.left + p.left, w),
+                snap(origin[1], b.top + p.top, height),
+            ],
+        }))
+    }
+
     /// Last visible layout box in absolute logical coordinates [x, y, width, height].
     /// Includes scrolling and popup placement, before transforms and pixel snapping.
     pub fn layout_bounds(&self, h: Handle) -> Result<Option<[f32; 4]>, Error> {
@@ -1460,6 +1530,7 @@ impl Scene {
             n.clip_radius = ratio * l.size.width.min(l.size.height);
         }
         n.paint_shift = paint_shift;
+        n.has_layout_box = self.layout.style(key).unwrap().display != taffy::Display::None;
         n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
         // Outer outlines share the ancestor-clipped overflow and damage path
@@ -1974,6 +2045,7 @@ impl Scene {
             if let Some(t) = phase {
                 stats.reconcile_time += t.elapsed();
             }
+            self.layout_scale = self.scale;
             self.dirty = false;
         }
         Ok(())
