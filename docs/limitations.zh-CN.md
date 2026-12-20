@@ -186,11 +186,11 @@ Ruvue 在原始弹窗样式表中还复现了 `width:0;height:0;opacity:0;positi
 
 本项关联 Ruvue CSS-32。Ruvis CSS-32 单独记录零面积控件。建议为组显式设置聚焦资格，独立于角色交互性和指针路由。用 `set_tab_stop` 让 `tabindex="0"` 的组参与顺序导航，跳过 `tabindex="-1"` 的组。两者均允许在当前模态作用域内程序聚焦，且不应阻断符合条件的后代参与导航。验证正反向 Tab、有无 Tab 停留点时的程序聚焦，以及焦点移入子项和离开组时的 `:focus-within`。保留组语义，不增加点击动作或隐式 Enter、空格激活。确认普通组默认仍被跳过。
 
-**进度条轨道与填充的独立样式（CSS-36，待解决，关联 Ruvue CSS-33）**
+**进度条轨道与填充的独立样式（CSS-36，部分支持，关联 Ruvue CSS-33）**
 
-`Scene::set_progress` 提供当前值和最大值。原生外观使用内置颜色绘制轨道和填充，关闭后控件缺少独立设置填充样式的接口。在 160×8 的 `appearance:none` 用例中，轨道与 Chrome 一致。进度为 0%、50%、100% 时，Chrome 填充像素分别为 0、640、1280，两种原生宿主均为 0、0、0。
+Ruvue 的 `codex/css-paint` 分支复用 Ruvis 0.2.3 的 `Scene::set_progress` 范围语义，以普通布局盒绘制 `appearance:none` 的横向确定值轨道与填充。使用原版 daisyUI `progress.css`，160×8 用例在 0%、50%、100% 时分别有 0、640、1280 个填充像素，两种宿主与 Chrome 整帧 RGB 零差。恢复原生外观时仅验证了自定义绘制退出。
 
-在 Ruvue 运行 `tools/css-compat/progress.py --strict`。分别核对轨道与填充的计算样式及数值语义，再验证软件与 GLES 的填充范围、圆角裁剪和动态更新。不确定进度动画单独验收。
+在 Ruvue 运行 `tools/css-compat/progress.py --strict`。合入事件分支时，需验证命中 `$progress-value` 和 `$progress-track` 后沿父级逐层映射到原进度条元素。未定进度动画及强制颜色仍待支持，圆角裁剪和 GPU 绘制需单独验证。
 
 **非对称边框圆角（CSS-37，待解决）**
 

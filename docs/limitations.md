@@ -186,11 +186,11 @@ Place a nonempty `div tabindex="0"` before a button. Chrome focuses the containe
 
 Track Ruvue CSS-32 here. Ruvis CSS-32 covers zero-area controls separately. Consider explicit group focus eligibility independent of role interactivity and pointer routing. Use `set_tab_stop` to include the group for `tabindex="0"` and skip it for `tabindex="-1"`. Both allow programmatic focus within the active modal scope. Neither should prevent navigation to eligible descendants. Verify forward and backward Tab, programmatic focus with and without a Tab stop, and `:focus-within` when focus moves to a child or leaves the group. Preserve group semantics without adding a click action or implicit Enter or Space activation. Check that ordinary groups remain skipped.
 
-**Independent progress track and fill (CSS-36, open, Ruvue CSS-33)**
+**Independent progress track and fill (CSS-36, partial, Ruvue CSS-33)**
 
-`Scene::set_progress` supplies the value and maximum. The native appearance draws both parts with built-in colors. Disabling it leaves no independent fill style on the control. In the 160×8 test with `appearance:none`, the track matches Chrome. At 0%, 50% and 100%, Chrome shows 0, 640 and 1280 fill pixels. Both native hosts show zero at every value.
+Ruvue's `codex/css-paint` combines Ruvis 0.2.3 range semantics from `Scene::set_progress` with ordinary layout boxes for a horizontal determinate `appearance:none` track and fill. With unmodified daisyUI `progress.css`, the 160×8 test now yields 0, 640 and 1280 fill pixels at 0%, 50% and 100%. Both hosts match Chrome across the entire RGB frame. Restoring native appearance was checked only for removal of custom painting.
 
-Run `tools/css-compat/progress.py --strict` in Ruvue. Check the resolved styles for both parts separately from value semantics, then verify fill extent, rounded clipping and dynamic updates on software and GLES. Test indeterminate motion separately.
+Run `tools/css-compat/progress.py --strict` in Ruvue. During event integration verify that hits on `$progress-value` and `$progress-track` resolve through their ancestors to the original progress element. Indeterminate motion and forced colors remain open. Verify rounded clipping and GPU rendering separately.
 
 **Asymmetric border corners (CSS-37, open)**
 
