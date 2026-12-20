@@ -106,16 +106,14 @@ pub(super) struct Face {
     offset: u32,
     #[cfg(windows)]
     pub path: Option<std::sync::Arc<std::path::Path>>,
+    #[cfg(windows)]
+    win_metrics: Option<[u16; 3]>,
 }
 impl Face {
     // Windows line metrics use OS/2 win extents unless the font opts into
     // typographic metrics. Preserve the shaper's values for variable faces.
     #[cfg(windows)]
-    fn windows_extents(&self, size: f32) -> Option<(f32, f32)> {
-        if !self.static_face() {
-            return None;
-        }
-        let font = self.font();
+    fn read_win_metrics(font: swash::FontRef<'_>) -> Option<[u16; 3]> {
         let os2 = font.table(u32::from_be_bytes(*b"OS/2"))?;
         let word = |i: usize| Some(u16::from_be_bytes(os2.get(i..i + 2)?.try_into().ok()?));
         if word(62)? & (1 << 7) != 0 {
@@ -126,6 +124,11 @@ impl Face {
         if up == 0 || em == 0 {
             return None;
         }
+        Some([up, down, em])
+    }
+    #[cfg(windows)]
+    fn windows_extents(&self, size: f32) -> Option<(f32, f32)> {
+        let [up, down, em] = self.win_metrics?;
         let unit = size / f32::from(em);
         Some((f32::from(up) * unit, f32::from(down) * unit))
     }
@@ -256,9 +259,15 @@ impl FontSystem {
         }
         None
     }
-    fn face(&mut self, data: &FontData, coords: &[i16]) -> Option<usize> {
+    fn face(
+        &mut self,
+        data: &FontData,
+        coords: impl Iterator<Item = i16> + Clone,
+    ) -> Option<usize> {
         if let Some(i) = self.faces.iter().position(|f| {
-            f.data.index == data.index && f.data.data.id() == data.data.id() && f.coords == coords
+            f.data.index == data.index
+                && f.data.data.id() == data.data.id()
+                && f.coords.iter().copied().eq(coords.clone())
         }) {
             return Some(i);
         }
@@ -266,11 +275,18 @@ impl FontSystem {
         let i = self.faces.len();
         #[cfg(windows)]
         let path = self.path(font, data);
+        let coords: Vec<_> = coords.collect();
         self.faces.push(Face {
             key: font.key,
             offset: font.offset,
             data: data.clone(),
-            coords: coords.to_vec(),
+            #[cfg(windows)]
+            win_metrics: if coords.iter().all(|&v| v == 0) {
+                Face::read_win_metrics(font)
+            } else {
+                None
+            },
+            coords,
             #[cfg(windows)]
             path,
         });
@@ -445,12 +461,8 @@ impl FontSystem {
                 for run in line.runs() {
                     let metrics = run.font_metrics();
                     leading = leading.max(metrics.leading);
-                    let coords: Vec<_> = run
-                        .normalized_coords()
-                        .iter()
-                        .map(|c| c.to_bits())
-                        .collect();
-                    let Some(font_id) = self.face(run.font(), &coords) else {
+                    let coords = run.normalized_coords().iter().map(|c| c.to_bits());
+                    let Some(font_id) = self.face(run.font(), coords) else {
                         continue;
                     };
                     let extents = (metrics.ascent, metrics.descent);

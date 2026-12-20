@@ -64,6 +64,12 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | trace | 1 | `trace(limit)` starts a bounded session. Zero disables it. | `records` borrows, `drain_records` consumes. `snapshot` requires a flushed view. |
 | desktop | 1 | Only with `desktop`. Wait-driven window, `Wake::update`, synthetic `input`, resize and close. | Post-presentation callback receives scene, statistics and proxy. |
 
+## Choosing image support
+
+Use `features = ["desktop-svg"]` for a software desktop app with SVG icons, PNG, RGBA buffers, system fonts, text and file clipboard access. Use `ui-svg` for offscreen UI. These profiles retain text shaping and rasterization. Parley selects and shapes fonts, while Swash handles glyphs and outlines. Both share the same font table reader. Windows caches unscaled line metrics per face and preserves the shaper's metrics for non-default variable coordinates.
+
+Add `image-codecs` for JPEG and WebP decoding and encoding, or `clipboard-image` for system image transfers. Without them, unsupported codecs return `Error::Image` and image clipboard calls return an error. Clipboard images may bring in the image crate independently. Existing `ui` and `desktop` keep their full capabilities. Cargo unifies features across consumers. Check `cargo tree -e features -i ruvis` for indirect requests such as `gles` enabling `desktop` or `complex-scripts` enabling `ui`.
+
 ## Call order
 
 1. Append nodes, retain their handles, register controls and call `render`. A snapshot owns visible geometry, control metadata, scroll state and committed field values. Treat it as application data. Read visual and layout slots through `properties`. Copy `pixels` separately for image comparison.

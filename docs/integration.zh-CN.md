@@ -70,6 +70,12 @@
 
 运行 `cargo run --locked --features ui --example trace` 可观察 Down → Focus → Up → Activate → Semantics → Accent → Frame。[集成测试](../crates/ruvis/tests/contract.rs) 验证顺序、溢出、过期批次、物理边界和不依赖字体的像素快照。[桌面测量示例](../crates/ruvis/examples/settings/measure.rs) 验证延迟输入和关闭后拒绝更新。
 
+## 选择图像支持范围
+
+软件桌面应用可用 `features = ["desktop-svg"]` 保留 SVG 图标、PNG、RGBA 缓冲、系统字体以及文本与文件剪贴板。离屏界面可选 `ui-svg`。两者均保留文字整形和光栅化。Parley 负责字体选择与整形，Swash 处理字形与轮廓，两条链路共享字体表读取库。Windows 按字体实例缓存未缩放的行度量，非默认可变字体坐标沿用整形结果。
+
+按需启用 `image-codecs` 支持 JPEG 和 WebP 编解码，或启用 `clipboard-image` 支持系统图片剪贴板。关闭时，不支持的编解码返回 `Error::Image`，图片剪贴板调用返回错误。图片剪贴板可能独立引入 image 库。原有 `ui` 和 `desktop` 保持完整功能。Cargo 会合并消费者的特性，可用 `cargo tree -e features -i ruvis` 检查间接启用路径，例如 `gles` 启用 `desktop`、`complex-scripts` 启用 `ui`。
+
 ## 同级节点顺序
 
 通过 `Scene::child_order(parent)` 读取直接子节点的顺序。调用 `Scene::reorder_children(parent, &order)` 时传入所有直接子节点，每个句柄恰好出现一次。此操作保留句柄和节点生命周期。新增、移除或跨父节点移动需要单独处理。
