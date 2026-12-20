@@ -881,7 +881,10 @@ impl Scene {
                 let [l, t, r, b] = d.clip.edges();
                 (l..r).contains(&x)
                     && (t..b).contains(&y)
-                    && !self.nodes[&d.node.1].pointer_excluded
+                    && self
+                        .nodes
+                        .get(&d.node.1)
+                        .is_some_and(|n| !n.pointer_excluded)
                     && accept(d.node)
                     && self.contains_pixel(d.node, x, y)
             })

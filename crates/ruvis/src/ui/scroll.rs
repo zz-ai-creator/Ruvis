@@ -470,7 +470,10 @@ impl Scene {
             .find(|d| {
                 let [l, t, r, b] = d.clip.edges();
                 self.input_scope(d.node)
-                    && !self.nodes[&d.node.1].pointer_excluded
+                    && self
+                        .nodes
+                        .get(&d.node.1)
+                        .is_some_and(|n| !n.pointer_excluded)
                     && self.scrolls.contains_key(&d.node)
                     && self.contains_pixel(d.node, x, y)
                     && (l..r).contains(&x)
