@@ -116,6 +116,12 @@ For preserved `A	B`, compare `tab-size: 2` and `8` with the same font. Compare `
 
 The desktop theme signal does not identify forced colors. No public API exposes activation, the system color palette or changes to either. Verify inactive and active startup, switching modes while a window is open and changing the palette while active. Compare system canvas, text, button and selection colors against platform values. Ruvis should expose platform state and updates. Ruvue evaluates media queries and resolves system colors. Keep diagnostics when the platform state is unavailable.
 
+**Single-line editor baseline and placeholder coverage (CSS-29, open)**
+
+At 1× in a 320 × 160 viewport, use a 260 × 68 border-box input with 8 px padding, no native appearance, border or outline, a white background and Arial 36 px at weight 700. Compare placeholder and typed `MMMM` in the physical crop [20,120) × [8,60). In the 0.2.2 captures, opaque ink spans [20,46) vertically in Chrome and [21,47) in both hosts. Comparing relative to the ink top yields identical opaque pixels. Keep absolute coordinates for acceptance. Vary odd and even heights and normal versus explicit line height to isolate line-box placement from font metric rounding. Fixed height does not use the stretched editor baseline branch.
+
+In a separate aligned 50% blue placeholder case, both hosts match each other but differ from Chrome at 772 pixels with peak channel error 21. Solid interiors match. Opaque text matches exactly. Both translucent renders have equal red and green channels throughout the crop. Compare grayscale glyph coverage, preblending and layer opacity independently before attributing the discrepancy to a rasterizer. Retain the original comparisons in `tools/css-compat/placeholder.py` in Ruvue.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
