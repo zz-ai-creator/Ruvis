@@ -182,8 +182,14 @@ impl Scene {
         self.gesture_owner(target, event).is_some()
     }
     fn gesture_owner(&mut self, target: Handle, event: Gesture) -> Option<Handle> {
-        let group = matches!(event, Gesture::Double(..) | Gesture::Context(..))
-            && self.pointer_group(target);
+        let group = matches!(
+            event,
+            Gesture::Double(..)
+                | Gesture::Context(..)
+                | Gesture::Drag(..)
+                | Gesture::Drop(..)
+                | Gesture::Cancel
+        ) && self.pointer_group(target);
         if target != self.root()
             && (!(group || self.eligible(target)) || self.nodes[&target.1].disabled)
         {

@@ -744,3 +744,58 @@ fn claimed_drag_survives_render_but_not_listener_replacement() {
         assert_eq!(*events.borrow(), expected);
     }
 }
+
+#[test]
+fn pointer_group_drag_context_and_double_press_use_physical_edges() {
+    let mut s = Scene::new(400, 200, 1.25).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    s.control(h, "", Role::Group).unwrap();
+    s.set_pointer_click(h, true).unwrap();
+    s.render().unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    let id = s
+        .listen_gesture(h, move |target, event| {
+            assert_eq!(target, h);
+            log.borrow_mut().push(event.clone());
+            true
+        })
+        .unwrap();
+    let t = Instant::now();
+    s.dispatch_at(Input::Down(25, 13), t);
+    assert_eq!(s.dispatch_at(Input::Up(25, 13), t), Some(h));
+    assert!(events.borrow().is_empty());
+    s.dispatch_at(Input::Down(25, 13), t);
+    assert_eq!(*events.borrow(), [Gesture::Double(25, 13)]);
+    assert_eq!(s.dispatch_at(Input::Up(25, 13), t), Some(h));
+    assert!(s.gesture(s.hit_test(44, 38).unwrap(), Gesture::Context(44, 38)));
+    assert!(!s.gesture(h, Gesture::Shortcut("x".into(), false)));
+    s.dispatch(Input::Down(10, 15));
+    s.pointer_move(20, 22);
+    s.render().unwrap();
+    s.pointer_move(270, 75);
+    assert_eq!(s.dispatch(Input::Up(280, 83)), None);
+    assert_eq!(
+        *events.borrow(),
+        [
+            Gesture::Double(25, 13),
+            Gesture::Context(44, 38),
+            Gesture::Drag(10, 7),
+            Gesture::Drag(260, 60),
+            Gesture::Drop(280, 83)
+        ]
+    );
+    assert_eq!(s.focused(), None);
+    for edge in [Input::Cancel, Input::Blur] {
+        events.borrow_mut().clear();
+        s.dispatch(Input::Down(10, 15));
+        s.pointer_move(18, 15);
+        s.dispatch(edge);
+        assert_eq!(s.dispatch(Input::Up(18, 15)), None);
+        assert_eq!(*events.borrow(), [Gesture::Drag(8, 0), Gesture::Cancel]);
+    }
+    assert!(s.unlisten(id));
+    s.dispatch(Input::Down(8, 10));
+    s.pointer_move(30, 10);
+    assert_eq!(s.dispatch(Input::Up(30, 10)), Some(h));
+}
