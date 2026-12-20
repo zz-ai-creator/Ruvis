@@ -72,6 +72,12 @@ In Ruvue's `tools/css-compat/atomic.py`, the checked state places three empty in
 
 Ruvis 0.2.3 limits `Scene::text_metrics` to text leaves. Canvas font measurements do not supply the parent line strut. Evaluate a font-only query using the computed font and line height from Ruvue. Include the parent's above- and below-baseline extents when resolving each inline line, including lines without text. Compare both states across fonts, line heights and scales. Assert individual baselines, wrapping and overflow separately. Keep ordinary flex wrapping unchanged.
 
+**Dynamic `display: contents` (CSS-44, open)**
+
+Ruvue reports that both hosts pass fixed Flex and Grid cases by flattening at mount. Dynamic switching remains open. In Ruvis 0.2.3, `Scene::reorder_children` requires a permutation of the same parent's children. Removing a subtree retires its handles. Reading the layout parent does not permit moving a mounted child.
+
+Evaluate a transparent layout wrapper first. If reparenting is needed, make the change atomic and keep Ruvue's logical ancestry independent of layout. In a flex container, focus an input inside a block wrapper, edit the value, select a range backwards, switch the wrapper to `contents` and back. Compare each layout with Chrome. Check stable handles, focus, value, directed selection, undo history and event ancestry without extra mount, disposal or focus events. Repeat in Grid and verify hit testing and repaint of the old bounds.
+
 ### Document root inheritance
 
 With a 16px initial font size, set html to 125%, body to 75% and a child to 6rem × 2em. The root computes to 20px and the body to 15px. Chrome reports 120 × 30px, while the affected Ruvue build reports 72 × 24px. Reverse the parent and child rule order and check that an inherited color cannot override a directly specified child color. Verify computed styles in Ruvue separately from independent root and body geometry and background propagation.
