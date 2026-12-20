@@ -252,6 +252,8 @@ Ruvue's `tools/css-compat/background_precision.py` distinguishes 50% from 128/25
 
 Ruvue also reports a diagonal case in `tools/css-compat/linear_fields.py`. On a 96 × 64 box with a linear field from [1, 1] to [0, 0], the black-to-transparent mask differs at 17 pixels and the black-to-white background at 1,502. Peak channel error is one before and after restoration. Clearing the effect and using a horizontal mask both match. Check gradient geometry independently of alpha precision.
 
+Ruvue's `tools/css-compat/layers.py --paired` compares both software hosts with Chrome in 96 × 96 regions. In each initial and restored frame the conic gradient differs at 1,356 pixels and the radial gradient at 679, with a peak channel error of one for both. The linear mask and removal frames match exactly. Keep these controls and check field evaluation separately from color quantization.
+
 **File selection (CSS-48, open)**
 
 The six-library audit after the progress changes counted 272 `file-control` diagnostics, including 99 from daisyUI. Counts describe CSS occurrences, not distinct defects. Neither 0.2.3 nor candidates `3541092` and `2a691cd` expose a file picker. Desktop file drops and supported clipboard reads supply existing paths via `Transfer::Files`. They cannot request user selection.
