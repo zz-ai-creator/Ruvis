@@ -10,7 +10,7 @@
 
 | 能力 | 版本 | 输入与默认值 | 读取与事件 |
 |---|---:|---|---|
-| desktop-events | 1 | [原生状态与关闭决策](desktop.zh-CN.md#原生状态与关闭决策)，需 desktop 特性 | 独立窗口快照、显示器枚举与延迟关闭确认。 |
+| desktop-events | 1 | [原生状态与关闭决策](desktop.zh-CN.md#原生状态与关闭决策)，需 `window` 特性 | 独立窗口快照、显示器枚举与延迟关闭确认。 |
 | listener-lifecycle | 1 | [监听器生命周期](input.zh-CN.md#监听器生命周期) | `unlisten(id)` 仅卸载指定的有效注册。 |
 | text-metrics | 1 | `text_metrics(h, width)` | 逻辑像素下的首行基线、宽度和高度 |
 | multiline | 1 | `text_area`、`Edit::Up/Down`、`place_caret_at` | 折行、选区、组合输入与历史 |
@@ -34,11 +34,11 @@
 | image-layout | 1 | `Image::intrinsic_size`、`set_image_position`、`set_image_background`、`set_image_alt` | 逻辑尺寸、像素与非交互图像语义 |
 | easing | 1 | `transition_eased` | 各属性独立时钟 |
 | semantics | 1 | `semantic_parent`、`Role` | 按作用域生成语义层级 |
-| windows | 1 | `desktop::run_windows`、`WindowSpec`、`Wake::command` | 需要 desktop |
+| windows | 1 | `desktop::run_windows`、`WindowSpec`、`Wake::command` | 需要 `window` |
 | composition | 1 | `ui` 支持分组透明度、双端点线性渐变、仿射变换和时钟过渡。 | `local_point`、`Stats::composition_bytes`，详见[合成规则](style-api.zh-CN.md)。 |
 | stacking | 1 | `ui` 提供 `Scene::set_z_index(handle, i32)`，默认值为零。 | 绘制顺序、命中与 Tab 顺序按显示列表更新。 |
-| frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` 需要 `desktop`。 | 参见[同帧更新示例](../crates/ruvis/examples/frame.rs)。 |
-| native-style | 1 | `ui` 提供隐藏、裁剪、自动滚动、面板、文本、状态和外观。系统外观跟踪需要 `desktop`。 | [调用方式和限制](style-api.zh-CN.md) |
+| frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` 需要 `window`。 | 参见[同帧更新示例](../crates/ruvis/examples/frame.rs)。 |
+| native-style | 1 | `ui` 提供隐藏、裁剪、自动滚动、面板、文本、状态和外观。系统外观跟踪需要 `window`。 | [调用方式和限制](style-api.zh-CN.md) |
 | vector | 2 | [Visual::Vector](vectors.zh-CN.md) | 几何、绘制、变换与路径命中 |
 | path-submission | 2 | [绘制模式和渲染后端](path-submission.zh-CN.md) | 直接路径、有序分段与整瓦片回退 |
 | canvas2d | 6 | [Canvas2D 即时绘图](canvas.zh-CN.md) | 路径、文字、图片、合成和像素访问 |
@@ -52,7 +52,7 @@
 | batch | 1 | `apply` 先检查句柄和视觉参数，再按顺序写入 | 布局与视觉写入、强调色变化，拒绝的批次不产生写入 |
 | input-devices | 1 | 触点捕获、光标继承、快捷键和小数滚轮位移 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | drag-transfer | 1 | 剪贴板适配器、拖动源、接收区与跨窗口交接 | [输入设备、选区与数据传递](devices.zh-CN.md) |
-| system-clipboard | 1 | 桌面特性的系统剪贴板格式 | [输入设备、选区与数据传递](devices.zh-CN.md) |
+| system-clipboard | 1 | `clipboard` 启用系统文本剪贴板 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | text-selection | 1 | 普通文字与编辑器字素范围 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | auto-scroll | 1 | 时钟驱动的边缘滚动 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | accessible-ranges | 1 | 虚拟单元格查询、主动播报和编辑器选区动作 | [输入设备、选区与数据传递](devices.zh-CN.md) |
@@ -62,7 +62,7 @@
 | popup | 1 | 模态弹层，初始关闭 | 弹层句柄、焦点与销毁 |
 | clock | 1 | 非零时间间隔，初始无定时器 | 下一截止时间、推进和取消 |
 | trace | 1 | `trace(limit)` 开启有界队列，默认关闭 | 借阅、取走记录和读取快照 |
-| desktop | 1 | 仅 `desktop`，等待式窗口、唤醒、模拟输入、调整尺寸和关闭 | 呈现回调提供场景、统计和代理 |
+| desktop | 1 | 启用 `window`，等待式窗口、唤醒、模拟输入、调整尺寸和关闭 | 呈现回调提供场景、统计和代理 |
 
 先挂载和注册控件，再调用 `render`。`snapshot` 包含可见几何、语义、滚动、焦点和已提交文本，应按应用数据处理。通过 `properties` 读取布局与视觉属性，通过 `pixels` 单独复制像素。输入返回的激活句柄只处理一次。程序调用 `edit` 与键盘走相同编辑路径，重置字段及其历史用 `text_field`。
 
@@ -70,11 +70,37 @@
 
 运行 `cargo run --locked --features ui --example trace` 可观察 Down → Focus → Up → Activate → Semantics → Accent → Frame。[集成测试](../crates/ruvis/tests/contract.rs) 验证顺序、溢出、过期批次、物理边界和不依赖字体的像素快照。[桌面测量示例](../crates/ruvis/examples/settings/measure.rs) 验证延迟输入和关闭后拒绝更新。
 
-## 选择图像支持范围
+## 选择 Cargo 特性
 
-软件桌面应用可用 `features = ["desktop-svg"]` 保留 SVG 图标、PNG、RGBA 缓冲、系统字体以及文本与文件剪贴板。离屏界面可选 `ui-svg`。两者均保留文字整形和光栅化。Parley 负责字体选择与整形，Swash 处理字形与轮廓，两条链路共享字体表读取库。Windows 按字体实例缓存未缩放的行度量，非默认可变字体坐标沿用整形结果。
+无特性时仅支持几何和损伤追踪。`ui` 预设包含 `ui-core` 和四种静态图像格式。`desktop` 在此基础上加入原生窗口、系统无障碍及全部剪贴板格式。需要精简时直接选取单项特性。
 
-按需启用 `image-codecs` 支持 JPEG 和 WebP 编解码，或启用 `clipboard-image` 支持系统图片剪贴板。关闭时，不支持的编解码返回 `Error::Image`，图片剪贴板调用返回错误。图片剪贴板可能独立引入 image 库。原有 `ui` 和 `desktop` 保持完整功能。Cargo 会合并消费者的特性，可用 `cargo tree -e features -i ruvis` 检查间接启用路径，例如 `gles` 启用 `desktop`、`complex-scripts` 启用 `ui`。
+| 特性 | 包含能力 | 未启用时 |
+| --- | --- | --- |
+| `ui-core` | 布局、输入、文字、语义状态、Drawing、Canvas2D 和原始 RGBA | 所有 UI 特性均依赖此项 |
+| `window` | 桌面软件渲染窗口及 `ui-core` | 仍可用 `ui-core` 离屏绘制 |
+| `svg` | SVG 解析与光栅化 | SVG 解码返回 `Error::Image` |
+| `png` | PNG 解码、导出及截图 | 包括 `Scene::save` 在内的 PNG 操作返回 `Error::Image` |
+| `jpeg`、`webp` | 分别启用对应编解码器 | 已关闭的格式返回 `Error::Image` |
+| `clipboard` | 窗口、编辑器文本快捷键及系统剪贴板 | 不提供 `desktop::SystemClipboard` |
+| `clipboard-files`、`clipboard-image` | 各自包含 `clipboard` 和相应传输格式 | 已关闭的传输格式返回错误 |
+| `accessibility` | 窗口及原生 AccessKit 适配器 | 保留 Scene 语义，但辅助技术无法通过原生适配器查询 |
+
+使用本地源码时，可在应用清单中按需选择。
+
+```toml
+[dependencies.ruvis]
+path = "../Ruvis/crates/ruvis"
+default-features = false
+features = ["window", "svg", "png", "clipboard-files", "accessibility"]
+```
+
+通过 `ui::CAPABILITIES` 查询 `image-svg`、`image-png`、`image-jpeg`、`image-webp`、`system-clipboard`、`clipboard-files`、`clipboard-image` 和 `native-accessibility`。这些标识表示编译时支持，运行时打开系统剪贴板仍可能失败。
+
+Cargo 会合并各依赖请求的特性。用 `cargo tree -e features -i ruvis` 核对。`gles` 会启用 `desktop`，而 `webgl2`、`complex-scripts`、`media` 和 `authoring` 会启用 `ui`。SVG 可能通过 resvg 间接引入 PNG，图片剪贴板也可能引入 image 库。关闭公开格式不保证移除所有间接依赖，体积应按相同构建配置比较最终可执行文件。
+
+运行 `python tools/feature_matrix.py` 分别验证各组合的依赖和行为。使用 `cargo run --locked -p ruvis --release --example frame --features window` 验证原生窗口，示例会自行关闭。再将特性换成 `desktop` 验证完整预设。
+
+文字仍属于 UI 核心。Parley 与 Swash 共享字体表读取库。Windows 按字体实例缓存未缩放的行度量，非默认可变字体坐标沿用整形结果。
 
 ## 同级节点顺序
 

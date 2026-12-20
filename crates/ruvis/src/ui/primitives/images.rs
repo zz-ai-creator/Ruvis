@@ -270,11 +270,10 @@ pub(in crate::ui) fn delta(old: &[u8], new: &[u8], w: usize) -> Option<[usize; 4
     (r > l).then_some([l, top, r, bottom])
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "svg"))]
 mod tests {
     use super::*;
     #[test]
-    #[cfg(feature = "svg")]
     fn raster_identity_includes_transform_size_and_quality() {
         let make = || {
             Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="4" height="4"/></svg>"#).unwrap()

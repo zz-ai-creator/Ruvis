@@ -58,3 +58,24 @@ fn svg_text_and_bitmap_profile() {
         }
     }
 }
+
+#[test]
+fn advertised_features_match_build() {
+    for (name, enabled) in [
+        ("image-svg", cfg!(feature = "svg")),
+        ("image-png", cfg!(feature = "png")),
+        ("image-jpeg", cfg!(feature = "jpeg")),
+        ("image-webp", cfg!(feature = "webp")),
+        ("system-clipboard", cfg!(feature = "clipboard")),
+        ("clipboard-files", cfg!(feature = "clipboard-files")),
+        ("clipboard-image", cfg!(feature = "clipboard-image")),
+        ("native-accessibility", cfg!(feature = "accessibility")),
+        ("desktop", cfg!(feature = "window")),
+    ] {
+        assert_eq!(
+            ruvis::ui::CAPABILITIES.contains(&(name, 1)),
+            enabled,
+            "{name}"
+        );
+    }
+}

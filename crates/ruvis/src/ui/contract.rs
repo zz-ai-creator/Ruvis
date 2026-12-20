@@ -21,6 +21,20 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("desktop-events", 1),
     #[cfg(feature = "clipboard")]
     ("system-clipboard", 1),
+    #[cfg(feature = "clipboard-files")]
+    ("clipboard-files", 1),
+    #[cfg(feature = "clipboard-image")]
+    ("clipboard-image", 1),
+    #[cfg(feature = "accessibility")]
+    ("native-accessibility", 1),
+    #[cfg(feature = "svg")]
+    ("image-svg", 1),
+    #[cfg(feature = "png")]
+    ("image-png", 1),
+    #[cfg(feature = "jpeg")]
+    ("image-jpeg", 1),
+    #[cfg(feature = "webp")]
+    ("image-webp", 1),
     ("input-devices", 1),
     ("listener-lifecycle", 1),
     ("drag-transfer", 1),

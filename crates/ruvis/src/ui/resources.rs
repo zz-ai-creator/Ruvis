@@ -112,12 +112,14 @@ impl Image {
             Ok(image::ImageFormat::Jpeg) => image::ImageFormat::Jpeg,
             #[cfg(feature = "webp")]
             Ok(image::ImageFormat::WebP) => image::ImageFormat::WebP,
+            #[cfg(feature = "media")]
+            Ok(image::ImageFormat::Gif) => image::ImageFormat::Gif,
             _ => return Err(Error::Image),
         };
         let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
         let (w, h) = reader.into_dimensions().map_err(|_| Error::Image)?;
         let mut canvas = Canvas::new(w, h)?;
-        let rgba = image::load_from_memory(bytes)
+        let rgba = image::load_from_memory_with_format(bytes, format)
             .map_err(|_| Error::Image)?
             .into_rgba8();
         for (dst, c) in canvas.0.pixels_mut().iter_mut().zip(rgba.pixels()) {
