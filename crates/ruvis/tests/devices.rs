@@ -693,3 +693,54 @@ fn file_offer_crosses_sibling_regions_without_click() {
     assert_eq!(*delivered.borrow(), vec![([250, 12], data)]);
     assert!(s.drag_offer().is_none());
 }
+
+#[test]
+fn claimed_drag_survives_render_but_not_listener_replacement() {
+    for replace in [false, true] {
+        let mut s = Scene::new(1000, 480, 1.25).unwrap();
+        let h = button(&mut s, 0.);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let bind = |scene: &mut Scene| {
+            let out = events.clone();
+            scene
+                .on_gesture(h, move |target, event| {
+                    assert_eq!(target, h);
+                    out.borrow_mut().push(event.clone());
+                    true
+                })
+                .unwrap();
+        };
+        bind(&mut s);
+        s.render().unwrap();
+        s.dispatch(Input::Down(10, 10));
+        s.pointer_move(40, 25);
+        assert_eq!(s.captured(), Some(h));
+        let focus = s.focused();
+        s.apply(vec![Change::Visual(
+            h,
+            Visual::Panel(Ink::Rgb(0x112233), 0.),
+        )])
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.captured(), Some(h));
+        if replace {
+            bind(&mut s);
+        }
+        assert_eq!(s.focused(), focus);
+        assert_eq!(s.captured(), (!replace).then_some(h));
+        s.pointer_move(510, 210);
+        s.render().unwrap();
+        assert_eq!(s.dispatch(Input::Up(510, 210)), None);
+        assert_eq!(s.captured(), None);
+        let expected = if replace {
+            vec![Gesture::Drag(30, 15), Gesture::Cancel]
+        } else {
+            vec![
+                Gesture::Drag(30, 15),
+                Gesture::Drag(500, 200),
+                Gesture::Drop(510, 210),
+            ]
+        };
+        assert_eq!(*events.borrow(), expected);
+    }
+}

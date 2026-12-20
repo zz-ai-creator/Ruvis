@@ -73,3 +73,7 @@
 通过 `Scene::child_order(parent)` 读取直接子节点的顺序。调用 `Scene::reorder_children(parent, &order)` 时传入所有直接子节点，每个句柄恰好出现一次。此操作保留句柄和节点生命周期。新增、移除或跨父节点移动需要单独处理。
 
 [场景所有权与帧生命周期](architecture.zh-CN.md) · [外部窗口与位图表面](surfaces.zh-CN.md) · [共享纹理与同步](textures.zh-CN.md)
+
+## 手势监听器生命周期
+
+拖动期间应保持监听器稳定。即使节点句柄不变，再次调用 `on_gesture` 或 `listen_gesture` 也会替换监听器。已接管拖动的旧监听器会收到 `Cancel` 并释放捕获。普通绘制和布局不会替换监听器。同一数据项可原地更新回调读取的共享数据，复用节点切换数据项时应解绑。`Drag` 传递相对按下点的物理像素位移，`Drop` 传递客户区物理像素坐标。

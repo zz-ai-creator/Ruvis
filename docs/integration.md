@@ -76,3 +76,7 @@ Run `cargo run --locked --features ui --example trace`. The [fixture](../crates/
 Read the direct children with `Scene::child_order(parent)`. Pass a complete permutation to `Scene::reorder_children(parent, &order)`, including each direct child exactly once. Reordering preserves handles and node lifetimes. Handle insertion, removal and reparenting separately.
 
 [Scene ownership and frame lifecycle](architecture.md) · [External windows and bitmap surfaces](surfaces.md) · [Shared textures and synchronization](textures.md)
+
+## Gesture listener lifetime
+
+Keep the registration stable while a drag is active. Calling `on_gesture` or `listen_gesture` again replaces the listener even on the same handle. A replaced owner receives `Cancel` and loses capture. Ordinary painting and layout do not replace listeners. Update shared callback data in place for the same item, and detach when a recycled node changes identity. `Drag` carries physical deltas from the press. `Drop` carries the physical client position.
