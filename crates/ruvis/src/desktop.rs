@@ -333,7 +333,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             && phase == PointerPhase::End
             && !self.scene.desktop_mouse(PointerPhase::Cancel, x, y)
         {
-            self.route(Input::Cancel);
+            self.scene.cancel_pointer_action();
         }
         prevent
     }

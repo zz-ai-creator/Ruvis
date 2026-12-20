@@ -766,6 +766,15 @@ impl Scene {
             && !self.hidden(h)
             && self.bounds(h).ok().flatten().is_some()
     }
+    /// Abandon native pointer defaults after a vetoed release. This does not
+    /// dismiss an overlay, cancel IME, or affect other preview pointers.
+    pub fn cancel_pointer_action(&mut self) {
+        self.input.pressed_node = None;
+        let now = self.clock_now();
+        self.device_edge(Input::Cancel, now);
+        self.route_gesture(Input::Cancel, now);
+        self.capture_control(None);
+    }
     /// Topmost registered control under the pointer, respecting ancestor clips.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
         let hit = self.hit_where(x, y, |h| {

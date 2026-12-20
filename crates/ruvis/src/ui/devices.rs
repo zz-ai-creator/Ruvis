@@ -599,7 +599,10 @@ impl Scene {
                     None
                 }
                 End => self.dispatch(Input::Up(x, y)),
-                Cancel => self.dispatch(Input::Cancel),
+                Cancel => {
+                    self.cancel_pointer_action();
+                    None
+                }
             }
         } else {
             None

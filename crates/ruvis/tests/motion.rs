@@ -671,3 +671,23 @@ fn edit_preview_reports_committed_change_and_ime_cancellation() {
         ]
     );
 }
+
+#[test]
+fn pointer_cancel_preserves_popup_and_its_keyboard_focus() {
+    let mut s = Scene::new(360, 240, 1.).unwrap();
+    let owner = viewport(&mut s);
+    s.control(owner, "Owner", Role::Button).unwrap();
+    s.render().unwrap();
+    let menu = s.popup(owner, 100., 60., row(5)).unwrap();
+    let item = s.append(menu, fixed(100., 30.), row(1)).unwrap();
+    s.control(item, "Item", Role::Button).unwrap();
+    s.render().unwrap();
+    let [x, y, _, _] = s.bounds(item).unwrap().unwrap().edges();
+    s.dispatch(Input::Down(x + 1, y + 1));
+    assert_eq!(s.captured(), Some(item));
+    s.cancel_pointer_action();
+    assert_eq!(s.active_popup(), Some(menu));
+    assert_eq!(s.captured(), None);
+    assert_eq!(s.focused(), Some(item));
+    assert_eq!(s.dispatch(Input::Up(x + 1, y + 1)), None);
+}
