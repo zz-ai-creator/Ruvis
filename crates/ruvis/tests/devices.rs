@@ -1271,3 +1271,48 @@ fn drag_effects_recheck_modifiers_and_protect_formats() {
     );
     s.clear_drag_end_effect();
 }
+
+#[test]
+fn empty_drag_has_no_mime_and_preserves_explicit_policy() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let dest = node(&mut s, 50., Visual::Empty);
+    s.render().unwrap();
+    let empty = DragOffer::empty();
+    assert_eq!(empty.primary(), None);
+    assert_eq!(empty.effect_allowed(), None);
+    let text = Transfer::Text(String::new());
+    let filled = empty.clone().with_formats(vec![text.clone()]).unwrap();
+    assert_eq!(filled.primary(), Some(&text));
+    s.listen_drop(dest, move |_, _, payload| {
+        assert_eq!(payload, &text);
+        true
+    })
+    .unwrap();
+    assert_eq!(s.drop_offer_effect(&empty, [5, 60]), None);
+    assert_eq!(
+        s.drop_offer_effect(&filled, [5, 60]),
+        Some(DragEffect::Copy)
+    );
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let seen = log.clone();
+    s.listen_drop_effect(dest, move |phase, _, v| {
+        assert_eq!(v.types().count(), 0);
+        assert!(v.get("text/plain").is_none());
+        assert_eq!(v.allowed, DragEffects::ALL);
+        if phase == DropPhase::Drop {
+            seen.borrow_mut().push(v.effect_allowed());
+        }
+        Some(DragEffect::Move)
+    })
+    .unwrap();
+    s.listen_drag_source(h, empty.clone()).unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(5, 60);
+    s.dispatch(Input::Up(5, 60));
+    assert_eq!(
+        s.drop_offer_effect(&empty.with_allowed(DragEffects::ALL), [5, 60]),
+        Some(DragEffect::Move)
+    );
+    assert_eq!(log.take(), [None, Some(DragEffects::ALL)]);
+}

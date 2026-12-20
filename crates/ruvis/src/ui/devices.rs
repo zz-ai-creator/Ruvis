@@ -165,16 +165,32 @@ pub enum DropPhase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DragOffer {
     /// Shared transfer payload.
-    pub(crate) data: Arc<Transfer>,
+    pub(crate) data: Arc<Option<Transfer>>,
     pub(super) extra: Option<Arc<[Transfer]>>,
-    pub(super) allowed: DragEffects,
+    pub(super) allowed: Option<DragEffects>,
     /// Optional drag image.
     pub(crate) preview: Option<Arc<Transfer>>,
 }
 impl DragOffer {
     /// The immutable payload shared between drag events.
+    ///
+    /// # Panics
+    /// An empty offer has no payload. Use [Self::primary] for arbitrary offers.
     pub fn data(&self) -> &Transfer {
-        &self.data
+        self.primary().expect("drag offer has no formats")
+    }
+    /// First payload, if the source supplied one.
+    pub fn primary(&self) -> Option<&Transfer> {
+        self.data.as_ref().as_ref()
+    }
+    /// Start a drag without advertising any formats.
+    pub fn empty() -> Self {
+        Self {
+            data: Arc::new(None),
+            extra: None,
+            allowed: None,
+            preview: None,
+        }
     }
     /// Optional image used for visual feedback.
     pub fn preview(&self) -> Option<&Transfer> {
@@ -190,9 +206,9 @@ impl DragOffer {
             }
         }
         Ok(Self {
-            data: Arc::new(data),
+            data: Arc::new(Some(data)),
             extra: None,
-            allowed: DragEffects::ALL,
+            allowed: None,
             preview: preview.map(Arc::new),
         })
     }
@@ -705,7 +721,9 @@ impl Scene {
     }
     /// Arm a drag source and return a token for [`Self::unlisten`].
     pub fn listen_drag_source(&mut self, h: Handle, offer: DragOffer) -> Result<ListenerId, Error> {
-        offer.data.validate()?;
+        if let Some(value) = offer.primary() {
+            value.validate()?;
+        }
         let id = self.next_listener(h)?;
         self.remove_source(h);
         self.devices.sources.insert(h, (id, offer));
@@ -727,7 +745,7 @@ impl Scene {
     ) -> Result<ListenerId, Error> {
         let mut f = f;
         self.listen_drop_effect(h, move |phase, p, v| {
-            f(phase, p, &v.offer.data).then_some(DragEffect::Copy)
+            f(phase, p, v.offer.primary()?).then_some(DragEffect::Copy)
         })
     }
     /// Replace the receiver. During Drop return the negotiated effect to commit.
@@ -753,7 +771,7 @@ impl Scene {
                     DropPhase::Leave,
                     p,
                     DragView {
-                        allowed: o.allowed,
+                        allowed: o.effective(),
                         modifiers: self.devices.modifiers,
                         suggested: None,
                         offer: &o,
@@ -801,16 +819,16 @@ impl Scene {
             },
             p,
             DragView {
-                allowed: o.allowed,
+                allowed: o.effective(),
                 modifiers: self.devices.modifiers,
-                suggested: o.allowed.suggest(self.devices.modifiers),
+                suggested: o.effective().suggest(self.devices.modifiers),
                 offer: o,
                 readable: false,
             },
         );
         self.devices.target = Some((h, o.clone(), p));
         self.dirty = true;
-        ok.filter(|&effect| o.allowed.allows(effect))
+        ok.filter(|&effect| o.effective().allows(effect))
     }
     /// Recheck the release position and deliver at most one Drop.
     pub fn drop_offer(&mut self, o: &DragOffer, p: [i32; 2]) -> bool {
@@ -828,7 +846,7 @@ impl Scene {
             DropPhase::Drop,
             p,
             DragView {
-                allowed: o.allowed,
+                allowed: o.effective(),
                 modifiers: self.devices.modifiers,
                 suggested: Some(effect),
                 offer: o,

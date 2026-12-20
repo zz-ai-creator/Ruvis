@@ -69,6 +69,10 @@ pub struct DragView<'a> {
     pub(super) readable: bool,
 }
 impl DragView<'_> {
+    /// Explicit source policy. None means uninitialized and permits all effects.
+    pub fn effect_allowed(&self) -> Option<DragEffects> {
+        self.offer.effect_allowed()
+    }
     /// Ordered format names, including the primary payload.
     pub fn types(&self) -> impl Iterator<Item = &str> {
         self.offer.formats().map(Transfer::format)
@@ -84,16 +88,29 @@ impl DragView<'_> {
     }
 }
 impl DragOffer {
+    /// Explicit source policy, distinguishing uninitialized from an explicit ALL.
+    pub fn effect_allowed(&self) -> Option<DragEffects> {
+        self.allowed
+    }
+    pub(super) fn effective(&self) -> DragEffects {
+        self.allowed.unwrap_or(DragEffects::ALL)
+    }
     fn formats(&self) -> impl Iterator<Item = &Transfer> {
-        core::iter::once(self.data.as_ref()).chain(self.extra.iter().flat_map(|v| v.iter()))
+        self.primary()
+            .into_iter()
+            .chain(self.extra.iter().flat_map(|v| v.iter()))
     }
     /// Replace additional formats. At most 32 unique formats and 16 MiB total
     /// payload and format names, excluding the optional preview.
-    pub fn with_formats(mut self, extra: Vec<Transfer>) -> Result<Self, Error> {
-        if extra.len() >= 32 {
+    /// For an empty offer, the first supplied format becomes the primary payload.
+    pub fn with_formats(mut self, mut extra: Vec<Transfer>) -> Result<Self, Error> {
+        if extra.len() + usize::from(self.primary().is_some()) > 32 {
             return Err(Error::Invalid);
         }
-        self.extra = Some(extra.into());
+        if self.primary().is_none() && !extra.is_empty() {
+            self.data = Arc::new(Some(extra.remove(0)));
+        }
+        self.extra = (!extra.is_empty()).then(|| extra.into());
         let mut left = 16usize << 20;
         for (i, value) in self.formats().enumerate() {
             value.validate()?;
@@ -120,7 +137,7 @@ impl DragOffer {
     }
     /// Set the allowed operations. New offers default to all.
     pub fn with_allowed(mut self, allowed: DragEffects) -> Self {
-        self.allowed = allowed;
+        self.allowed = Some(allowed);
         self
     }
 }

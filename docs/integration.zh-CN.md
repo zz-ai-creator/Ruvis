@@ -17,6 +17,7 @@
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
 | raw-input | 1 | `on_raw_input`、`clear_raw_input`、`listen_scroll_end` | 桌面预派发输入法未接管的按键、鼠标、触点和滚轮。嵌入宿主在默认动作前调用 `preview_pointer` 或 `preview_wheel`，主键释放被拦截时调用 `cancel_pointer_action`。捕获只影响逻辑路由。鼠标 ID 为 `u64::MAX`，主、次、中键位分别为 1、2、4。通过 deadline 和 tick 驱动 120 ms 滚动静默检测。 |
+| drag-empty | 1 | `DragOffer::empty`, `DragOffer::effect_allowed`, `DragView::effect_allowed` | 空载荷不声明格式，跳过旧接收器。用 primary() 安全读取可选数据。None 表示尚未设置，实际权限与显式 ALL 相同。 |
 | drag-effects | 1 | `listen_drop_effect`, `on_drag_end_effect`, `set_drag_modifiers` | 同进程拖放使用 `with_formats`，最多 32 种有序格式、总计 16 MiB，预览除外。`DragView::types` 全程可读，`get` 仅在 Drop 可读。Ctrl 建议复制，Shift 移动，Alt 或 Ctrl+Shift 链接。无指定操作时依次选择允许的复制、移动、链接。接收者可协商其他允许的操作。Drop 必须返回释放复核选定的操作，不一致或取消时源端收到 None。旧接收者仍可读取主载荷，仅接受复制。新旧结束回调共用一个槽。离屏宿主在移动和释放前设置拖放修饰键。 |
 | drag-events | 1 | `on_drag_start`, `on_drag_move`, `on_drag_end` | 从命中叶向上取最近注册源，无角色要求，遵守隐藏、禁用和输入作用域限制。任一轴移动达到四个逻辑像素时启动，回调使用源客户区物理坐标。启动返回 true 时取消且不触发点击或结束。替换载荷仅影响本次会话。后续探测含释放前均通知移动。结束仅一次，报告 Drop 实际返回值，取消或源销毁为 false。移除接收者后仍可换目标。跨窗口无法读取窗口原点时保留最近的源坐标。 |
 | popup-events | 1 | `on_popup_cancel_request`, `on_popup_closed` | 仅未被消费的 Input::Cancel 对栈顶弹层发起请求，返回 true 可阻止关闭。每个弹层处置后仅通知一次失效的根句柄和 PopupCloseReason，依赖子层先于所属父层。主动关闭与卸载不触发请求。直接派发 Cancel 的宿主应先处理输入法组合。提示层使用独立回调。 |
