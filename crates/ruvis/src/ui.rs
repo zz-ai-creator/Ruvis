@@ -5,6 +5,7 @@ use resvg::tiny_skia::Transform;
 mod style;
 pub use style::*;
 mod regions;
+mod reuse;
 use regions::Regions;
 use resvg::{tiny_skia::Pixmap, usvg};
 use std::{
@@ -1858,6 +1859,7 @@ impl Scene {
                     continue;
                 }
                 let phase = self.render_timing.then(std::time::Instant::now);
+                let motion = self.damage.motion.take();
                 self.list.clear();
                 self.collect(
                     self.root,
@@ -1865,6 +1867,7 @@ impl Scene {
                     0.,
                     Rect::new(0, 0, self.width as i32, self.height as i32),
                 );
+                self.damage.motion = motion;
                 if let Some(t) = phase {
                     stats.collect_time += t.elapsed();
                 }
@@ -1957,7 +1960,10 @@ impl Scene {
             if let Some(t) = start {
                 stats.paint_time = t.elapsed();
             }
-            stats.regions = parts;
+            self.damage.motion = None;
+            if stats.regions.is_empty() {
+                stats.regions = parts;
+            }
             self.record(Event::Frame(area));
         }
         Ok(stats)

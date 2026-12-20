@@ -432,9 +432,20 @@ impl Scene {
         if s.offset == y {
             return Ok(false);
         }
+        let old = self.scrollbars(h)[1];
+        let s = self.scrolls.get_mut(&h).unwrap();
+        let distance = y - s.offset;
+        let eligible = s.bars
+            && s.list.is_none()
+            && s.max_x == 0.
+            && !self.dirty
+            && self.damage.pending().is_none();
         s.offset = y;
         if s.bars {
             self.invalidate_control(Some(h));
+        }
+        if eligible {
+            self.damage.motion = self.plan_slide(h, distance, old);
         }
         self.record(Event::Scroll(h, y));
         self.dirty = true;

@@ -6,12 +6,14 @@ pub(super) struct Regions {
     surface: Option<Rect>,
     parts: Vec<Rect>,
     bounds: Option<Rect>,
+    pub(super) motion: Option<reuse::Slide>,
 }
 impl Regions {
     pub(super) fn pending(&self) -> Option<Rect> {
         self.bounds
     }
     pub(super) fn reset(&mut self, surface: Rect) {
+        self.motion = None;
         self.surface = Some(surface);
         self.bounds = Some(surface);
         self.parts.clear();
@@ -19,6 +21,7 @@ impl Regions {
     }
     // Retired draws and shadows may belong to a larger previous surface.
     pub(super) fn invalidate(&mut self, r: Rect) {
+        self.motion = None;
         let Some(mut r) = self.surface.and_then(|s| s.intersection(r)) else {
             return;
         };

@@ -367,6 +367,19 @@ impl Layer {
             offset: [0.; 2],
         })
     }
+    pub(super) fn intersects(&self, clip: Rect, origin: [i32; 2]) -> bool {
+        let [x, y] = origin;
+        if self.rules.iter().any(|&([l, t, r, b], _)| {
+            Rect::new(x + l, y + t, x + r, y + b)
+                .and_then(|a| a.intersection(clip))
+                .is_some()
+        }) {
+            return true;
+        }
+        let mut hit = false;
+        self.visit(clip, origin, |_, _, _, _| hit = true);
+        hit
+    }
     pub fn paint(&self, pixels: &mut [u32], stride: usize, clip: Rect, origin: [i32; 2]) -> bool {
         // The inherited clip can extend beyond the label. Report actual
         // writes, including glyph overhangs and decoration rules.

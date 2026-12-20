@@ -23,6 +23,12 @@ impl Backend for Software {
         scene: &mut Scene,
         stats: &mut Stats,
     ) -> Result<(), Error> {
+        if let Some(slide) = scene.damage.motion.take()
+            && frame.regions == [slide.viewport]
+            && scene.try_slide(frame.commands, &slide, stats, self)?
+        {
+            return Ok(());
+        }
         for &area in frame.regions {
             scene.paint(frame.commands, area, stats, self)?;
         }
