@@ -232,9 +232,9 @@ Ruvue verified the candidate against Chrome in two hosts, six frames each, with 
 
 **Container query geometry and sizing (CSS-46, open)**
 
-In 0.2.3 and candidate `67bb1e0`, `layout_bounds` depends on a draw record and returns the border box. Evaluate a read-only logical content size query from completed layout first. A 320 px border box with 8 px padding and 2 px border on each side should report 300 px with no gutter, even outside a scroll clip. Distinguish a valid zero size from missing layout or `display:none`. Verify reserved scrollbar space separately. Taffy 0.16.1's `content_box_size` subtracts padding and borders only.
+Ruvis 0.2.3 exposes only the visible border box through `layout_bounds`. Candidate `d59f243` adds `Scene::layout_boxes` (`layout-boxes=1`). Ruvue's `tools/css-compat/container_boxes.py` verified that at 1.25× both fixed and offscreen boxes match Chrome at 300 × 48 logical pixels. The 320 px width includes 8 px padding and 2 px border per side. The probe also checked `display:none` and layout refresh timing. Verify reserved scrollbar space separately.
 
-Track inline-size containment separately. Taffy 0.16.1 does not implement it. Check that a wide child cannot alter the container's intrinsic inline contribution while block size still responds to wrapping. Ruvue selects the query container and evaluates conditions. Keep diagnostics for unsupported sizing.
+Inline-size containment remains open. In the same probe an absolutely positioned `max-content` container with a 180 px wide child measures 180 × 48 in both engines by default. With `container-type:inline-size`, Chrome reports 0 × 48. Ruvis lacks that sizing mode. Implement intrinsic inline isolation in layout and verify block size still responds to wrapping. Ruvue selects the container, evaluates conditions and retains diagnostics until containment is supported.
 
 **Translucent gradient compositing (CSS-47, open)**
 
