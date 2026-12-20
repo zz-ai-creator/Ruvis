@@ -28,7 +28,7 @@ pub struct SurfaceMapping {
     content: [f32; 4],
 }
 fn project(m: Transform, scale: f32, [x, y]: [f32; 2]) -> [f32; 2] {
-    let mut p = resvg::tiny_skia::Point::from_xy(x * scale, y * scale);
+    let mut p = tiny_skia::Point::from_xy(x * scale, y * scale);
     m.map_point(&mut p);
     [p.x / scale, p.y / scale]
 }
@@ -118,7 +118,7 @@ impl SurfaceTarget {
 pub(crate) type Callback = Arc<std::sync::Mutex<Box<dyn FnMut(Option<SurfaceTarget>) + Send>>>;
 /// Registration for a desktop presentation target.
 pub struct Surface {
-    #[cfg_attr(not(all(windows, feature = "desktop")), allow(dead_code))]
+    #[cfg_attr(not(all(windows, feature = "window")), allow(dead_code))]
     pub(crate) callback: Callback,
 }
 impl Surface {
@@ -216,7 +216,7 @@ impl Scene {
                 let mut r = f32::NEG_INFINITY;
                 let mut b = r;
                 for (u, v) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-                    let mut p = resvg::tiny_skia::Point::from_xy(u * self.scale, v * self.scale);
+                    let mut p = tiny_skia::Point::from_xy(u * self.scale, v * self.scale);
                     node.world.map_point(&mut p);
                     l = l.min(p.x);
                     t = t.min(p.y);
@@ -287,7 +287,7 @@ impl SurfaceBitmap {
                 }
             }
         }
-        let size = resvg::tiny_skia::IntSize::from_wh(width, height).ok_or(Error::Image)?;
+        let size = tiny_skia::IntSize::from_wh(width, height).ok_or(Error::Image)?;
         Ok(Self(Image(Arc::new(Source::Bitmap(
             Pixmap::from_vec(bytes, size).ok_or(Error::Image)?,
         )))))

@@ -62,7 +62,7 @@ impl Canvas2D {
             && let Some(draw) = n.draw
             && let Some(local) = n.local
             && let Visual::Picture(a) = &mut n.visual
-            && let Source::Bitmap(old) = a.0.as_ref()
+            && let Some(old) = a.0.bitmap()
             && old.width() == new.width()
             && old.height() == new.height()
             && n.fit
@@ -242,7 +242,7 @@ impl Canvas2D {
     }
     pub(super) fn read_pixels(&self) -> &Pixmap {
         if self.recording.as_ref().is_some_and(|r| !r.raster) {
-            let Source::Bitmap(p) = self.cached_snapshot().0.as_ref() else {
+            let Some(p) = self.cached_snapshot().0.bitmap() else {
                 unreachable!()
             };
             p
@@ -261,7 +261,7 @@ impl Canvas2D {
                     .get_or_insert(CanvasFallback::UnsupportedOperation);
             });
             if let Some(image) = snapshot {
-                let Source::Bitmap(p) = image.0.as_ref() else {
+                let Some(p) = image.0.bitmap() else {
                     unreachable!()
                 };
                 self.pixels.data_mut().copy_from_slice(p.data());

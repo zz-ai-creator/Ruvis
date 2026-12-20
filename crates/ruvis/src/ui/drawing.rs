@@ -1,9 +1,9 @@
 //! Retained graphics in logical world coordinates. Each graphic is an isolated
 //! group of vector parts with its own transform, clip stack and filter chain.
 use super::*;
-use resvg::tiny_skia as sk;
 pub use sk::{BlendMode, Transform as Matrix};
 use std::collections::{BTreeMap, BTreeSet};
+use tiny_skia as sk;
 mod effects;
 mod paint_ops;
 pub use paint_ops::{Paint, PaintSource};
@@ -679,7 +679,7 @@ impl Export {
     }
     /// Encode a transparent PNG with straight alpha.
     pub fn png(&self) -> Result<Vec<u8>, Error> {
-        self.0.encode_png().map_err(|_| Error::Image)
+        canvas::Encoding::Png.encode(&self.0)
     }
     /// Encode the exported region, including explicit JPEG matte selection.
     pub fn encode(&self, format: canvas::Encoding) -> Result<Vec<u8>, Error> {

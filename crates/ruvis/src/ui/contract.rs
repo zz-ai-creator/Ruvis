@@ -15,12 +15,26 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("layer-style", 1),
     ("virtual-cells", 1),
     ("text-boxes", 1),
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     ("dynamic-windows", 1),
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     ("desktop-events", 1),
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "clipboard")]
     ("system-clipboard", 1),
+    #[cfg(feature = "clipboard-files")]
+    ("clipboard-files", 1),
+    #[cfg(feature = "clipboard-image")]
+    ("clipboard-image", 1),
+    #[cfg(feature = "accessibility")]
+    ("native-accessibility", 1),
+    #[cfg(feature = "svg")]
+    ("image-svg", 1),
+    #[cfg(feature = "png")]
+    ("image-png", 1),
+    #[cfg(feature = "jpeg")]
+    ("image-jpeg", 1),
+    #[cfg(feature = "webp")]
+    ("image-webp", 1),
     ("input-devices", 1),
     ("listener-lifecycle", 1),
     ("drag-transfer", 1),
@@ -37,7 +51,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("surface-layout", 1),
     ("surface-bitmap", 1),
     ("surface-diagnostics", 1),
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(all(windows, feature = "window"))]
     ("surface-hwnd", 1),
     ("anchored-overlay", 1),
     ("nested-overlays", 1),
@@ -94,7 +108,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("native-style", 1),
     ("stacking", 1),
     ("composition", 1),
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     ("frame-hook", 1),
     ("layout", 1),
     ("paint", 1),
@@ -106,9 +120,9 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("popup", 1),
     ("clock", 1),
     ("trace", 1),
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     ("desktop", 1),
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     ("windows", 1),
 ];
 /// Successful writes and routed events. No text contents are recorded.

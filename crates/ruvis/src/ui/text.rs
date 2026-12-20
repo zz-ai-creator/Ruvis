@@ -629,7 +629,7 @@ impl GlyphCache {
         }
         let mut pixels = super::Pixmap::new((r - l) as u32, (b - t) as u32)?;
         let [red, green, blue, alpha] = rgba;
-        let color = resvg::tiny_skia::ColorU8::from_rgba(red, green, blue, alpha).premultiply();
+        let color = tiny_skia::ColorU8::from_rgba(red, green, blue, alpha).premultiply();
         let transfer = mask_transfer([red, green, blue]);
         for pos in glyphs {
             let mask = self.image_cache.get(&pos.cache_key)?.as_ref()?;
@@ -703,7 +703,7 @@ fn table(channel: u8) -> [u8; 256] {
 }
 /// Append a font-space contour, flipping Y only for top-down destinations.
 pub(super) fn append_outline(
-    path: &mut resvg::tiny_skia::PathBuilder,
+    path: &mut tiny_skia::PathBuilder,
     outline: &swash::scale::outline::Outline,
     [u, v]: [f32; 2],
     vertical_scale: f32,
@@ -734,8 +734,8 @@ pub(super) fn append_outline(
 
 // Symmetric antialiasing on a six-by-five grid. Each RGB subpixel
 // integrates one pixel of coverage, shifted horizontally by a third.
-fn fill_strike(path: resvg::tiny_skia::Path, phase: u8) -> Option<Image> {
-    use resvg::tiny_skia as sk;
+fn fill_strike(path: tiny_skia::Path, phase: u8) -> Option<Image> {
+    use tiny_skia as sk;
     // The quarter-pixel origin is rounded on the sample grid before
     // translating the outline, independently of its edge coordinates.
     let origin = fill_phase(phase);
@@ -777,12 +777,12 @@ fn fill_strike(path: resvg::tiny_skia::Path, phase: u8) -> Option<Image> {
 // Four samples per device pixel, three adjacent pixels per filter window.
 // Coefficients from Skia SkScalerContext.cpp (see LICENSE-Skia).
 fn filtered_strike(
-    path: resvg::tiny_skia::Path,
+    path: tiny_skia::Path,
     phase: u8,
     stroke: swash::zeno::Stroke<'static>,
 ) -> Option<Image> {
-    use resvg::tiny_skia as sk;
     use swash::zeno::Join;
+    use tiny_skia as sk;
 
     let style = sk::Stroke {
         width: stroke.width,
@@ -842,7 +842,7 @@ impl GlyphCache {
                     )
                     .or_else(|| {
                         let outline = scaler.scale_outline(key.glyph_id)?;
-                        let mut builder = resvg::tiny_skia::PathBuilder::new();
+                        let mut builder = tiny_skia::PathBuilder::new();
                         append_outline(&mut builder, &outline, [0., 0.], -1.);
                         builder.finish()
                     })

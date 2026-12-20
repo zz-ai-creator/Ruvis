@@ -10,7 +10,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 
 | Capability | Revision | Inputs and defaults | Readback and events |
 |---|---:|---|---|
-| desktop-events | 1 | [Native state and close decisions](desktop.md#native-state-and-close-decisions), desktop feature | Per-window snapshots, display enumeration and deferred close replies. |
+| desktop-events | 1 | [Native state and close decisions](desktop.md#native-state-and-close-decisions), `window` feature | Per-window snapshots, display enumeration and deferred close replies. |
 | listener-lifecycle | 1 | [Scoped listener tokens](input.md#listener-lifetime) | `unlisten(id)` removes one current registration. |
 | text-metrics | 1 | `text_metrics(h, width)` | First baseline, width and height in logical pixels. |
 | multiline | 1 | `text_area`, `Edit::Up/Down`, `place_caret_at` | Wrapped rows, selection, IME and history. |
@@ -34,11 +34,11 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | image-layout | 1 | `Image::intrinsic_size`, `set_image_position`, `set_image_background`, `set_image_alt` | Logical dimensions, pixels and non-interactive image semantics. |
 | easing | 1 | `transition_eased` | Per-property clocks. |
 | semantics | 1 | `semantic_parent`, `Role` | Scoped hierarchy. |
-| windows | 1 | `desktop::run_windows`, `WindowSpec`, `Wake::command` | Requires desktop. |
+| windows | 1 | `desktop::run_windows`, `WindowSpec`, `Wake::command` | Requires `window`. |
 | composition | 1 | `ui` provides group opacity, two-stop linear gradients, affine transforms and frame-clock transitions. | `local_point` and `Stats::composition_bytes`. See [composition rules](style-api.md). |
 | stacking | 1 | `ui` provides `Scene::set_z_index(handle, i32)`, initially zero. | Painting, hit testing and Tab traversal follow the display list. |
-| frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `desktop`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
-| native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `desktop`. | [Calls and limits](style-api.md) |
+| frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `window`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
+| native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `window`. | [Calls and limits](style-api.md) |
 | vector | 2 | [Visual::Vector](vectors.md) | Geometry, paint, transforms and path hits |
 | path-submission | 2 | [Drawing models and renderers](path-submission.md) | Path packets, ordered segments and tile fallback |
 | canvas2d | 6 | [Immediate drawing with Canvas2D](canvas.md) | Paths, text, images, compositing and pixel access |
@@ -52,7 +52,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | batch | 1 | `apply(Vec<Change>)` validates handles and visual parameters before writing in order. | Layout and Visual report writes, Accent reports a changed value. Invalid batches emit no writes. |
 | input-devices | 1 | Contact capture, cursor inheritance, shortcuts and fractional wheels. | [Input devices, selection and data transfer](devices.md) |
 | drag-transfer | 1 | Clipboard adapters, sources, targets and window handoff. | [Input devices, selection and data transfer](devices.md) |
-| system-clipboard | 1 | Native clipboard formats with the desktop feature. | [Input devices, selection and data transfer](devices.md) |
+| system-clipboard | 1 | Native text transfers with `clipboard`. | [Input devices, selection and data transfer](devices.md) |
 | text-selection | 1 | Plain text and editor grapheme ranges. | [Input devices, selection and data transfer](devices.md) |
 | auto-scroll | 1 | Clock-driven edge scrolling. | [Input devices, selection and data transfer](devices.md) |
 | accessible-ranges | 1 | Virtual cell queries, live announcements and editor selection actions. | [Input devices, selection and data transfer](devices.md) |
@@ -62,7 +62,39 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | popup | 1 | `popup` mounts a modal overlay. Initially absent. | `active_popup`, focus transitions and disposal. |
 | clock | 1 | `timer` and `animate` use nonzero Duration. No jobs by default. | `deadline`, `tick`, `stop`. |
 | trace | 1 | `trace(limit)` starts a bounded session. Zero disables it. | `records` borrows, `drain_records` consumes. `snapshot` requires a flushed view. |
-| desktop | 1 | Only with `desktop`. Wait-driven window, `Wake::update`, synthetic `input`, resize and close. | Post-presentation callback receives scene, statistics and proxy. |
+| desktop | 1 | With `window`. Wait-driven window, `Wake::update`, synthetic `input`, resize and close. | Post-presentation callback receives scene, statistics and proxy. |
+
+## Choosing Cargo features
+
+With no features, Ruvis provides only geometry and damage tracking. The `ui` preset includes `ui-core` and all four still-image formats. The `desktop` preset adds the window, system accessibility, and all clipboard formats. Use individual features instead of a preset to omit capabilities.
+
+| Feature | Includes | If omitted |
+| --- | --- | --- |
+| `ui-core` | Layout, input, text, semantic state, Drawing, Canvas2D and raw RGBA | Required by all UI features |
+| `window` | Software desktop host and `ui-core` | Offscreen UI remains available with `ui-core` |
+| `svg` | SVG parsing and rasterization | SVG decode returns `Error::Image` |
+| `png` | PNG decode, export and screenshots | PNG operations including `Scene::save` return `Error::Image` |
+| `jpeg`, `webp` | Each enables its own decoder and encoder | Disabled formats return `Error::Image` |
+| `clipboard` | Window, editor text shortcuts and native clipboard | No `desktop::SystemClipboard` |
+| `clipboard-files`, `clipboard-image` | Each includes `clipboard` and its own transfer format | Disabled transfers return an error |
+| `accessibility` | Window and native AccessKit adapter | Scene semantics remain available, but assistive software cannot query the native adapter |
+
+For a local checkout, select only the required features in the consuming manifest.
+
+```toml
+[dependencies.ruvis]
+path = "../Ruvis/crates/ruvis"
+default-features = false
+features = ["window", "svg", "png", "clipboard-files", "accessibility"]
+```
+
+Inspect `ui::CAPABILITIES` for `image-svg`, `image-png`, `image-jpeg`, `image-webp`, `system-clipboard`, `clipboard-files`, `clipboard-image` and `native-accessibility`. These flags describe compiled support. Opening a system clipboard can still fail.
+
+Cargo combines requests from dependencies. Check `cargo tree -e features -i ruvis`. The `gles` preset enables `desktop`, while `webgl2`, `complex-scripts`, `media` and `authoring` enable `ui`. SVG can still pull in PNG through resvg, and clipboard images can bring in the image crate. Compare linked executables with identical profiles. Disabling a public format does not guarantee that its transitive dependencies disappear.
+
+Run `python tools/feature_matrix.py` for isolated dependency and behavior checks. Use `cargo run --locked -p ruvis --release --example frame --features window` for a self-closing native window check. Repeat with `desktop` for the full preset.
+
+Text remains part of the UI core. Parley and Swash share the font table reader.
 
 ## Call order
 

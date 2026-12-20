@@ -295,6 +295,7 @@ impl ApplicationHandler<Message> for Windows {
     fn user_event(&mut self, e: &ActiveEventLoop, m: Message) {
         let (i, msg) = match m {
             Message::Target(i, m) => (i, *m),
+            #[cfg(feature = "accessibility")]
             Message::Access(a) => {
                 let Some(i) = self.index(a.window_id) else {
                     return;
@@ -344,17 +345,16 @@ impl ApplicationHandler<Message> for Windows {
             _ => {}
         }
         let observe = matches!(msg, Message::Command(_) | Message::Resize(..));
-        if self.blocked(i)
-            && matches!(
-                msg,
-                Message::Input(..)
-                    | Message::Access(platform_access::Event {
-                        window_event: platform_access::WindowEvent::ActionRequested(_),
-                        ..
-                    })
-            )
-        {
-            return;
+        if self.blocked(i) {
+            match &msg {
+                Message::Input(..) => return,
+                #[cfg(feature = "accessibility")]
+                Message::Access(platform_access::Event {
+                    window_event: platform_access::WindowEvent::ActionRequested(_),
+                    ..
+                }) => return,
+                _ => {}
+            }
         }
         if let Some(c) = &mut self.clients[i] {
             c.user_event(e, msg)
@@ -503,11 +503,13 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
         modal: s.modal,
         queued: None,
         gate: Default::default(),
+        #[cfg(feature = "accessibility")]
         adapter: None,
         activate: s.activate,
         last_cursor: None,
         cursor: None,
         modifiers: Default::default(),
+        #[cfg(feature = "clipboard")]
         clipboard: None,
         ime_allowed: false,
         title: s.title,

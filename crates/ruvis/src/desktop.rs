@@ -1,10 +1,14 @@
 //! Wait-driven desktop host. Only owned updates cross the event queue.
+#[cfg(feature = "accessibility")]
 mod access;
 #[cfg(windows)]
+#[cfg(feature = "accessibility")]
 mod win_access;
 #[cfg(not(windows))]
+#[cfg(feature = "accessibility")]
 use accesskit_winit as platform_access;
 #[cfg(windows)]
+#[cfg(feature = "accessibility")]
 use win_access as platform_access;
 #[cfg(windows)]
 mod targets;
@@ -16,6 +20,7 @@ pub use windows::{
 mod devices;
 mod edit;
 use crate::ui::{Change, Handle, Input, Scene, Stats};
+#[cfg(feature = "clipboard")]
 pub use devices::SystemClipboard;
 use softbuffer::{Context, Surface};
 use std::time::{Duration, Instant};
@@ -32,6 +37,7 @@ use winit::{
     keyboard::{Key, NamedKey},
 };
 
+#[cfg(feature = "accessibility")]
 impl From<platform_access::Event> for Message {
     fn from(e: platform_access::Event) -> Self {
         Self::Access(e)
@@ -46,6 +52,7 @@ enum Message {
     RequestClose,
     ResolveClose(u64, bool),
     Input(Instant, Input),
+    #[cfg(feature = "accessibility")]
     Access(platform_access::Event),
     Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
     Resize(u32, u32),
@@ -238,11 +245,13 @@ struct Host<F, G> {
     modal: bool,
     gate: FrameGate,
     queued: Option<Instant>,
+    #[cfg(feature = "accessibility")]
     adapter: Option<platform_access::Adapter>,
     activate: G,
     last_cursor: Option<crate::ui::Cursor>,
     cursor: Option<(i32, i32)>,
     modifiers: winit::keyboard::ModifiersState,
+    #[cfg(feature = "clipboard")]
     clipboard: Option<arboard::Clipboard>,
     ime_allowed: bool,
     title: String,
@@ -316,11 +325,14 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             .with_inner_size(client_size(w, h, self.fixed_scale));
         let attrs = windows::owned(attrs, parent);
         let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
-        self.adapter = Some(platform_access::Adapter::with_event_loop_proxy(
-            events,
-            &window,
-            self.wake.0.clone(),
-        ));
+        #[cfg(feature = "accessibility")]
+        {
+            self.adapter = Some(platform_access::Adapter::with_event_loop_proxy(
+                events,
+                &window,
+                self.wake.0.clone(),
+            ));
+        }
         window.set_visible(true);
         let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
         self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
@@ -468,6 +480,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         self.gate.presented(end);
         stats.present_time = Some(end - started);
         stats.queued_latency = self.queued.take().map(|t| end.saturating_duration_since(t));
+        #[cfg(feature = "accessibility")]
         if let Some(a) = &mut self.adapter {
             a.update_if_active(|| access::tree(&self.scene, &self.title));
         }
@@ -543,7 +556,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     }
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.visibility = Default::default();
-        self.adapter = None;
+        #[cfg(feature = "accessibility")]
+        {
+            self.adapter = None;
+        }
         self.ime_allowed = false;
         self.scene.dispatch(Input::Blur);
         #[cfg(all(
@@ -558,6 +574,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     }
     fn user_event(&mut self, e: &ActiveEventLoop, msg: Message) {
         match msg {
+            #[cfg(feature = "accessibility")]
             Message::Access(event) => {
                 if self.window.as_ref().map(|w| w.id()) != Some(event.window_id) {
                     return;
@@ -650,6 +667,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             return;
         }
         #[cfg(not(windows))]
+        #[cfg(feature = "accessibility")]
         if let Some(a) = &mut self.adapter {
             a.process_event(self.window.as_ref().unwrap(), &event);
         }
@@ -914,11 +932,13 @@ fn run_frame_loop(
         modal: false,
         queued: None,
         gate: Default::default(),
+        #[cfg(feature = "accessibility")]
         adapter: None,
         activate,
         last_cursor: None,
         cursor: None,
         modifiers: Default::default(),
+        #[cfg(feature = "clipboard")]
         clipboard: None,
         ime_allowed: false,
         title: title.into(),

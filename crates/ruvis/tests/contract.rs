@@ -1,4 +1,4 @@
-#![cfg(feature = "ui")]
+#![cfg(feature = "ui-core")]
 use ruvis::ui::{
     CAPABILITIES, CONTRACT_VERSION, Change, Edit, Error, Event, Ink, Input, Role, Scene, Visual,
     taffy::prelude::*,
@@ -12,11 +12,11 @@ fn versioned_scene_and_pixel_snapshot() {
     assert!(CAPABILITIES.contains(&("motion-tracks", 1)));
     assert_eq!(
         CAPABILITIES.contains(&("frame-hook", 1)),
-        cfg!(feature = "desktop")
+        cfg!(feature = "window")
     );
     assert_eq!(
         CAPABILITIES.contains(&("desktop", 1)),
-        cfg!(feature = "desktop")
+        cfg!(feature = "window")
     );
     let mut s = Scene::new(8, 4, 2.).unwrap();
     let a = s
