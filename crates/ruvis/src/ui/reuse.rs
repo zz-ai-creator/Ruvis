@@ -120,10 +120,7 @@ impl Scene {
                     if i <= at
                         && clip == viewport
                         && n.decoration == Decoration::default()
-                        && n.border_colors.is_none() =>
-                {
-                    ()
-                }
+                        && n.border_colors.is_none() => {}
                 #[cfg(windows)]
                 Visual::Text(..) if !n.text_border() && n.selected_text.is_none() => {
                     let [x, y, _, _] = d.bounds.edges();
