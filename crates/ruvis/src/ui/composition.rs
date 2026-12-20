@@ -56,10 +56,12 @@ impl Affine {
             .all(f32::is_finite)
     }
     pub(super) fn matrix(self, edges: [i32; 4], s: f32) -> Transform {
+        self.logical_matrix(edges.map(|x| x as f32), s)
+    }
+    pub(super) fn logical_matrix(self, [l, t, r, b]: [f32; 4], s: f32) -> Transform {
         if self == Self::default() {
             return Transform::identity();
         }
-        let [l, t, r, b] = edges.map(|x| x as f32);
         let (x, y) = ((l + r) * 0.5, (t + b) * 0.5);
         let (sin, cos) = self.degrees.to_radians().sin_cos();
         let (a, b, c, d) = (

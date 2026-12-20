@@ -87,6 +87,8 @@ mod edit;
 mod input;
 mod selection;
 pub use devices::*;
+mod intersection;
+pub use intersection::IntersectionGeometry;
 mod drag_effects;
 pub use drag_effects::*;
 pub use edit::{Edit, Editor};
