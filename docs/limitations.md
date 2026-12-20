@@ -232,6 +232,10 @@ In 0.2.3, `Scene::anchored_overlay_with` creates a fresh root and `dismiss` remo
 
 Verify that cancelling opening leaves stacking and focus unchanged. Open two manual popovers, edit a child and click outside, then press Escape. Both must stay open. Close either independently, reopen it and check handles, text, selection, listeners, focus, hit order and accessibility. Also verify automatic dismissal separately.
 
+Ruvue reports that after Escape closes an autofocus auto child, Chrome leaves focus on the document body for an auto parent and restores the child trigger for a manual parent. Verify both with original listeners attached. In candidate `2a691cd`, hiding the focused control can redirect focus to the first sequential control. Calling `set_focusable(h, Some(false))` before hiding clears that control's focus but also changes its eligibility. `Input::Blur` affects window interactions including captures and hints.
+
+Evaluate a public element-only clear operation through `focus_control(None)` that preserves eligibility, capture and input modality. Check composition cancellation, pending Space activation, one focus notification, repeated clears and modal focus confinement. Ruvue chooses restoration policy based on the popover chain.
+
 **Resolution queries before layout (CSS-45, local candidate)**
 
 Ruvue reports exact RGB matches at 1×, 1.25×, 1.5× and 2× on both hosts using Ruvis 0.2.3. Reconstructing scale from dimensions can lose adjacent values through rounding. The local `raw-input=1` candidate exposes `Scene::scale_factor()` independently of layout and snapshot availability. Verify adjacent representable scales before and after resize, including pending damage. Precision remains limited to `f32`.
