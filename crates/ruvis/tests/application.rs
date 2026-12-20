@@ -2490,3 +2490,116 @@ fn overlay_point_preserves_owner_and_flips_in_client_space() {
         assert_eq!(s.focused(), Some(owner));
     }
 }
+
+#[test]
+fn popup_cancel_veto_and_nested_disposal_order() {
+    use PopupCloseReason::*;
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let owner = s.append(s.root(), at(0., 0., 80., 24.), panel()).unwrap();
+    s.control(owner, "Open", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(owner));
+    let open = |s: &mut Scene, h| {
+        let root = s.modal_layer(h, Visual::Empty).unwrap();
+        let button = s.append(root, at(10., 10., 60., 24.), panel()).unwrap();
+        s.control(button, "Action", Role::Button).unwrap();
+        s.render().unwrap();
+        (root, button)
+    };
+    let (outer, first) = open(&mut s, owner);
+    let (inner, second) = open(&mut s, first);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    s.on_popup_closed(move |h, r| log.borrow_mut().push((h, Some(r))));
+    let log = events.clone();
+    s.on_popup_cancel_request(move |scene, h| {
+        assert_eq!(scene.active_popup(), Some(h));
+        assert_eq!(scene.focused(), Some(second));
+        log.borrow_mut().push((h, None));
+        log.borrow().len() == 1
+    });
+    s.anchored_hint(
+        second,
+        panel(),
+        HintOptions {
+            width: Some(30.),
+            height: Some(15.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.dispatch(Input::Cancel);
+    assert!(s.active_hint().is_none());
+    assert!(events.borrow().is_empty());
+    s.dispatch(Input::Cancel);
+    assert_eq!(s.active_popup(), Some(inner));
+    assert_eq!(s.focused(), Some(second));
+    assert_eq!(*events.borrow(), [(inner, None)]);
+    s.dispatch(Input::Cancel);
+    assert_eq!(
+        *events.borrow(),
+        [(inner, None), (inner, None), (inner, Some(Cancel))]
+    );
+    assert_eq!(s.focused(), Some(first));
+    assert!(s.bounds(inner).is_err());
+    s.clear_popup_cancel_request();
+    let (child, _) = open(&mut s, first);
+    events.borrow_mut().clear();
+    s.remove(outer).unwrap();
+    assert_eq!(
+        *events.borrow(),
+        [(child, Some(OwnerRemoved)), (outer, Some(Removed))]
+    );
+    assert_eq!(s.focused(), Some(owner));
+    assert!(s.remove(outer).is_err());
+    s.clear_popup_closed();
+    open(&mut s, owner);
+    s.dispatch(Input::Cancel);
+    assert_eq!(s.active_popup(), None);
+    assert_eq!(events.borrow().len(), 2);
+}
+
+#[test]
+fn popup_closing_paths_do_not_request_cancel() {
+    use PopupCloseReason::*;
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let owner = s.append(s.root(), at(0., 0., 80., 24.), panel()).unwrap();
+    s.control(owner, "Open", Role::Button).unwrap();
+    s.render().unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let events = log.clone();
+    s.on_popup_cancel_request(|_, _| panic!("unexpected cancel"));
+    s.on_popup_closed(move |h, r| events.borrow_mut().push((h, r)));
+    for why in [Tab, Blur, Outside, Dismiss, Removed, OwnerRemoved] {
+        let root = s
+            .anchored_overlay_with(
+                owner,
+                panel(),
+                OverlayOptions {
+                    width: Some(80.),
+                    height: Some(32.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.render().unwrap();
+        match why {
+            Tab => {
+                s.dispatch(Input::Tab(false));
+            }
+            Blur => {
+                s.dispatch(Input::Blur);
+            }
+            Outside => {
+                s.dispatch(Input::Down(390, 230));
+                s.dispatch(Input::Up(390, 230));
+            }
+            Dismiss => assert_eq!(s.dismiss_chain(), 1),
+            Removed => s.remove(root).unwrap(),
+            OwnerRemoved => s.remove(owner).unwrap(),
+            Cancel => unreachable!(),
+        }
+        assert_eq!(s.active_popup(), None);
+        assert_eq!(log.take(), [(root, why)]);
+    }
+}

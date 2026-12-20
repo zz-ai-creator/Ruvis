@@ -1257,15 +1257,15 @@ impl Scene {
         if !self.popup.is_empty() {
             match event {
                 Input::Tab(_) if self.dismiss_on_tab() => {
-                    self.dismiss_chain();
+                    self.dismiss_chain_with(PopupCloseReason::Tab);
                 }
                 Input::Cancel => {
-                    self.dismiss();
+                    self.request_popup_cancel();
                     return None;
                 }
                 Input::Blur => {
                     while self.popup.last().is_some_and(|p| !p.viewport) {
-                        self.dismiss();
+                        self.dismiss_with(PopupCloseReason::Blur);
                     }
                 }
                 Input::Down(x, y) if self.outside(x, y) => {

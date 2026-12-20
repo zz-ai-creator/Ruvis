@@ -17,6 +17,7 @@
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
 | raw-input | 1 | `on_raw_input`、`clear_raw_input`、`listen_scroll_end` | 桌面预派发输入法未接管的按键、鼠标、触点和滚轮。嵌入宿主在默认动作前调用 `preview_pointer` 或 `preview_wheel`，主键释放被拦截时调用 `cancel_pointer_action`。捕获只影响逻辑路由。鼠标 ID 为 `u64::MAX`，主、次、中键位分别为 1、2、4。通过 deadline 和 tick 驱动 120 ms 滚动静默检测。 |
+| popup-events | 1 | `on_popup_cancel_request`, `on_popup_closed` | 仅未被消费的 Input::Cancel 对栈顶弹层发起请求，返回 true 可阻止关闭。每个弹层处置后仅通知一次失效的根句柄和 PopupCloseReason，依赖子层先于所属父层。主动关闭与卸载不触发请求。直接派发 Cancel 的宿主应先处理输入法组合。提示层使用独立回调。 |
 | element-behavior | 1 | `set_focusable`, `set_keyboard_activation` | 焦点资格与键盘默认激活独立。已注册的 Group 可单独获得焦点，使用 set_tab_stop 控制顺序导航。禁止按钮聚焦后仍保留指针和辅助技术激活。 |
 | node-parent | 1 | `node_parent` | 查询直接布局父级，保留匿名及无障碍隐藏节点。根节点、已失效或其他场景的句柄返回 None。 |
 | selection-events | 1 | `on_selection_change`, `editor_selection`, `text_selection` | 快照只含有向 UTF-8 字节端点及组合状态。选区变更后、编辑结果回调前通知。折叠仍保留光标，清空普通选区或卸载编辑器发送 None。注册与首次挂载不重放。 |

@@ -31,7 +31,7 @@ pub use layers::*;
 mod foundation;
 pub use foundation::*;
 mod popup;
-pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
+pub use popup::{HintOptions, OverlayOptions, OverlayPlacement, PopupCloseReason};
 #[cfg(feature = "authoring")]
 pub mod authoring;
 /// Immediate two-dimensional drawing on an owned pixel buffer.
@@ -662,6 +662,7 @@ pub struct Scene {
     motions: motion::Motions,
     popup: Vec<popup::Popup>,
     hint: Option<popup::Popup>,
+    popup_events: popup::PopupEvents,
     hint_closed: Option<Box<dyn FnMut(Handle)>>,
     hint_escape: bool,
     clear_on_dismiss: Option<Handle>,
@@ -744,6 +745,7 @@ impl Scene {
             motions: Default::default(),
             popup: Vec::new(),
             hint: None,
+            popup_events: Default::default(),
             hint_closed: None,
             hint_escape: false,
             clear_on_dismiss: None,
@@ -942,6 +944,9 @@ impl Scene {
 
     /// Dispose a subtree, invalidate its previous bounds and retire every handle.
     pub fn remove(&mut self, h: Handle) -> Result<(), Error> {
+        self.remove_with_reason(h, PopupCloseReason::Removed)
+    }
+    fn remove_with_reason(&mut self, h: Handle, reason: PopupCloseReason) -> Result<(), Error> {
         self.check(h)?;
         if h.1 == self.root {
             return Err(Error::Invalid);
@@ -955,7 +960,7 @@ impl Scene {
         }
         self.wake_branch(h.1);
         self.set_z_index(h, 0)?;
-        self.close_scope(h);
+        let closed = self.close_scope(h);
         self.retire_devices(h);
         if self.effects.remove(&h).is_some() {
             self.invalidate_layers();
@@ -999,6 +1004,9 @@ impl Scene {
         self.layout.remove(h.1).unwrap();
         self.lifecycle[1] = self.lifecycle[1].wrapping_add(1);
         self.record(Event::Dispose(h));
+        if closed && let Some(f) = &mut self.popup_events.closed {
+            f(h, reason);
+        }
         if self.active_hint() == Some(h) {
             self.hint = None;
             self.list.retain(|d| self.nodes.contains_key(&d.node.1));
