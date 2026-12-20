@@ -253,6 +253,7 @@ struct Host<F, G> {
     activate: G,
     last_cursor: Option<crate::ui::Cursor>,
     cursor: Option<(i32, i32)>,
+    cursor_exact: Option<[f64; 2]>,
     modifiers: winit::keyboard::ModifiersState,
     #[cfg(feature = "clipboard")]
     clipboard: Option<SystemClipboard>,
@@ -288,7 +289,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         use crate::ui::{Contact, PointerDevice, PointerPhase};
         let modifiers = self.input_modifiers();
         let (x, y) = self.cursor.unwrap_or((-1, -1));
-        let point = [x as f64, y as f64];
+        let point = self.cursor_exact.unwrap_or([x as f64, y as f64]);
         let (position, phase, button) = match event {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
@@ -744,6 +745,37 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         if self.window.as_ref().map(|w| w.id()) != Some(id) {
             return;
         }
+        match &event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_exact = Some([position.x, position.y])
+            }
+            WindowEvent::CursorLeft { .. } => self.cursor_exact = None,
+            _ => {}
+        }
+        let origin = match &event {
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::Touch(_)
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::Focused(_)
+            | WindowEvent::Ime(_) => self
+                .window
+                .as_ref()
+                .and_then(|w| w.inner_position().ok())
+                .map(|p| [p.x, p.y]),
+            _ => None,
+        };
+        self.scene.set_event_screen_origin(origin);
+        self.dispatch_event(e, event);
+        self.scene.set_event_screen_origin(None);
+    }
+}
+impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
+    fn dispatch_event(&mut self, e: &ActiveEventLoop, event: WindowEvent) {
         #[cfg(not(windows))]
         #[cfg(feature = "accessibility")]
         if let Some(a) = &mut self.adapter {
@@ -1037,6 +1069,7 @@ fn run_frame_loop(
         activate,
         last_cursor: None,
         cursor: None,
+        cursor_exact: None,
         modifiers: Default::default(),
         #[cfg(feature = "clipboard")]
         clipboard: None,

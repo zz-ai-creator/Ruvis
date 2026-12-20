@@ -77,49 +77,26 @@ impl Scene {
         if self.dirty || root == Some(target) {
             return Ok(None);
         }
-        let mut path = Vec::new();
-        let mut id = Some(target.1);
-        while let Some(k) = id {
-            if !self.nodes[&k].has_layout_box {
-                return Ok(None);
-            }
-            path.push(k);
-            id = self.layout.parent(k);
-        }
         let mut root_box = root.is_none().then_some(Edges(
             0.,
             0.,
             self.width as f32 / self.scale,
             self.height as f32 / self.scale,
         ));
-        let mut world = Transform::identity();
+
         let mut limit = Some(Edges(
             f32::NEG_INFINITY,
             f32::NEG_INFINITY,
             f32::INFINITY,
             f32::INFINITY,
         ));
-        // Replay only the ancestor chain. A culled branch can retain stale Draw
-        // coordinates even though its layout and scroll offsets are current.
-        for key in path.into_iter().rev() {
-            let h = Handle(self.id, key);
+        let Some(path) = self.geometry_path(target) else {
+            return Ok(None);
+        };
+        for (h, world, w, height) in path {
+            let key = h.1;
             let n = &self.nodes[&key];
             let l = self.layout.layout(key).unwrap();
-            let overlay = self.popup.iter().chain(&self.hint).any(|p| p.root == h);
-            let [x, y, w, height] = if overlay || n.grid_box.is_some() {
-                n.layout_bounds
-            } else {
-                [l.location.x, l.location.y, l.size.width, l.size.height]
-            };
-            let base = n
-                .matrix
-                .unwrap_or_else(|| n.affine.logical_matrix([0., 0., w, height], 1.));
-            let local = self.motions.geometry(h).map_or(base, |g| {
-                motion::compose(g, Size { width: w, height }, 1., [0., 0.], base)
-            });
-            world = world
-                .pre_translate(x + n.translate_fraction * w, y)
-                .pre_concat(local);
             let border = Edges(0., 0., w, height).mapped(world);
             if h == target {
                 let Some(raw) = root_box else { return Ok(None) };
@@ -176,16 +153,80 @@ impl Scene {
                 }
                 limit = limit.and_then(|c| c.clip(clip));
             }
-            if !self.grids.contains_key(&h) {
-                let dx = self.horizontal_range(h).map_or(0., |r| r.0 as f32);
-                let dy = if self.rows.contains_key(&h) {
-                    0.
-                } else {
-                    self.scrolls.get(&h).map_or(0., scroll::Scroll::translation)
-                };
-                world = world.pre_translate(-dx, -dy);
-            }
         }
         Ok(None)
+    }
+
+    /// Map physical client coordinates to logical coordinates relative to the
+    /// target's padding edge. Uses the last layout and current transforms and
+    /// scroll offsets, independent of clipping, hit testing and pointer capture.
+    pub fn padding_point(&self, target: Handle, physical: [f64; 2]) -> Option<[f64; 2]> {
+        self.check(target).ok()?;
+        let (_, m, _, _) = self.geometry_path(target)?.last()?;
+        let b = self.layout.layout(target.1).ok()?.border;
+        let [sx, sy, kx, ky, tx, ty] = [m.sx, m.sy, m.kx, m.ky, m.tx, m.ty].map(f64::from);
+        let det = sx * sy - kx * ky;
+        if det == 0. || !det.is_finite() {
+            return None;
+        }
+        let [px, py] = physical.map(|v| v / f64::from(self.scale));
+        let (x, y) = (px - tx, py - ty);
+        let point = [
+            (sy * x - kx * y) / det - f64::from(b.left),
+            (sx * y - ky * x) / det - f64::from(b.top),
+        ];
+        point.iter().all(|v| v.is_finite()).then_some(point)
+    }
+
+    fn geometry_path(
+        &self,
+        target: Handle,
+    ) -> Option<impl Iterator<Item = (Handle, Transform, f32, f32)> + '_> {
+        let mut path = Vec::new();
+        let mut id = Some(target.1);
+        while let Some(k) = id {
+            if !self.nodes[&k].has_layout_box {
+                return None;
+            }
+            path.push(k);
+            id = self.layout.parent(k);
+        }
+        // Replay only the ancestor chain. A culled branch can retain stale Draw
+        // coordinates even though its layout and scroll offsets are current.
+        Some(
+            path.into_iter()
+                .rev()
+                .scan(Transform::identity(), move |world, key| {
+                    let h = Handle(self.id, key);
+                    let n = &self.nodes[&key];
+                    let l = self.layout.layout(key).unwrap();
+                    let overlay = self.popup.iter().chain(&self.hint).any(|p| p.root == h);
+                    let [x, y, w, height] = if overlay || n.grid_box.is_some() {
+                        n.layout_bounds
+                    } else {
+                        [l.location.x, l.location.y, l.size.width, l.size.height]
+                    };
+                    let base = n
+                        .matrix
+                        .unwrap_or_else(|| n.affine.logical_matrix([0., 0., w, height], 1.));
+                    let local = self.motions.geometry(h).map_or(base, |g| {
+                        motion::compose(g, Size { width: w, height }, 1., [0., 0.], base)
+                    });
+                    *world = world
+                        .pre_translate(x + n.translate_fraction * w, y)
+                        .pre_concat(local);
+                    let current = *world;
+                    if !self.grids.contains_key(&h) {
+                        let dx = self.horizontal_range(h).map_or(0., |r| r.0 as f32);
+                        let dy = if self.rows.contains_key(&h) {
+                            0.
+                        } else {
+                            self.scrolls.get(&h).map_or(0., scroll::Scroll::translation)
+                        };
+                        *world = world.pre_translate(-dx, -dy);
+                    }
+                    Some((h, current, w, height))
+                }),
+        )
     }
 }

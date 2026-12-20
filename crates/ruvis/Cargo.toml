@@ -34,6 +34,7 @@ clip-bounds = 1
 layout-boxes = 1
 intersection-geometry = 1
 element-blur = 1
+event-coordinates = 1
 drag-source-modifiers = 1
 file-picker = 1
 slider = 1

@@ -554,6 +554,7 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
         activate: s.activate,
         last_cursor: None,
         cursor: None,
+        cursor_exact: None,
         modifiers: Default::default(),
         #[cfg(feature = "clipboard")]
         clipboard: None,

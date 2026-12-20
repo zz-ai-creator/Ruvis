@@ -49,6 +49,7 @@ fn nested_scroll_excludes_only_root() {
             s.scroll_to(outer, y).unwrap();
             s.render().unwrap();
             let a = read(&s);
+            assert_eq!(s.padding_point(h, [0., 0.]), Some([-15., y - 95.]));
             assert_eq!(a.target_rect[1], 95. - y as f32);
             assert_eq!(a.intersection_rect.is_some(), y == 40.);
         }
@@ -96,6 +97,60 @@ fn contact_separation_and_unavailable_are_distinct() {
     .unwrap();
     s.render().unwrap();
     assert!(query(&s, point).is_none());
+    assert_eq!(s.padding_point(point, [0.; 2]), None);
     s.remove(point).unwrap();
     assert!(s.intersection_geometry(point, None, [0.; 4]).is_err());
+}
+
+#[test]
+fn inverse_padding_edge_is_not_a_hit_test() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(400, 400, scale).unwrap();
+        let r = s.root();
+        let a = add(&mut s, r, [100., 20., 100., 80.]);
+        let b = add(&mut s, a, [5., 50., 80., 40.]);
+        s.scroll_area(a, 400.).unwrap();
+        s.scroll_area(b, 200.).unwrap();
+        let h = s
+            .append(
+                b,
+                Style {
+                    border: Rect::length(2.),
+                    padding: Rect::length(6.),
+                    size: Size {
+                        width: length(40.),
+                        height: length(32.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        assert_eq!(s.event_screen_origin(), None);
+        assert_eq!(s.padding_point(h, [0.; 2]), None);
+        s.render().unwrap();
+        s.scroll_to(a, 10.).unwrap();
+        s.scroll_to(b, 15.).unwrap();
+        s.set_matrix(a, Matrix::from_row(0., 1., -1., 0., 0., 0.))
+            .unwrap();
+        s.render().unwrap();
+        // Origin (100,20) + quarter turn of (5,50-10-15) = (75,25).
+        let point = [72.75, 24.99999999].map(|v| v * f64::from(scale));
+        let [x, y] = s.padding_point(h, point).unwrap();
+        assert!((x + 2.00000001).abs() < 1e-12);
+        assert_eq!(y, 0.25);
+        assert_eq!(s.padding_point(h, [f64::NAN, 0.]), None);
+        s.set_transform(
+            a,
+            Affine {
+                scale: [0., 1.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.padding_point(h, point), None);
+        s.remove(a).unwrap();
+        assert_eq!(s.padding_point(h, point), None);
+    }
 }

@@ -71,6 +71,7 @@ type ActivationHook = Box<dyn FnMut(&Scene, Handle, Input, ActivationModifiers) 
 type Hook = Box<dyn FnMut(&Scene, &RawInput) -> RawReply>;
 #[derive(Default)]
 pub(super) struct Preview {
+    screen_origin: Option<[i32; 2]>,
     hook: Option<Hook>,
     activation: Option<ActivationHook>,
     clipboard: Option<ClipboardHook>,
@@ -80,6 +81,15 @@ pub(super) struct Preview {
     active: HashMap<u64, ActivePointer>,
 }
 impl Scene {
+    /// Physical screen position of the client origin during synchronous desktop
+    /// input dispatch. Absent outside dispatch and on unsupported platforms.
+    pub fn event_screen_origin(&self) -> Option<[i32; 2]> {
+        self.preview.screen_origin
+    }
+    #[cfg(feature = "window")]
+    pub(crate) fn set_event_screen_origin(&mut self, value: Option<[i32; 2]>) {
+        self.preview.screen_origin = value;
+    }
     /// Scale from scene logical units to physical client pixels.
     pub fn scale_factor(&self) -> f32 {
         self.scale
