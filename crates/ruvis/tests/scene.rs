@@ -647,3 +647,81 @@ fn clip_bounds_tracks_collected_physical_clip_without_layout() {
         assert!(s.clip_bounds(h).is_err());
     }
 }
+
+#[test]
+fn transformed_empty_overflow_keeps_outer_clips() {
+    use ruvis::ui::{Affine, Role};
+    for scale in [1., 1.25, 2.] {
+        let render = |width: f32, visible: bool| {
+            let mut s = Scene::new((160. * scale) as u32, (100. * scale) as u32, scale).unwrap();
+            let outer = s.append(s.root(), at(16., 64.), Visual::Empty).unwrap();
+            s.set_transform(
+                outer,
+                Affine {
+                    translate: [8., 0.],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut anchor = at(0., width);
+            anchor.inset.top = length(0.);
+            let parent = s.append(outer, anchor, Visual::Empty).unwrap();
+            s.set_overflow_visible(parent, visible, visible).unwrap();
+            let mut pos = at(0., 100.);
+            pos.inset.top = length(0.);
+            let child = s.append(parent, pos, red()).unwrap();
+            s.control(child, "Item", Role::Button).unwrap();
+            s.render().unwrap();
+            let y = (16. * scale) as i32;
+            let x = (40. * scale) as i32;
+            assert_eq!(s.hit_test(x, y), visible.then_some(child));
+            assert_eq!(s.hit_test((96. * scale) as i32, y), None);
+            assert_eq!(
+                s.pixels()[y as usize * (160. * scale) as usize + x as usize],
+                if visible { 0xff0000 } else { 0xffffff }
+            );
+            s.pixels().to_vec()
+        };
+        assert_eq!(render(0., true), render(12., true));
+        render(0., false);
+    }
+}
+
+#[test]
+fn collapsed_parent_still_transforms_overflowing_descendants() {
+    use ruvis::ui::{Affine, Role};
+    for (width, height) in [(0., 40.), (40., 0.), (0., 0.)] {
+        let mut s = Scene::new(160, 100, 1.).unwrap();
+        let mut style = at(20., width);
+        style.size.height = length(height);
+        let parent = s.append(s.root(), style, Visual::Empty).unwrap();
+        s.set_overflow_visible(parent, true, true).unwrap();
+        let h = s.append(parent, at(0., 40.), red()).unwrap();
+        s.control(h, "Reset", Role::Button).unwrap();
+        for scale in [0.5, 0., 1., 0.5] {
+            s.set_transform(
+                parent,
+                Affine {
+                    scale: [scale; 2],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            if scale == 0. {
+                assert_eq!(s.bounds(h).unwrap(), None);
+                assert!(s.pixels().iter().all(|p| *p == 0xffffff));
+            } else {
+                let x = 20. + width * 0.5 * (1. - scale);
+                let y = 10. + height * 0.5 * (1. - scale) + 10. * scale;
+                let edges = [x, y, x + 40. * scale, y + 20. * scale].map(|v| v as i32);
+                assert_eq!(s.bounds(h).unwrap().unwrap().edges(), edges);
+                assert_eq!(s.hit_test(edges[0] + 2, edges[1] + 2), Some(h));
+                assert_eq!(
+                    s.pixels()[(edges[1] as usize + 2) * 160 + edges[0] as usize + 2],
+                    0xff0000
+                );
+            }
+        }
+    }
+}

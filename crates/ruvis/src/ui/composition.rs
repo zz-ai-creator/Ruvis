@@ -55,11 +55,11 @@ impl Affine {
             .chain([self.degrees])
             .all(f32::is_finite)
     }
-    pub(super) fn matrix(self, r: Rect, s: f32) -> Transform {
+    pub(super) fn matrix(self, edges: [i32; 4], s: f32) -> Transform {
         if self == Self::default() {
             return Transform::identity();
         }
-        let [l, t, r, b] = r.edges().map(|x| x as f32);
+        let [l, t, r, b] = edges.map(|x| x as f32);
         let (x, y) = ((l + r) * 0.5, (t + b) * 0.5);
         let (sin, cos) = self.degrees.to_radians().sin_cos();
         let (a, b, c, d) = (

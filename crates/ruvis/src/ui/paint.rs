@@ -1922,7 +1922,18 @@ impl Scene {
                     if !a.transformed {
                         break;
                     }
-                    let mut edges = a.local.unwrap().edges().map(|x| x as f32);
+                    // A fully overflowing ancestor imposes no rectangular clip.
+                    // Its own box may be empty. Still visit outer clip owners.
+                    if a.visible_axes == [true; 2] && !a.clip_children && a.clip_radius == 0. {
+                        parent = self.layout.parent(id);
+                        continue;
+                    }
+                    // A constrained ancestor without a box has empty coverage.
+                    let Some(local) = a.local else {
+                        ancestors.push((a.inverse, [0.; 4]));
+                        break;
+                    };
+                    let mut edges = local.edges().map(|x| x as f32);
                     if a.clip_radius == 0. {
                         for axis in 0..2 {
                             if a.visible_axes[axis] {

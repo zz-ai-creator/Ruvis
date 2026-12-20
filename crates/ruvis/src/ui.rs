@@ -1237,19 +1237,22 @@ impl Scene {
         let (left, right) = horizontal_edges(x, l.size.width);
         let (top, bottom) = edges(y, l.size.height);
         let bounds = Rect::new(left, top, right, bottom);
+        // A collapsed box has no drawable Rect, but its transform still applies
+        // to overflowing descendants. Keep the origin and both edge pairs.
+        let base = if let Some(mut m) = matrix {
+            let (x, y) = (left as f32, top as f32);
+            m.tx *= s;
+            m.ty *= s;
+            m.pre_translate(-x, -y).post_translate(x, y)
+        } else {
+            affine.matrix([left, top, right, bottom], s)
+        };
+        let local_transform = geometry.map_or(base, |g| {
+            motion::compose(g, l.size, s, [left as f32, top as f32], base)
+        });
         let world = p
             .map_or(Transform::identity(), |p| p.world)
-            .pre_concat(bounds.map_or(Transform::identity(), |b| {
-                let base = if let Some(mut m) = matrix {
-                    let [x, y, ..] = b.edges().map(|v| v as f32);
-                    m.tx *= s;
-                    m.ty *= s;
-                    m.pre_translate(-x, -y).post_translate(x, y)
-                } else {
-                    affine.matrix(b, s)
-                };
-                geometry.map_or(base, |g| motion::compose(g, l.size, s, b, base))
-            }));
+            .pre_concat(local_transform);
         let inverse = world.invert();
         let draw = bounds
             .filter(|_| inverse.is_some())

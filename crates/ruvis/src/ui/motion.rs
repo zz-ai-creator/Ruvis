@@ -1136,10 +1136,9 @@ pub(super) fn compose(
     g: &BTreeMap<P, V>,
     size: Size<f32>,
     s: f32,
-    b: Rect,
+    [x, y]: [f32; 2],
     base: Transform,
 ) -> Transform {
-    let [x, y, ..] = b.edges().map(|n| n as f32);
     let resolve =
         |v: &[MotionLength; 2]| [v[0].resolve(size.width) * s, v[1].resolve(size.height) * s];
     let [ox, oy] = if let Some(V::Position(v)) = g.get(&P::Origin) {
