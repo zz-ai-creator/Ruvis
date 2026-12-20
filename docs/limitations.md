@@ -122,6 +122,12 @@ At 1× in a 320 × 160 viewport, use a 260 × 68 border-box input with 8 px padd
 
 In a separate aligned 50% blue placeholder case, both hosts match each other but differ from Chrome at 772 pixels with peak channel error 21. Solid interiors match. Opaque text matches exactly. Both translucent renders have equal red and green channels throughout the crop. Compare grayscale glyph coverage, preblending and layer opacity independently before attributing the discrepancy to a rasterizer. Retain the original comparisons in `tools/css-compat/placeholder.py` in Ruvue.
 
+**Pointer precision and hover capability (CSS-30, open)**
+
+`PointerDevice` identifies an event source, `Scene::contact` describes an active contact and `last_input_modality` records recent interaction. Neither these APIs nor `WindowState` provide a stable primary pointer capability snapshot or change notifications. A keyboard event or touch on a hybrid device cannot determine mouse availability.
+
+As with CSS-28, expose platform observations independently from media query evaluation. Distinguish unknown state from confirmed absence. Track primary precision and hover separately from the set of available devices for `pointer`, `hover`, `any-pointer` and `any-hover`. Verify startup before input, mixed touch and mouse use, keyboard navigation and device attachment or removal. Compare with browser queries on matching hardware and retain diagnostics where observations are unavailable.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
