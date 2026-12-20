@@ -214,6 +214,27 @@ impl Windows {
                 self.clear_transfer()
             }
             if let Some((k, point)) = destination {
+                if i != src {
+                    let origin = |k: usize| {
+                        self.clients[k]
+                            .as_ref()?
+                            .window
+                            .as_ref()?
+                            .inner_position()
+                            .ok()
+                    };
+                    let source_point = origin(i).zip(origin(src)).map(|(from, to)| {
+                        [
+                            p[0].saturating_add(from.x).saturating_sub(to.x),
+                            p[1].saturating_add(from.y).saturating_sub(to.y),
+                        ]
+                    });
+                    self.clients[src]
+                        .as_mut()
+                        .unwrap()
+                        .scene
+                        .move_drag_source(source_point);
+                }
                 self.clients[src].as_mut().unwrap().scene.drag_leave();
                 let c = self.clients[k].as_mut().unwrap();
                 c.scene.drag_over(&offer, point);
@@ -240,7 +261,8 @@ impl Windows {
                 return;
             }
         }
-        if let Some(c) = self.clients[i].take() {
+        if let Some(mut c) = self.clients[i].take() {
+            c.scene.cancel_drag();
             let parent = c.owner;
             let wake = c.wake.clone();
             drop(c);
@@ -400,11 +422,15 @@ impl ApplicationHandler<Message> for Windows {
             let offer = self.clients[src]
                 .as_ref()
                 .and_then(|c| c.scene.drag_offer().cloned());
+            if let Some(c) = &mut self.clients[src] {
+                c.scene.move_drag_source(None);
+            }
+            let mut accepted = false;
             if !self.blocked(dest)
                 && let Some(o) = offer
                 && let Some(c) = self.clients[dest].as_mut()
             {
-                c.scene.drop_offer(&o, p);
+                accepted = c.scene.drop_offer(&o, p);
                 if let Some(w) = &c.window {
                     w.request_redraw()
                 }
@@ -412,7 +438,7 @@ impl ApplicationHandler<Message> for Windows {
                 c.scene.drag_leave()
             }
             if let Some(c) = &mut self.clients[src] {
-                c.scene.cancel_drag();
+                c.scene.finish_drag_source(accepted);
                 c.update_cursor(e);
                 if let Some(w) = &c.window {
                     w.request_redraw()

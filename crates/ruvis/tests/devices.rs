@@ -1054,3 +1054,120 @@ fn focus_policy_does_not_imply_keyboard_or_pointer_activation() {
     assert!(s.set_focusable(button, None).is_err());
     assert!(s.set_keyboard_activation(button, true).is_err());
 }
+
+#[test]
+fn drag_source_probes_and_release_follow_session_order() {
+    for accept in [false, true] {
+        let mut s = Scene::new(500, 250, 1.25).unwrap();
+        let source = node(&mut s, 0., Visual::Empty);
+        let target = node(&mut s, 50., Visual::Empty);
+        s.render().unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let offer = DragOffer::new(Transfer::Text("old".into()), None).unwrap();
+        s.listen_drag_source(source, offer).unwrap();
+        let log = events.clone();
+        s.on_drag_start(move |h, p, o| {
+            assert_eq!(h, source);
+            assert_eq!(o.data(), &Transfer::Text("old".into()));
+            *o = DragOffer::new(Transfer::Text("new".into()), None).unwrap();
+            log.borrow_mut().push(("start", p));
+            false
+        });
+        let log = events.clone();
+        s.on_drag_move(move |h, p| {
+            assert_eq!(h, source);
+            log.borrow_mut().push(("move", p));
+        });
+        let log = events.clone();
+        s.on_drag_end(move |h, p, ok| {
+            assert_eq!(h, source);
+            assert_eq!(ok, accept);
+            log.borrow_mut().push(("end", p));
+        });
+        let log = events.clone();
+        s.listen_drop(target, move |phase, p, data| {
+            assert_eq!(data, &Transfer::Text("new".into()));
+            log.borrow_mut().push((
+                match phase {
+                    DropPhase::Enter => "enter",
+                    DropPhase::Over => "over",
+                    DropPhase::Drop => "drop",
+                    DropPhase::Leave => "leave",
+                },
+                p,
+            ));
+            phase != DropPhase::Drop || accept
+        })
+        .unwrap();
+        for _ in 0..2 {
+            s.dispatch(Input::Down(10, 10));
+            s.pointer_move(14, 10);
+            assert!(events.borrow().is_empty());
+            s.pointer_move(10, 70);
+            s.pointer_move(20, 72);
+            assert_eq!(s.dispatch(Input::Up(30, 74)), None);
+            s.cancel_drag();
+            assert_eq!(
+                events.take(),
+                [
+                    ("start", [10, 70]),
+                    ("enter", [10, 70]),
+                    ("move", [20, 72]),
+                    ("over", [20, 72]),
+                    ("move", [30, 74]),
+                    ("over", [30, 74]),
+                    ("drop", [30, 74]),
+                    ("end", [30, 74])
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn drag_veto_and_all_teardown_paths_never_click() {
+    for mode in 0..10 {
+        let mut s = Scene::new(400, 200, 1.).unwrap();
+        let h = button(&mut s, 0.);
+        s.render().unwrap();
+        let offer = DragOffer::new(Transfer::Text("test".into()), None).unwrap();
+        let id = s.listen_drag_source(h, offer.clone()).unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let log = events.clone();
+        s.on_drag_end(move |owner, p, ok| log.borrow_mut().push((owner, p, ok)));
+        s.on_drag_start(move |_, _, _| mode == 0);
+        s.dispatch(Input::Down(6, 6));
+        s.pointer_move(10, 6);
+        assert_eq!(s.drag_offer().is_some(), mode != 0);
+        match mode {
+            0 => {}
+            1 => assert!(s.route_key(&KeyInput {
+                pressed: true,
+                key: "Escape".into(),
+                ..Default::default()
+            })),
+            2 => {
+                s.dispatch(Input::Blur);
+            }
+            3 => assert!(s.unlisten(id)),
+            4 => s.remove(h).unwrap(),
+            5 => s.set_drag_source(h, Some(offer)).unwrap(),
+            6 => {
+                s.dispatch(Input::Cancel);
+            }
+            7 => s.set_disabled(h, true).unwrap(),
+            8 => s = Scene::new(400, 200, 1.).unwrap(),
+            _ => {}
+        }
+        assert_eq!(s.dispatch(Input::Up(10, 6)), None);
+        s.cancel_drag();
+        if mode == 0 {
+            assert!(events.borrow().is_empty());
+        } else {
+            assert_eq!(events.take(), [(h, [10, 6], false)]);
+        }
+        s.clear_drag_start();
+        s.clear_drag_move();
+        s.clear_drag_end();
+    }
+}

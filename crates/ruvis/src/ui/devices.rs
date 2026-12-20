@@ -232,6 +232,9 @@ struct ContactRoute {
 }
 
 type Command = Box<dyn FnMut(Handle)>;
+type DragStart = Box<dyn FnMut(Handle, [i32; 2], &mut DragOffer) -> bool>;
+type DragMove = Box<dyn FnMut(Handle, [i32; 2])>;
+type DragEnd = Box<dyn FnMut(Handle, [i32; 2], bool)>;
 type Receiver = Box<dyn FnMut(DropPhase, [i32; 2], &Transfer) -> bool>;
 struct Arena {
     id: ListenerId,
@@ -252,7 +255,10 @@ pub(super) struct Devices {
     sources: HashMap<Handle, (ListenerId, DragOffer)>,
     receivers: HashMap<Handle, (ListenerId, Receiver)>,
     pending: Option<(Handle, [i32; 2])>,
-    dragging: Option<(Handle, DragOffer)>,
+    dragging: Option<(Handle, DragOffer, [i32; 2])>,
+    start: Option<DragStart>,
+    movement: Option<DragMove>,
+    end: Option<DragEnd>,
     target: Option<(Handle, DragOffer, [i32; 2], bool)>,
     edge: Option<(Handle, [i32; 2], clock::Instant)>,
     pub(super) selection: selection::Selection,
@@ -774,11 +780,58 @@ impl Scene {
         self.devices.edge = None;
         (self.devices.receivers.get_mut(&h).unwrap().1)(DropPhase::Drop, p, &o.data)
     }
+    /// Before the first target probe, replace the session offer or return true to veto.
+    /// A veto consumes the press without a click or an end notification.
+    pub fn on_drag_start(
+        &mut self,
+        f: impl FnMut(Handle, [i32; 2], &mut DragOffer) -> bool + 'static,
+    ) {
+        self.devices.start = Some(Box::new(f));
+    }
+    /// Remove the start hook.
+    pub fn clear_drag_start(&mut self) {
+        self.devices.start = None;
+    }
+    /// Observe subsequent probes, including release, in source client physical pixels.
+    pub fn on_drag_move(&mut self, f: impl FnMut(Handle, [i32; 2]) + 'static) {
+        self.devices.movement = Some(Box::new(f));
+    }
+    /// Remove the movement hook.
+    pub fn clear_drag_move(&mut self) {
+        self.devices.movement = None;
+    }
+    /// Observe completion with the last source point and the receiver's Drop result.
+    /// Cancellation reports false. External offers have no local source.
+    pub fn on_drag_end(&mut self, f: impl FnMut(Handle, [i32; 2], bool) + 'static) {
+        self.devices.end = Some(Box::new(f));
+    }
+    /// Remove the end hook.
+    pub fn clear_drag_end(&mut self) {
+        self.devices.end = None;
+    }
+    pub(crate) fn move_drag_source(&mut self, point: Option<[i32; 2]>) {
+        if let Some((h, _, p)) = &mut self.devices.dragging {
+            if let Some(point) = point {
+                *p = point;
+            }
+            if let Some(f) = &mut self.devices.movement {
+                f(*h, *p);
+            }
+        }
+    }
+    pub(crate) fn finish_drag_source(&mut self, accepted: bool) {
+        if let Some((h, _, p)) = self.devices.dragging.take() {
+            self.dirty = true;
+            if let Some(f) = &mut self.devices.end {
+                f(h, p, accepted);
+            }
+        }
+    }
     /// End a source session without synthesizing an activation.
     pub fn cancel_drag(&mut self) {
         self.drag_leave();
         self.devices.pending = None;
-        self.devices.dragging = None;
+        self.finish_drag_source(false);
     }
     pub(super) fn device_edge(&mut self, e: Input, now: clock::Instant) -> bool {
         match e {
@@ -807,6 +860,9 @@ impl Scene {
                 return consumed;
             }
             Input::Down(x, y) => {
+                if self.drag_offer().is_some() {
+                    self.cancel_drag();
+                }
                 let p = [x, y];
                 let hit = if self.devices.sources.is_empty()
                     && self.devices.selection.enabled.is_empty()
@@ -826,8 +882,10 @@ impl Scene {
                 self.devices.pending = None;
                 self.devices.edge = None;
                 self.devices.selection.anchor = None;
-                if let Some((_, offer)) = self.devices.dragging.take() {
-                    self.drop_offer(&offer, [x, y]);
+                if let Some(offer) = self.drag_offer().cloned() {
+                    self.move_drag_source(Some([x, y]));
+                    let accepted = self.drop_offer(&offer, [x, y]);
+                    self.finish_drag_source(accepted);
                     return true;
                 }
             }
@@ -838,13 +896,18 @@ impl Scene {
     pub(super) fn devices_move(&mut self, p: [i32; 2]) -> bool {
         if let Some((h, start)) = self.devices.pending
             && (0..2).any(|i| p[i].abs_diff(start[i]) as f32 >= 4. * self.scale)
-            && let Some((_, o)) = self.devices.sources.get(&h).cloned()
+            && let Some((_, mut o)) = self.devices.sources.get(&h).cloned()
         {
             self.devices.pending = None;
             self.cancel_pointer_press();
             self.clear_text_selection();
-            self.devices.dragging = Some((h, o));
             self.dirty = true;
+            if self.devices.start.as_mut().is_some_and(|f| f(h, p, &mut o)) {
+                return true;
+            }
+            self.devices.dragging = Some((h, o, p));
+        } else {
+            self.move_drag_source(Some(p));
         }
         if let Some(o) = self.drag_offer().cloned() {
             self.drag_over(&o, p);
@@ -942,5 +1005,18 @@ impl Scene {
         }
         self.devices.edge = Some((h, p, now));
         true
+    }
+}
+
+// Scene teardown can bypass explicit source removal. Do not call user code
+// while unwinding a panic from an event handler.
+impl Drop for Devices {
+    fn drop(&mut self) {
+        if !std::thread::panicking()
+            && let Some((h, _, point)) = self.dragging.take()
+            && let Some(end) = &mut self.end
+        {
+            end(h, point, false);
+        }
     }
 }
