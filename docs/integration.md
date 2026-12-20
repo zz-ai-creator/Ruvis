@@ -22,6 +22,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | clip-bounds | 1 | `clip_bounds` | Reads the last physical draw clip by handle without a layout pass. Excludes pixel masks and sibling occlusion. |
 | pointer-group-gestures | 1 | `set_pointer_click` and `listen_gesture` | Enabled pointer groups accept Double on second press and Context on secondary press without keyboard focus. Coordinates are physical client pixels. |
 | pointer-group-drag | 1 | `set_pointer_click` and `listen_gesture` | An enabled group can claim Drag and receive Drop or Cancel without keyboard focus. A claimed drag suppresses release activation. |
+| overlay-point | 1 | `set_overlay_point` | Independent overlays and hints accept a logical client point. Clear with None. Owner lifetime, focus, flipping and viewport constraints remain active. |
 | scroll-events | 1 | `listen_scroll`, `unlisten` | Net logical XY changes after layout, before paint. Multiple writes coalesce. Range-only changes do not fire. Removing the range resets offsets to zero. |
 | frame-callbacks | 1 | `request_frame`, `cancel_frame`, `frame_pending` | Once before layout with a shared timestamp. Nested requests wait for the next render. Removing the owner cancels pending work. Desktop schedules visible windows automatically. Custom hosts must drive rendering. Delivery does not acknowledge presentation. |
 | list-navigation | 1 | [Direct navigation](lists.md#direct-navigation) by index or key | Last measured viewport or deferred until first positive height. |

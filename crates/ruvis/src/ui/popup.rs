@@ -62,6 +62,7 @@ pub(super) struct Popup {
     side: bool,
     anchored_height: Option<f32>,
     independent: Option<OverlayOptions>,
+    point: Option<[f32; 2]>,
 }
 impl Scene {
     /// Open a modal overlay below the anchor, flipping above it if needed.
@@ -171,6 +172,25 @@ impl Scene {
             .ok_or(Error::Invalid)?;
         if options.placement != placement {
             options.placement = placement;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+    /// Position an independent overlay or hint at a logical client point.
+    /// None restores owner geometry. Ownership and focus are unchanged.
+    pub fn set_overlay_point(&mut self, h: Handle, point: Option<[f32; 2]>) -> Result<(), Error> {
+        self.check(h)?;
+        if point.is_some_and(|[x, y]| !x.is_finite() || !y.is_finite()) {
+            return Err(Error::Invalid);
+        }
+        let p = self
+            .popup
+            .iter_mut()
+            .chain(&mut self.hint)
+            .find(|p| p.root == h && p.independent.is_some())
+            .ok_or(Error::Invalid)?;
+        if p.point != point {
+            p.point = point;
             self.dirty = true;
         }
         Ok(())
@@ -315,6 +335,7 @@ impl Scene {
             modal: true,
             viewport: true,
             side: false,
+            point: None,
             anchored_height: None,
             independent: None,
         });
@@ -343,6 +364,7 @@ impl Scene {
             root,
             owner,
             restore: Some(self.focused().unwrap_or(owner)),
+            point: None,
             anchored_height: None,
             independent: None,
         });
@@ -407,6 +429,7 @@ impl Scene {
             restore: None,
             modal: false,
             side: false,
+            point: None,
             anchored_height: None,
             independent: Some(OverlayOptions {
                 width: options.width,
@@ -467,7 +490,10 @@ impl Scene {
         let [l, t, r, b] = self.nodes[&p.owner.1].draw?.clip.edges();
         let [w, h] = self.logical_size();
         if let Some(options) = p.independent {
-            let [l, t, r, b] = [l, t, r, b].map(|x| x as f32 / self.scale);
+            let [l, t, r, b] = p.point.map_or_else(
+                || [l, t, r, b].map(|x| x as f32 / self.scale),
+                |[x, y]| [x, y, x, y],
+            );
             let gap = options.gap;
             let place = |a: f32, b: f32, size: f32, limit: f32, prefer_before: bool| {
                 let after = limit - b - gap;

@@ -2443,3 +2443,50 @@ fn physical_key_shares_slot_and_bubbles_original_code() {
     s.on_key(h, |_, _| true).unwrap();
     assert!(s.route_physical_key(&event, Some("KeyA")));
 }
+
+#[test]
+fn overlay_point_preserves_owner_and_flips_in_client_space() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new((320. * scale) as u32, (200. * scale) as u32, scale).unwrap();
+        let owner = s.append(s.root(), at(20., 20., 80., 32.), panel()).unwrap();
+        s.control(owner, "Owner", Role::Button).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(owner));
+        let p = s
+            .anchored_overlay_with(
+                owner,
+                panel(),
+                OverlayOptions {
+                    width: Some(80.),
+                    height: Some(40.),
+                    gap: 4.,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(s.set_overlay_point(owner, None).is_err());
+        s.set_overlay_point(p, Some([160., 96.])).unwrap();
+        assert!(s.set_overlay_point(p, Some([f32::NAN, 0.])).is_err());
+        s.render().unwrap();
+        let check = |s: &Scene, x: f32, y: f32| {
+            assert_eq!(
+                s.bounds(p).unwrap().unwrap().edges(),
+                [x, y, x + 80., y + 40.].map(|v| (v * scale) as i32)
+            );
+        };
+        check(&s, 160., 100.);
+        s.set_overlay_point(p, Some([312., 192.])).unwrap();
+        s.render().unwrap();
+        check(&s, 240., 148.);
+        s.set_overlay_placement(p, OverlayPlacement::RightStart)
+            .unwrap();
+        s.render().unwrap();
+        check(&s, 228., 160.);
+        s.set_overlay_placement(p, OverlayPlacement::BottomStart)
+            .unwrap();
+        s.set_overlay_point(p, None).unwrap();
+        s.render().unwrap();
+        check(&s, 20., 56.);
+        assert_eq!(s.focused(), Some(owner));
+    }
+}

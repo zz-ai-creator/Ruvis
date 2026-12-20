@@ -22,6 +22,7 @@
 | clip-bounds | 1 | `clip_bounds` | 按句柄读取最近的物理绘制裁剪框，不触发布局，不计算像素遮罩或兄弟节点遮挡。 |
 | pointer-group-gestures | 1 | `set_pointer_click`、`listen_gesture` | 启用指针点击的组在第二次按下时收到 Double，右键按下时收到 Context。坐标为客户区物理像素，组不获得键盘焦点。 |
 | pointer-group-drag | 1 | `set_pointer_click` 与 `listen_gesture` | 启用指针点击的组可在不获得键盘焦点时接管 Drag，随后收到 Drop 或 Cancel。接管拖动后释放不触发点击。 |
+| overlay-point | 1 | `set_overlay_point` | 独立尺寸弹层和提示可按客户区逻辑点定位。传入 None 恢复锚点定位，保留所属节点生命周期、焦点、翻转与视口限制。 |
 | scroll-events | 1 | `listen_scroll`、`unlisten` | 布局后绘制前合并两个轴的逻辑偏移变化。仅范围变化不通知，移除滚动范围后偏移归零。 |
 | frame-callbacks | 1 | `request_frame`、`cancel_frame`、`frame_pending` | 布局前执行一次，同批共享时间戳。嵌套请求延至下一次渲染，移除所属节点时取消。桌面可见窗口自动调度，自定义宿主需主动驱动。回调不保证已呈现。 |
 | list-navigation | 1 | [按索引或键直接定位](lists.zh-CN.md#直接定位) | 使用最近测得的视口高度，无正高度时延后定位。 |
