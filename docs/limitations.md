@@ -66,6 +66,12 @@ Ruvue reports that an unmapped `display: inline-grid` inside a block switches co
 
 Run `tools/css-compat/tabs.py` in Ruvue with and without `--mixed`. With an explicit `span` following the checkbox inside a label, both native hosts match Chrome in all three frames. With a direct text node instead, both paths stop at Ruvue diagnostic `RV9001` before native layout. Keep the original markup for each test. Once the host can emit mixed content, verify baseline alignment, wrapping, label activation and independent checkbox focus.
 
+**Parent font metrics in atomic lines (CSS-42, open)**
+
+In Ruvue's `tools/css-compat/atomic.py`, the checked state places three empty inline boxes (block, flex, grid) of widths 48, 60 and 40 px and height 32 px in a 96 px line container. Ruvue reports row tops of 0, 36 and 72 px in Chrome and 0, 32 and 64 px with baseline-aligned wrapping flex. In the unchecked state the first width is 36 px, so the first two boxes fit exactly.
+
+Ruvis 0.2.3 limits `Scene::text_metrics` to text leaves. Canvas font measurements do not supply the parent line strut. Evaluate a font-only query using the computed font and line height from Ruvue. Include the parent's above- and below-baseline extents when resolving each inline line, including lines without text. Compare both states across fonts, line heights and scales. Assert individual baselines, wrapping and overflow separately. Keep ordinary flex wrapping unchanged.
+
 ### Document root inheritance
 
 With a 16px initial font size, set html to 125%, body to 75% and a child to 6rem × 2em. The root computes to 20px and the body to 15px. Chrome reports 120 × 30px, while the affected Ruvue build reports 72 × 24px. Reverse the parent and child rule order and check that an inherited color cannot override a directly specified child color. Verify computed styles in Ruvue separately from independent root and body geometry and background propagation.
