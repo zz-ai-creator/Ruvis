@@ -833,6 +833,17 @@ impl Scene {
         self.route_gesture(Input::Cancel, now);
         self.capture_control(None);
     }
+    /// Set this node's computed pointer eligibility. Descendants remain independent.
+    /// Does not revoke capture, keyboard focus or accessibility actions.
+    pub fn set_pointer_events(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.pointer_excluded == enabled {
+            n.pointer_excluded = !enabled;
+            self.sync_native_hover();
+        }
+        Ok(())
+    }
     /// Topmost registered control under the pointer, respecting ancestor clips.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
         let hit = self.hit_where(x, y, |h| {
@@ -870,6 +881,7 @@ impl Scene {
                 let [l, t, r, b] = d.clip.edges();
                 (l..r).contains(&x)
                     && (t..b).contains(&y)
+                    && !self.nodes[&d.node.1].pointer_excluded
                     && accept(d.node)
                     && self.contains_pixel(d.node, x, y)
             })

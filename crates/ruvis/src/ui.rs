@@ -406,6 +406,7 @@ pub struct LayoutBoxes {
 
 struct Node {
     grid_box: Option<Box<grid::GridBox>>,
+    pointer_excluded: bool,
     has_layout_box: bool,
     // A full walk saw an empty clip throughout this branch. Every node in a
     // certified branch carries this bit, so invalidation can stop at a gap.
@@ -590,6 +591,7 @@ impl Node {
     }
     fn new(visual: Visual) -> Self {
         Self {
+            pointer_excluded: false,
             has_layout_box: false,
             clipped_branch: false,
             tracks: [None; 6],

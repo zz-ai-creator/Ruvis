@@ -1387,3 +1387,29 @@ fn element_blur_cancels_preedit_and_pending_space() {
     key.pressed = false;
     assert_eq!(s.button_key(&key), Some(false));
 }
+
+#[test]
+fn pointer_exclusion_is_independent_of_keyboard_focus_and_capture() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let back = button(&mut s, 0.);
+    let top = button(&mut s, 0.);
+    s.render().unwrap();
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.captured(), Some(top));
+    s.set_pointer_events(top, false).unwrap();
+    assert_eq!(s.focused(), Some(top));
+    assert_eq!(s.captured(), Some(top));
+    assert_eq!(s.hovered_node(), Some(back));
+    assert_eq!(s.hit_test(5, 5), Some(back));
+    s.dispatch(Input::Up(5, 5));
+    s.dispatch(Input::Focus(back));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(top));
+    assert_eq!(s.dispatch(Input::Activate), Some(top));
+    s.set_pointer_events(top, true).unwrap();
+    assert_eq!(s.hit_test(5, 5), Some(top));
+    s.set_pointer_events(s.root(), false).unwrap();
+    assert_eq!(s.hit_test(5, 5), Some(top));
+    s.remove(top).unwrap();
+    assert_eq!(s.set_pointer_events(top, true), Err(Error::Stale));
+}
