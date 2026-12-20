@@ -1,7 +1,7 @@
 //! Opt-in control painting. Application state stays with the control owner.
 use super::*;
-use resvg::tiny_skia as sk;
 use std::time::Duration;
+use tiny_skia as sk;
 
 pub(super) struct Progress {
     pub value: Option<f64>,

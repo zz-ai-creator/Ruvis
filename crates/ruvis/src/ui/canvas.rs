@@ -9,8 +9,8 @@
 //! let image = c.finish();
 //! ```
 use super::*;
-use resvg::tiny_skia as sk;
 pub use sk::{FillRule, LineCap, LineJoin, Path, PathBuilder, Stroke, StrokeDash};
+use tiny_skia as sk;
 pub(super) mod brush;
 mod export;
 pub use export::Encoding;

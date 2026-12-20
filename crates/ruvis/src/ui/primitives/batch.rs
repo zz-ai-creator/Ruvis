@@ -2,7 +2,7 @@
 //! from the existing RGBA atlas. Offsets are in records, not individual texels.
 use super::super::*;
 use canvas::{Brush, CanvasFallback, CanvasStats, FillRule, Repeat, State, brush::Geometry};
-use resvg::tiny_skia as sk;
+use tiny_skia as sk;
 type Box4 = [f32; 4];
 type Rgba = [u8; 4];
 #[derive(Clone)]
@@ -191,7 +191,7 @@ fn pack(data: &mut Vec<Box4>, op: &Op, images: &mut Images) -> Option<()> {
     ];
     header[2] = [inv.ky, inv.sy, inv.ty, tile];
     if let Some(img) = bitmap {
-        let Source::Bitmap(p) = img.0.as_ref() else {
+        let Some(p) = img.0.bitmap() else {
             images.failure = Some(CanvasFallback::UnsupportedImage);
             return None;
         };

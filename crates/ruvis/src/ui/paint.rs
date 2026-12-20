@@ -1,7 +1,7 @@
 use super::text::{Buffer, Color, FontSystem, GlyphCache, Line};
 use super::*;
-use resvg::tiny_skia::{self as sk, Transform};
 use std::{collections::VecDeque, rc::Rc};
+use tiny_skia::{self as sk, Transform};
 fn filtered(p: &Pixmap, x: f32, y: f32) -> sk::ColorU8 {
     let x = (x - 0.5).max(0.);
     let y = (y - 0.5).max(0.);
@@ -738,7 +738,7 @@ impl Default for Fonts {
             #[cfg(windows)]
             lcd: Default::default(),
             system: None,
-            #[cfg(feature = "desktop-svg")]
+            #[cfg(feature = "window")]
             pending: None,
             shapes: VecDeque::new(),
             metrics: Default::default(),
@@ -787,7 +787,7 @@ pub(super) struct Fonts {
     pub(super) measure_work: Option<MeasureWork>,
     #[cfg(windows)]
     pub(super) lcd: lcd::Cache,
-    #[cfg(feature = "desktop-svg")]
+    #[cfg(feature = "window")]
     pending: Option<std::thread::JoinHandle<FontSystem>>,
     shapes: VecDeque<Shaped>,
     metrics: std::collections::HashMap<u64, MetricEntry>,
@@ -835,7 +835,7 @@ impl Fonts {
         {
             return Rc::clone(&hit.buffer);
         }
-        #[cfg(feature = "desktop-svg")]
+        #[cfg(feature = "window")]
         if let Some(job) = self.pending.take() {
             self.system = job.join().ok();
         }
@@ -1185,7 +1185,7 @@ impl Fonts {
                         transform.sx *= natural[0] / iw;
                         transform.sy *= natural[1] / ih;
                     } else if matches!(node.fit, ImageFit::Contain | ImageFit::ScaleDown)
-                        && let Source::Bitmap(bitmap) = image.0.as_ref()
+                        && let Some(bitmap) = image.0.bitmap()
                     {
                         let snap =
                             |origin: &mut f32, factor: &mut f32, pixels: u32, extent: f32| {
@@ -1231,6 +1231,7 @@ impl Fonts {
                             transform,
                             None,
                         ),
+                        #[cfg(feature = "svg")]
                         Source::Vector(_) => {
                             primitives::images::draw_svg(image, transform, surface)
                         }
@@ -1315,7 +1316,7 @@ impl Fonts {
 }
 impl Scene {
     /// Start discovery while the native host is opening. Empty windows stay lazy.
-    #[cfg(feature = "desktop-svg")]
+    #[cfg(feature = "window")]
     pub(crate) fn warm_fonts(&mut self) {
         if self.fonts.system.is_none()
             && self.fonts.pending.is_none()
@@ -1330,7 +1331,7 @@ impl Scene {
                 .ok();
         }
     }
-    #[cfg(feature = "desktop-svg")]
+    #[cfg(feature = "window")]
     pub(crate) fn trim_window_caches(&mut self) {
         // Only derived data owned by this scene. Other windows may still
         // need shared image sources, font registrations and device objects.
@@ -3041,6 +3042,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(feature = "svg")]
     fn vector_area_resolve_preserves_translucent_diagonal_coverage() {
         let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0 L8 8 H0 Z" fill="red" opacity="0.5"/></svg>"#;
         let tree = resvg::usvg::Tree::from_data(svg, &Default::default()).unwrap();

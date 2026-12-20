@@ -144,7 +144,7 @@ pub(super) fn paint_grip(layer: &mut Pixmap, scale: f32, border: taffy::Rect<f32
                         continue;
                     }
                     let mix = |v: u8, base: u8| base + ((v as u16 * 2 + 2) / 5) as u8;
-                    *pixel = resvg::tiny_skia::PremultipliedColorU8::from_rgba(
+                    *pixel = tiny_skia::PremultipliedColorU8::from_rgba(
                         mix(pixel.red(), ink),
                         mix(pixel.green(), ink),
                         mix(pixel.blue(), ink),

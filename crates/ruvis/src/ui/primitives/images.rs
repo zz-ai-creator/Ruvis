@@ -1,28 +1,34 @@
 //! Shared image sampling and bounded raster storage.
 use super::*;
 use crate::ui::canvas::Repeat;
+#[cfg(feature = "svg")]
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Weak};
 type Rgba = [u8; 4];
 type P = [f32; 2];
 
+#[cfg(feature = "svg")]
 const BUDGET: usize = 8 * 1024 * 1024;
+#[cfg(feature = "svg")]
 struct Raster {
     source: Weak<Source>,
     transform: Transform,
     supersample: bool,
     pixels: Rc<Pixmap>,
 }
+#[cfg(feature = "svg")]
 #[derive(Default)]
 struct Cache {
     bytes: usize,
     entries: VecDeque<Raster>,
 }
+#[cfg(feature = "svg")]
 std::thread_local! {
     static SVG:RefCell<Cache>=RefCell::new(Cache::default());
 }
 
 pub(in crate::ui) enum Pixels<'a> {
     Bitmap(&'a Pixmap),
+    #[cfg(feature = "svg")]
     Svg(Rc<Pixmap>),
 }
 impl std::ops::Deref for Pixels<'_> {
@@ -30,10 +36,12 @@ impl std::ops::Deref for Pixels<'_> {
     fn deref(&self) -> &Pixmap {
         match self {
             Self::Bitmap(p) => p,
+            #[cfg(feature = "svg")]
             Self::Svg(p) => p,
         }
     }
 }
+#[cfg(feature = "svg")]
 fn svg(
     image: &Image,
     size: [u32; 2],
@@ -95,6 +103,7 @@ fn svg(
     }
     Some(pixels)
 }
+#[cfg(feature = "svg")]
 pub(in crate::ui) fn draw_svg(image: &Image, transform: Transform, dst: &mut Pixmap) {
     if dst.data().len() > BUDGET {
         if let Source::Vector(t) = image.0.as_ref() {
@@ -107,6 +116,7 @@ pub(in crate::ui) fn draw_svg(image: &Image, transform: Transform, dst: &mut Pix
 pub(in crate::ui) fn raster(image: &Image) -> Option<Pixels<'_>> {
     match image.0.as_ref() {
         Source::Bitmap(p) => Some(Pixels::Bitmap(p)),
+        #[cfg(feature = "svg")]
         Source::Vector(_) => {
             let size = image.intrinsic_size().map(|n| n.ceil() as u32);
             if u64::from(size[0]) * u64::from(size[1]) > 32_000_000 {
@@ -189,6 +199,7 @@ pub(in crate::ui) fn enlarge_bitmap(src: sk::PixmapRef<'_>, mut t: Transform, ds
 
 // Integrate small vector layers over a finer grid. The scratch surface
 // is bounded to 4 MiB and discarded before caching the resolved layer.
+#[cfg(feature = "svg")]
 pub(in crate::ui) fn raster_vector(
     tree: &resvg::usvg::Tree,
     transform: Transform,
@@ -263,6 +274,7 @@ pub(in crate::ui) fn delta(old: &[u8], new: &[u8], w: usize) -> Option<[usize; 4
 mod tests {
     use super::*;
     #[test]
+    #[cfg(feature = "svg")]
     fn raster_identity_includes_transform_size_and_quality() {
         let make = || {
             Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="4" height="4"/></svg>"#).unwrap()

@@ -13,7 +13,7 @@ pub struct DoubleClickSettings {
 impl DoubleClickSettings {
     /// Query Windows desktop settings, otherwise use the portable defaults.
     pub fn system() -> Self {
-        #[cfg(all(windows, feature = "desktop-svg"))]
+        #[cfg(all(windows, feature = "window"))]
         {
             let (ms, size) = ruvis_surface_win::double_click_metrics();
             Self {
@@ -21,7 +21,7 @@ impl DoubleClickSettings {
                 radius: size.map(|n| n / 2),
             }
         }
-        #[cfg(not(all(windows, feature = "desktop-svg")))]
+        #[cfg(not(all(windows, feature = "window")))]
         Self {
             interval: Duration::from_millis(450),
             radius: [4; 2],

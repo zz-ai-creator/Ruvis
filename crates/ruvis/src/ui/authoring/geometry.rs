@@ -6,8 +6,8 @@ use i_overlay::{
     float::single::SingleFloatOverlay,
     mesh::float::{outline::offset::OutlineOffset, style::OutlineStyle},
 };
-use resvg::tiny_skia::{FillRule, Path, PathBuilder};
 use std::collections::BTreeMap;
+use tiny_skia::{FillRule, Path, PathBuilder};
 /// Closed linear contours, including holes. Coordinates are in drawing units.
 #[derive(Clone, Default)]
 pub struct Region(Vec<Vec<[f32; 2]>>);

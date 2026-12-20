@@ -1,5 +1,5 @@
 use super::*;
-use resvg::tiny_skia as sk;
+use tiny_skia as sk;
 
 /// Layer coordinate space is the physical axis-aligned border box, normalized to `[0, 1]`.
 #[derive(Clone, Debug, PartialEq)]
