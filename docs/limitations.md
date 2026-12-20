@@ -236,6 +236,12 @@ In 0.2.3 and candidate `67bb1e0`, `layout_bounds` depends on a draw record and r
 
 Track inline-size containment separately. Taffy 0.16.1 does not implement it. Check that a wide child cannot alter the container's intrinsic inline contribution while block size still responds to wrapping. Ruvue selects the query container and evaluates conditions. Keep diagnostics for unsupported sizing.
 
+**Translucent gradient compositing (CSS-47, open)**
+
+In Ruvue's `tools/css-compat/background_stack.py`, inspect the 96 × 96 box starting at (208, 0). A transparent conic layer covers a uniform 50% red linear gradient over blue. Overflow is hidden, isolating this case from CSS-43. In both initial and restored captures, Chrome splits the pixels evenly between (128, 0, 127) and (127, 0, 127). Both software hosts produce only (128, 0, 127). Each comparison differs at 4,608 pixels with RGB MAE 0.1667. Removing the images restores exact blue.
+
+Ruvis 0.2.3 rounds interpolated stops to eight-bit Ink before premultiplication and integer blending. Compare 50% alpha with explicit 128/255, vary the origin, and remove the transparent layer independently. Check input precision and the browser's rasterization stage before attributing the difference to dithering. Keep exact comparisons.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
