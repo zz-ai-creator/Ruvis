@@ -17,6 +17,7 @@ listener-lifecycle = 1
 list-navigation = 1
 raw-input = 1
 edit-preview = 1
+motion-events = 1
 click-settings = 1
 activation-modifiers = 1
 physical-key-listener = 1

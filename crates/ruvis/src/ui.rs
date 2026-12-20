@@ -953,7 +953,11 @@ impl Scene {
             self.invalidate_layers();
         }
         self.clocks.retire(h);
-        self.motions.retire(h);
+        if self.motions.observed(h) {
+            self.motions.retire(h, self.clock_now());
+        } else {
+            self.motions.retire_silent(h);
+        }
         #[cfg(all(feature = "texture-d3d11", windows))]
         self.textures.remove(&h);
         self.surfaces.remove(&h);

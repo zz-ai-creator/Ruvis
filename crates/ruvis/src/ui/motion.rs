@@ -586,14 +586,92 @@ struct State {
     active: BTreeMap<P, V>,
     geometry: BTreeMap<P, V>,
 }
+/// Reason a timeline was observed. Natural completion is a sample in the After phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionEventKind {
+    /// Installed, updated or sampled during playback.
+    Sample,
+    /// Explicit cancellation, including freeze.
+    Cancel,
+    /// The last track was replaced by another timeline.
+    Replaced,
+    /// Owner removed from the scene.
+    Removed,
+}
+/// Timing at the actual observation, independent of the host frame rate.
+#[derive(Clone, Copy, Debug)]
+pub struct MotionEvent {
+    /// Scene clock identity.
+    pub id: ClockId,
+    /// Animated node.
+    pub owner: Handle,
+    /// Observation cause.
+    pub kind: MotionEventKind,
+    /// Time since installation excluding pauses.
+    pub elapsed: Duration,
+    /// Delay-adjusted time clamped to the entire active interval in nanoseconds.
+    pub active_ns: u128,
+    /// Phase at this instant even when no track contributes.
+    pub phase: MotionPhase,
+    /// Effective timing used to recover crossed iteration boundaries.
+    pub timing: MotionTiming,
+}
+impl Player {
+    fn report(
+        &self,
+        observer: &mut Option<Box<dyn FnMut(MotionEvent)>>,
+        id: ClockId,
+        now: Instant,
+        kind: MotionEventKind,
+    ) {
+        if let Some(cb) = observer {
+            let (elapsed, phase, _) = self.position(now);
+            let timing = self.timing;
+            let active_ns = (elapsed.as_nanos() as i128 - i128::from(timing.delay_ns))
+                .clamp(0, timing.active_ns()) as u128;
+            cb(MotionEvent {
+                id,
+                owner: self.owner,
+                kind,
+                elapsed,
+                active_ns,
+                phase,
+                timing,
+            });
+        }
+    }
+}
+impl Scene {
+    /// Observe timing synchronously. Installation can report before play_motion returns.
+    /// Derive crossed boundaries from successive samples rather than counting frames.
+    pub fn on_motion_event(&mut self, f: impl FnMut(MotionEvent) + 'static) {
+        self.motions.observer = Some(Box::new(f));
+    }
+    /// Stop observing without cancelling playback.
+    pub fn clear_motion_event(&mut self) {
+        self.motions.observer = None;
+    }
+}
 #[derive(Default)]
 pub(super) struct Motions {
+    observer: Option<Box<dyn FnMut(MotionEvent)>>,
     jobs: BTreeMap<ClockId, Player>,
     owners: HashMap<Handle, Vec<ClockId>>,
     nodes: HashMap<Handle, State>,
 }
 impl Motions {
-    pub(super) fn retire(&mut self, h: Handle) {
+    pub(super) fn observed(&self, h: Handle) -> bool {
+        self.observer.is_some() && self.owners.contains_key(&h)
+    }
+    pub(super) fn retire(&mut self, h: Handle, now: Instant) {
+        if let Some(ids) = self.owners.get(&h) {
+            for &id in ids {
+                self.jobs[&id].report(&mut self.observer, id, now, MotionEventKind::Removed);
+            }
+        }
+        self.retire_silent(h);
+    }
+    pub(super) fn retire_silent(&mut self, h: Handle) {
         if let Some(ids) = self.owners.remove(&h) {
             for id in ids {
                 self.jobs.remove(&id);
@@ -712,6 +790,12 @@ impl Scene {
                     .retain(|a| !j.tracks.iter().any(|b| a.property == b.property))
             }
             if old.tracks.is_empty() {
+                old.report(
+                    &mut self.motions.observer,
+                    *k,
+                    now,
+                    MotionEventKind::Replaced,
+                );
                 jobs.remove(k);
                 false
             } else {
@@ -788,6 +872,7 @@ impl Scene {
                 }
             }
         }
+        self.motions.jobs[&id].report(&mut self.motions.observer, id, now, MotionEventKind::Cancel);
         self.motions.jobs.remove(&id);
         if let Some(ids) = self.motions.owners.get_mut(&h) {
             ids.retain(|old| *old != id);
@@ -865,6 +950,9 @@ impl Scene {
             // Keep the last presentation timestamp for completed and paused
             // effects that still contribute to the same owner.
             let at = if tick && j.due.is_none() { j.last } else { now };
+            if !tick || j.due.is_some() {
+                j.report(&mut self.motions.observer, id, at, MotionEventKind::Sample);
+            }
             if !j.schedule(at) {
                 continue;
             }
