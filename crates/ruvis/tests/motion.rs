@@ -418,3 +418,41 @@ fn double_press_uses_time_and_separate_physical_radii() {
         assert_eq!(s.double_click_settings(), DoubleClickSettings::system());
     }
 }
+
+#[cfg(all(windows, feature = "desktop"))]
+#[test]
+fn windows_click_thresholds_reach_the_default_router() {
+    use ruvis::ui::Gesture;
+    let (ms, [w, h]) = ruvis_surface_win::double_click_metrics();
+    assert!(ms > 0 && w > 0 && h > 0);
+    let (x, y) = ((w / 2) as i32, (h / 2) as i32);
+    eprintln!("double click {ms}ms, rectangle {w}x{h}, radius {x}x{y}");
+    for (dt, dx, dy, expected) in [
+        (ms, x, y, true),
+        (ms + 1, 0, 0, false),
+        (ms, x + 1, 0, false),
+        (ms, 0, y + 1, false),
+    ] {
+        let mut s = Scene::new(400, 300, 1.).unwrap();
+        let v = viewport(&mut s);
+        s.control(v, "Action", Role::Button).unwrap();
+        s.render().unwrap();
+        let seen = Rc::new(Cell::new(false));
+        let out = seen.clone();
+        s.on_gesture(v, move |_, event| {
+            if matches!(event, Gesture::Double(..)) {
+                out.set(true);
+            }
+            true
+        })
+        .unwrap();
+        let t = Instant::now();
+        s.dispatch_at(Input::Down(5, 5), t);
+        s.dispatch_at(Input::Up(5, 5), t);
+        s.dispatch_at(
+            Input::Down(5 + dx, 5 + dy),
+            t + Duration::from_millis(dt.into()),
+        );
+        assert_eq!(seen.get(), expected);
+    }
+}
