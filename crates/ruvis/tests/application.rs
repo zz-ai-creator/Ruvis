@@ -2404,3 +2404,42 @@ fn pointer_group_gestures_require_opt_in_and_active_scope() {
         vec![(g, Gesture::Double(8, 9)), (g, Gesture::Context(8, 9))]
     );
 }
+
+#[test]
+fn physical_key_shares_slot_and_bubbles_original_code() {
+    let mut s = Scene::new(120, 80, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 100., 40.), panel()).unwrap();
+    s.control(h, "Action", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let stale = s.listen_key(h, |_, _| panic!("replaced")).unwrap();
+    let id = s
+        .listen_physical_key(h, move |target, key, code| {
+            assert_eq!(target, h);
+            assert_eq!(key.key, "a");
+            assert_eq!(code, Some("KeyQ"));
+            key.pressed
+        })
+        .unwrap();
+    assert!(!s.unlisten(stale));
+    s.on_physical_key(s.root(), move |target, key, code| {
+        assert_eq!(target, h);
+        assert!(!key.pressed);
+        assert_eq!(code, Some("KeyQ"));
+        true
+    })
+    .unwrap();
+    let mut event = KeyInput {
+        key: "a".into(),
+        pressed: true,
+        ..Default::default()
+    };
+    assert!(s.route_physical_key(&event, Some("KeyQ")));
+    event.pressed = false;
+    assert!(s.route_physical_key(&event, Some("KeyQ")));
+    assert!(s.unlisten(id));
+    s.on_physical_key(h, |_, _, code| code.is_none()).unwrap();
+    assert!(s.route_key(&event));
+    s.on_key(h, |_, _| true).unwrap();
+    assert!(s.route_physical_key(&event, Some("KeyA")));
+}

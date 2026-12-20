@@ -35,7 +35,7 @@ pub struct KeyInput {
     /// Windows or Command modifier.
     pub meta: bool,
 }
-type KeyListener = Box<dyn FnMut(Handle, &KeyInput) -> bool>;
+type KeyListener = Box<dyn FnMut(Handle, &KeyInput, Option<&str>) -> bool>;
 type Listener = Box<dyn FnMut(Handle, &Gesture) -> bool>;
 #[derive(Default)]
 pub(super) struct Router {
@@ -75,7 +75,24 @@ impl Scene {
     pub fn listen_key(
         &mut self,
         h: Handle,
-        f: impl FnMut(Handle, &KeyInput) -> bool + 'static,
+        mut f: impl FnMut(Handle, &KeyInput) -> bool + 'static,
+    ) -> Result<ListenerId, Error> {
+        self.listen_physical_key(h, move |target, event, _| f(target, event))
+    }
+    /// Replace the same listener as [Self::on_key], including the optional host
+    /// physical code. Logical-only dispatch supplies None.
+    pub fn on_physical_key(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(Handle, &KeyInput, Option<&str>) -> bool + 'static,
+    ) -> Result<(), Error> {
+        self.listen_physical_key(h, f).map(|_| ())
+    }
+    /// Like [Self::on_physical_key], with a token for [Self::unlisten].
+    pub fn listen_physical_key(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(Handle, &KeyInput, Option<&str>) -> bool + 'static,
     ) -> Result<ListenerId, Error> {
         let id = self.next_listener(h)?;
         self.router.keys.insert(h, (id, Box::new(f)));
@@ -127,7 +144,7 @@ impl Scene {
                 break;
             }
             if let Some((_, f)) = self.router.keys.get_mut(&h)
-                && f(target, event)
+                && f(target, event, code)
             {
                 if matches!(event.key.as_str(), "Space" | " ") && !event.pressed {
                     self.cancel_space();
