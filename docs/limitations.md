@@ -228,6 +228,14 @@ Verify that cancelling opening leaves stacking and focus unchanged. Open two man
 
 Ruvue reports exact RGB matches at 1×, 1.25×, 1.5× and 2× on both hosts using Ruvis 0.2.3. Reconstructing scale from dimensions can lose adjacent values through rounding. The local `raw-input=1` candidate exposes `Scene::scale_factor()` independently of layout and snapshot availability. Verify adjacent representable scales before and after resize, including pending damage. Precision remains limited to `f32`.
 
+Ruvue verified the candidate against Chrome in two hosts, six frames each, with zero RGB differences. At 240 × 240, scales 1.886436104774475 and 1.8864362239837646 both produced a physical width of 453 and a logical width of 240.13534545898438. The direct query distinguished the two.
+
+**Container query geometry and sizing (CSS-46, open)**
+
+In 0.2.3 and candidate `67bb1e0`, `layout_bounds` depends on a draw record and returns the border box. Evaluate a read-only logical content size query from completed layout first. A 320 px border box with 8 px padding and 2 px border on each side should report 300 px with no gutter, even outside a scroll clip. Distinguish a valid zero size from missing layout or `display:none`. Verify reserved scrollbar space separately. Taffy 0.16.1's `content_box_size` subtracts padding and borders only.
+
+Track inline-size containment separately. Taffy 0.16.1 does not implement it. Check that a wide child cannot alter the container's intrinsic inline contribution while block size still responds to wrapping. Ruvue selects the query container and evaluates conditions. Keep diagnostics for unsupported sizing.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
