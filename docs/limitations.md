@@ -140,6 +140,14 @@ Ruvue reported 528 `forced-colors` diagnostics across six CSS libraries with Ruv
 
 The desktop theme signal does not identify forced colors. No public API exposes activation, the system color palette or changes to either. Verify inactive and active startup, switching modes while a window is open and changing the palette while active. Compare system canvas, text, button and selection colors against platform values. Ruvis should expose platform state and updates. Ruvue evaluates media queries and resolves system colors. Keep diagnostics when the platform state is unavailable.
 
+Include `ButtonText` in palette checks with forced colors both on and off. Resolve it from the platform independently of the outline style (CSS-50).
+
+**Dotted box outlines (CSS-50, partial)**
+
+Ruvue verified ordinary text and panel solid outlines with `set_outer_outline` and `set_outline_offset` on 0.2.3. Outline regions matched Chrome RGB across four paths and three frames each. Four six-library diagnostics remain for `outline: 1px dotted ButtonText`. The box API accepts width and ink only. Canvas and vector dashes do not expose a box outline style.
+
+Isolate the two gaps with a dotted outline in a literal color and a solid outline in `ButtonText`. Then retest the original declaration. Check corner spacing, offsets, ancestor clipping and damage after removal at multiple scales. Keep diagnostics for unsupported styles and unavailable system colors.
+
 **Single-line editor baseline and placeholder coverage (CSS-29, open)**
 
 At 1× in a 320 × 160 viewport, use a 260 × 68 border-box input with 8 px padding, no native appearance, border or outline, a white background and Arial 36 px at weight 700. Compare placeholder and typed `MMMM` in the physical crop [20,120) × [8,60). In the 0.2.2 captures, opaque ink spans [20,46) vertically in Chrome and [21,47) in both hosts. Comparing relative to the ink top yields identical opaque pixels. Keep absolute coordinates for acceptance. Vary odd and even heights and normal versus explicit line height to isolate line-box placement from font metric rounding. Fixed height does not use the stretched editor baseline branch.
