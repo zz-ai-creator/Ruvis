@@ -17,6 +17,7 @@
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
 | click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
+| activation-modifiers | 1 | `activation_modifiers`、`dispatch_with_modifiers` | 在激活回调入口复制 Shift、Ctrl、Alt、Meta。桌面鼠标释放和键盘激活使用触发时的状态，普通分派和辅助功能激活均不携带修饰键。 |
 | physical-key-listener | 1 | `on_physical_key`、`listen_physical_key` | 与逻辑键监听共用一个槽位，提供可选物理键码，保留输入法与作用域规则。 |
 | clip-bounds | 1 | `clip_bounds` | 按句柄读取最近的物理绘制裁剪框，不触发布局，不计算像素遮罩或兄弟节点遮挡。 |
 | pointer-group-gestures | 1 | `set_pointer_click`、`listen_gesture` | 启用指针点击的组在第二次按下时收到 Double，右键按下时收到 Context。坐标为客户区物理像素，组不获得键盘焦点。 |

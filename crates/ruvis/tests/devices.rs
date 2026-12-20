@@ -632,3 +632,64 @@ fn replacing_legacy_listener_drops_resources_and_invalidates_token() {
     assert!(s.drag_offer().is_none());
     assert_eq!(s.dispatch(Input::Up(30, 4)), None);
 }
+
+#[test]
+fn activation_modifiers_follow_the_triggering_edge_only() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let ctrl = ActivationModifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let other = ActivationModifiers {
+        shift: true,
+        meta: true,
+        alt: true,
+        ..Default::default()
+    };
+    for flags in [ctrl, other] {
+        s.dispatch_with_modifiers(Input::Down(10, 10), ctrl);
+        assert_eq!(s.activation_modifiers(), ActivationModifiers::default());
+        assert_eq!(s.dispatch_with_modifiers(Input::Up(10, 10), flags), Some(h));
+        assert_eq!(s.activation_modifiers(), flags);
+        assert_eq!(s.dispatch(Input::Click(h)), Some(h));
+        assert_eq!(s.activation_modifiers(), ActivationModifiers::default());
+        assert_eq!(s.dispatch_with_modifiers(Input::Activate, flags), Some(h));
+        assert_eq!(s.activation_modifiers(), flags);
+        s.dispatch_with_modifiers(Input::Cancel, flags);
+        assert_eq!(s.activation_modifiers(), ActivationModifiers::default());
+    }
+}
+
+#[test]
+fn file_offer_crosses_sibling_regions_without_click() {
+    let mut s = Scene::new(400, 120, 1.25).unwrap();
+    let source = button(&mut s, 0.);
+    let target = button(&mut s, 40.);
+    let mut style = s.properties(target).unwrap().1.clone();
+    style.inset.left = length(190.);
+    style.inset.top = length(0.);
+    style.size.width = length(120.);
+    s.apply(vec![Change::Layout(target, Box::new(style))])
+        .unwrap();
+    s.render().unwrap();
+    let data = Transfer::Files(vec!["first.txt".into(), "second.txt".into()]);
+    s.listen_drag_source(source, DragOffer::new(data.clone(), None).unwrap())
+        .unwrap();
+    let delivered = Rc::new(RefCell::new(Vec::new()));
+    let log = delivered.clone();
+    s.listen_drop(target, move |phase, point, offer| {
+        if phase == DropPhase::Drop {
+            log.borrow_mut().push((point, offer.clone()));
+        }
+        true
+    })
+    .unwrap();
+    s.dispatch(Input::Down(10, 10));
+    s.pointer_move(250, 12);
+    assert!(s.drag_offer().is_some());
+    assert_eq!(s.dispatch(Input::Up(250, 12)), None);
+    assert_eq!(*delivered.borrow(), vec![([250, 12], data)]);
+    assert!(s.drag_offer().is_none());
+}

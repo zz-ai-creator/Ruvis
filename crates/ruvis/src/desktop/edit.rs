@@ -94,7 +94,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             }
             if let Some(activate) = self.scene.button_key(&edge) {
                 if activate {
-                    self.route(Input::Activate);
+                    self.route_native(Input::Activate);
                 }
                 self.window.as_ref().unwrap().request_redraw();
                 return;
@@ -162,7 +162,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     }
                     Key::Named(NamedKey::Tab) => self.route(Input::Tab(shift)),
                     Key::Named(NamedKey::Escape) => self.route(Input::Cancel),
-                    Key::Named(NamedKey::Enter | NamedKey::Space) => self.route(Input::Activate),
+                    Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                        self.route_native(Input::Activate)
+                    }
                     _ => {}
                 }
             }

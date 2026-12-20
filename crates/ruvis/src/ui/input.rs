@@ -189,6 +189,7 @@ pub(super) struct Interaction {
     pub(super) native_controls: std::collections::HashSet<Handle>,
     pressed_node: Option<Handle>,
     keyboard: bool,
+    activation: ActivationModifiers,
     modality: Option<InputModality>,
     space: Option<Handle>,
     required: std::collections::HashSet<Handle>,
@@ -1083,6 +1084,24 @@ impl Scene {
             disabled: self.nodes[&h.1].disabled,
         })
     }
+    /// Modifiers of the activation returned by the most recent dispatch.
+    /// Copy before dispatching another event. Plain dispatch supplies no modifiers.
+    pub fn activation_modifiers(&self) -> ActivationModifiers {
+        self.input.activation
+    }
+    /// Dispatch with the modifier snapshot of this edge. A non-activating event
+    /// clears the previous activation, including cancellation and focus changes.
+    pub fn dispatch_with_modifiers(
+        &mut self,
+        event: Input,
+        modifiers: ActivationModifiers,
+    ) -> Option<Handle> {
+        let result = self.dispatch(event);
+        if result.is_some() {
+            self.input.activation = modifiers;
+        }
+        result
+    }
     /// Route one event against rendered geometry. Returns an activation exactly once.
     pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
         #[cfg(target_arch = "wasm32")]
@@ -1093,6 +1112,7 @@ impl Scene {
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: clock::Instant) -> Option<Handle> {
+        self.input.activation = ActivationModifiers::default();
         self.clear_on_dismiss = None;
         if event == Input::Cancel && self.drag_offer().is_some() {
             self.cancel_drag();
@@ -1326,4 +1346,17 @@ impl Scene {
             }
         }
     }
+}
+
+/// Independent modifier flags at activation, without platform shortcut remapping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActivationModifiers {
+    /// Shift.
+    pub shift: bool,
+    /// Control.
+    pub ctrl: bool,
+    /// Alt or Option.
+    pub alt: bool,
+    /// Windows or Command.
+    pub meta: bool,
 }

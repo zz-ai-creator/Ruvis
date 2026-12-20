@@ -113,7 +113,9 @@ mod lcd;
 mod paint;
 mod runs;
 mod text;
-pub use input::{AriaCurrent, Input, InputModality, Role, SpinValue, TabBoundary};
+pub use input::{
+    ActivationModifiers, AriaCurrent, Input, InputModality, Role, SpinValue, TabBoundary,
+};
 pub use paint::TextMetrics;
 pub use runs::TextRun;
 /// Flex and grid style types, using logical pixels.

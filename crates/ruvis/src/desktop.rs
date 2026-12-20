@@ -255,14 +255,29 @@ struct Host<F, G> {
     error: Option<String>,
 }
 impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
+    fn route_native(&mut self, input: Input) {
+        let m = self.modifiers;
+        self.route_modified(
+            input,
+            crate::ui::ActivationModifiers {
+                shift: m.shift_key(),
+                ctrl: m.control_key(),
+                alt: m.alt_key(),
+                meta: m.super_key(),
+            },
+        );
+    }
     fn route(&mut self, input: Input) {
+        self.route_modified(input, Default::default());
+    }
+    fn route_modified(&mut self, input: Input, modifiers: crate::ui::ActivationModifiers) {
         let before = (
             self.scene.focused(),
             self.scene.captured(),
             self.scene.active_popup(),
             self.scene.interaction_flags(),
         );
-        let action = self.scene.dispatch(input);
+        let action = self.scene.dispatch_with_modifiers(input, modifiers);
         if let Some(h) = action.filter(|h| self.scene.editor(*h).is_none()) {
             (self.activate)(&mut self.scene, h)
         }
@@ -760,7 +775,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     self.window.as_ref().unwrap().request_redraw();
                     return;
                 }
-                self.route(if state == ElementState::Pressed {
+                self.route_native(if state == ElementState::Pressed {
                     Input::Down(x, y)
                 } else {
                     Input::Up(x, y)
