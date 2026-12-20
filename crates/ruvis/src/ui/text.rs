@@ -66,17 +66,23 @@ pub(super) struct Underline {
     pub x: f32,
     pub end: f32,
     offset: f32,
+    explicit: bool,
     thickness: f32,
 }
 impl Underline {
     pub fn bounds(&self, origin: (f32, f32)) -> [i32; 4] {
         // Snap the baseline before resolving the underline inset.
-        let top = origin.1.round() as i32 + (-self.offset).floor().max(1.) as i32;
+        let top = (origin.1.round()
+            + if self.explicit {
+                self.offset.round()
+            } else {
+                (-self.offset).floor().max(1.)
+            }) as i32;
         [
             (origin.0 + self.x).round() as i32,
             top,
             (origin.0 + self.end).round() as i32,
-            top + self.thickness.round().max(1.) as i32,
+            top.saturating_add(self.thickness.round().max(1.) as i32),
         ]
     }
 }
@@ -289,7 +295,7 @@ impl FontSystem {
     #[allow(clippy::too_many_arguments)]
     pub fn shape_runs(
         &mut self,
-        typography: Option<&super::Typography>,
+        typography: Option<&super::Shaping>,
         text: &str,
         size: f32,
         weight: u16,
@@ -305,6 +311,21 @@ impl FontSystem {
             .iter()
             .map(|r| self.resolve_weight(style, r.weight, r.italic))
             .collect();
+        let tab = typography
+            .and_then(|v| v.tab)
+            .filter(|_| text.contains('\t'))
+            .map(|v| match v {
+                super::TabSize::Length(px) => px * scale,
+                super::TabSize::Spaces(count) => {
+                    let mut plain = style.clone();
+                    plain.wrap = false;
+                    self.shape_runs(typography, " ", size, weight, &plain, None, &[], scale)
+                        .lines[0]
+                        .line_w
+                        * count
+                }
+            });
+        let underline = typography.and_then(|v| v.underline).map(|v| v * scale);
         let mut stack = style.families.join(", ");
         if !self.fallback.is_empty() {
             if !stack.is_empty() {
@@ -438,6 +459,7 @@ impl FontSystem {
                 // Inline fragment widths use the same logical grid as other
                 // intrinsic widths. Keep glyph advances unrounded inside each
                 // fragment and restart the grid on each physical line.
+                let start_x = x;
                 let mut previous = None;
                 let mut fragment = x;
                 let mut delta = 0.;
@@ -472,6 +494,22 @@ impl FontSystem {
                             out.line_w += snapped - w;
                             w = snapped;
                         }
+                        let is_tab =
+                            tab.is_some() && part.as_bytes().get(range.start) == Some(&b'\t');
+                        if is_tab {
+                            let step = tab.unwrap_or_default();
+                            let advance = if step > 0. {
+                                let mut gap = step - (x - start_x).rem_euclid(step);
+                                if gap < size / 2. {
+                                    gap += step;
+                                }
+                                gap
+                            } else {
+                                0.
+                            };
+                            out.line_w += advance - w;
+                            w = advance;
+                        }
                         let index = ends.partition_point(|&end| end <= base + range.start);
                         let span = runs.get(index);
                         if span.is_some() && previous != Some(index) {
@@ -492,7 +530,7 @@ impl FontSystem {
                             if let Some(rule) = out.underlines.last_mut()
                                 && rule.ink == span.ink
                                 && rule.end == x
-                                && rule.offset == metrics.underline_offset
+                                && rule.offset == underline.unwrap_or(metrics.underline_offset)
                                 && rule.thickness == metrics.underline_size
                             {
                                 rule.end = x + w;
@@ -501,7 +539,8 @@ impl FontSystem {
                                     ink: span.ink,
                                     x,
                                     end: x + w,
-                                    offset: metrics.underline_offset,
+                                    offset: underline.unwrap_or(metrics.underline_offset),
+                                    explicit: underline.is_some(),
                                     thickness: metrics.underline_size,
                                 });
                             }
@@ -513,6 +552,11 @@ impl FontSystem {
                             w,
                             rtl: cluster.is_rtl(),
                         });
+                        if is_tab {
+                            x += w;
+                            gx = x;
+                            continue;
+                        }
                         for g in cluster.glyphs() {
                             out.glyphs.push(Glyph {
                                 ink: span.map(|r| r.ink),
@@ -545,6 +589,24 @@ impl FontSystem {
                     out.line_height =
                         (snap(out.max_ascent) + snap(out.max_descent) + snap(leading)).max(1.)
                             * scale;
+                }
+                if tab.is_some() && out.line_w != advance {
+                    let diff = aligned - quantize(out.line_w);
+                    let shift = match style.align {
+                        TextAlign::Left => 0.,
+                        TextAlign::Right => diff,
+                        TextAlign::Center => ((spare + diff) * 0.5 / unit).floor() * unit - start_x,
+                    };
+                    for c in &mut out.clusters {
+                        c.x += shift;
+                    }
+                    for g in &mut out.glyphs {
+                        g.x += shift;
+                    }
+                    for u in &mut out.underlines {
+                        u.x += shift;
+                        u.end += shift;
+                    }
                 }
                 top += out.line_height;
                 lines.push(out);
@@ -980,7 +1042,19 @@ mod tests {
                 variations,
                 ..Default::default()
             };
-            let b = fonts.shape_runs(Some(&t), "AVAV", 32., 400, &style, None, &[], 1.);
+            let b = fonts.shape_runs(
+                Some(&super::super::Shaping {
+                    typography: t,
+                    ..Default::default()
+                }),
+                "AVAV",
+                32.,
+                400,
+                &style,
+                None,
+                &[],
+                1.,
+            );
             (b.lines[0].line_w, b.lines[0].glyphs[0].font_id)
         };
         let base = measure(std::vec![(*b"kern", 1)], Vec::new());
@@ -994,7 +1068,19 @@ mod tests {
             letter_spacing: 1.5,
             ..Default::default()
         };
-        let spaced = fonts.shape_runs(Some(&tracking), "HHHH", 16., 400, &style, None, &[], 1.);
+        let spaced = fonts.shape_runs(
+            Some(&super::super::Shaping {
+                typography: tracking,
+                ..Default::default()
+            }),
+            "HHHH",
+            16.,
+            400,
+            &style,
+            None,
+            &[],
+            1.,
+        );
         for i in 0..4 {
             assert_eq!(
                 spaced.lines[0].glyphs[i].x,

@@ -1007,7 +1007,10 @@ impl Graphics {
             Visual::Panel(ink, radius) if !n.native => panel(ink, radius),
             #[cfg(target_arch = "wasm32")]
             Visual::Text(_, _, _, ink)
-                if !translated_text && n.editor.is_none() && n.selected_text.is_none() =>
+                if !translated_text
+                    && n.editor.is_none()
+                    && n.selected_text.is_none()
+                    && n.text_shadows.is_none() =>
             {
                 let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let buffer = n.label_buffer(&mut s.fonts, s.scale, n.label_width(s.scale));
@@ -1027,7 +1030,10 @@ impl Graphics {
             }
             #[cfg(windows)]
             Visual::Text(_, _, _, ink)
-                if !translated_text && n.editor.is_none() && n.selected_text.is_none() =>
+                if !translated_text
+                    && n.editor.is_none()
+                    && n.selected_text.is_none()
+                    && n.text_shadows.is_none() =>
             {
                 let [left, top, _] = n.text_insets.map(|v| (v * s.scale).round() as i32);
                 let width = n.label_width(s.scale);
@@ -1117,6 +1123,7 @@ impl Graphics {
         if translated_text
             || n.native
             || n.editor.is_some()
+            || n.text_shadows.is_some()
             || n.selected_text.is_some()
             || (!cfg!(windows) && matches!(n.visual, Visual::Text(..)))
             || !matches!(n.visual, Visual::Panel(..) | Visual::Text(..))

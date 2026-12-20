@@ -22,6 +22,27 @@ pub struct Typography {
     pub variations: Vec<([u8; 4], f32)>,
 }
 
+/// Tab interval for preserved tabs on ordinary text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TabSize {
+    /// Multiples of the base font space advance.
+    Spaces(f32),
+    /// Logical pixels.
+    Length(f32),
+}
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Shaping {
+    pub typography: Typography,
+    pub tab: Option<TabSize>,
+    pub underline: Option<f32>,
+}
+impl std::ops::Deref for Shaping {
+    type Target = Typography;
+    fn deref(&self) -> &Typography {
+        &self.typography
+    }
+}
+
 /// Circular two-stop alpha gradient applied to the flattened subtree.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialMask {
@@ -348,7 +369,46 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
-        let value = (value != Typography::default()).then(|| std::rc::Rc::new(value));
+        self.update_shaping(h, |s| s.typography = value)
+    }
+    /// Set preserved tab stops. None restores the font engine default.
+    pub fn set_tab_size(&mut self, h: Handle, value: Option<TabSize>) -> Result<(), Error> {
+        if let Some(TabSize::Spaces(v) | TabSize::Length(v)) = value
+            && (!v.is_finite() || v < 0.)
+        {
+            return Err(Error::Invalid);
+        }
+        self.update_shaping(h, |s| s.tab = value)
+    }
+    /// Offset existing run underlines below the baseline in logical pixels.
+    pub fn set_underline_offset(&mut self, h: Handle, value: Option<f32>) -> Result<(), Error> {
+        if value.is_some_and(|v| !v.is_finite()) {
+            return Err(Error::Invalid);
+        }
+        self.update_shaping(h, |s| s.underline = value)
+    }
+    /// Label shadows in front-to-back order. Spread must be zero.
+    pub fn set_text_shadows(&mut self, h: Handle, shadows: &[Shadow]) -> Result<(), Error> {
+        self.check(h)?;
+        if shadows.iter().any(|s| !s.valid() || s.spread != 0.) {
+            return Err(Error::Invalid);
+        }
+        if self.nodes[&h.1].text_shadows.as_deref().unwrap_or_default() != shadows {
+            self.invalidate_paint(h);
+            self.nodes.get_mut(&h.1).unwrap().text_shadows =
+                (!shadows.is_empty()).then(|| shadows.into());
+        }
+        Ok(())
+    }
+    fn update_shaping(&mut self, h: Handle, f: impl FnOnce(&mut Shaping)) -> Result<(), Error> {
+        self.check(h)?;
+        let mut next = self.nodes[&h.1]
+            .typography
+            .as_deref()
+            .cloned()
+            .unwrap_or_default();
+        f(&mut next);
+        let value = (next != Shaping::default()).then(|| std::rc::Rc::new(next));
         if self.nodes[&h.1].typography != value {
             self.invalidate_style(h);
             let n = self.nodes.get_mut(&h.1).unwrap();
