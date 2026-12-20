@@ -1,6 +1,6 @@
 use super::*;
-use resvg::tiny_skia::{Point, Transform};
 use std::time::Duration;
+use tiny_skia::{Point, Transform};
 /// A panel gradient. Endpoints are fractions of the local border box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinearGradient {

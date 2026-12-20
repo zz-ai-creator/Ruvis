@@ -12,7 +12,7 @@ use super::vector::Shape;
 use super::*;
 pub use effects::Effect;
 pub(super) use effects::apply;
-use resvg::tiny_skia as sk;
+use tiny_skia as sk;
 #[derive(Default, Clone)]
 pub(super) struct Packet(pub Vec<(Vector, Matrix)>);
 pub(super) struct RasterLayer {

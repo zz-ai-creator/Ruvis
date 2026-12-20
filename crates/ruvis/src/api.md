@@ -9,6 +9,11 @@ dispatch input to it and apply changes to individual nodes.
 | Feature | Entry point | Use |
 | --- | --- | --- |
 | Default | [`Rect`], [`Damage`] | Dependency-free `no_std` pixel geometry and dirty regions |
+| `ui-core` | `ui::Scene` | Layout, text, software drawing, raw RGBA images and semantic state |
+| `window` | `desktop` | Native software windows including `ui-core` |
+| `svg`, `png`, `jpeg`, `webp` | `ui::Image` | Independent format selection |
+| `clipboard`, `clipboard-files`, `clipboard-image` | `desktop::SystemClipboard` | Text and optional file lists or images |
+| `accessibility` | `desktop` | Native AccessKit bridge |
 | `ui` | `ui::Scene` | Layout, text editing, input, accessibility and software rasterization with `std` |
 | `authoring` | `ui` | Document, graphics and export tools |
 | `media` | `ui` | Animated image formats and AVIF |

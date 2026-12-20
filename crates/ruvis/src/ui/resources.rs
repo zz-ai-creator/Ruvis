@@ -1,11 +1,11 @@
 use super::*;
-use resvg::tiny_skia::{self as sk, Transform};
+use std::collections::VecDeque;
+use tiny_skia::Transform;
 /// Reusable path construction and gradient primitives.
-pub use resvg::tiny_skia::{
+pub use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient as PathGradient, Paint, Path,
     PathBuilder, Point, Shader, SpreadMode, Stroke,
 };
-use std::collections::VecDeque;
 /// Image mapping inside a retained box.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub enum ImageFit {
@@ -76,8 +76,7 @@ impl Image {
         }
         let mut pix = Pixmap::new(w, h).ok_or(Error::Surface)?;
         for (dst, src) in pix.pixels_mut().iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *dst =
-                resvg::tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3]).premultiply();
+            *dst = tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3]).premultiply();
         }
         Ok(Self(Arc::new(Source::Bitmap(pix))))
     }
@@ -85,6 +84,7 @@ impl Image {
     pub fn intrinsic_size(&self) -> [f32; 2] {
         match self.0.as_ref() {
             Source::Bitmap(p) => [p.width() as f32, p.height() as f32],
+            #[cfg(feature = "svg")]
             Source::Vector(t) => [t.size().width(), t.size().height()],
         }
     }
@@ -100,17 +100,31 @@ impl Image {
         if xml.starts_with(b"<") {
             return Self::svg(xml);
         }
-        let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|_| Error::Image)?;
+        #[cfg(not(any(feature = "jpeg", feature = "webp")))]
+        return Err(Error::Image);
+        #[cfg(any(feature = "jpeg", feature = "webp"))]
+        Self::decode_extra(bytes)
+    }
+    #[cfg(any(feature = "jpeg", feature = "webp"))]
+    fn decode_extra(bytes: &[u8]) -> Result<Self, Error> {
+        let format = match image::guess_format(bytes) {
+            #[cfg(feature = "jpeg")]
+            Ok(image::ImageFormat::Jpeg) => image::ImageFormat::Jpeg,
+            #[cfg(feature = "webp")]
+            Ok(image::ImageFormat::WebP) => image::ImageFormat::WebP,
+            #[cfg(feature = "media")]
+            Ok(image::ImageFormat::Gif) => image::ImageFormat::Gif,
+            _ => return Err(Error::Image),
+        };
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
         let (w, h) = reader.into_dimensions().map_err(|_| Error::Image)?;
         let mut canvas = Canvas::new(w, h)?;
-        let rgba = image::load_from_memory(bytes)
+        let rgba = image::load_from_memory_with_format(bytes, format)
             .map_err(|_| Error::Image)?
             .into_rgba8();
         for (dst, c) in canvas.0.pixels_mut().iter_mut().zip(rgba.pixels()) {
             let [r, g, b, a] = c.0;
-            *dst = sk::ColorU8::from_rgba(r, g, b, a).premultiply()
+            *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply()
         }
         Ok(canvas.finish())
     }
@@ -133,6 +147,7 @@ pub struct ImageCache {
 }
 enum CachedImage {
     Bitmap(Image),
+    #[cfg(feature = "svg")]
     Vector(std::sync::Weak<Source>),
 }
 impl ImageCache {
@@ -154,6 +169,7 @@ impl ImageCache {
             let entry = self.entries.remove(i).unwrap();
             let existing = match &entry.1 {
                 CachedImage::Bitmap(img) => Some(img.clone()),
+                #[cfg(feature = "svg")]
                 CachedImage::Vector(tree) => tree.upgrade().map(Image),
             };
             if let Some(img) = existing {
@@ -167,6 +183,7 @@ impl ImageCache {
         // extending their lifetime. Bound keys and metadata separately.
         let (entry, bytes) = match img.0.as_ref() {
             Source::Bitmap(p) => (CachedImage::Bitmap(img.clone()), p.data().len()),
+            #[cfg(feature = "svg")]
             Source::Vector(_) => (CachedImage::Vector(Arc::downgrade(&img.0)), 0),
         };
         if self.budget > 0 && bytes <= self.budget && key.len() <= 4096 {

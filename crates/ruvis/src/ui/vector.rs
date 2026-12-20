@@ -1,7 +1,7 @@
 //! Immutable geometry shared by the software renderer, input and GPU.
 use super::primitives::Geometry;
 use super::*;
-use resvg::tiny_skia::{self as sk, FillRule, Path, PathBuilder, PathSegment, Point};
+use tiny_skia::{self as sk, FillRule, Path, PathBuilder, PathSegment, Point};
 
 /// A line, polyline, ellipse or general path in node-local logical coordinates.
 ///

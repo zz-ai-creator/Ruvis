@@ -1,12 +1,13 @@
 use crate::Rect;
 mod composition;
 pub use composition::*;
-use resvg::tiny_skia::Transform;
+use tiny_skia::Transform;
 mod style;
 pub use style::*;
 mod regions;
 use regions::Regions;
-use resvg::{tiny_skia::Pixmap, usvg};
+#[cfg(feature = "svg")]
+use resvg::usvg;
 use std::{
     collections::HashMap,
     prelude::rust_2021::*,
@@ -16,6 +17,7 @@ use std::{
     },
 };
 use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
+use tiny_skia::Pixmap;
 mod contract;
 mod coverage;
 mod forms;
@@ -65,11 +67,11 @@ pub use clock::ClockId;
 
 /// Query the Windows desktop animation preference. Other builds default to motion.
 pub fn prefers_reduced_motion() -> bool {
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(all(windows, feature = "window"))]
     {
         ruvis_surface_win::prefers_reduced_motion()
     }
-    #[cfg(not(all(windows, feature = "desktop")))]
+    #[cfg(not(all(windows, feature = "window")))]
     {
         false
     }
@@ -141,10 +143,21 @@ impl PartialEq for Image {
 }
 enum Source {
     Bitmap(Pixmap),
+    #[cfg(feature = "svg")]
     Vector(Box<usvg::Tree>),
+}
+impl Source {
+    fn bitmap(&self) -> Option<&Pixmap> {
+        match self {
+            Self::Bitmap(p) => Some(p),
+            #[cfg(feature = "svg")]
+            Self::Vector(_) => None,
+        }
+    }
 }
 impl Image {
     /// Decode a PNG once, ready for reuse.
+    #[cfg(feature = "png")]
     pub fn png(data: &[u8]) -> Result<Self, Error> {
         if data.get(..8) != Some(b"\x89PNG\r\n\x1a\n")
             || data.get(12..16) != Some(b"IHDR")
@@ -161,13 +174,24 @@ impl Image {
             .map(|p| Self(Arc::new(Source::Bitmap(p))))
             .map_err(|_| Error::Image)
     }
+    /// This build lacks the required image format.
+    #[cfg(not(feature = "png"))]
+    pub fn png(_data: &[u8]) -> Result<Self, Error> {
+        Err(Error::Image)
+    }
     /// Parse an SVG with external resource resolution disabled.
+    #[cfg(feature = "svg")]
     pub fn svg(data: &[u8]) -> Result<Self, Error> {
         let mut opts = usvg::Options::default();
         opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
         usvg::Tree::from_data(data, &opts)
             .map(|t| Self(Arc::new(Source::Vector(Box::new(t)))))
             .map_err(|_| Error::Image)
+    }
+    /// This build lacks the required image format.
+    #[cfg(not(feature = "svg"))]
+    pub fn svg(_data: &[u8]) -> Result<Self, Error> {
+        Err(Error::Image)
     }
 }
 /// A retained drawing primitive. Child clipping defaults to the parent bounds.
@@ -340,11 +364,11 @@ pub struct Stats {
     /// Desktop draw entry through software present or GPU swap return.
     /// Includes resize and the frame hook. Excludes subsequent accessibility
     /// and IME updates. This does not measure display scanout.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     pub present_time: Option<std::time::Duration>,
     /// Oldest processed Wake::input enqueue through present return.
     /// Native input and Wake::update do not start this timer.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     pub queued_latency: Option<std::time::Duration>,
     /// Number of intrinsic measurement callbacks, including multiple passes.
     pub measurements: usize,
@@ -1138,6 +1162,7 @@ impl Scene {
         &self.pixels
     }
     /// Save the backing store to a PNG.
+    #[cfg(feature = "png")]
     pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
         let mut map = Pixmap::new(self.width, self.height).ok_or(Error::Surface)?;
         for (p, rgb) in map
@@ -1150,6 +1175,11 @@ impl Scene {
             p.copy_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8, 255]);
         }
         map.save_png(path).map_err(|_| Error::Image)
+    }
+    /// This build lacks the required image format.
+    #[cfg(not(feature = "png"))]
+    pub fn save(&self, _path: impl AsRef<std::path::Path>) -> Result<(), Error> {
+        Err(Error::Image)
     }
     /// Enable skipping descendants of proven empty clips (default). Disable
     /// before a layout or scroll change to collect every retained node.

@@ -106,6 +106,10 @@ cargo run --locked -p ruvis --features desktop --example settings
 | Cargo 特性 | 启用内容 |
 | --- | --- |
 | 默认（无特性） | 零依赖、无堆分配的 `no_std` 几何计算与损伤追踪 |
+| `ui-core` / `window` | 含文字和 RGBA 缓冲的离屏界面 / 原生软件渲染窗口 |
+| `svg` / `png` / `jpeg` / `webp` | 独立选择图像格式 |
+| `clipboard` / `clipboard-files` / `clipboard-image` | 系统文本 / 文件列表 / 图片剪贴板 |
+| `accessibility` | 系统无障碍桥接 |
 | `ui` | Scene、Taffy、Parley、Drawing、Canvas2D 与离屏软件渲染 |
 | `desktop` | 原生窗口、输入、剪贴板与无障碍 |
 | `gles` / `webgl2` | 桌面 ANGLE / 浏览器 WebGL2 |

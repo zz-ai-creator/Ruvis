@@ -1,6 +1,6 @@
 //! Device-space coverage for curved edges, rings and joined strokes.
-use resvg::tiny_skia as sk;
 use std::{vec, vec::Vec};
+use tiny_skia as sk;
 type Point = [f32; 2];
 
 /// SkAnalyticEdge uses 26.6 coordinates at fourfold precision, then

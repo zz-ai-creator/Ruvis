@@ -106,6 +106,10 @@ This table describes the repository. The [published crate](https://crates.io/cra
 | Cargo feature | Enables |
 | --- | --- |
 | Default (none) | Allocation-free `no_std` geometry and damage tracking with no dependencies |
+| `ui-core` / `window` | Offscreen UI with text and RGBA buffers / native software windows |
+| `svg` / `png` / `jpeg` / `webp` | Select individual image formats |
+| `clipboard` / `clipboard-files` / `clipboard-image` | Native text / file lists / images |
+| `accessibility` | Native AccessKit bridge |
 | `ui` | Scene, Taffy, Parley, Drawing, Canvas2D and offscreen software rendering |
 | `desktop` | Native windows, input, clipboard and accessibility |
 | `gles` / `webgl2` | Optional desktop ANGLE / browser WebGL2 rendering |

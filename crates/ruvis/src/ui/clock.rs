@@ -258,7 +258,7 @@ impl Scene {
             .chain(self.gesture_deadline())
             .min()
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     pub(crate) fn timer_deadline(&self) -> Option<Instant> {
         self.clocks
             .jobs
@@ -271,7 +271,7 @@ impl Scene {
     pub fn tick(&mut self, now: Instant) -> usize {
         self.tick_jobs(now, true)
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     pub(crate) fn tick_timers(&mut self, now: Instant) {
         self.tick_jobs(now, false);
     }

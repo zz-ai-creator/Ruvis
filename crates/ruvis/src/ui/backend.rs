@@ -99,7 +99,7 @@ impl Software {
     pub fn bytes(&self) -> usize {
         (self.used + self.scratch.capacity()) * 4
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     pub(super) fn discard(&mut self) {
         self.trim(self.limit);
     }

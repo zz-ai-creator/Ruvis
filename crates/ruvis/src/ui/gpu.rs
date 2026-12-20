@@ -759,7 +759,7 @@ impl Graphics {
                 q[6] = [0., 1., -device.ty, 0.];
                 q[7][2] = 1.;
             }
-            q[7][3] = if matches!(shape.rule, resvg::tiny_skia::FillRule::EvenOdd) {
+            q[7][3] = if matches!(shape.rule, tiny_skia::FillRule::EvenOdd) {
                 1.
             } else {
                 0.

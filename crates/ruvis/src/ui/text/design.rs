@@ -7,8 +7,8 @@ use read_fonts::{
     },
     types::{F2Dot14, Fixed, GlyphId, Point},
 };
-use resvg::tiny_skia as sk;
 use std::{vec, vec::Vec};
+use tiny_skia as sk;
 struct Pen(sk::PathBuilder);
 impl read_fonts::model::glyph::outline::PathSink for Pen {
     fn move_to(&mut self, x: f32, y: f32) {

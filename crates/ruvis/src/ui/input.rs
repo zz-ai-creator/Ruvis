@@ -212,7 +212,7 @@ pub(super) struct Interaction {
     capture: Option<Handle>,
 }
 impl Handle {
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "accessibility")]
     pub(crate) fn access_id(self) -> accesskit::NodeId {
         accesskit::NodeId(self.1.into())
     }
@@ -461,7 +461,7 @@ impl Scene {
     }
     // Only the desktop accessibility adapter synthesizes static text. The
     // caller already checked visibility, modal scope and explicit semantics.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "accessibility")]
     pub(crate) fn static_text_leaf(&self, h: Handle) -> Option<&str> {
         use taffy::TraversePartialTree;
         let node = self.nodes.get(&h.1)?;
@@ -941,7 +941,7 @@ impl Scene {
             self.focus_control(first);
         }
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "window")]
     pub(crate) fn interaction_flags(&self) -> (Option<Handle>, bool, Option<InputModality>) {
         (
             self.input.pointer.and_then(|(x, y)| self.hit_test(x, y)),

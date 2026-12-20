@@ -104,6 +104,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             return;
         }
 
+        #[cfg(feature = "clipboard")]
         if shortcut
             && !self.editing()
             && let Key::Character(c) = key
@@ -176,6 +177,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     "x" | "v" if editor.is_read_only() => {}
                     "z" if !shift => self.edit(Edit::Undo),
                     "z" | "y" => self.edit(Edit::Redo),
+                    #[cfg(feature = "clipboard")]
                     "c" | "x" => {
                         let Some(selected) = editor.clipboard_text() else {
                             return;
@@ -190,6 +192,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                             }
                         }
                     }
+                    #[cfg(feature = "clipboard")]
                     "v" => {
                         if self.clipboard.is_none() {
                             self.clipboard = arboard::Clipboard::new().ok();
