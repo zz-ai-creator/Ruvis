@@ -62,6 +62,10 @@ All 12 gallery frames meet the full-frame MAE threshold. The Pure button group s
 
 Check CSS mapping of `display: inline-block` (Pure.css byte 4012), `word-spacing` and `border-right` in Ruvue. Verify atomic inline layout, baseline alignment and spacing in Ruvis. Independent border colors already exist via `Scene::set_border_colors`. Check the resolved right width and color before diagnosing painting. Ruvue owns html and body inheritance, root-relative units, independent box layout and background propagation. Ruvis handles generic layout and painting.
 
+Ruvue reports that an unmapped `display: inline-grid` inside a block switches content but fails to overlap items in the same grid cell. The four frames differ from Chrome by 1024, 1024, 896 and 1024 pixels. Changing only the parent to flex yields exact matches on both native paths. Run `tools/css-compat/siblings.py <cli> --browser <chrome> --strict` with and without `--flex`. Verify the emitted grid placement first. In a separate text line, check the atomic box width, wrapping and baseline alongside text independently of internal cell overlap.
+
+Run `tools/css-compat/tabs.py` in Ruvue with and without `--mixed`. With an explicit `span` following the checkbox inside a label, both native hosts match Chrome in all three frames. With a direct text node instead, both paths stop at Ruvue diagnostic `RV9001` before native layout. Keep the original markup for each test. Once the host can emit mixed content, verify baseline alignment, wrapping, label activation and independent checkbox focus.
+
 ### Document root inheritance
 
 With a 16px initial font size, set html to 125%, body to 75% and a child to 6rem × 2em. The root computes to 20px and the body to 15px. Chrome reports 120 × 30px, while the affected Ruvue build reports 72 × 24px. Reverse the parent and child rule order and check that an inherited color cannot override a directly specified child color. Verify computed styles in Ruvue separately from independent root and body geometry and background propagation.
@@ -105,6 +109,8 @@ Four release and theme frames retained a one-pixel vertical shift despite passin
 
 `Scene::set_inset_shadows` accepts nonnegative spread and ink only. Neither axis offset nor blur is expressible. Compare `box-shadow: inset 0 0 6px rgba(0,0,0,.2)` with a separate asymmetric offset case on rounded and square boxes. Verify the padding edge, layer order and clearing on software and GLES.
 
+Ruvue reports matching geometry for two 320×40 inputs in `tools/css-compat/input_direction.py --strict`. Of 1,348 differing pixels, 624 along the top edges and 624 along the bottom edges correspond to missing inset shadows. The remaining 100 are unclassified. Reproduce with `box-shadow: 0 1px rgba(0,0,0,.02) inset, 0 -1px rgba(255,255,255,.1) inset`. Test each layer separately and together before repeating the original comparison.
+
 **Pointer targeting (CSS-26, open)**
 
 There is no independent pointer exclusion flag. `set_pointer_click` opts a group into click routing. An inert overlay can be skipped by `hit_test` yet still be returned by `hovered_node`. Verify two overlapping focusable buttons with `pointer-events: none` on the upper button. Hover, press, release and context should reach the lower button while Tab still reaches the upper button. Test an explicitly re-enabled descendant and dynamic removal of the rule. This behavior still needs an end-to-end comparison.
@@ -131,6 +137,60 @@ In a separate aligned 50% blue placeholder case, both hosts match each other but
 `PointerDevice` identifies an event source, `Scene::contact` describes an active contact and `last_input_modality` records recent interaction. Neither these APIs nor `WindowState` provide a stable primary pointer capability snapshot or change notifications. A keyboard event or touch on a hybrid device cannot determine mouse availability.
 
 As with CSS-28, expose platform observations independently from media query evaluation. Distinguish unknown state from confirmed absence. Track primary precision and hover separately from the set of available devices for `pointer`, `hover`, `any-pointer` and `any-hover`. Verify startup before input, mixed touch and mouse use, keyboard navigation and device attachment or removal. Compare with browser queries on matching hardware and retain diagnostics where observations are unavailable.
+
+**Inherited visibility (CSS-31, open)**
+
+A hidden box retains its layout and spacing. Exclude it from painting, pointer hits, Tab traversal and the accessibility tree. Descendants inherit visibility unless explicitly overridden. A visible descendant must remain reachable through a hidden ancestor and respect its transforms and clipping. Combining `set_opacity`, `set_accessibility_hidden` and `set_pointer_click` cannot express these rules.
+
+The host resolves CSS inheritance and keeps diagnostics until native support is available. Test a hidden parent with two buttons, one inheriting visibility and one explicitly visible. Toggle the parent and compare sibling positions, software and GPU output, hits, focus order and accessible nodes against the browser. Repeat with the original filter stylesheet. Track discrete transition timing separately.
+
+Ruvue reports that both hosts on Ruvis 0.2.2 match the Chrome hint color as `aria-invalid` changes in the original daisyUI `validator.css` probe. In the valid state, both still paint the hint despite `visibility:hidden`. The first difference spans [0, 107, 25, 117). Run `tools/css-compat/validator.py --hint` and verify that the hidden hint retains its layout without painting text. Keep the original visibility rule without substituting opacity or `display:none`.
+
+**Keyboard focus on zero-area controls (CSS-32, open)**
+
+Place an enabled checkbox with `width:0;height:0;appearance:none` before a button. In the browser, Tab focuses the checkbox and Space toggles it. Both native hosts skip to the button. Sequential navigation and activation use `Scene::eligible`, which requires rendered bounds. Host focus assertions also require a rendered rectangle for lookup.
+
+Separate keyboard eligibility from pointer geometry. Verify Tab, Space, Tab and Shift+Tab using the focused handle and checked state without requiring paint bounds. Check zero width and zero height separately, preserve modal scope and Tab exclusions, and exclude hidden and disabled checkboxes. An empty box must gain neither pixels nor a pointer target. Test a fully clipped, nonempty control separately from a zero-area control. After unmounting the focused control, verify that its stale handle cannot retain focus or receive activation.
+
+Ruvue also reports a fixed checkbox with `width:0;height:0;opacity:0;position:fixed` in the original modal stylesheet. Tab then Space toggles it in Chrome. In `relations.py --modal-focus`, both hosts on Ruvis 0.2.2 report 120 instead of 100 at step 4. Updating the same checkbox through a shared model gives the expected 120 → 100 → 120 sequence through `:root:has(&)` without style overrides. Keep this control separate from the keyboard test.
+
+**Square corners on outer shadow spread (CSS-33, open)**
+
+On a white 96×48 panel with zero corner radii, compare `box-shadow: 0 0 0 4px #195db1` against Chrome in a 104×56 crop. Both software hosts on 0.2.2 round the corners, differing by 32 pixels in each of three frames per host. The offset-only control (`-4px 0`, zero spread) matches in all six frames.
+
+An independent Rust scene compared with the expanded square-corner rectangle differs by 12, 32 and 56 pixels at spreads of 2, 4 and 6 px respectively, evenly distributed across the four corners. The offset-only control matches exactly. See also Ruvue CSS-29. The software path uses an expanded rectangular mask only for positive blur. With zero blur it subtracts spread from the original signed distance, rounding the exterior corners. Verify expanded geometry before coverage for square and mixed radii, including clipping and damage. Repeat the strict browser comparison with `tools/css-compat/shadows.py <cli> --browser <chrome> --spread` and check GLES independently.
+
+**Button appearance inside a list (CSS-34, unassigned)**
+
+After the host corrected default clipping on semantic containers, the menu shadow matches Chrome. In a 320×200 viewport, the two native outputs agree across initial, hover, press and release. Each frame differs from Chrome by 902 pixels confined to the 120×40 button at [8, 8, 128, 48). Compare a plain button inside a list with and without its label, then isolate default appearance, computed border and font metrics before assigning the difference.
+
+**Focusable containers without activation (CSS-35, open)**
+
+Place a nonempty `div tabindex="0"` before a button. Chrome focuses the container on the first Tab and the button on the second. The host rejects the binding. In Ruvis, `Role::Group` fails the interactive role check for sequential and programmatic focus. `set_tab_stop` only changes navigation exclusions and `set_pointer_click` only opts into pointer routing.
+
+Track Ruvue CSS-32 here. Ruvis CSS-32 covers zero-area controls separately. Consider explicit group focus eligibility independent of role interactivity and pointer routing. Use `set_tab_stop` to include the group for `tabindex="0"` and skip it for `tabindex="-1"`. Both allow programmatic focus within the active modal scope. Neither should prevent navigation to eligible descendants. Verify forward and backward Tab, programmatic focus with and without a Tab stop, and `:focus-within` when focus moves to a child or leaves the group. Preserve group semantics without adding a click action or implicit Enter or Space activation. Check that ordinary groups remain skipped.
+
+**Independent progress track and fill (CSS-36, open, Ruvue CSS-33)**
+
+`Scene::set_progress` supplies the value and maximum. The native appearance draws both parts with built-in colors. Disabling it leaves no independent fill style on the control. In the 160×8 test with `appearance:none`, the track matches Chrome. At 0%, 50% and 100%, Chrome shows 0, 640 and 1280 fill pixels. Both native hosts show zero at every value.
+
+Run `tools/css-compat/progress.py --strict` in Ruvue. Check the resolved styles for both parts separately from value semantics, then verify fill extent, rounded clipping and dynamic updates on software and GLES. Test indeterminate motion separately.
+
+**Asymmetric border corners (CSS-37, open)**
+
+Ruvue maps ordinary text border radii through `Decoration.radii`. In `tools/css-compat/text_corners.py`, both hosts on Ruvis 0.2.2 agree across the frame, and text and panel corners match each other. On 120×48 boxes with a 4 px solid border, Chrome differs by 276 pixels for radii `16 0 16 16`, 92 for `0 16 0 0` and zero for four equal 16 px radii. Compare individual corners and inner and outer edge coverage on software and GLES before attributing the cause.
+
+**Solid backgrounds on ordinary text (CSS-38, open)**
+
+`Visual::Text` has no independent solid box fill. The software border path uses a transparent interior. Verify a borderless text box with padding and a contrasting background against a panel of the same size. Check glyph color, corner clipping, dynamic fill changes and clearing without altering text measurement. Keep host diagnostics until supported.
+
+**Conic backgrounds and radial masks (CSS-39, partial)**
+
+Software Scene layers support `Field::Conic` backgrounds and a `Field::Radial` alpha mask via `Scene::set_layer_style`. Explicit GPU rendering rejects this layer style. Coordinates are normalized independently by axis. Angles start on positive X and increase clockwise in turns. Stops require 2–256 strictly increasing positions in [0, 1]. A single revolution does not implement arbitrary repeating periods or coincident hard stops. Canvas2D and retained Drawing brushes accept `Gradient::conic` in radians. Scene also supports a circular two-stop subtree mask via `set_radial_mask` on software and GLES.
+
+In a 160 × 80 box the ray from the center to the bottom-right corner makes an angle of 26.565° with the positive X axis in physical space. Independently normalized axes give 45°. Compare this case with a square before introducing a physical-coordinate or aspect-ratio option. Keep the rectangular case diagnostic until supported.
+
+Ruvue resolves custom property registration and cascade. Test dynamic start angles, rectangular boxes, repeated sectors, hard seams and a masked progress ring at 0%, 50% and 100%. Compare software and direct GPU support separately. Keep diagnostics for unsupported combinations.
 
 ## Desktop diagnostics and input boundaries
 
