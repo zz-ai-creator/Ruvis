@@ -130,6 +130,8 @@ For preserved `A	B`, compare `tab-size: 2` and `8` with the same font. Compare `
 
 **Forced colors (CSS-28, open)**
 
+Ruvue reported 528 `forced-colors` diagnostics across six CSS libraries with Ruvis 0.2.3. These count diagnostic occurrences, not distinct failures. Prioritize the initial state and palette snapshot together with live updates. Never infer high contrast from a light or dark theme.
+
 The desktop theme signal does not identify forced colors. No public API exposes activation, the system color palette or changes to either. Verify inactive and active startup, switching modes while a window is open and changing the palette while active. Compare system canvas, text, button and selection colors against platform values. Ruvis should expose platform state and updates. Ruvue evaluates media queries and resolves system colors. Keep diagnostics when the platform state is unavailable.
 
 **Single-line editor baseline and placeholder coverage (CSS-29, open)**
@@ -139,6 +141,8 @@ At 1× in a 320 × 160 viewport, use a 260 × 68 border-box input with 8 px padd
 In a separate aligned 50% blue placeholder case, both hosts match each other but differ from Chrome at 772 pixels with peak channel error 21. Solid interiors match. Opaque text matches exactly. Both translucent renders have equal red and green channels throughout the crop. Compare grayscale glyph coverage, preblending and layer opacity independently before attributing the discrepancy to a rasterizer. Retain the original comparisons in `tools/css-compat/placeholder.py` in Ruvue.
 
 **Pointer precision and hover capability (CSS-30, open)**
+
+Ruvue reported 52 input-device diagnostics in the same six-library check with Ruvis 0.2.3. Collect platform capability snapshots and change notifications before enabling media queries. Avoid fixed device assumptions per platform.
 
 `PointerDevice` identifies an event source, `Scene::contact` describes an active contact and `last_input_modality` records recent interaction. Neither these APIs nor `WindowState` provide a stable primary pointer capability snapshot or change notifications. A keyboard event or touch on a hybrid device cannot determine mouse availability.
 
