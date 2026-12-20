@@ -17,6 +17,7 @@
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
 | raw-input | 1 | `on_raw_input`、`clear_raw_input`、`listen_scroll_end` | 桌面预派发输入法未接管的按键、鼠标、触点和滚轮。嵌入宿主在默认动作前调用 `preview_pointer` 或 `preview_wheel`，主键释放被拦截时调用 `cancel_pointer_action`。捕获只影响逻辑路由。鼠标 ID 为 `u64::MAX`，主、次、中键位分别为 1、2、4。通过 deadline 和 tick 驱动 120 ms 滚动静默检测。 |
+| selection-events | 1 | `on_selection_change`, `editor_selection`, `text_selection` | 快照只含有向 UTF-8 字节端点及组合状态。选区变更后、编辑结果回调前通知。折叠仍保留光标，清空普通选区或卸载编辑器发送 None。注册与首次挂载不重放。 |
 | clipboard-preview | 1 | `on_clipboard_preview`, `dispatch_clipboard` | 仅粘贴成功读取后提供文本。Cancel 消费动作，Write 将复制或剪切替换为单独写入，并取消粘贴。适配器失败返回 Err 并通知 on_clipboard_error。密码框禁止复制和剪切，只读框禁止剪切和粘贴，均在读写前检查。适用于可信菜单命令及桌面快捷键。直接调用 Edit 或 Clipboard 会绕过该钩子。 |
 | activation-preview | 1 | `on_activation_preview`, `clear_activation_preview` | 确认有效释放、键盘激活或显式点击后，回调返回 true 会阻止激活记录和业务回调。此前的按压和聚焦效果保留。修饰键从回调参数读取。 |
 | edit-preview | 1 | `on_edit_preview`、`on_edit_result` | 受信宿主在 `Scene::edit` 前后接收通知。预编辑和取消不可阻止。Changed 对应受控模型协调前的已提交文字变化。不得记录密码和剪贴板载荷。阻止剪贴板访问须在按键阶段完成。 |

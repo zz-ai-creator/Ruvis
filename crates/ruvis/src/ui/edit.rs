@@ -667,15 +667,16 @@ impl Scene {
     }
     /// Mount a wrapping editor with independent history.
     pub fn text_area(&mut self, h: Handle, label: &str, value: &str) -> Result<(), Error> {
-        self.text_field(h, label, "")?;
-        self.nodes.get_mut(&h.1).unwrap().editor = Some(Editor::multiline(value));
-        Ok(())
+        self.mount_editor(h, label, Editor::multiline(value))
     }
     /// Attach a single-line editor to a panel. The editor owns the panel contents.
     pub fn text_field(&mut self, h: Handle, label: &str, value: &str) -> Result<(), Error> {
+        self.mount_editor(h, label, Editor::new(value))
+    }
+    fn mount_editor(&mut self, h: Handle, label: &str, editor: Editor) -> Result<(), Error> {
         self.control(h, label, Role::TextInput)?;
         self.wake_branch(h.1);
-        self.nodes.get_mut(&h.1).unwrap().editor = Some(Editor::new(value));
+        self.nodes.get_mut(&h.1).unwrap().editor = Some(editor);
         self.record(Event::SetText(h));
         self.refresh_field(h);
         Ok(())
@@ -835,6 +836,7 @@ impl Scene {
             }
             n.clear_layer();
             self.invalidate_control(Some(h));
+            self.sync_selection(h);
         }
     }
     /// Set a directed selection at grapheme boundaries. Provisional IME text owns its range.

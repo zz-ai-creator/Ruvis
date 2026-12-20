@@ -889,3 +889,87 @@ fn activation_veto_precedes_trace_and_business_delivery() {
         1
     );
 }
+
+#[test]
+fn directed_selection_events_are_atomic_and_distinguish_detach() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let a = node(&mut s, 36., Visual::Text("a".into(), 16., 400, Ink::Rgb(0)));
+    let b = node(
+        &mut s,
+        72.,
+        Visual::Text("中".into(), 16., 400, Ink::Rgb(0)),
+    );
+    for leaf in [a, b] {
+        s.set_selectable(leaf, true).unwrap();
+    }
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    s.on_selection_change(move |s, c| {
+        match c {
+            SelectionChange::Editor(h, v) => assert_eq!(s.editor_selection(h), v),
+            SelectionChange::Text(v) => assert_eq!(s.text_selection(), v),
+        }
+        log.borrow_mut().push(c);
+    });
+    s.text_area(h, "field", "中😀").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    assert!(changes.borrow().is_empty());
+    s.set_editor_selection(h, 7, 3).unwrap();
+    s.set_editor_selection(h, 7, 3).unwrap();
+    assert!(s.set_editor_selection(h, 7, 4).is_err());
+    s.set_editor_selection(h, 3, 7).unwrap();
+    s.set_editor_selection(h, 7, 3).unwrap();
+    assert_eq!(changes.borrow().len(), 3);
+    s.edit(Edit::Preedit("文".into(), None));
+    s.edit(Edit::Preedit("文字".into(), None));
+    assert!(s.editor_selection(h).unwrap().composing);
+    s.dispatch(Input::Blur);
+    assert!(!s.editor_selection(h).unwrap().composing);
+    assert_eq!(changes.borrow().len(), 5);
+    s.dispatch(Input::Focus(h));
+    s.edit(Edit::Preedit("文".into(), None));
+    changes.borrow_mut().clear();
+    s.remove(h).unwrap();
+    assert_eq!(changes.borrow().len(), 1);
+    assert_eq!(
+        changes.borrow().last(),
+        Some(&SelectionChange::Editor(h, None))
+    );
+    changes.borrow_mut().clear();
+    s.select_text((b, 3), (a, 0)).unwrap();
+    assert_eq!(s.text_selection().unwrap().anchor, (b, 3));
+    s.select_text((a, 0), (b, 3)).unwrap();
+    s.select_text((a, 0), (b, 3)).unwrap();
+    assert_eq!(changes.borrow().len(), 2);
+    s.select_text((a, 0), (a, 0)).unwrap();
+    assert_eq!(s.selected_text(""), "");
+    s.remove(a).unwrap();
+    s.clear_text_selection();
+    assert_eq!(changes.borrow().len(), 4);
+    assert_eq!(changes.borrow().last(), Some(&SelectionChange::Text(None)));
+    s.clear_selection_change();
+    s.select_text((b, 0), (b, 3)).unwrap();
+    assert_eq!(changes.borrow().len(), 4);
+}
+
+#[test]
+fn pointer_selection_and_edit_result_notification_order() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    s.text_field(h, "field", "abcdef").unwrap();
+    s.render().unwrap();
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let log = order.clone();
+    s.on_selection_change(move |_, _| log.borrow_mut().push("selection"));
+    let log = order.clone();
+    s.on_edit_result(move |_, _, _, _| log.borrow_mut().push("result"));
+    s.dispatch(Input::Down(2, 10));
+    s.place_caret_at(45, 10, true);
+    s.dispatch(Input::Up(45, 10));
+    assert_eq!(*order.borrow(), ["selection", "selection"]);
+    order.borrow_mut().clear();
+    s.edit(Edit::Home(false));
+    assert_eq!(*order.borrow(), ["selection", "result"]);
+}

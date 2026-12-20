@@ -88,6 +88,7 @@ mod input;
 mod selection;
 pub use devices::*;
 pub use edit::{Edit, Editor};
+pub use selection::{SelectionChange, SelectionSnapshot};
 mod backend;
 mod flow;
 #[cfg(any(
@@ -973,9 +974,15 @@ impl Scene {
             self.remove(Handle(self.id, child))?
         }
         self.clear_route(h);
+        if self.nodes[&h.1].editor.is_some() {
+            self.retiring_field(h);
+        }
         self.forget(h);
         self.wrapped.remove(&h.1);
         let removed = self.nodes.remove(&h.1).unwrap();
+        if removed.editor.is_some() {
+            self.sync_selection(h);
+        }
         if let Some(rect) = removed.shadow_clip {
             self.damage.invalidate(rect)
         }
@@ -1053,7 +1060,7 @@ impl Scene {
                     if n.visual == v {
                         continue;
                     }
-                    if n.selected_text.is_some()
+                    if (n.selected_text.is_some() || self.devices.selection.endpoint(h))
                         && !matches!((&n.visual,&v),(Visual::Text(a,..),Visual::Text(b,..)) if a==b)
                     {
                         self.clear_text_selection();

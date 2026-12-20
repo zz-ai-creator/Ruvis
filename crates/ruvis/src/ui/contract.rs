@@ -92,6 +92,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("raw-input", 1),
     ("activation-preview", 1),
     ("clipboard-preview", 1),
+    ("selection-events", 1),
     ("edit-preview", 1),
     ("motion-events", 1),
     ("click-settings", 1),

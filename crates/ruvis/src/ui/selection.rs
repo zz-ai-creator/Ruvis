@@ -6,6 +6,8 @@ use unicode_segmentation::UnicodeSegmentation;
 pub(super) struct Selection {
     pub(super) enabled: HashSet<Handle>,
     selected: Vec<Handle>,
+    snapshot: Option<SelectionSnapshot>,
+    observer: Option<Box<Observer>>,
     pub anchor: Option<(Handle, usize)>,
     last: Option<(Handle, clock::Instant, [i32; 2], u8)>,
 }
@@ -32,7 +34,8 @@ impl Scene {
     }
     pub(super) fn clear_text_owner(&mut self, h: Handle) {
         self.devices.selection.enabled.remove(&h);
-        if self.devices.selection.selected.contains(&h)
+        if self.devices.selection.endpoint(h)
+            || self.devices.selection.selected.contains(&h)
             || self.devices.selection.anchor.is_some_and(|v| v.0 == h)
         {
             self.clear_text_selection()
@@ -44,6 +47,10 @@ impl Scene {
     /// Clear plain-text selection and invalidate only affected leaves.
     pub fn clear_text_selection(&mut self) {
         self.devices.selection.anchor = None;
+        self.reset_ranges();
+        self.publish_text(None);
+    }
+    fn reset_ranges(&mut self) {
         if !self.devices.selection.selected.is_empty() {
             self.dirty = true
         }
@@ -77,6 +84,11 @@ impl Scene {
                 return Err(Error::Invalid);
             }
         }
+        let next = SelectionSnapshot {
+            anchor: a,
+            caret: b,
+            composing: false,
+        };
         let order: Vec<_> = self
             .list
             .iter()
@@ -89,9 +101,7 @@ impl Scene {
             std::mem::swap(&mut i, &mut j);
             std::mem::swap(&mut a, &mut b)
         }
-        let anchor = self.devices.selection.anchor;
-        self.clear_text_selection();
-        self.devices.selection.anchor = anchor;
+        self.reset_ranges();
         for &h in &order[i..=j] {
             let start = if h == a.0 { a.1 } else { 0 };
             let end = if h == b.0 {
@@ -105,6 +115,7 @@ impl Scene {
                 self.invalidate_paint(h);
             }
         }
+        self.publish_text(Some(next));
         Ok(())
     }
     /// Retrieve selected plain text, joining leaf boundaries with the supplied separator.
@@ -153,12 +164,13 @@ impl Scene {
         p: [i32; 2],
         now: clock::Instant,
     ) {
-        self.clear_text_selection();
         let Some(h) = hit.filter(|&h| self.devices.selection.enabled.contains(&h)) else {
             self.devices.selection.last = None;
+            self.clear_text_selection();
             return;
         };
         let Some((i, line)) = self.text_point(h, p) else {
+            self.clear_text_selection();
             return;
         };
         let count = self
@@ -191,6 +203,107 @@ impl Scene {
             && let Some((i, _)) = self.text_point(h, p)
         {
             let _ = self.select_text(anchor, (h, i));
+        }
+    }
+}
+
+/// Directed endpoints in UTF-8 bytes of the committed text. Contains no text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectionSnapshot {
+    /// Fixed end, including its owning leaf.
+    pub anchor: (Handle, usize),
+    /// Moving end, possibly in another plain text leaf.
+    pub caret: (Handle, usize),
+    /// An IME owns provisional text outside the committed offsets.
+    pub composing: bool,
+}
+/// Synchronous notification after a distinct selection state has been installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionChange {
+    /// Editor changed or was detached (None).
+    Editor(Handle, Option<SelectionSnapshot>),
+    /// Document selection changed or was cleared (None).
+    Text(Option<SelectionSnapshot>),
+}
+type Notify = Box<dyn FnMut(&Scene, SelectionChange)>;
+struct Observer {
+    callback: Notify,
+    detaching: Option<Handle>,
+    editors: std::collections::HashMap<Handle, SelectionSnapshot>,
+}
+impl Selection {
+    pub(super) fn endpoint(&self, h: Handle) -> bool {
+        self.snapshot
+            .is_some_and(|s| s.anchor.0 == h || s.caret.0 == h)
+    }
+}
+impl Scene {
+    /// Read a field selection, including when unfocused.
+    pub fn editor_selection(&self, h: Handle) -> Option<SelectionSnapshot> {
+        let e = self.editor(h)?;
+        let [a, b] = e.selection_offsets();
+        Some(SelectionSnapshot {
+            anchor: (h, a),
+            caret: (h, b),
+            composing: e.composing(),
+        })
+    }
+    /// Read the directed document selection. A collapsed caret is still present.
+    pub fn text_selection(&self) -> Option<SelectionSnapshot> {
+        self.devices.selection.snapshot
+    }
+    /// Replace the observer without replaying existing or newly mounted fields.
+    /// Editing changes are visible before the edit result callback.
+    pub fn on_selection_change(&mut self, f: impl FnMut(&Scene, SelectionChange) + 'static) {
+        let editors = self
+            .nodes
+            .keys()
+            .filter_map(|&id| {
+                let h = Handle(self.id, id);
+                Some((h, self.editor_selection(h)?))
+            })
+            .collect();
+        self.devices.selection.observer = Some(Box::new(Observer {
+            callback: Box::new(f),
+            detaching: None,
+            editors,
+        }));
+    }
+    /// Stop observing without disturbing selection.
+    pub fn clear_selection_change(&mut self) {
+        self.devices.selection.observer = None;
+    }
+    // Focus recovery may cancel an IME on the retiring field. Only emit detach.
+    pub(super) fn retiring_field(&mut self, h: Handle) {
+        if let Some(o) = &mut self.devices.selection.observer {
+            o.detaching = Some(h);
+        }
+    }
+    pub(super) fn sync_selection(&mut self, h: Handle) {
+        let Some(mut o) = self.devices.selection.observer.take() else {
+            return;
+        };
+        let next = self.editor_selection(h);
+        let old = match next {
+            Some(s) => o.editors.insert(h, s),
+            None => o.editors.remove(&h),
+        };
+        if o.detaching == Some(h) && next.is_none() {
+            o.detaching = None;
+        }
+        if o.detaching != Some(h) && old.is_some() && old != next {
+            (o.callback)(self, SelectionChange::Editor(h, next));
+        }
+        self.devices.selection.observer = Some(o);
+    }
+    fn publish_text(&mut self, next: Option<SelectionSnapshot>) {
+        if self.text_selection() == next {
+            return;
+        }
+        self.devices.selection.snapshot = next;
+        if let Some(mut o) = self.devices.selection.observer.take() {
+            (o.callback)(self, SelectionChange::Text(next));
+            self.devices.selection.observer = Some(o);
         }
     }
 }
