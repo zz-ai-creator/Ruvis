@@ -1105,22 +1105,26 @@ impl Scene {
         event: Input,
         modifiers: ActivationModifiers,
     ) -> Option<Handle> {
-        let result = self.dispatch(event);
-        if result.is_some() {
-            self.input.activation = modifiers;
-        }
-        result
-    }
-    /// Route one event against rendered geometry. Returns an activation exactly once.
-    pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
         #[cfg(target_arch = "wasm32")]
         let now = self.clocks.time.unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         let now = clock::now();
-        self.dispatch_at(event, now)
+        self.dispatch_edge(event, now, modifiers)
+    }
+    /// Route one event against rendered geometry. Returns an activation exactly once.
+    pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
+        self.dispatch_with_modifiers(event, Default::default())
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: clock::Instant) -> Option<Handle> {
+        self.dispatch_edge(event, now, Default::default())
+    }
+    fn dispatch_edge(
+        &mut self,
+        event: Input,
+        now: clock::Instant,
+        modifiers: ActivationModifiers,
+    ) -> Option<Handle> {
         if matches!(event, Input::Blur) {
             self.cancel_raw_pointers();
         }
@@ -1178,6 +1182,10 @@ impl Scene {
                 && (matches!(event, Input::Up(..)) || !self.input.pointer_click.contains(&h))
         });
         if let Some(h) = action {
+            if self.veto_activation(h, event, modifiers) {
+                return None;
+            }
+            self.input.activation = modifiers;
             if self.input.backdrops.contains(&h) {
                 self.clear_on_dismiss = self.popup.last().filter(|p| p.viewport).map(|p| p.root);
             }

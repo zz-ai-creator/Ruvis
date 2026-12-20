@@ -820,3 +820,72 @@ fn release_rechecks_dragover_before_drop() {
     use DropPhase::*;
     assert_eq!(*log.borrow(), [Enter, Over, Leave, Enter, Over, Drop]);
 }
+
+#[test]
+fn activation_veto_precedes_trace_and_business_delivery() {
+    use ruvis::ui::{Event, KeyInput};
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    s.trace(100);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let out = events.clone();
+    let ctrl = ActivationModifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    s.on_activation_preview(move |scene, target, input, m| {
+        assert_eq!(target, h);
+        assert_eq!(scene.captured(), None);
+        assert!(!scene.control_state(h).unwrap().pressed);
+        assert!(
+            !scene
+                .records()
+                .any(|r| matches!(r.event, Event::Activate(_)))
+        );
+        out.borrow_mut().push((input, m));
+        true
+    });
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.dispatch(Input::Up(250, 5)), None);
+    assert!(events.borrow().is_empty());
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.dispatch_with_modifiers(Input::Up(5, 5), ctrl), None);
+    assert_eq!(s.activation_modifiers(), ActivationModifiers::default());
+    for (key, pressed, activate) in [
+        ("Enter", true, true),
+        ("Enter", false, false),
+        ("Space", true, false),
+        ("Space", false, true),
+    ] {
+        let edge = KeyInput {
+            key: key.into(),
+            pressed,
+            ctrl: true,
+            ..Default::default()
+        };
+        assert!(!s.route_physical_key(&edge, Some(key)));
+        assert_eq!(s.button_key(&edge), Some(activate));
+        if activate {
+            assert_eq!(s.dispatch_with_modifiers(Input::Activate, ctrl), None);
+        }
+    }
+    assert_eq!(s.dispatch(Input::Click(h)), None);
+    assert_eq!(
+        *events.borrow(),
+        [
+            (Input::Up(5, 5), ctrl),
+            (Input::Activate, ctrl),
+            (Input::Activate, ctrl),
+            (Input::Click(h), Default::default())
+        ]
+    );
+    s.clear_activation_preview();
+    assert_eq!(s.dispatch(Input::Click(h)), Some(h));
+    assert_eq!(
+        s.records()
+            .filter(|r| matches!(r.event, Event::Activate(_)))
+            .count(),
+        1
+    );
+}

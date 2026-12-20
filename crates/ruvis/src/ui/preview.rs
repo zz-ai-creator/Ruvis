@@ -67,10 +67,12 @@ struct ActivePointer {
     buttons: u16,
     primary: bool,
 }
+type ActivationHook = Box<dyn FnMut(&Scene, Handle, Input, ActivationModifiers) -> bool>;
 type Hook = Box<dyn FnMut(&Scene, &RawInput) -> RawReply>;
 #[derive(Default)]
 pub(super) struct Preview {
     hook: Option<Hook>,
+    activation: Option<ActivationHook>,
     pub(super) before: Option<Before>,
     pub(super) after: Option<After>,
     active: HashMap<u64, ActivePointer>,
@@ -81,6 +83,32 @@ impl Scene {
         self.scale
     }
 
+    /// Veto an eligible activation before tracing and delivery to the application.
+    /// Returning true does not undo preceding pointer, focus or key state changes.
+    /// Read modifiers from the argument, not the last successful activation.
+    pub fn on_activation_preview(
+        &mut self,
+        f: impl FnMut(&Scene, Handle, Input, ActivationModifiers) -> bool + 'static,
+    ) {
+        self.preview.activation = Some(Box::new(f));
+    }
+    /// Remove the activation hook independently of raw event preview.
+    pub fn clear_activation_preview(&mut self) {
+        self.preview.activation = None;
+    }
+    pub(super) fn veto_activation(
+        &mut self,
+        h: Handle,
+        event: Input,
+        modifiers: ActivationModifiers,
+    ) -> bool {
+        let Some(mut f) = self.preview.activation.take() else {
+            return false;
+        };
+        let veto = f(self, h, event, modifiers);
+        self.preview.activation = Some(f);
+        veto
+    }
     /// Install a single synchronous host bridge. Replacement releases prior captures.
     pub fn on_raw_input(&mut self, f: impl FnMut(&Scene, &RawInput) -> RawReply + 'static) {
         self.clear_raw_input();
