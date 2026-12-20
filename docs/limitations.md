@@ -110,6 +110,11 @@ Include generated decorations in the same test. Place an absolutely positioned d
 **Text paint and tab stops (CSS-27, open)**
 
 Scene text has no public settings for `text-shadow`, `text-underline-offset` or `tab-size`. Font-derived underline placement does not expose an author offset. Compare each property separately using a blurred glyph shadow, underlined descenders and preserved tabs at two different starting advances. Check wrap positions, ink bounds and clearing. Ruvue owns whitespace processing and computed values. Ruvis owns shaping, positioning and painting.
+For preserved `A	B`, compare `tab-size: 2` and `8` with the same font. Compare `A B` and `AB` with and without `word-spacing`. Only the separator advance should change. Cross-check the inline button group case above. `Typography::letter_spacing` cannot express word spacing. In a 60 px box, compare a long unspaced English word under `overflow-wrap: normal` and `break-word`. Check actual lines and min-content width separately. `TextStyle::wrap` controls width-constrained line breaking without a separate emergency break policy.
+
+**Forced colors (CSS-28, open)**
+
+The desktop theme signal does not identify forced colors. No public API exposes activation, the system color palette or changes to either. Verify inactive and active startup, switching modes while a window is open and changing the palette while active. Compare system canvas, text, button and selection colors against platform values. Ruvis should expose platform state and updates. Ruvue evaluates media queries and resolves system colors. Keep diagnostics when the platform state is unavailable.
 
 ## Desktop diagnostics and input boundaries
 
