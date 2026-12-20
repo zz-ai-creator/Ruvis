@@ -71,6 +71,8 @@ type Hook = Box<dyn FnMut(&Scene, &RawInput) -> RawReply>;
 #[derive(Default)]
 pub(super) struct Preview {
     hook: Option<Hook>,
+    pub(super) before: Option<Before>,
+    pub(super) after: Option<After>,
     active: HashMap<u64, ActivePointer>,
 }
 impl Scene {
@@ -269,5 +271,39 @@ impl Scene {
                     modifiers,
                 })
                 .prevent_default
+    }
+}
+
+/// Effect on the committed text at the end of a scene edit, before model reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditOutcome {
+    /// Vetoed by the synchronous host.
+    Prevented,
+    /// The editor disallows this command.
+    ReadOnly,
+    /// No committed change, including composition and selection updates.
+    Unchanged,
+    /// Committed text differs from the previous value.
+    Changed,
+}
+type Before = Box<dyn FnMut(&Scene, Handle, &Edit) -> bool>;
+type After = Box<dyn FnMut(&Scene, Handle, &Edit, EditOutcome)>;
+impl Scene {
+    /// Install a trusted host observer. True vetoes commands except preedit and cancellation.
+    /// Treat edit payloads as sensitive, including paste and password input.
+    pub fn on_edit_preview(&mut self, f: impl FnMut(&Scene, Handle, &Edit) -> bool + 'static) {
+        self.preview.before = Some(Box::new(f))
+    }
+    /// Detach the pre-edit callback.
+    pub fn clear_edit_preview(&mut self) {
+        self.preview.before = None
+    }
+    /// Inspect the result of a command addressed to a focused editor.
+    pub fn on_edit_result(&mut self, f: impl FnMut(&Scene, Handle, &Edit, EditOutcome) + 'static) {
+        self.preview.after = Some(Box::new(f))
+    }
+    /// Detach the post-edit callback.
+    pub fn clear_edit_result(&mut self) {
+        self.preview.after = None
     }
 }

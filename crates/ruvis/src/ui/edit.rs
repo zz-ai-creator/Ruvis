@@ -4,7 +4,7 @@ use std::sync::Arc as Shared;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Text editing commands. Movement is by extended grapheme cluster.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Edit {
     /// Insert ordinary keyboard text, grouping consecutive edits for undo.
     Type(String),
@@ -425,10 +425,9 @@ impl Editor {
             .unwrap_or(self.text().len());
         self.state.mov(pos, false)
     }
-    /// Apply one command. Preedit updates do not consume undo entries.
-    pub fn apply(&mut self, cmd: Edit) {
+    fn blocks(&self, cmd: &Edit) -> bool {
         use Edit::*;
-        if self.read_only
+        self.read_only
             && matches!(
                 cmd,
                 Type(..)
@@ -441,7 +440,11 @@ impl Editor {
                     | Undo
                     | Redo
             )
-        {
+    }
+    /// Apply one command. Preedit updates do not consume undo entries.
+    pub fn apply(&mut self, cmd: Edit) {
+        use Edit::*;
+        if self.blocks(&cmd) {
             return;
         }
         if self.composition.take().is_some() {
@@ -865,16 +868,51 @@ impl Scene {
         let Some(h) = self.focused() else {
             return false;
         };
-        let tracing = self.tracing();
-        let Some(e) = self.nodes.get_mut(&h.1).and_then(|n| n.editor.as_mut()) else {
+        let Some(editor) = self.editor(h) else {
             return false;
         };
-        let before = tracing.then(|| e.text().to_owned());
-        e.apply(cmd);
-        if before.is_some_and(|v| v != e.text()) {
-            self.record(Event::Edited(h));
+        let blocked = editor.blocks(&cmd);
+        let mut prevented = false;
+        if let Some(mut preview) = self.preview.before.take() {
+            prevented = preview(self, h, &cmd) && !matches!(cmd, Edit::Preedit(..) | Edit::Cancel);
+            self.preview.before = Some(preview);
         }
-        self.refresh_field(h);
+        let mut after = self.preview.after.take();
+        let snapshot = after.as_ref().map(|_| cmd.clone());
+        let outcome = if blocked {
+            EditOutcome::ReadOnly
+        } else if prevented {
+            if matches!(cmd, Edit::Commit(_)) && self.editor(h).unwrap().composing() {
+                self.nodes
+                    .get_mut(&h.1)
+                    .unwrap()
+                    .editor
+                    .as_mut()
+                    .unwrap()
+                    .apply(Edit::Cancel);
+                self.refresh_field(h);
+            }
+            EditOutcome::Prevented
+        } else {
+            let compare = after.is_some() || self.tracing();
+            let e = self.nodes.get_mut(&h.1).unwrap().editor.as_mut().unwrap();
+            let before = compare.then(|| e.text().to_owned());
+            e.apply(cmd);
+            let changed = before.is_some_and(|v| v != e.text());
+            if changed && self.tracing() {
+                self.record(Event::Edited(h));
+            }
+            self.refresh_field(h);
+            if changed {
+                EditOutcome::Changed
+            } else {
+                EditOutcome::Unchanged
+            }
+        };
+        if let (Some(f), Some(cmd)) = (&mut after, snapshot) {
+            f(self, h, &cmd, outcome);
+        }
+        self.preview.after = after;
         true
     }
     /// Place the caret from a physical point, including transformed fields.

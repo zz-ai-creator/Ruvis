@@ -626,3 +626,48 @@ fn settled_scroll_reschedules_and_unsubscribes() {
     s.tick(at(400));
     assert!(got.get().is_none());
 }
+
+#[test]
+fn edit_preview_reports_committed_change_and_ime_cancellation() {
+    use ruvis::ui::{Edit, EditOutcome::*};
+    let mut s = Scene::new(160, 100, 1.).unwrap();
+    let h = viewport(&mut s);
+    s.text_field(h, "field", "").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = events.clone();
+    s.on_edit_preview(move |sc, target, cmd| {
+        assert_eq!(target, h);
+        if matches!(cmd, Edit::Commit(_)) {
+            assert!(sc.editor(h).unwrap().composing());
+        }
+        matches!(cmd, Edit::Commit(_) | Edit::Preedit(..) | Edit::Paste(_))
+    });
+    s.on_edit_result(move |sc, target, _, result| {
+        assert_eq!(target, h);
+        if result == Prevented {
+            assert!(!sc.editor(h).unwrap().composing());
+        }
+        out.borrow_mut().push(result);
+    });
+    s.edit(Edit::Backspace);
+    s.edit(Edit::Type("A".into()));
+    s.edit(Edit::Paste("B".into()));
+    s.edit(Edit::Preedit("文".into(), None));
+    s.edit(Edit::Commit("文".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "A");
+    s.clear_edit_preview();
+    s.edit(Edit::Commit("文".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "A文");
+    s.set_editor_read_only(h, true).unwrap();
+    s.edit(Edit::Delete);
+    s.clear_edit_result();
+    s.edit(Edit::All);
+    assert_eq!(
+        *events.borrow(),
+        [
+            Unchanged, Changed, Prevented, Unchanged, Prevented, Changed, ReadOnly
+        ]
+    );
+}
