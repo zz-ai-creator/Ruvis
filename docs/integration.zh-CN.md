@@ -16,6 +16,9 @@
 | multiline | 1 | `text_area`、`Edit::Up/Down`、`place_caret_at` | 折行、选区、组合输入与历史 |
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
+| raw-input | 1 | `on_raw_input`、`clear_raw_input`、`listen_scroll_end` | 桌面预派发输入法未接管的按键、鼠标、触点和滚轮。嵌入宿主在默认动作前调用 `preview_pointer` 或 `preview_wheel`，主键释放被拦截时调用 `cancel_pointer_action`。捕获只影响逻辑路由。鼠标 ID 为 `u64::MAX`，主、次、中键位分别为 1、2、4。通过 deadline 和 tick 驱动 120 ms 滚动静默检测。 |
+| edit-preview | 1 | `on_edit_preview`、`on_edit_result` | 受信宿主在 `Scene::edit` 前后接收通知。预编辑和取消不可阻止。Changed 对应受控模型协调前的已提交文字变化。不得记录密码和剪贴板载荷。阻止剪贴板访问须在按键阶段完成。 |
+| motion-events | 1 | `on_motion_event`、`clear_motion_event` | 安装时可在返回 ID 前同步通知。比较相邻样本还原跨过的迭代边界。After 表示阶段，可能重复。取消、完全替换和卸载分别报告时刻。 |
 | click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
 | activation-modifiers | 1 | `activation_modifiers`、`dispatch_with_modifiers` | 在激活回调入口复制 Shift、Ctrl、Alt、Meta。桌面鼠标释放和键盘激活使用触发时的状态，普通分派和辅助功能激活均不携带修饰键。 |
 | physical-key-listener | 1 | `on_physical_key`、`listen_physical_key` | 与逻辑键监听共用一个槽位，提供可选物理键码，保留输入法与作用域规则。 |
