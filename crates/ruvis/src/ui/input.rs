@@ -21,6 +21,8 @@ pub enum Role {
     TextInput,
     /// A single-line numeric editor with application-defined stepping.
     SpinButton,
+    /// A focusable range with host-controlled value and presentation.
+    Slider,
     /// A document heading with a level from one through six.
     Heading(u8),
     /// A navigation action. The host owns the destination.
@@ -127,6 +129,35 @@ pub enum AriaCurrent {
     False,
 }
 
+/// Host-provided range semantics. Values must be finite and ordered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliderValue {
+    /// Inclusive minimum.
+    pub min: f64,
+    /// Inclusive maximum.
+    pub max: f64,
+    /// Current value.
+    pub now: f64,
+    /// True for a vertical track.
+    pub vertical: bool,
+    /// Optional localized value. Empty uses numeric semantics.
+    pub value_text: Option<String>,
+}
+/// Accessibility adjustment request. The host applies step and commits changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SliderRequest {
+    /// Increase by one application-defined step.
+    Increment,
+    /// Decrease by one application-defined step.
+    Decrement,
+    /// Set a numeric value within the advertised range.
+    SetValue(f64),
+}
+#[derive(Default)]
+struct Slider {
+    value: Option<SliderValue>,
+    request: Option<Box<dyn FnMut(SliderRequest)>>,
+}
 /// Optional numeric semantics, separate from the editable text buffer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpinValue {
@@ -196,6 +227,7 @@ pub(super) struct Interaction {
     descriptions: HashMap<Handle, String>,
     values: HashMap<Handle, String>,
     spin: HashMap<Handle, SpinValue>,
+    sliders: HashMap<Handle, Slider>,
     labels: HashMap<Handle, Handle>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
@@ -259,6 +291,11 @@ impl Scene {
             self.input.spin.entry(h).or_default();
         } else {
             self.input.spin.remove(&h);
+        }
+        if role == Role::Slider {
+            self.input.sliders.entry(h).or_default();
+        } else {
+            self.input.sliders.remove(&h);
         }
         if !matches!(role, Role::TextInput | Role::SpinButton) && self.editor(h).is_some() {
             self.nodes.get_mut(&h.1).unwrap().editor = None;
@@ -407,6 +444,79 @@ impl Scene {
     /// Supplementary accessible description.
     pub fn accessible_description(&self, h: Handle) -> Option<&str> {
         self.input.descriptions.get(&h).map(String::as_str)
+    }
+    /// Publish range semantics for a registered slider.
+    pub fn set_slider(&mut self, h: Handle, mut value: SliderValue) -> Result<(), Error> {
+        self.check(h)?;
+        if ![value.min, value.now, value.max]
+            .into_iter()
+            .all(f64::is_finite)
+            || !(value.min..=value.max).contains(&value.now)
+        {
+            return Err(Error::Invalid);
+        }
+        value.value_text = value.value_text.filter(|v| !v.is_empty());
+        let slot = self.input.sliders.get_mut(&h).ok_or(Error::Invalid)?;
+        if slot.value.as_ref() != Some(&value) {
+            slot.value = Some(value);
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// Read slider semantics even while clipped.
+    pub fn slider(&self, h: Handle) -> Option<&SliderValue> {
+        self.input.sliders.get(&h)?.value.as_ref()
+    }
+    /// Replace the accessibility request handler.
+    pub fn on_slider_request(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(SliderRequest) + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        self.input
+            .sliders
+            .get_mut(&h)
+            .ok_or(Error::Invalid)?
+            .request = Some(Box::new(f));
+        Ok(())
+    }
+    /// Stop accepting accessibility changes.
+    pub fn clear_slider_request(&mut self, h: Handle) -> Result<(), Error> {
+        self.check(h)?;
+        self.input
+            .sliders
+            .get_mut(&h)
+            .ok_or(Error::Invalid)?
+            .request = None;
+        Ok(())
+    }
+    /// Whether the slider has an adjustment handler.
+    pub fn has_slider_request(&self, h: Handle) -> bool {
+        self.input
+            .sliders
+            .get(&h)
+            .is_some_and(|s| s.request.is_some() && s.value.is_some())
+    }
+    /// Deliver a range request without changing the controlled value.
+    pub fn request_slider(&mut self, h: Handle, request: SliderRequest) -> bool {
+        if !self.has_slider_request(h)
+            || self.accessibility_hidden(h)
+            || !self.input_scope(h)
+            || self.hidden(h)
+            || self.nodes[&h.1].disabled
+        {
+            return false;
+        }
+        let slot = self.input.sliders.get_mut(&h).unwrap();
+        let v = slot.value.as_ref().unwrap();
+        if let SliderRequest::SetValue(x) = request
+            && !(v.min..=v.max).contains(&x)
+        {
+            return false;
+        }
+        (slot.request.as_mut().unwrap())(request);
+        true
     }
     /// Replace spin button semantics without editing, parsing or clamping text.
     /// Register a single-line field, then assign Role::SpinButton before calling.
@@ -796,7 +906,9 @@ impl Scene {
             .is_some_and(|(_, role)| role.interactive())
     }
     fn keyboard_activation(&self, h: Handle) -> bool {
-        self.interactive_role(h) && !self.input.no_keyboard_activation.contains(&h)
+        !self.input.sliders.contains_key(&h)
+            && self.interactive_role(h)
+            && !self.input.no_keyboard_activation.contains(&h)
     }
     pub(super) fn activatable(&self, h: Handle) -> bool {
         (self.pointer_group(h) || (self.interactive_role(h) && self.available_control(h)))
@@ -981,6 +1093,7 @@ impl Scene {
         self.input.descriptions.remove(&h);
         self.input.controls.remove(&h);
         self.input.spin.remove(&h);
+        self.input.sliders.remove(&h);
         self.input.current.remove(&h);
         self.input.focus_override.remove(&h);
         self.input.no_keyboard_activation.remove(&h);

@@ -34,6 +34,7 @@ clip-bounds = 1
 layout-boxes = 1
 intersection-geometry = 1
 element-blur = 1
+slider = 1
 text-effects = 1
 system-environment = 1
 pointer-events = 1

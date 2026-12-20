@@ -34,6 +34,7 @@
 | pointer-events | 1 | `set_pointer_events` | 逐节点应用计算值。排除新的指针命中，保留焦点、捕获和无障碍语义。 |
 | system-environment | 1 | `system_environment`, `on_system_environment` | Windows 窗口构建读取高对比度、系统色和指针设备。其他宿主可注入快照。未知与未启用分别表示。 |
 | text-effects | 1 | `set_tab_size`, `set_underline_offset`, `set_text_shadows` | 仅普通文字。自定义制表位调整已分行的字距。文字阴影使用文字栅格盒内的缓存图层。 |
+| slider | 1 | `set_slider`, `on_slider_request` | 宿主提供范围，处理步长、键盘、捕获及绘制。辅助技术请求不自动更改值。 |
 | element-blur | 1 | `blur_if_focused` | 隐藏前调用。仅当前焦点持有者返回 true，失效句柄报错。保留悬停、捕获与浮层，模态焦点限制仍然有效。 |
 | intersection-geometry | 1 | `intersection_geometry`, `IntersectionGeometry` | 布局完成后读取客户区逻辑坐标 x、y、宽、高。传入已解析的上右下左边距，百分比可先传零读取原根宽度。中间裁剪排除根。零面积 Some 包括边界相触。不检测遮罩、兄弟遮挡和圆角。 |
 | layout-boxes | 1 | `layout_boxes`, `LayoutBoxes` | 查询最近一次布局，包含离屏盒。首次布局前及 display:none 子树返回 None。内容偏移不含边框，设备尺寸按未滚动、变换前的内容两端分别吸附后相减。仅能查询已挂载节点。 |

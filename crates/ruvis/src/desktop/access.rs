@@ -64,6 +64,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 accesskit::Role::PasswordInput
             }
             Role::TextInput => accesskit::Role::TextInput,
+            Role::Slider => accesskit::Role::Slider,
             Role::SpinButton => accesskit::Role::SpinButton,
             Role::ScrollArea => accesskit::Role::ScrollView,
             Role::Grid(_) => accesskit::Role::Grid,
@@ -119,6 +120,19 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
             if let Some(now) = v.now {
                 n.set_numeric_value(now);
+            }
+        }
+        if let Some(v) = scene.slider(d.node) {
+            n.set_min_numeric_value(v.min);
+            n.set_max_numeric_value(v.max);
+            n.set_numeric_value(v.now);
+            n.set_orientation(if v.vertical {
+                accesskit::Orientation::Vertical
+            } else {
+                accesskit::Orientation::Horizontal
+            });
+            if let Some(text) = &v.value_text {
+                n.set_value(text.as_str());
             }
         }
         if let Role::ProgressBar = role
@@ -261,7 +275,13 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             if scene.focus_role(d.node) {
                 n.add_action(Action::Focus);
             }
-            if role.interactive() && !matches!(role, Role::Grid(_)) {
+            if matches!(role, Role::Slider) {
+                if scene.has_slider_request(d.node) {
+                    for a in [Action::Increment, Action::Decrement, Action::SetValue] {
+                        n.add_action(a);
+                    }
+                }
+            } else if role.interactive() && !matches!(role, Role::Grid(_)) {
                 n.add_action(Action::Click);
             }
         }
@@ -339,6 +359,18 @@ pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
     {
         return false;
     }
+    if scene.slider(h).is_some() {
+        use crate::ui::SliderRequest;
+        let request = match (req.action, &req.data) {
+            (Action::Increment, _) => SliderRequest::Increment,
+            (Action::Decrement, _) => SliderRequest::Decrement,
+            (Action::SetValue, Some(accesskit::ActionData::NumericValue(v))) => {
+                SliderRequest::SetValue(*v)
+            }
+            _ => return false,
+        };
+        return scene.request_slider(h, request);
+    }
     if scene.grid(h).is_some() {
         let Some((x, _)) = scene.horizontal_range(h) else {
             return false;
@@ -404,7 +436,12 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
         return None;
     }
     match req.action {
-        Action::Click if scene.semantics(h)?.1.interactive() => Some(Input::Click(h)),
+        Action::Click
+            if scene.semantics(h)?.1.interactive()
+                && !matches!(scene.semantics(h)?.1, Role::Slider) =>
+        {
+            Some(Input::Click(h))
+        }
         Action::Focus if scene.focus_role(h) => Some(Input::Focus(h)),
         _ => None,
     }
@@ -414,6 +451,75 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
 mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
+    #[test]
+    fn slider_requests_are_controlled_and_scoped() {
+        use crate::ui::{SliderRequest, SliderValue};
+        use std::{cell::RefCell, rc::Rc};
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(h, "Level", Role::Slider).unwrap();
+        let mut value = SliderValue {
+            min: -2.,
+            max: 10.,
+            now: 4.,
+            vertical: true,
+            value_text: Some("medium".into()),
+        };
+        s.set_slider(h, value.clone()).unwrap();
+        let log = Rc::new(RefCell::new(std::vec::Vec::new()));
+        let out = log.clone();
+        s.on_slider_request(h, move |v| out.borrow_mut().push(v))
+            .unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(h));
+        assert_eq!(s.dispatch(Input::Activate), None);
+        let t = tree(&s, "Test");
+        let n = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(n.role(), accesskit::Role::Slider);
+        assert_eq!(n.orientation(), Some(accesskit::Orientation::Vertical));
+        assert_eq!(n.numeric_value(), Some(4.));
+        assert_eq!(n.value(), Some("medium"));
+        assert!(!n.supports_action(Action::Click));
+        let request = |action, x: Option<f64>| ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            data: x.map(accesskit::ActionData::NumericValue),
+        };
+        for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+            assert!(n.supports_action(action));
+            assert!(range_action(&mut s, &request(action, Some(8.))));
+        }
+        assert_eq!(
+            log.take(),
+            [
+                SliderRequest::Increment,
+                SliderRequest::Decrement,
+                SliderRequest::SetValue(8.)
+            ]
+        );
+        assert_eq!(s.slider(h), Some(&value));
+        let inc = request(Action::Increment, None);
+        assert!(!range_action(&mut s, &request(Action::SetValue, Some(11.))));
+        value.value_text = Some("".into());
+        s.set_slider(h, value.clone()).unwrap();
+        assert_eq!(s.slider(h).unwrap().value_text, None);
+        value.now = f64::NAN;
+        assert!(s.set_slider(h, value).is_err());
+        s.set_disabled(h, true).unwrap();
+        assert!(!range_action(&mut s, &inc));
+        s.set_disabled(h, false).unwrap();
+        s.clear_slider_request(h).unwrap();
+        assert!(!range_action(&mut s, &inc));
+        s.control(h, "Level", Role::Button).unwrap();
+        assert!(s.slider(h).is_none());
+    }
     fn box_style() -> Style {
         Style {
             position: Position::Absolute,
