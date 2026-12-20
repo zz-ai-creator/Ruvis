@@ -240,7 +240,7 @@ Track inline-size containment separately. Taffy 0.16.1 does not implement it. Ch
 
 In Ruvue's `tools/css-compat/background_stack.py`, inspect the 96 × 96 box starting at (208, 0). A transparent conic layer covers a uniform 50% red linear gradient over blue. Overflow is hidden, isolating this case from CSS-43. In both initial and restored captures, Chrome splits the pixels evenly between (128, 0, 127) and (127, 0, 127). Both software hosts produce only (128, 0, 127). Each comparison differs at 4,608 pixels with RGB MAE 0.1667. Removing the images restores exact blue.
 
-Ruvis 0.2.3 rounds interpolated stops to eight-bit Ink before premultiplication and integer blending. Compare 50% alpha with explicit 128/255, vary the origin, and remove the transparent layer independently. Check input precision and the browser's rasterization stage before attributing the difference to dithering. Keep exact comparisons.
+Ruvue's `tools/css-compat/background_precision.py` distinguishes 50% from 128/255. Chrome paints solids at both values and gradients at 128/255 uniformly. Only the 50% gradient splits the red channel evenly, with or without the transparent layer. Shifting the origin by one pixel preserves the counts. Explicit `#ff000080` matches Chrome in both Rust and both script hosts. Keep the original 50% test. Ruvis 0.2.3 rounds interpolated stops to eight-bit Ink before premultiplication. Trace precision from CSS parsing through rasterization before choosing a fix.
 
 ## Desktop diagnostics and input boundaries
 
