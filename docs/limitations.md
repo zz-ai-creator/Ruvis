@@ -192,6 +192,16 @@ In a 160 × 80 box the ray from the center to the bottom-right corner makes an a
 
 Ruvue resolves custom property registration and cascade. Test dynamic start angles, rectangular boxes, repeated sectors, hard seams and a masked progress ring at 0%, 50% and 100%. Compare software and direct GPU support separately. Keep diagnostics for unsupported combinations.
 
+**Software blur and backdrop blur (CSS-40, open)**
+
+Ruvue's `tools/css-compat/blur.py` at `167eeed` compares a 96 × 96 white box with a black left half and a 4 px blur. Both software hosts using Ruvis 0.2.3 report gray values 117 and 138 at x = 47 and 48 on the center row. Chrome reports 115 and 140. Blur differs at 3,422 pixels (MAE 5.5085), backdrop blur at 1,932 (MAE 1.2146). Removing the effect restores exact agreement. Check the three box passes and layer clipping independently before assigning a cause. GPU results remain unverified.
+
+**Persistent top-layer elements (CSS-41, open)**
+
+In 0.2.3, `Scene::anchored_overlay_with` creates a fresh root and `dismiss` removes its subtree. `restore_on_outside` controls focus restoration. It cannot disable dismissal. Ruvis needs reversible promotion of an existing subtree and independent outside-press and Escape policies. Ruvue owns source identity, cancellable opening via `beforetoggle` and delivery of `toggle`.
+
+Verify that cancelling opening leaves stacking and focus unchanged. Open two manual popovers, edit a child and click outside, then press Escape. Both must stay open. Close either independently, reopen it and check handles, text, selection, listeners, focus, hit order and accessibility. Also verify automatic dismissal separately.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
