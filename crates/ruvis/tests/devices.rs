@@ -1437,3 +1437,81 @@ fn environment_change_notifications() {
     assert!(s.set_system_environment(a));
     assert!(events.borrow().is_empty());
 }
+
+#[test]
+fn source_modifiers_sample_release_and_retain_last_on_cancel() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let dest = node(&mut s, 50., Visual::Empty);
+    s.render().unwrap();
+    let source = s.listen_drag_source(h, DragOffer::empty()).unwrap();
+    let ctrl = ActivationModifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let shift = ActivationModifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let other = ActivationModifiers {
+        alt: true,
+        meta: true,
+        ..Default::default()
+    };
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.on_drag_start(|_, _, _| panic!("replaced"));
+    s.on_drag_start_with_modifiers(move |_, _, _, m| {
+        out.borrow_mut().push(("start", m, None));
+        false
+    });
+    let out = log.clone();
+    s.on_drag_move_with_modifiers(move |_, _, m| out.borrow_mut().push(("move", m, None)));
+    let out = log.clone();
+    s.on_drag_end_with_modifiers(move |_, _, e, m| out.borrow_mut().push(("end", m, e)));
+    let out = log.clone();
+    s.listen_drop_effect(dest, move |phase, _, v| {
+        if phase == DropPhase::Drop {
+            out.borrow_mut().push(("drop", v.modifiers, v.suggested));
+        }
+        v.suggested
+    })
+    .unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.set_drag_modifiers(ctrl);
+    s.pointer_move(5, 60);
+    s.set_drag_modifiers(shift);
+    s.dispatch(Input::Up(5, 60));
+    let moved = Some(DragEffect::Move);
+    assert_eq!(
+        log.take(),
+        [
+            ("start", ctrl, None),
+            ("move", shift, None),
+            ("drop", shift, moved),
+            ("end", shift, moved)
+        ]
+    );
+    for remove in [false, true] {
+        s.dispatch(Input::Down(5, 5));
+        s.set_drag_modifiers(ctrl);
+        s.pointer_move(5, 60);
+        s.set_drag_modifiers(other);
+        s.pointer_move(7, 60);
+        s.set_drag_modifiers(shift);
+        if remove {
+            assert!(s.unlisten(source));
+        } else {
+            s.cancel_drag();
+        }
+        s.dispatch(Input::Up(7, 60));
+        assert_eq!(
+            log.take(),
+            [
+                ("start", ctrl, None),
+                ("move", other, None),
+                ("end", other, None)
+            ]
+        );
+    }
+}

@@ -216,6 +216,7 @@ impl Windows {
                 self.clear_transfer()
             }
             if let Some((k, point)) = destination {
+                let modifiers = self.clients[i].as_ref().unwrap().input_modifiers();
                 if i != src {
                     let origin = |k: usize| {
                         self.clients[k]
@@ -235,10 +236,9 @@ impl Windows {
                         .as_mut()
                         .unwrap()
                         .scene
-                        .move_drag_source(source_point);
+                        .move_drag_source(source_point, modifiers);
                 }
                 self.clients[src].as_mut().unwrap().scene.drag_leave();
-                let modifiers = self.clients[i].as_ref().unwrap().input_modifiers();
                 let c = self.clients[k].as_mut().unwrap();
                 c.scene.set_drag_modifiers(modifiers);
                 c.scene.drag_over(&offer, point);
@@ -441,7 +441,7 @@ impl ApplicationHandler<Message> for Windows {
                 .as_ref()
                 .and_then(|c| c.scene.drag_offer().cloned());
             if let Some(c) = &mut self.clients[src] {
-                c.scene.move_drag_source(None);
+                c.scene.move_drag_source(None, modifiers);
             }
             let mut accepted = None;
             if !self.blocked(dest)
