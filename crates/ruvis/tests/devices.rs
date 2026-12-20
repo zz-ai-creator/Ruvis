@@ -973,3 +973,24 @@ fn pointer_selection_and_edit_result_notification_order() {
     s.edit(Edit::Home(false));
     assert_eq!(*order.borrow(), ["selection", "result"]);
 }
+
+#[test]
+fn node_parent_preserves_raw_ancestry_and_checks_ownership() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let parent = node(&mut s, 0., Visual::Empty);
+    let child = s.append(parent, Style::default(), Visual::Empty).unwrap();
+    let leaf = s.append(child, Style::default(), Visual::Empty).unwrap();
+    s.set_accessibility_hidden(parent, true).unwrap();
+    assert_eq!(s.node_parent(s.root()), None);
+    assert_eq!(s.node_parent(leaf), Some(child));
+    assert_eq!(s.node_parent(child), Some(parent));
+    assert_eq!(s.node_parent(parent), Some(s.root()));
+    let mut other = Scene::new(400, 200, 1.).unwrap();
+    let foreign = node(&mut other, 0., Visual::Empty);
+    assert_eq!(s.node_parent(foreign), None);
+    s.render().unwrap();
+    assert_eq!(s.node_parent(leaf), Some(child));
+    s.remove(child).unwrap();
+    assert_eq!(s.node_parent(child), None);
+    assert_eq!(s.node_parent(leaf), None);
+}

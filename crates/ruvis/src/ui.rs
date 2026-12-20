@@ -869,6 +869,13 @@ impl Scene {
         self.record(Event::Mount(h));
         Ok(h)
     }
+    /// Immediate layout parent, including anonymous and accessibility-hidden nodes.
+    /// Returns None for the root, a stale handle or a handle from another scene.
+    pub fn node_parent(&self, h: Handle) -> Option<Handle> {
+        self.check(h).ok()?;
+        self.layout.parent(h.1).map(|id| Handle(self.id, id))
+    }
+
     /// Direct children in layout order, for a parent with application-owned order.
     /// Virtual lists and the scene root while hosting floating layers are excluded.
     pub fn child_order(&self, parent: Handle) -> Result<impl Iterator<Item = Handle> + '_, Error> {
