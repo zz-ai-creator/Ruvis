@@ -17,6 +17,8 @@ pub use windows::{
     CloseDecision, DesktopEvent, MonitorInfo, WindowCommand, WindowSpec, WindowState, run_windows,
     run_windows_with_events,
 };
+mod picker;
+pub use picker::{FilePickRequest, FilePickResult};
 mod devices;
 mod edit;
 use crate::ui::{Change, Handle, Input, Scene, Stats};
@@ -44,6 +46,7 @@ impl From<platform_access::Event> for Message {
     }
 }
 enum Message {
+    Pick(picker::Job),
     RequestRedraw,
     Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
     Target(usize, Box<Message>),
@@ -266,6 +269,7 @@ struct Host<F, G> {
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
     window: Option<Arc<Window>>,
     wake: Wake,
+    picker_busy: std::sync::Weak<()>,
     before_render: Box<dyn FnMut(&mut Scene)>,
     callback: F,
     error: Option<String>,
@@ -705,6 +709,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     }
                 }
             }
+            Message::Pick(job) => job.start(self.window.as_ref(), &mut self.picker_busy),
             Message::RequestRedraw => {
                 if let Some(window) = &self.window {
                     window.request_redraw()
@@ -1050,6 +1055,7 @@ fn run_frame_loop(
         surface: None,
         window: None,
         wake: Wake(events.create_proxy(), None),
+        picker_busy: Default::default(),
         before_render: Box::new(before_render),
         callback: on_present,
         error: None,

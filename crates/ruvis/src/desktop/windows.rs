@@ -373,6 +373,9 @@ impl ApplicationHandler<Message> for Windows {
         }
         let observe = matches!(msg, Message::Command(_) | Message::Resize(..));
         if self.blocked(i) {
+            if let Message::Pick(job) = msg {
+                return job.fail("owner blocked");
+            }
             match &msg {
                 Message::Input(..) => return,
                 #[cfg(feature = "accessibility")]
@@ -569,6 +572,7 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
         surface: None,
         window: None,
         wake: Wake(proxy, Some(i)),
+        picker_busy: Default::default(),
         before_render: s.before_render,
         callback: s.presented,
         error: None,

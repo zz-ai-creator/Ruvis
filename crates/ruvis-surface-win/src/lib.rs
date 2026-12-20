@@ -378,3 +378,132 @@ fn environment_broadcasts_reach_window() {
         assert_ne!(DestroyWindow(hwnd), 0);
     }
 }
+
+/// Retains the owner while an asynchronous dialog is active.
+pub struct PickerOwner<W> {
+    _window: std::sync::Arc<W>,
+    hwnd: isize,
+}
+impl<W: HasWindowHandle> PickerOwner<W> {
+    /// Obtain the window handle on its event thread.
+    pub fn new(owner: std::sync::Arc<W>) -> io::Result<Self> {
+        let RawWindowHandle::Win32(h) = owner
+            .window_handle()
+            .map_err(|_| io::ErrorKind::NotConnected)?
+            .as_raw()
+        else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        Ok(Self {
+            hwnd: h.hwnd.get(),
+            _window: owner,
+        })
+    }
+    /// Run the modal dialog on a dedicated worker with its owner retained.
+    pub fn pick_files(
+        self,
+        extensions: &[String],
+        multiple: bool,
+    ) -> io::Result<Option<Vec<std::path::PathBuf>>> {
+        use windows_sys::Win32::UI::Controls::Dialogs::*;
+        let filter = file_filter(extensions)?;
+        let mut buf = vec![0u16; 65536];
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: self.hwnd as HWND,
+            lpstrFilter: filter.as_ptr(),
+            nFilterIndex: 1,
+            lpstrFile: buf.as_mut_ptr(),
+            nMaxFile: buf.len() as u32,
+            Flags: OFN_EXPLORER
+                | OFN_DONTADDTORECENT
+                | OFN_FILEMUSTEXIST
+                | OFN_PATHMUSTEXIST
+                | OFN_NOCHANGEDIR
+                | if multiple { OFN_ALLOWMULTISELECT } else { 0 },
+            ..Default::default()
+        };
+        // SAFETY: all buffers and owner are alive until the modal call returns.
+        unsafe {
+            if GetOpenFileNameW(&mut ofn) == 0 {
+                let code = CommDlgExtendedError();
+                return if code == 0 {
+                    Ok(None)
+                } else {
+                    Err(io::Error::other(format!("file dialog error {code:#x}")))
+                };
+            }
+        }
+        selected_files(&buf, multiple).map(Some)
+    }
+}
+fn file_filter(ext: &[String]) -> io::Result<Vec<u16>> {
+    if ext.len() > 256
+        || ext.iter().any(|e| {
+            !e.starts_with('.')
+                || e.len() < 2
+                || e.len() > 128
+                || e.chars()
+                    .any(|c| c.is_control() || r#"\/:*?"<>|;"#.contains(c))
+        })
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut filter = String::new();
+    if !ext.is_empty() {
+        let patterns = ext
+            .iter()
+            .map(|e| format!("*{e}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        filter.push_str(&format!("{patterns}\0{patterns}\0"));
+    }
+    filter.push_str("*.*\0*.*\0\0");
+    Ok(filter.encode_utf16().collect())
+}
+
+fn selected_files(buf: &[u16], multiple: bool) -> io::Result<Vec<std::path::PathBuf>> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    let mut paths = buf
+        .split(|&v| v == 0)
+        .take_while(|s| !s.is_empty())
+        .map(|s| PathBuf::from(OsString::from_wide(s)));
+    let first = paths.next().ok_or(io::ErrorKind::InvalidData)?;
+    let mut out = Vec::new();
+    for name in paths {
+        if !multiple || name.file_name() != Some(name.as_os_str()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        out.push(first.join(name));
+    }
+    if out.is_empty() {
+        out.push(first);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn picker_filter_and_unicode_selection() {
+    assert!(file_filter(&[".txt\0*.exe".into()]).is_err());
+    assert!(file_filter(&[".a;*.b".into()]).is_err());
+    assert!(
+        file_filter(&[".txt".into(), ".tar.gz".into()])
+            .unwrap()
+            .ends_with(&[0, 0])
+    );
+    let data: Vec<_> = "D:\\例\0a.txt\0文.txt\0\0".encode_utf16().collect();
+    assert!(selected_files(&data, false).is_err());
+    assert_eq!(
+        selected_files(&data, true).unwrap(),
+        [
+            std::path::PathBuf::from(r"D:\例\a.txt"),
+            std::path::PathBuf::from(r"D:\例\文.txt")
+        ]
+    );
+    let single: Vec<_> = "D:\\a.txt\0\0".encode_utf16().collect();
+    assert_eq!(
+        selected_files(&single, true).unwrap(),
+        [std::path::PathBuf::from(r"D:\a.txt")]
+    );
+}
