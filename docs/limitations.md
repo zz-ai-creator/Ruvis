@@ -244,6 +244,18 @@ Ruvue's `tools/css-compat/background_precision.py` distinguishes 50% from 128/25
 
 Ruvue also reports a diagonal case in `tools/css-compat/linear_fields.py`. On a 96 × 64 box with a linear field from [1, 1] to [0, 0], the black-to-transparent mask differs at 17 pixels and the black-to-white background at 1,502. Peak channel error is one before and after restoration. Clearing the effect and using a horizontal mask both match. Check gradient geometry independently of alpha precision.
 
+**File selection (CSS-48, open)**
+
+The six-library audit after the progress changes counted 272 `file-control` diagnostics, including 99 from daisyUI. Counts describe CSS occurrences, not distinct defects. Neither 0.2.3 nor candidates `3541092` and `2a691cd` expose a file picker. Desktop file drops and supported clipboard reads supply existing paths via `Transfer::Files`. They cannot request user selection.
+
+Evaluate an optional asynchronous host picker with an owning window and separate results for cancellation, failure and selection. Browser hosts must respect user activation and opaque file access. Test single and multiple selection, filters, cancellation with an existing selection, focus restoration and owner destruction. Ruvue owns HTML state, events and file-selector button styling. Keep unsupported diagnostics until verified.
+
+**Interactive range controls (CSS-49, open)**
+
+The same audit counted 173 `range-parts` diagnostics, including 61 from daisyUI. The versions above have no slider role. `ProgressBar` exposes read-only progress and `SpinButton` requires an editor. Reuse numeric validation, key routing and gestures where applicable. Candidate `2a691cd` also provides per-pointer capture. Prioritize a distinct slider role with range, value text, orientation and accessible value adjustment before claiming track or thumb compatibility.
+
+Verify focus, disabled state, track clicks, captured thumb drags, cancellation, arrow keys, Home/End, step rounding and clamping across horizontal, vertical and RTL cases. Compare assistive actions with keyboard and pointer results. Ruvue owns HTML value rules, part styling and input/change event timing.
+
 ## Desktop diagnostics and input boundaries
 
 **Available.** After a successful frame, join `Scene::snapshot()` and `display_list()` to host IDs. Record physical `Draw.bounds` and `Draw.clip`, logical `layout_bounds`, `scroll_range` and `horizontal_range` separately. The snapshot contains visible primitives and semantic fields. It omits unmounted or fully culled content and can include sensitive editor values. Redact values before exporting. Compare the platform accessibility tree separately. On Windows an owned window can appear under its owner's UI Automation descendants. Filter matches by the nearest native window handle before invoking an action.
