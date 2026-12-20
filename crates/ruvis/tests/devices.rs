@@ -1171,3 +1171,103 @@ fn drag_veto_and_all_teardown_paths_never_click() {
         s.clear_drag_end();
     }
 }
+
+#[test]
+fn drag_effects_recheck_modifiers_and_protect_formats() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let dest = node(&mut s, 50., Visual::Empty);
+    s.render().unwrap();
+    let base = DragOffer::new(Transfer::Text("hello".into()), None).unwrap();
+    let html = Transfer::Custom("text/html".into(), b"<b>hello</b>"[..].into());
+    assert!(
+        base.clone()
+            .with_formats(vec![Transfer::Custom("TEXT/PLAIN".into(), vec![1].into())])
+            .is_err()
+    );
+    assert!(base.clone().with_formats(vec![html.clone(); 32]).is_err());
+    let offer = base.with_formats(vec![html.clone()]).unwrap();
+    s.listen_drag_source(h, offer.clone()).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let probe = log.clone();
+    let id = s
+        .listen_drop_effect(dest, move |phase, _, v| {
+            assert_eq!(v.types().collect::<Vec<_>>(), ["text/plain", "text/html"]);
+            if phase == DropPhase::Drop {
+                assert_eq!(v.get("TEXT/HTML"), Some(&html));
+                assert_eq!(v.get("text/plain"), Some(&Transfer::Text("hello".into())));
+            } else {
+                assert!(v.get("text/plain").is_none());
+            }
+            probe.borrow_mut().push((phase, v.suggested));
+            v.suggested
+        })
+        .unwrap();
+    let end = Rc::new(RefCell::new(Vec::new()));
+    let result = end.clone();
+    s.on_drag_end_effect(move |owner, p, e| {
+        assert_eq!(owner, h);
+        result.borrow_mut().push((p, e));
+    });
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(5, 60);
+    s.set_drag_modifiers(ActivationModifiers {
+        shift: true,
+        ..Default::default()
+    });
+    s.pointer_move(6, 60);
+    s.set_drag_modifiers(ActivationModifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    });
+    s.dispatch(Input::Up(7, 60));
+    use DragEffect::*;
+    assert_eq!(
+        log.take(),
+        [
+            (DropPhase::Enter, Some(Copy)),
+            (DropPhase::Over, Some(Move)),
+            (DropPhase::Over, Some(Link)),
+            (DropPhase::Drop, Some(Link))
+        ]
+    );
+    assert_eq!(end.take(), [([7, 60], Some(Link))]);
+    s.set_drag_source(
+        h,
+        Some(offer.clone().with_allowed(DragEffects {
+            copy: true,
+            ..DragEffects::NONE
+        })),
+    )
+    .unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(5, 60);
+    s.dispatch(Input::Up(5, 60));
+    assert_eq!(end.take(), [([5, 60], None)]);
+    assert!(
+        log.borrow()
+            .iter()
+            .all(|(p, e)| *p != DropPhase::Drop && e.is_none())
+    );
+    assert!(s.unlisten(id));
+    s.listen_drop_effect(dest, |phase, _, _| {
+        if phase == DropPhase::Drop {
+            Some(Move)
+        } else {
+            Some(Copy)
+        }
+    })
+    .unwrap();
+    assert_eq!(s.drop_offer_effect(&offer, [5, 60]), None);
+    s.listen_drop_effect(dest, |phase, _, _| {
+        assert_ne!(phase, DropPhase::Drop);
+        Some(Move)
+    })
+    .unwrap();
+    assert_eq!(
+        s.drop_offer_effect(&offer.with_allowed(DragEffects::NONE), [5, 60]),
+        None
+    );
+    s.clear_drag_end_effect();
+}

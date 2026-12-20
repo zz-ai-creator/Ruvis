@@ -96,6 +96,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("element-behavior", 1),
     ("popup-events", 1),
     ("drag-events", 1),
+    ("drag-effects", 1),
     ("selection-events", 1),
     ("edit-preview", 1),
     ("motion-events", 1),

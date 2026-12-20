@@ -87,6 +87,8 @@ mod edit;
 mod input;
 mod selection;
 pub use devices::*;
+mod drag_effects;
+pub use drag_effects::*;
 pub use edit::{Edit, Editor};
 pub use selection::{SelectionChange, SelectionSnapshot};
 mod backend;

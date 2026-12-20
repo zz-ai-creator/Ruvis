@@ -748,6 +748,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             }
             WindowEvent::Focused(false) => {
                 self.modifiers = Default::default();
+                self.scene.set_drag_modifiers(Default::default());
                 self.route(Input::Blur);
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -895,6 +896,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
+                self.scene.set_drag_modifiers(self.input_modifiers());
             }
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::KeyboardInput {
