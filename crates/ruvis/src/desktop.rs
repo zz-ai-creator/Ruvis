@@ -271,6 +271,72 @@ struct Host<F, G> {
     error: Option<String>,
 }
 impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
+    fn input_modifiers(&self) -> crate::ui::ActivationModifiers {
+        let m = self.modifiers;
+        crate::ui::ActivationModifiers {
+            shift: m.shift_key(),
+            ctrl: m.control_key(),
+            alt: m.alt_key(),
+            meta: m.super_key(),
+        }
+    }
+    fn preview_mouse(&mut self, event: &WindowEvent) -> bool {
+        use crate::ui::{Contact, PointerDevice, PointerPhase};
+        let modifiers = self.input_modifiers();
+        let (x, y) = self.cursor.unwrap_or((-1, -1));
+        let point = [x as f64, y as f64];
+        let (position, phase, button) = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
+                ([position.x, position.y], PointerPhase::Move, -1)
+            }
+            WindowEvent::MouseInput { button, state, .. } => {
+                let phase = if *state == ElementState::Pressed {
+                    PointerPhase::Start
+                } else {
+                    PointerPhase::End
+                };
+                let b = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Middle => 1,
+                    MouseButton::Right => 2,
+                    MouseButton::Back => 3,
+                    MouseButton::Forward => 4,
+                    MouseButton::Other(n) => i16::try_from(*n).unwrap_or(i16::MAX),
+                };
+                (point, phase, b)
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                use winit::event::MouseScrollDelta::*;
+                let (delta, lines) = match delta {
+                    LineDelta(x, y) => ([-f64::from(*x), -f64::from(*y)], true),
+                    PixelDelta(p) => ([-p.x, -p.y], false),
+                };
+                return self.scene.preview_wheel(point, delta, lines, modifiers);
+            }
+            _ => return false,
+        };
+        let prevent = self.scene.preview_pointer(
+            Contact {
+                id: u64::MAX,
+                position,
+                phase,
+                device: PointerDevice::Mouse,
+                pressure: None,
+                tilt: None,
+            },
+            button,
+            modifiers,
+        );
+        if prevent
+            && button == 0
+            && phase == PointerPhase::End
+            && !self.scene.desktop_mouse(PointerPhase::Cancel, x, y)
+        {
+            self.route(Input::Cancel);
+        }
+        prevent
+    }
     fn route_native(&mut self, input: Input) {
         let m = self.modifiers;
         self.route_modified(
@@ -671,6 +737,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         if let Some(a) = &mut self.adapter {
             a.process_event(self.window.as_ref().unwrap(), &event);
         }
+        if self.scene.has_raw_input() && self.preview_mouse(&event) {
+            self.window.as_ref().unwrap().request_redraw();
+            return;
+        }
         match event {
             WindowEvent::ThemeChanged(theme) => {
                 self.scene.set_appearance(appearance(theme));
@@ -733,6 +803,22 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     pressure: t.force.map(|f| f.normalized().clamp(0., 1.) as f32),
                     tilt: None,
                 };
+                if self.scene.preview_pointer(
+                    sample,
+                    if phase == PointerPhase::Move { -1 } else { 0 },
+                    self.input_modifiers(),
+                ) {
+                    if matches!(phase, PointerPhase::End | PointerPhase::Cancel)
+                        && self.scene.contact(sample.id).is_some()
+                    {
+                        let _ = self.scene.dispatch_contact(Contact {
+                            phase: PointerPhase::Cancel,
+                            ..sample
+                        });
+                    }
+                    self.window.as_ref().unwrap().request_redraw();
+                    return;
+                }
                 if let Ok(Some(h)) = self.scene.dispatch_contact(sample)
                     && self.scene.editor(h).is_none()
                 {

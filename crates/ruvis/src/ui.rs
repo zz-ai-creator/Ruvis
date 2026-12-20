@@ -57,6 +57,8 @@ pub use surface::{
 };
 #[cfg(all(feature = "texture-d3d11", windows))]
 pub use texture_surface::*;
+mod preview;
+pub use preview::*;
 mod callbacks;
 mod grid;
 pub use callbacks::*;
@@ -649,6 +651,7 @@ pub struct Scene {
     ))]
     gpu_budget: gpu::GpuBudget,
     wrapped: std::collections::HashSet<NodeId>,
+    preview: preview::Preview,
     callbacks: callbacks::Callbacks,
     router: route::Router,
     appearance: Appearance,
@@ -743,6 +746,7 @@ impl Scene {
             hint_closed: None,
             hint_escape: false,
             clear_on_dismiss: None,
+            preview: Default::default(),
             callbacks: Default::default(),
             router: Default::default(),
             grids: Default::default(),
@@ -958,6 +962,7 @@ impl Scene {
             self.grid_drag = None;
         }
         self.rows.remove(&h);
+        self.release_raw_owner(h);
         self.callbacks.remove(h);
         self.scrolls.remove(&h);
         for child in self.layout.children(h.1).unwrap() {

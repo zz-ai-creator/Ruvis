@@ -1112,6 +1112,9 @@ impl Scene {
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: clock::Instant) -> Option<Handle> {
+        if matches!(event, Input::Blur) {
+            self.cancel_raw_pointers();
+        }
         self.input.activation = ActivationModifiers::default();
         self.clear_on_dismiss = None;
         if event == Input::Cancel && self.drag_offer().is_some() {

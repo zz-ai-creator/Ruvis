@@ -256,6 +256,7 @@ impl Scene {
             .chain(self.motions.deadline())
             .chain(self.edge_deadline())
             .chain(self.gesture_deadline())
+            .chain(self.scroll_end_deadline())
             .min()
     }
     #[cfg(feature = "window")]
@@ -296,7 +297,10 @@ impl Scene {
             self.clocks.time = Some(now)
         }
         let mut count = if visual {
-            self.tick_motion(now) + usize::from(self.tick_edge(now)) + self.tick_gestures(now)
+            self.tick_scroll_end(now)
+                + self.tick_motion(now)
+                + usize::from(self.tick_edge(now))
+                + self.tick_gestures(now)
         } else {
             0
         };

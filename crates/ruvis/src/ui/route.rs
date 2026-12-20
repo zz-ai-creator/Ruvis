@@ -112,6 +112,12 @@ impl Scene {
         {
             return false;
         }
+        if self.preview_key(target, event, code) {
+            if !event.pressed && matches!(event.key.as_str(), "Space" | " ") {
+                self.cancel_space();
+            }
+            return true;
+        }
         if event.key == "Escape" {
             if event.pressed && self.drag_offer().is_some() {
                 self.cancel_drag();

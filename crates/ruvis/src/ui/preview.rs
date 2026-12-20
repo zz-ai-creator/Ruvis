@@ -1,0 +1,273 @@
+//! Synchronous host preview. All points are physical client pixels.
+use super::*;
+
+/// Notification before legacy routing. Capture notifications are informational.
+#[derive(Clone, Debug)]
+pub enum RawInput {
+    /// Logical key edge and optional physical key name.
+    Key {
+        /// Effective scene target.
+        target: Handle,
+        /// Key state and modifiers.
+        event: KeyInput,
+        /// Physical key name when available.
+        code: Option<String>,
+    },
+    /// Effective delivery target, actual hit and changed button (-1 for motion).
+    Pointer {
+        /// Effective scene target.
+        target: Option<Handle>,
+        /// Physical hit before capture.
+        hit: Option<Handle>,
+        /// Pointer sample in client pixels.
+        contact: Contact,
+        /// Changed button, or minus one for motion.
+        button: i16,
+        /// Pressed buttons after this edge (primary 1, secondary 2, middle 4).
+        buttons: u16,
+        /// First active pointer of the device class.
+        is_primary: bool,
+        /// Current modifiers.
+        modifiers: ActivationModifiers,
+    },
+    /// Positive right/down, in physical pixels or lines.
+    Wheel {
+        /// Effective scene target.
+        target: Option<Handle>,
+        /// Physical client coordinates.
+        position: [f64; 2],
+        /// Signed horizontal and vertical movement.
+        delta: [f64; 2],
+        /// True for line units, false for pixels.
+        lines: bool,
+        /// Current modifiers.
+        modifiers: ActivationModifiers,
+    },
+    /// Logical pointer capture changed, independently of button activation.
+    Capture {
+        /// Host pointer identifier.
+        id: u64,
+        /// Effective scene target.
+        target: Handle,
+        /// True on acquisition, false on loss.
+        gained: bool,
+    },
+}
+/// The host owns propagation. Cancellation only controls the native default.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct RawReply {
+    /// Consume this input before native action dispatch.
+    pub prevent_default: bool,
+    /// Leave unchanged, release, or retarget this active pointer.
+    pub capture: Option<Option<Handle>>,
+}
+struct ActivePointer {
+    contact: Contact,
+    capture: Option<Handle>,
+    buttons: u16,
+    primary: bool,
+}
+type Hook = Box<dyn FnMut(&Scene, &RawInput) -> RawReply>;
+#[derive(Default)]
+pub(super) struct Preview {
+    hook: Option<Hook>,
+    active: HashMap<u64, ActivePointer>,
+}
+impl Scene {
+    /// Scale from scene logical units to physical client pixels.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale
+    }
+
+    /// Install a single synchronous host bridge. Replacement releases prior captures.
+    pub fn on_raw_input(&mut self, f: impl FnMut(&Scene, &RawInput) -> RawReply + 'static) {
+        self.clear_raw_input();
+        self.preview.hook = Some(Box::new(f));
+    }
+    /// Disconnect the bridge after cancelling its active pointers.
+    pub fn clear_raw_input(&mut self) {
+        self.cancel_raw_pointers();
+        self.preview.hook = None;
+    }
+    pub(crate) fn has_raw_input(&self) -> bool {
+        self.preview.hook.is_some()
+    }
+    fn emit_raw(&mut self, event: RawInput) -> RawReply {
+        let Some(mut hook) = self.preview.hook.take() else {
+            return RawReply::default();
+        };
+        let reply = hook(self, &event);
+        self.preview.hook = Some(hook);
+        reply
+    }
+    pub(super) fn preview_key(
+        &mut self,
+        target: Handle,
+        event: &KeyInput,
+        code: Option<&str>,
+    ) -> bool {
+        self.has_raw_input()
+            && self
+                .emit_raw(RawInput::Key {
+                    target,
+                    event: event.clone(),
+                    code: code.map(String::from),
+                })
+                .prevent_default
+    }
+    /// Current explicit capture for the preview stream, not OS mouse capture.
+    pub fn pointer_capture(&self, id: u64) -> Option<Handle> {
+        self.preview.active.get(&id)?.capture
+    }
+    /// Transfer or release an active preview pointer. Lost precedes gained.
+    pub fn set_pointer_capture(&mut self, id: u64, target: Option<Handle>) -> Result<(), Error> {
+        if let Some(h) = target {
+            self.check(h)?;
+            if !self.input_scope(h) || self.hidden(h) {
+                return Err(Error::Invalid);
+            }
+        }
+        let slot = &mut self
+            .preview
+            .active
+            .get_mut(&id)
+            .ok_or(Error::Invalid)?
+            .capture;
+        if *slot == target {
+            return Ok(());
+        }
+        if let Some(target) = slot.take() {
+            self.emit_raw(RawInput::Capture {
+                id,
+                target,
+                gained: false,
+            });
+        }
+        if let Some(target) = target {
+            self.preview.active.get_mut(&id).unwrap().capture = Some(target);
+            self.emit_raw(RawInput::Capture {
+                id,
+                target,
+                gained: true,
+            });
+        }
+        Ok(())
+    }
+    pub(super) fn release_raw_owner(&mut self, h: Handle) {
+        while let Some((&id, _)) = self
+            .preview
+            .active
+            .iter()
+            .find(|(_, v)| v.capture == Some(h))
+        {
+            let _ = self.set_pointer_capture(id, None);
+        }
+    }
+    /// End preview streams on loss of host focus.
+    pub fn cancel_raw_pointers(&mut self) {
+        while let Some(mut c) = self.preview.active.values().next().map(|p| p.contact) {
+            c.phase = PointerPhase::Cancel;
+            self.preview_pointer(c, -1, Default::default());
+        }
+    }
+    fn raw_hit(&self, [x, y]: [f64; 2]) -> Option<Handle> {
+        self.hit_where(x.floor() as i32, y.floor() as i32, |h| {
+            self.input_scope(h) && !self.hidden(h)
+        })
+    }
+    /// Call once before the embedded host's native pointer action. True suppresses
+    /// that action. Terminal edges always release explicit capture after delivery.
+    pub fn preview_pointer(
+        &mut self,
+        contact: Contact,
+        button: i16,
+        modifiers: ActivationModifiers,
+    ) -> bool {
+        if !self.has_raw_input() {
+            return false;
+        }
+        let id = contact.id;
+        if !contact.position.iter().all(|v| v.is_finite()) {
+            return true;
+        }
+        let mut buttons = 0;
+        let mut is_primary = contact.device == PointerDevice::Mouse
+            || !self
+                .preview
+                .active
+                .values()
+                .any(|p| p.contact.device == contact.device);
+        if contact.phase == PointerPhase::Start {
+            self.preview.active.entry(id).or_insert(ActivePointer {
+                contact,
+                capture: None,
+                buttons: 0,
+                primary: is_primary,
+            });
+        }
+        if let Some(v) = self.preview.active.get_mut(&id) {
+            if v.contact.device != contact.device {
+                return true;
+            }
+            let bit = match button {
+                1 => 4,
+                2 => 2,
+                0..=15 => 1u16 << button,
+                _ if contact.device != PointerDevice::Mouse => 1,
+                _ => 0,
+            };
+            v.buttons = match contact.phase {
+                PointerPhase::Start => v.buttons | bit,
+                PointerPhase::End => v.buttons & !bit,
+                PointerPhase::Cancel => 0,
+                PointerPhase::Move => v.buttons,
+            };
+            buttons = v.buttons;
+            is_primary = v.primary;
+            v.contact = contact;
+        }
+        if self
+            .pointer_capture(id)
+            .is_some_and(|h| !self.input_scope(h) || self.hidden(h))
+        {
+            let _ = self.set_pointer_capture(id, None);
+        }
+        let hit = self.raw_hit(contact.position);
+        let target = self.pointer_capture(id).or(hit);
+        let reply = self.emit_raw(RawInput::Pointer {
+            target,
+            hit,
+            contact,
+            button,
+            buttons,
+            is_primary,
+            modifiers,
+        });
+        if matches!(contact.phase, PointerPhase::End | PointerPhase::Cancel) && buttons == 0 {
+            let _ = self.set_pointer_capture(id, None);
+            self.preview.active.remove(&id);
+        } else if let Some(h) = reply.capture {
+            let _ = self.set_pointer_capture(id, h);
+        }
+        reply.prevent_default
+    }
+    /// Preview a wheel input before applying native scrolling.
+    pub fn preview_wheel(
+        &mut self,
+        position: [f64; 2],
+        delta: [f64; 2],
+        lines: bool,
+        modifiers: ActivationModifiers,
+    ) -> bool {
+        self.has_raw_input()
+            && self
+                .emit_raw(RawInput::Wheel {
+                    target: self.raw_hit(position),
+                    position,
+                    delta,
+                    lines,
+                    modifiers,
+                })
+                .prevent_default
+    }
+}

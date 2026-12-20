@@ -40,20 +40,32 @@ pub struct ScrollChange {
     pub offset: [f64; 2],
 }
 
+struct EndObserver {
+    id: ListenerId,
+    last: [f64; 2],
+    pending: Option<(Instant, ScrollChange)>,
+    callback: Observer,
+}
 type Frame = Box<dyn FnOnce(&mut Scene, Instant)>;
 type Observer = Box<dyn FnMut(ScrollChange)>;
 #[derive(Default)]
 pub(super) struct Callbacks {
     frames: VecDeque<(ListenerId, Frame)>,
     observers: Vec<(ListenerId, [f64; 2], Observer)>,
+    ends: Vec<EndObserver>,
     running: bool,
 }
 impl Callbacks {
     pub(super) fn remove(&mut self, h: Handle) {
+        self.ends.retain(|v| v.id.owner != h);
         self.frames.retain(|v| v.0.owner != h);
         self.observers.retain(|v| v.0.owner != h);
     }
     pub(super) fn unsubscribe(&mut self, id: ListenerId) -> bool {
+        if let Some(i) = self.ends.iter().position(|v| v.id == id) {
+            self.ends.remove(i);
+            return true;
+        }
         if let Some(i) = self.observers.iter().position(|v| v.0 == id) {
             drop(self.observers.remove(i));
             return true;
@@ -124,6 +136,45 @@ impl Scene {
             .push((id, offset, Box::new(callback)));
         Ok(id)
     }
+    /// Observe a settled scroll after 120 ms without a rendered offset change.
+    /// The change spans the entire burst. Drive deadline and tick in embedded hosts.
+    pub fn listen_scroll_end(
+        &mut self,
+        h: Handle,
+        callback: impl FnMut(ScrollChange) + 'static,
+    ) -> Result<ListenerId, Error> {
+        let id = self.next_listener(h)?;
+        self.callbacks.ends.push(EndObserver {
+            id,
+            last: self.observed_offset(h),
+            pending: None,
+            callback: Box::new(callback),
+        });
+        Ok(id)
+    }
+    pub(super) fn scroll_end_deadline(&self) -> Option<Instant> {
+        self.callbacks
+            .ends
+            .iter()
+            .filter_map(|v| v.pending.map(|p| p.0))
+            .min()
+    }
+    pub(super) fn tick_scroll_end(&mut self, now: Instant) -> usize {
+        let mut count = 0;
+        for i in 0..self.callbacks.ends.len() {
+            let e = &self.callbacks.ends[i];
+            if let Some((at, change)) = e.pending
+                && at <= now
+                && self.observed_offset(e.id.owner) == e.last
+            {
+                let e = &mut self.callbacks.ends[i];
+                e.pending = None;
+                (e.callback)(change);
+                count += 1;
+            }
+        }
+        count
+    }
     fn observed_offset(&self, h: Handle) -> [f64; 2] {
         [
             self.horizontal_range(h).map_or(0., |v| v.0),
@@ -131,6 +182,24 @@ impl Scene {
         ]
     }
     pub(super) fn notify_scroll(&mut self) {
+        for i in 0..self.callbacks.ends.len() {
+            let target = self.callbacks.ends[i].id.owner;
+            let offset = self.observed_offset(target);
+            if offset != self.callbacks.ends[i].last {
+                let now = self.clock_now();
+                let e = &mut self.callbacks.ends[i];
+                let previous = e.pending.map_or(e.last, |p| p.1.previous);
+                e.last = offset;
+                e.pending = Some((
+                    now.checked_add(Duration::from_millis(120)).unwrap_or(now),
+                    ScrollChange {
+                        target,
+                        previous,
+                        offset,
+                    },
+                ));
+            }
+        }
         for i in 0..self.callbacks.observers.len() {
             let target = self.callbacks.observers[i].0.owner;
             let offset = self.observed_offset(target);
