@@ -367,11 +367,15 @@ impl Layer {
             offset: [0.; 2],
         })
     }
-    pub fn paint(&self, pixels: &mut [u32], stride: usize, clip: Rect, origin: [i32; 2]) {
+    pub fn paint(&self, pixels: &mut [u32], stride: usize, clip: Rect, origin: [i32; 2]) -> bool {
+        // The inherited clip can extend beyond the label. Report actual
+        // writes, including glyph overhangs and decoration rules.
+        let mut touched = false;
         let [left, top, right, bottom] = clip.edges();
         for &([l, t, r, b], [red, green, blue, a]) in &self.rules {
             for y in top.max(origin[1] + t)..bottom.min(origin[1] + b) {
                 for x in left.max(origin[0] + l)..right.min(origin[0] + r) {
+                    touched = true;
                     let dst = &mut pixels[y as usize * stride + x as usize];
                     let mut out = 0;
                     for (src, shift) in [(red, 16), (green, 8), (blue, 0)] {
@@ -383,9 +387,11 @@ impl Layer {
             }
         }
         self.visit(clip, origin, |x, y, color, rgb| {
+            touched = true;
             let dst = &mut pixels[y * stride + x];
             *dst = mix(*dst, color, rgb, self.opacity);
         });
+        touched
     }
     /// Selection and composition marks are already in the destination.
     /// Opaque foreground pixels (caret and resize grip) stay above the glyphs.
@@ -476,4 +482,26 @@ impl Node {
         let inset = self.text_insets[1] * scale;
         [x, top - top.round() + inset - inset.round()]
     }
+}
+
+#[cfg(test)]
+#[test]
+fn layer_reports_only_writes_inside_damage() {
+    let mut layer = Layer {
+        width: None,
+        offset: [0.; 2],
+        opacity: 255,
+        samples: vec![(-1, 0, [255; 3])],
+        colors: vec![(0, 0)],
+        rules: vec![],
+    };
+    let mut pixels = [0xffffff; 8];
+    let clip = Rect::new(0, 0, 2, 2).unwrap();
+    assert!(!layer.paint(&mut pixels, 4, clip, [3, 0]));
+    assert_eq!(pixels, [0xffffff; 8]);
+    assert!(layer.paint(&mut pixels, 4, clip, [2, 0]));
+    assert_ne!(pixels[1], 0xffffff);
+    layer.rules.push(([0, 0, 1, 1], [0, 0, 0, 255]));
+    assert!(layer.paint(&mut pixels, 4, clip, [0, 1]));
+    assert_eq!(pixels[4], 0);
 }

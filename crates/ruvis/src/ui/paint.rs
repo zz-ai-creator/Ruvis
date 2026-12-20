@@ -222,6 +222,24 @@ pub(super) struct GroupMask {
     pub radii: [f32; 4],
     pub radial: Option<RadialMask>,
 }
+impl GroupMask {
+    // With equal radii each scanline's distance is monotone away from the
+    // centre. Test the extreme pixel centres with the same AA math as blend.
+    fn covers_span(&self, left: i32, right: i32, y: i32) -> bool {
+        self.radial.is_none()
+            && self.inverse.is_identity()
+            && self.radii == [self.radii[0]; 4]
+            && [left, right - 1].into_iter().all(|x| {
+                coverage::edge(distance_edges(
+                    self.edges,
+                    self.radii,
+                    x as f32 + 0.5,
+                    y as f32 + 0.5,
+                )) == 1.
+            })
+    }
+}
+
 struct Group {
     mask: Option<GroupMask>,
     bars: Option<Handle>,
@@ -1544,13 +1562,16 @@ impl Scene {
         let mut ancestors = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
         let mut bytes = 0;
+        // A uniform clear needs only one saved scanline, replayed on every row.
         let snapshot = |rect: Rect,
+                        uniform: bool,
                         pixels: &[u32],
                         resources: &mut backend::Software,
                         stats: &mut Stats,
                         bytes: &mut usize|
          -> Result<Vec<u32>, Error> {
             let [l, t, r, b] = rect.edges();
+            let b = if uniform { t + 1 } else { b };
             let count = (r - l) as usize * (b - t) as usize;
             *bytes += count * 4;
             if *bytes > 128_000_000 {
@@ -1566,10 +1587,14 @@ impl Scene {
         };
         let mut pending: Option<(Rect, GroupMask, usize)> = None;
         let mut inset: Option<(Handle, Rect)> = None;
+        // Only propagate the clear through commands proven to leave it intact.
+        // Inset shadows and closing groups can draw before the next command.
+        let mut clear = true;
         for index in first..=commands.len() {
             if index < skip {
                 continue;
             }
+            let mut pristine = std::mem::take(&mut clear) && inset.is_none();
             // Finish the previous background before opening its child clip or
             // restoring an enclosing opacity group.
             if let Some((h, rect)) = inset.take() {
@@ -1583,6 +1608,7 @@ impl Scene {
                 .is_some_and(|g| g.end <= index || index == commands.len())
             {
                 let g = groups.pop().unwrap();
+                pristine &= g.bars.is_none() && g.outline.is_none();
                 if let Some(h) = g.bars {
                     self.paint_bars(h, area)
                 }
@@ -1653,14 +1679,27 @@ impl Scene {
                 if let Some((rect, back, opacity)) = g.backdrop {
                     let [l, t, r, b] = rect.edges();
                     bytes -= back.len() * 4;
+                    // No command in this group changed the clear. Its saved
+                    // background and foreground are therefore identical.
+                    if pristine {
+                        resources.recycle(back);
+                        continue;
+                    }
                     let alpha = (opacity * 255.).round() as u32;
-                    for (j, background) in (t..b).zip(back.chunks_exact((r - l) as usize)) {
+                    for (j, background) in (t..b).zip(back.chunks_exact((r - l) as usize).cycle()) {
                         let row = j as usize * stride;
                         let foreground = &mut self.pixels[row + l as usize..row + r as usize];
                         if let Some(mask) = &g.mask {
+                            if opacity == 1. && mask.covers_span(l, r, j) {
+                                continue;
+                            }
                             for (i, (dst, &old)) in
                                 foreground.iter_mut().zip(background).enumerate()
                             {
+                                // Mask coverage cannot change an unchanged RGB pixel.
+                                if *dst == old {
+                                    continue;
+                                }
                                 let mut p =
                                     sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
                                 mask.inverse.map_point(&mut p);
@@ -1710,7 +1749,7 @@ impl Scene {
                     }
                     continue;
                 }
-                let back = snapshot(rect, &self.pixels, resources, stats, &mut bytes)?;
+                let back = snapshot(rect, pristine, &self.pixels, resources, stats, &mut bytes)?;
                 groups.push(Group {
                     mask: Some(mask),
                     bars: None,
@@ -1857,7 +1896,8 @@ impl Scene {
                 let backdrop = if (node.opacity < 1. || mask.is_some())
                     && let Some(rect) = region.intersection(area)
                 {
-                    let back = snapshot(rect, &self.pixels, resources, stats, &mut bytes)?;
+                    let back =
+                        snapshot(rect, pristine, &self.pixels, resources, stats, &mut bytes)?;
                     Some((rect, back, node.opacity))
                 } else {
                     None
@@ -1996,11 +2036,15 @@ impl Scene {
                 .arc_bounds()
                 .and_then(|bounds| bounds.intersection(node.shadow_clip?))
                 .map_or(cmd.clip, |r| cmd.clip.bounding_box(r));
+            let pristine = pristine && node.shadows().is_empty();
             let Some(clip) = paint_clip.intersection(area) else {
+                // An off-damage command with no shadows left the clear untouched.
+                clear = pristine;
                 continue;
             };
             let n = node;
             if !n.native && matches!(n.visual, Visual::Empty) && n.editor.is_none() {
+                clear = pristine;
                 continue;
             }
             let text_border = n.text_border();
@@ -2296,8 +2340,9 @@ impl Scene {
                 && !n.native
                 && n.editor.is_none()
             {
-                if cmd.node.1 != self.root || base.is_none() {
-                    let rgb = solid(ink, self.accent);
+                let rgb = solid(ink, self.accent);
+                clear = pristine && rgb == base.unwrap_or(background);
+                if !clear && (cmd.node.1 != self.root || base.is_none()) {
                     let [l, t, r, b] = clip.edges();
                     for j in t..b {
                         let row = j as usize * stride;
@@ -2341,7 +2386,8 @@ impl Scene {
                     self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer;
                 }
                 if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {
-                    layer.paint(&mut self.pixels, stride, clip, [x + left, y + top]);
+                    let touched = layer.paint(&mut self.pixels, stride, clip, [x + left, y + top]);
+                    clear = pristine && !text_border && !touched;
                     stats.painted += 1;
                     if let Some(t) = text_start {
                         stats.text_paint_time += t.elapsed();
@@ -2356,6 +2402,10 @@ impl Scene {
             let [x, y, _, _] = local.edges();
             #[cfg(windows)]
             let Some(clip) = clip.intersection(fringe.unwrap_or(cmd.bounds)) else {
+                // A layer's inherited clip can cover the entire window even
+                // when its raster box misses the damage. Editors and text
+                // borders may already have painted underneath this layer.
+                clear = pristine && panel.is_none() && self.nodes[&cmd.node.1].editor.is_none();
                 continue;
             };
             let density = self.prepare_layer(cmd, local, transformed, focused, stats, true)?;
@@ -2769,6 +2819,40 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn span_shortcut_only_accepts_fully_covered_pixels() {
+        use super::{GroupMask, Transform, coverage, distance_edges};
+        for radius in [0., 0.25, 1., 4.75, 14., 100.] {
+            for phase in [-0.75, 0., 0.125, 0.5] {
+                let mut mask = GroupMask {
+                    inverse: Transform::identity(),
+                    edges: [phase, 0.25, 29. + phase, 18.75],
+                    radii: [radius; 4],
+                    radial: None,
+                };
+                for y in 0..21 {
+                    for left in 0..32 {
+                        let mut full = true;
+                        for x in left..32 {
+                            full &= coverage::edge(distance_edges(
+                                mask.edges,
+                                mask.radii,
+                                x as f32 + 0.5,
+                                y as f32 + 0.5,
+                            )) == 1.;
+                            assert_eq!(mask.covers_span(left, x + 1, y), full);
+                        }
+                    }
+                }
+                mask.inverse = Transform::from_translate(0.5, 0.);
+                assert!(!mask.covers_span(10, 15, 9));
+                mask.inverse = Transform::identity();
+                mask.radii[0] += 1.;
+                assert!(!mask.covers_span(10, 15, 9));
+            }
+        }
+    }
+
     #[test]
     fn mesh_quantization_respects_grid_boundaries() {
         for code in 0..255 {

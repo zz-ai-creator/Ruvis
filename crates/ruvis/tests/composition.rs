@@ -33,19 +33,59 @@ fn opacity_flattens_overlapping_children_once() {
         .unwrap();
     s.set_opacity(group, 0.5).unwrap();
     let stats = s.render().unwrap();
-    assert_eq!(stats.composition_bytes, 60 * 40 * 4);
+    // The untouched clear requires one saved row, including partial damage below.
+    assert_eq!(stats.composition_bytes, 60 * 4);
     assert_eq!(s.pixels()[2015], 0xff7f7f);
     assert_eq!(s.pixels()[2035], 0x7f7fff);
     assert_eq!(s.pixels()[2035], s.pixels()[2055]);
     assert_eq!(s.render().unwrap().composition_bytes, 0);
     s.set_opacity(b, 0.5).unwrap();
     // Only the outer group needs a backdrop. The leaf blends directly.
-    assert_eq!(s.render().unwrap().composition_bytes, 40 * 40 * 4);
+    assert_eq!(s.render().unwrap().composition_bytes, 40 * 4);
     assert_eq!(s.pixels()[2035], 0xbf7fbf);
     s.set_opacity(group, 0.).unwrap();
     s.render().unwrap();
     assert!(s.pixels().iter().all(|c| *c == 0xffffff));
     assert_eq!(s.set_opacity(group, f32::NAN), Err(Error::Invalid));
+}
+#[test]
+fn opacity_keeps_distinct_rows_after_a_partial_fill() {
+    let mut scene = Scene::new(40, 40, 1.).unwrap();
+    scene
+        .append(scene.root(), at(0., 20., 40., 20.), panel(0xff0000))
+        .unwrap();
+    let group = scene
+        .append(scene.root(), at(0., 0., 40., 40.), Visual::Empty)
+        .unwrap();
+    scene
+        .append(group, at(0., 0., 40., 40.), panel(0x0000ff))
+        .unwrap();
+    scene.set_opacity(group, 0.5).unwrap();
+    let stats = scene.render().unwrap();
+    assert_eq!(stats.composition_bytes, 40 * 40 * 4);
+    assert_eq!(scene.pixels()[10 * 40 + 10], 0x7f7fff);
+    assert_eq!(scene.pixels()[30 * 40 + 10], 0x7f0080);
+}
+#[test]
+fn repeated_multicolor_rows_preserve_both_columns() {
+    let mut scene = Scene::new(40, 40, 1.).unwrap();
+    scene
+        .append(scene.root(), at(20., 0., 20., 40.), panel(0xff0000))
+        .unwrap();
+    let group = scene
+        .append(scene.root(), at(0., 0., 40., 40.), Visual::Empty)
+        .unwrap();
+    scene
+        .append(group, at(0., 0., 40., 40.), panel(0x0000ff))
+        .unwrap();
+    scene.set_opacity(group, 0.5).unwrap();
+    let stats = scene.render().unwrap();
+    // A previous panel changed half the width. Do not infer equal rows from the pixels.
+    assert_eq!(stats.composition_bytes, 40 * 40 * 4);
+    for row in scene.pixels().chunks_exact(40) {
+        assert_eq!(row[10], 0x7f7fff);
+        assert_eq!(row[30], 0x7f0080);
+    }
 }
 #[test]
 fn gradient_tracks_accent_and_transparency() {
