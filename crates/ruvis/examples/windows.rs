@@ -5,6 +5,14 @@ use ruvis::{
 };
 use std::{cell::Cell, rc::Rc};
 fn main() {
+    if std::env::args().any(|arg| arg == "--idle-close") {
+        let scene = Scene::new(320, 200, 1.).unwrap();
+        let mut spec = WindowSpec::new("Ruvis idle close", scene);
+        spec.presented = Box::new(|_, _, _| eprintln!("presented"));
+        run_windows(vec![spec]).unwrap();
+        eprintln!("returned");
+        return;
+    }
     let seen = Rc::new(Cell::new(0u8));
     let mut specs = vec![];
     let activations = Rc::new(Cell::new(0));

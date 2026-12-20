@@ -152,6 +152,13 @@ impl FrameGate {
         self.last = Some(now);
     }
 }
+// On Windows winit 0.30 waits after AboutToWait before checking the exit
+// flag. The final client may already be gone, with no more messages to wake it.
+fn exit_before_wait(e: &ActiveEventLoop) {
+    #[cfg(windows)]
+    e.set_control_flow(ControlFlow::Poll);
+    e.exit();
+}
 fn client_size(w: f32, h: f32, scale: Option<f32>) -> winit::dpi::Size {
     let logical = LogicalSize::new(w, h);
     match scale {
@@ -488,7 +495,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             #[cfg(windows)]
             if self.targets.closing {
                 if self.targets.ready() && self.wake.1.is_none() {
-                    e.exit();
+                    exit_before_wait(e);
+                    return;
                 }
                 if let Some(t) = pending {
                     e.set_control_flow(ControlFlow::WaitUntil(t));

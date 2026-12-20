@@ -476,7 +476,7 @@ impl ApplicationHandler<Message> for Windows {
             }
         }
         if self.clients.iter().all(Option::is_none) {
-            e.exit();
+            exit_before_wait(e);
             return;
         }
         let mut deadline = None;
