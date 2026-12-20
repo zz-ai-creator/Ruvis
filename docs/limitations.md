@@ -194,6 +194,12 @@ Ruvue maps ordinary text border radii through `Decoration.radii`. In `tools/css-
 
 `Visual::Text` has no independent solid box fill. The software border path uses a transparent interior. Verify a borderless text box with padding and a contrasting background against a panel of the same size. Check glyph color, corner clipping, dynamic fill changes and clearing without altering text measurement. Keep host diagnostics until supported.
 
+**Software layer backgrounds exceed their box (CSS-43, open)**
+
+Related to CSS-38. In 0.2.3, apply a solid blue `LayerStyle` background to a 200 × 40 text box and enable visible overflow on both axes. In Ruvue's `tools/css-compat/text_bound.py` capture `target/css-text-bound/required-0.png`, all 28,800 pixels in the rightmost 120 columns of the 320 × 240 viewport are blue, outside every text box.
+
+In `ui/layers.rs`, `paint_effects` samples the whole intersection of damage and `cmd.clip`. It computes UV from `cmd.bounds` but does not reject out-of-box samples. Solid fills return their color at every coordinate. Prioritize bounding the background pass independently of subtree compositing. Verify solid and gradient fills on text and panels, partial redraw, replacement and clearing. Keep escaped child content visible and neighboring pixels unchanged. GPU behavior is unverified.
+
 **Conic backgrounds and radial masks (CSS-39, partial)**
 
 Software Scene layers support `Field::Conic` backgrounds and a `Field::Radial` alpha mask via `Scene::set_layer_style`. Explicit GPU rendering rejects this layer style. Coordinates are normalized independently by axis. Angles start on positive X and increase clockwise in turns. Stops require 2–256 strictly increasing positions in [0, 1]. A single revolution does not implement arbitrary repeating periods or coincident hard stops. Canvas2D and retained Drawing brushes accept `Gradient::conic` in radians. Scene also supports a circular two-stop subtree mask via `set_radial_mask` on software and GLES.

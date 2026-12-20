@@ -194,6 +194,12 @@ Ruvue 已通过 `Decoration.radii` 映射普通文字边框圆角。据 `tools/c
 
 `Visual::Text` 缺少独立的盒背景色接口，软件边框绘制路径使用透明底色。用有内边距、无边框、背景与文字颜色对比鲜明的文字盒和同尺寸面板对照。核查字形颜色、圆角裁剪、动态换色及清除，确保文字测量不变。支持前保留宿主诊断。
 
+**软件图层背景越过盒边界（CSS-43，待解决）**
+
+关联 CSS-38。0.2.3 中为 200 × 40 文字盒设置纯蓝色 `LayerStyle` 背景并开启双轴可见溢出。核对 Ruvue 的 `tools/css-compat/text_bound.py` 截图 `target/css-text-bound/required-0.png`，320 × 240 视口最右侧 120 列全部位于文字盒外，28800 个像素均为蓝色。
+
+`ui/layers.rs` 的 `paint_effects` 遍历损伤区域与 `cmd.clip` 的交集，按 `cmd.bounds` 计算 UV 后未剔除盒外采样。纯色填充对任意坐标均返回该颜色。优先单独限制背景绘制范围，保留子树合成范围。复测文字和面板的纯色及渐变、局部重绘、替换与清除，断言溢出子项仍可见且相邻像素不变。GPU 路径待核实。
+
 **圆锥渐变背景与径向遮罩（CSS-39，部分支持）**
 
 软件 Scene 可通过 `Scene::set_layer_style` 设置 `Field::Conic` 背景和 `Field::Radial` 透明度遮罩。显式 GPU 渲染拒绝该图层样式。坐标按两轴分别归一化，角度从 X 正轴起顺时针以圈计。色标限 2 至 256 个，位置须在 [0, 1] 内严格递增。单圈环绕无法直接表达任意重复周期和同位置硬切色标。Canvas2D 和保留式 Drawing 的画刷可用弧度指定 `Gradient::conic`。Scene 的 `set_radial_mask` 在软件和 GLES 下均支持对子树应用圆形双停点遮罩。
