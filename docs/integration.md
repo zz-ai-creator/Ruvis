@@ -16,6 +16,10 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | multiline | 1 | `text_area`, `Edit::Up/Down`, `place_caret_at` | Wrapped rows, selection, IME and history. |
 | scene-collection | 1 | `set_paint_only_updates`, `set_collection_pruning`, both enabled by default | Skip layout for paint-only changes and descendants of persistently empty hard clips. Retain node identity and layout. See `Stats::collected` and `Stats::culled_roots` with render timing enabled. |
 | scroll-xy | 1 | `scroll_axes`, `scroll_xy`, `wheel_xy`, `reveal` | `horizontal_range`, `scrollbars`. |
+| click-settings | 1 | `double_click_settings`, `set_double_click_settings` | Windows desktop queries system time and half the double-click rectangle per axis. Other hosts default to 450 ms and 4 physical pixels per axis. Pass `None` to reset. |
+| pointer-group-gestures | 1 | `set_pointer_click` and `listen_gesture` | Enabled pointer groups accept Double on second press and Context on secondary press without keyboard focus. Coordinates are physical client pixels. |
+| scroll-events | 1 | `listen_scroll`, `unlisten` | Net logical XY changes after layout, before paint. Multiple writes coalesce. Range-only changes do not fire. Removing the range resets offsets to zero. |
+| frame-callbacks | 1 | `request_frame`, `cancel_frame`, `frame_pending` | Once before layout with a shared timestamp. Nested requests wait for the next render. Removing the owner cancels pending work. Desktop schedules visible windows automatically. Custom hosts must drive rendering. Delivery does not acknowledge presentation. |
 | list-navigation | 1 | [Direct navigation](lists.md#direct-navigation) by index or key | Last measured viewport or deferred until first positive height. |
 | keyed-list | 1 | `keyed_list`, `update_keyed` | `keyed_row` returns mounted identities. |
 | overlay-stack | 1 | `overlay(owner, w, h, visual, modal, side)` | `active_popup`, `dismiss`. |

@@ -54,7 +54,9 @@ pub use surface::{
 };
 #[cfg(all(feature = "texture-d3d11", windows))]
 pub use texture_surface::*;
+mod callbacks;
 mod grid;
+pub use callbacks::*;
 mod route;
 mod rows;
 pub use grid::{GridAxis, GridCell, GridRange, GridStyle, VirtualGrid};
@@ -620,6 +622,7 @@ pub struct Scene {
     ))]
     gpu_budget: gpu::GpuBudget,
     wrapped: std::collections::HashSet<NodeId>,
+    callbacks: callbacks::Callbacks,
     router: route::Router,
     appearance: Appearance,
     trace: contract::Trace,
@@ -713,6 +716,7 @@ impl Scene {
             hint_closed: None,
             hint_escape: false,
             clear_on_dismiss: None,
+            callbacks: Default::default(),
             router: Default::default(),
             grids: Default::default(),
             devices: Default::default(),
@@ -927,6 +931,7 @@ impl Scene {
             self.grid_drag = None;
         }
         self.rows.remove(&h);
+        self.callbacks.remove(h);
         self.scrolls.remove(&h);
         for child in self.layout.children(h.1).unwrap() {
             self.remove(Handle(self.id, child))?
@@ -1907,6 +1912,7 @@ impl Scene {
             self.redraw_all();
         }
         let mut stats = Stats::default();
+        self.run_frames();
         let start = self.render_timing.then(std::time::Instant::now);
         if self.render_timing {
             self.culled = 0;
@@ -1927,6 +1933,7 @@ impl Scene {
         if let Some(t) = start {
             stats.layout_time = t.elapsed();
         }
+        self.notify_scroll();
         if !self.effects.is_empty() && self.damage.pending().is_some() {
             self.invalidate_layers();
         }

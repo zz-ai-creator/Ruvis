@@ -710,7 +710,7 @@ impl Scene {
         }
         Ok(())
     }
-    fn pointer_group(&self, h: Handle) -> bool {
+    pub(super) fn pointer_group(&self, h: Handle) -> bool {
         self.input.pointer_click.contains(&h)
             && self.input_scope(h)
             && !self.hidden(h)

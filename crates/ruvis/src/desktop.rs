@@ -493,6 +493,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                 return;
             }
             let ticked = self.scene.tick(now) > 0;
+            self.gate.pending |= self.scene.frame_pending();
             let (request, next) = self.gate.poll(now);
             if ticked || request {
                 w.request_redraw();

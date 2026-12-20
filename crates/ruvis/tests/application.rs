@@ -2348,3 +2348,59 @@ fn viewport_layer_survives_hidden_owner_but_not_disposal() {
     s.remove(owner).unwrap();
     assert_eq!(s.active_popup(), None);
 }
+
+#[test]
+fn pointer_group_gestures_require_opt_in_and_active_scope() {
+    let mut s = Scene::new(240, 100, 1.).unwrap();
+    let g = s.append(s.root(), at(0., 0., 200., 80.), panel()).unwrap();
+    let c = s.append(g, at(100., 4., 80., 30.), panel()).unwrap();
+    s.control(g, "", Role::Group).unwrap();
+    s.control(c, "Child", Role::Button).unwrap();
+    s.render().unwrap();
+    let events = Rc::new(RefCell::new(vec![]));
+    let out = events.clone();
+    s.on_gesture(g, move |h, e| {
+        out.borrow_mut().push((h, e.clone()));
+        true
+    })
+    .unwrap();
+    assert!(!s.gesture(g, Gesture::Context(8, 9)));
+    s.set_pointer_click(g, true).unwrap();
+    let t = Instant::now();
+    for e in [
+        Input::Down(8, 9),
+        Input::Up(8, 9),
+        Input::Down(8, 9),
+        Input::Up(8, 9),
+    ] {
+        s.dispatch_at(e, t);
+    }
+    assert!(s.gesture(s.hit_test(8, 9).unwrap(), Gesture::Context(8, 9)));
+    assert_eq!(s.focused(), None);
+    assert!(!s.gesture(g, Gesture::Shortcut("a".into(), false)));
+    s.on_gesture(c, |_, _| true).unwrap();
+    assert!(s.gesture(s.hit_test(125, 15).unwrap(), Gesture::Context(125, 15)));
+    s.set_disabled(c, true).unwrap();
+    assert_eq!(s.hit_test(125, 15), None);
+    s.set_disabled(g, true).unwrap();
+    assert!(!s.gesture(g, Gesture::Double(8, 9)));
+    s.set_disabled(g, false).unwrap();
+    s.set_pointer_click(g, false).unwrap();
+    assert!(!s.gesture(g, Gesture::Context(8, 9)));
+    s.set_pointer_click(g, true).unwrap();
+    let mut hidden = at(0., 0., 200., 80.);
+    hidden.display = taffy::Display::None;
+    s.apply(vec![Change::Layout(g, Box::new(hidden))]).unwrap();
+    s.render().unwrap();
+    assert!(!s.gesture(g, Gesture::Context(8, 9)));
+    s.apply(vec![Change::Layout(g, Box::new(at(0., 0., 200., 80.)))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(8, 9), Some(g));
+    s.modal_layer(g, panel()).unwrap();
+    assert!(!s.gesture(g, Gesture::Context(8, 9)));
+    assert_eq!(
+        *events.borrow(),
+        vec![(g, Gesture::Double(8, 9)), (g, Gesture::Context(8, 9))]
+    );
+}

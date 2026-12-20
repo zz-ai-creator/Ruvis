@@ -221,7 +221,7 @@ pub struct Shortcut {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct ListenerId {
     pub(super) owner: Handle,
-    serial: u64,
+    pub(super) serial: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -286,6 +286,9 @@ impl Scene {
         let h = id.owner;
         if h.0 != self.id {
             return false;
+        }
+        if self.callbacks.unsubscribe(id) {
+            return true;
         }
         let d = &mut self.devices;
         if let Some(list) = d.shortcuts.get_mut(&h)

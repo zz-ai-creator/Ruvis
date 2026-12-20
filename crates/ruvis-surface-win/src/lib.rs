@@ -213,3 +213,18 @@ pub fn prefers_reduced_motion() -> bool {
     };
     ok != 0 && enabled == 0
 }
+
+/// Current system double-click time and full rectangle dimensions in pixels.
+pub fn double_click_metrics() -> (u32, [u32; 2]) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+    // SAFETY: All three queries take only scalar inputs and return values by copy.
+    unsafe {
+        (
+            GetDoubleClickTime(),
+            [
+                GetSystemMetrics(SM_CXDOUBLECLK).max(0) as u32,
+                GetSystemMetrics(SM_CYDOUBLECLK).max(0) as u32,
+            ],
+        )
+    }
+}

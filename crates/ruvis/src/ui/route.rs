@@ -1,6 +1,5 @@
 use super::clock::Instant;
 use super::*;
-use std::time::Duration;
 /// Higher-level actions delivered to the target then ancestors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gesture {
@@ -40,6 +39,7 @@ type KeyListener = Box<dyn FnMut(Handle, &KeyInput) -> bool>;
 type Listener = Box<dyn FnMut(Handle, &Gesture) -> bool>;
 #[derive(Default)]
 pub(super) struct Router {
+    clicks: Option<DoubleClickSettings>,
     resizing: Option<resize::Drag>,
     listeners: HashMap<Handle, (ListenerId, Listener)>,
     keys: HashMap<Handle, (ListenerId, KeyListener)>,
@@ -48,6 +48,20 @@ pub(super) struct Router {
     bar: Option<(Handle, usize, f32, f64)>,
 }
 impl Scene {
+    /// Override platform settings, or pass None to resume platform defaults.
+    pub fn set_double_click_settings(&mut self, settings: Option<DoubleClickSettings>) {
+        if self.router.clicks != settings {
+            self.router.last = None;
+            self.router.clicks = settings;
+        }
+    }
+    /// Effective mouse thresholds in physical pixels and elapsed time.
+    pub fn double_click_settings(&self) -> DoubleClickSettings {
+        self.router
+            .clicks
+            .unwrap_or_else(DoubleClickSettings::system)
+    }
+
     /// Replace a keyboard listener. Return true to consume the event before
     /// built-in editing, shortcuts, scrolling and activation.
     pub fn on_key(
@@ -151,7 +165,11 @@ impl Scene {
         self.gesture_owner(target, event).is_some()
     }
     fn gesture_owner(&mut self, target: Handle, event: Gesture) -> Option<Handle> {
-        if target != self.root() && (!self.eligible(target) || self.nodes[&target.1].disabled) {
+        let group = matches!(event, Gesture::Double(..) | Gesture::Context(..))
+            && self.pointer_group(target);
+        if target != self.root()
+            && (!(group || self.eligible(target)) || self.nodes[&target.1].disabled)
+        {
             return None;
         }
         let mut id = Some(target.1);
@@ -301,9 +319,11 @@ impl Scene {
                     }
                     self.router.press = Some((h, x, y, None));
                     if self.router.last.is_some_and(|(last, time, a, b)| {
+                        let settings = self.double_click_settings();
                         last == h
-                            && clock::since(now, time) <= Duration::from_millis(450)
-                            && x.abs_diff(a).max(y.abs_diff(b)) <= 4
+                            && clock::since(now, time) <= settings.interval
+                            && x.abs_diff(a) <= settings.radius[0]
+                            && y.abs_diff(b) <= settings.radius[1]
                     }) {
                         self.router.last = None;
                         self.gesture(h, Gesture::Double(x, y));

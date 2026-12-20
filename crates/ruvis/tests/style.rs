@@ -413,6 +413,10 @@ fn independent_axes_and_reserved_scrollbar_space() {
     v.scrollbar_width = 8.;
     let h = s.append(s.root(), v, panel()).unwrap();
     let child = s.append(h, at(0., 0., 150., 130.), panel()).unwrap();
+    let observed = std::rc::Rc::new(std::cell::Cell::new([0., 0.]));
+    let output = observed.clone();
+    s.listen_scroll(h, move |event| output.set(event.offset))
+        .unwrap();
     for (x, y) in [(true, false), (false, true), (true, true)] {
         s.set_scroll_axes(h, x, y, false).unwrap();
         s.render().unwrap();
@@ -427,6 +431,10 @@ fn independent_axes_and_reserved_scrollbar_space() {
         assert_eq!(s.scroll_range(h).unwrap().1, if y { 58. } else { 0. });
         s.scroll_xy(h, 100., 100.).unwrap();
         s.render().unwrap();
+        assert_eq!(
+            observed.get(),
+            [if x { 58. } else { 0. }, if y { 58. } else { 0. }]
+        );
         let edges = s.bounds(child).unwrap().unwrap().edges();
         assert_eq!(
             &edges[..2],
@@ -436,6 +444,7 @@ fn independent_axes_and_reserved_scrollbar_space() {
     s.set_scroll_axes(h, false, false, false).unwrap();
     s.render().unwrap();
     assert_eq!(s.scroll_range(h), None);
+    assert_eq!(observed.get(), [0., 0.]);
     assert_eq!(s.bounds(child).unwrap().unwrap().edges(), [0, 0, 150, 130]);
 }
 

@@ -314,3 +314,107 @@ fn deferred_list_navigation_coalesces_and_respects_manual_scroll() {
     s.render().unwrap();
     assert_eq!(s.virtual_rows(second).unwrap().0, 0);
 }
+
+#[test]
+fn frame_batch_is_scoped_cancelable_and_uses_one_timestamp() {
+    let mut s = Scene::new(200, 200, 1.).unwrap();
+    let v = viewport(&mut s);
+    let now = Instant::now();
+    s.set_clock_time(Some(now));
+    let pending = Rc::new(Cell::new(None));
+    let token = pending.clone();
+    let done = Rc::new(Cell::new(false));
+    let mark = done.clone();
+    s.request_frame(s.root(), move |scene, t| {
+        assert_eq!(t, now);
+        assert!(scene.cancel_frame(token.get().unwrap()));
+        scene.remove(v).unwrap();
+        scene.set_clock_time(Some(now + Duration::from_secs(1)));
+        scene
+            .request_frame(scene.root(), move |_, next| {
+                assert_eq!(next, now + Duration::from_secs(1));
+                mark.set(true);
+            })
+            .unwrap();
+    })
+    .unwrap();
+    let id = s
+        .request_frame(s.root(), |_, _| panic!("cancelled"))
+        .unwrap();
+    pending.set(Some(id));
+    s.request_frame(v, |_, _| panic!("removed")).unwrap();
+    s.request_frame(s.root(), move |_, t| assert_eq!(t, now))
+        .unwrap();
+    assert!(!Scene::new(10, 10, 1.).unwrap().cancel_frame(id));
+    s.render().unwrap();
+    assert!(s.frame_pending() && !done.get());
+    assert!(!s.cancel_frame(id));
+    s.render().unwrap();
+    assert!(done.get() && !s.frame_pending());
+    assert!(s.request_frame(v, |_, _| {}).is_err());
+}
+
+#[test]
+fn scroll_observers_coalesce_seek_wheel_and_clamping() {
+    use ruvis::ui::ListAlign;
+    let mut s = Scene::new(400, 300, 2.).unwrap();
+    let v = viewport(&mut s);
+    let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = log.clone();
+    let id = s
+        .listen_scroll(v, move |e| out.borrow_mut().push(e))
+        .unwrap();
+    let other = s.listen_scroll(v, |_| panic!("detached")).unwrap();
+    assert!(s.unlisten(other));
+    s.virtual_list(v, 100, 20., row).unwrap();
+    s.scroll_to_index(v, 10, ListAlign::Start).unwrap();
+    s.render().unwrap();
+    assert_eq!(log.borrow()[0].offset, [0., 200.]);
+    s.scroll_to(v, 400.).unwrap();
+    s.wheel(20, 20, 40.);
+    s.render().unwrap();
+    s.render().unwrap();
+    assert_eq!(log.borrow().len(), 2);
+    assert_eq!(log.borrow()[1].previous, [0., 200.]);
+    assert_eq!(log.borrow()[1].offset, [0., 440.]);
+    s.scroll_to(v, 99999.).unwrap();
+    s.render().unwrap();
+    assert_eq!(log.borrow()[2].offset, [0., 1900.]);
+    s.remove(v).unwrap();
+    assert!(!s.unlisten(id));
+    s.render().unwrap();
+}
+
+#[test]
+fn double_press_uses_time_and_separate_physical_radii() {
+    use ruvis::ui::{DoubleClickSettings, Gesture};
+    for (dt, x, y, ok) in [
+        (101, 0, 0, false),
+        (100, 2, 6, true),
+        (99, 3, 0, false),
+        (99, 0, 7, false),
+    ] {
+        let mut s = Scene::new(400, 300, 2.).unwrap();
+        let v = viewport(&mut s);
+        s.control(v, "Test", Role::Button).unwrap();
+        s.render().unwrap();
+        s.set_double_click_settings(Some(DoubleClickSettings {
+            interval: Duration::from_millis(100),
+            radius: [2, 6],
+        }));
+        let seen = Rc::new(Cell::new(false));
+        let out = seen.clone();
+        s.on_gesture(v, move |_, g| {
+            out.set(*g == Gesture::Double(10 + x, 10 + y));
+            true
+        })
+        .unwrap();
+        let t = Instant::now();
+        s.dispatch_at(Input::Down(10, 10), t);
+        s.dispatch_at(Input::Up(10, 10), t);
+        s.dispatch_at(Input::Down(10 + x, 10 + y), t + Duration::from_millis(dt));
+        assert_eq!(seen.get(), ok);
+        s.set_double_click_settings(None);
+        assert_eq!(s.double_click_settings(), DoubleClickSettings::system());
+    }
+}

@@ -16,6 +16,10 @@
 | multiline | 1 | `text_area`、`Edit::Up/Down`、`place_caret_at` | 折行、选区、组合输入与历史 |
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
+| click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
+| pointer-group-gestures | 1 | `set_pointer_click`、`listen_gesture` | 启用指针点击的组在第二次按下时收到 Double，右键按下时收到 Context。坐标为客户区物理像素，组不获得键盘焦点。 |
+| scroll-events | 1 | `listen_scroll`、`unlisten` | 布局后绘制前合并两个轴的逻辑偏移变化。仅范围变化不通知，移除滚动范围后偏移归零。 |
+| frame-callbacks | 1 | `request_frame`、`cancel_frame`、`frame_pending` | 布局前执行一次，同批共享时间戳。嵌套请求延至下一次渲染，移除所属节点时取消。桌面可见窗口自动调度，自定义宿主需主动驱动。回调不保证已呈现。 |
 | list-navigation | 1 | [按索引或键直接定位](lists.zh-CN.md#直接定位) | 使用最近测得的视口高度，无正高度时延后定位。 |
 | keyed-list | 1 | `keyed_list`、`update_keyed` | `keyed_row` 查询已挂载行 |
 | overlay-stack | 1 | `overlay(owner, w, h, visual, modal, side)` | `active_popup`、`dismiss` |
