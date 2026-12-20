@@ -1,0 +1,52 @@
+name: Hardware rendering
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Dedicated GPU runner with an interactive desktop
+        type: choice
+        required: true
+        options: [Windows, Linux, macOS]
+permissions:
+  contents: read
+jobs:
+  angle:
+    runs-on: [self-hosted, "${{ inputs.platform }}", ruvis-gpu]
+    timeout-minutes: 35
+    env:
+      RUVIS_PROBE_LAVAPIPE: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked -p ruvis --features gles --example platform_probe
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+        with:
+          chrome-version: '131.0.6778.204'
+      - if: runner.os == 'Windows'
+        run: Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion
+      - if: runner.os == 'macOS'
+        run: system_profiler SPDisplaysDataType
+      - if: runner.os == 'Linux'
+        run: |
+          vulkaninfo --summary
+          loader=$(ldconfig -p | awk '/libvulkan.so.1 .*x86-64/ {print $NF; exit}')
+          test -f "$loader"
+          for name in libvulkan.so.1 libvulkan.so; do
+            ln -sf "$loader" "target/debug/examples/$name"
+          done
+      - run: python tools/platform/stage.py "${{ steps.chrome.outputs.chrome-path }}" target/debug/examples
+      - shell: bash
+        run: |
+          set -eo pipefail
+          failed=0
+          target/debug/examples/platform_probe 2>&1 | tee renderer.log || failed=1
+          target/debug/examples/platform_probe --window 2>&1 | tee -a renderer.log || failed=1
+          exit "$failed"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hardware-${{ inputs.platform }}-${{ github.sha }}
+          path: renderer.log

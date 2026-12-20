@@ -1,4 +1,4 @@
-name: Platform rendering
+name: Release platforms
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -10,6 +10,11 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
         backend: [desktop, gles]
         device: [default]
+        exclude:
+          - os: windows-latest
+            backend: gles
+          - os: ubuntu-latest
+            backend: gles
         include:
           - os: ubuntu-latest
             backend: gles
@@ -30,8 +35,6 @@ jobs:
         with:
           # Only native libraries from this archive are used by the probe.
           chrome-version: '131.0.6778.204'
-      - if: matrix.backend == 'gles' && runner.os == 'Windows'
-        run: Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion
       - if: matrix.backend == 'gles' && runner.os == 'macOS'
         run: system_profiler SPDisplaysDataType
       - if: matrix.backend == 'gles' && runner.os == 'Linux'
@@ -64,6 +67,21 @@ jobs:
         with:
           name: ${{ matrix.os }}-${{ matrix.backend }}-${{ matrix.device || 'default' }}
           path: renderer.log
+  gles-build:
+    name: GLES compile and link (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev
+      - run: cargo check --locked -p ruvis --features gles --example platform_probe
+      - run: cargo build --locked -p ruvis --features gles --example platform_probe
   browser:
     runs-on: ubuntu-latest
     steps:

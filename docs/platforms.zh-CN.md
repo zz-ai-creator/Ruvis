@@ -44,6 +44,10 @@ cargo run --locked -p ruvis --example platform_probe --features gles -- --window
 
 两种模式都逐像素检查 160 × 96 的非对称场景。窗口模式等待呈现回调，并在 GLES 路径进行诊断读回。结果不包含桌面合成器的最终画面。
 
+常规发布要求同一提交的 API documentation 和 Release platforms 均通过。托管 Windows 和 Linux 检查并链接 GLES，三平台软件绘制、托管 macOS GLES、Linux CPU Vulkan 和两项浏览器测试仍实际运行。常规通过不代表硬件验收通过。
+
+在可信版本上手动触发[硬件专项](../.github/workflows/hardware.yml)，逐个平台选择带有 ruvis-gpu 和 Windows、Linux 或 macOS 标签的专用自托管运行器。需要交互桌面、Python 和 Bash，x86-64 Linux 还需系统 Vulkan 加载器和 vulkaninfo。保留离屏与窗口两次严格校验的渲染器日志。
+
 [平台工作流](../.github/workflows/platforms.yml) 使用测试浏览器中的配套库。Linux 还在程序旁提供系统 Vulkan 加载器的 `libvulkan.so.1` 和 `libvulkan.so` 链接。独立的 Lavapipe 检查只验证 CPU Vulkan。严格检查拒绝软件设备与回退。Apple 虚拟化设备的结果仅代表该设备。发布应用时另行准备运行库、许可声明和必要的签名。
 
 浏览器基础探针只验证矩形绘制和读回。真实场景、输入、字体和回退见 [WebAssembly 设置示例](web-settings.zh-CN.md)。
