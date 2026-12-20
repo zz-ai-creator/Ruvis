@@ -448,7 +448,7 @@ impl Scene {
         self.devices.pointers.insert(h, (id, Box::new(f)));
         Ok(id)
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "desktop-svg")]
     pub(crate) fn desktop_mouse(&mut self, phase: PointerPhase, x: i32, y: i32) -> bool {
         let id = u64::MAX;
         if phase == PointerPhase::Start {

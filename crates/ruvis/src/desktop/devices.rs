@@ -26,6 +26,9 @@ impl Clipboard for SystemClipboard {
             .map_err(|_| String::from("invalid clipboard data"))?;
         match data {
             Transfer::Text(t) => self.0.set_text(t),
+            #[cfg(not(feature = "clipboard-image"))]
+            Transfer::Image(..) => return Err("image clipboard support disabled".into()),
+            #[cfg(feature = "clipboard-image")]
             Transfer::Image(w, h, b) => self.0.set_image(arboard::ImageData {
                 width: w as usize,
                 height: h as usize,
@@ -47,6 +50,9 @@ impl Clipboard for SystemClipboard {
     fn read(&mut self, f: &str) -> Result<Transfer, String> {
         match f {
             "text/plain" => self.0.get_text().map(Transfer::Text),
+            #[cfg(not(feature = "clipboard-image"))]
+            "image/rgba8" => return Err("image clipboard support disabled".into()),
+            #[cfg(feature = "clipboard-image")]
             "image/rgba8" => self.0.get_image().map(|d| {
                 Transfer::Image(d.width as u32, d.height as u32, d.bytes.into_owned().into())
             }),

@@ -118,7 +118,7 @@ impl SurfaceTarget {
 pub(crate) type Callback = Arc<std::sync::Mutex<Box<dyn FnMut(Option<SurfaceTarget>) + Send>>>;
 /// Registration for a desktop presentation target.
 pub struct Surface {
-    #[cfg_attr(not(all(windows, feature = "desktop")), allow(dead_code))]
+    #[cfg_attr(not(all(windows, feature = "desktop-svg")), allow(dead_code))]
     pub(crate) callback: Callback,
 }
 impl Surface {

@@ -16,6 +16,16 @@ pub enum Encoding {
 }
 impl Encoding {
     pub(in crate::ui) fn encode(self, p: &Pixmap) -> Result<Vec<u8>, Error> {
+        #[cfg(not(feature = "image-codecs"))]
+        return match self {
+            Self::Png => p.encode_png().map_err(|_| Error::Image),
+            _ => Err(Error::Image),
+        };
+        #[cfg(feature = "image-codecs")]
+        self.encode_full(p)
+    }
+    #[cfg(feature = "image-codecs")]
+    fn encode_full(self, p: &Pixmap) -> Result<Vec<u8>, Error> {
         use image::{ExtendedColorType, ImageEncoder};
         let (w, h) = (p.width(), p.height());
         let mut out = Vec::new();

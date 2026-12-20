@@ -1,5 +1,5 @@
 use super::*;
-use resvg::tiny_skia::{self as sk, Transform};
+use resvg::tiny_skia::Transform;
 /// Reusable path construction and gradient primitives.
 pub use resvg::tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient as PathGradient, Paint, Path,
@@ -100,6 +100,13 @@ impl Image {
         if xml.starts_with(b"<") {
             return Self::svg(xml);
         }
+        #[cfg(not(feature = "image-codecs"))]
+        return Err(Error::Image);
+        #[cfg(feature = "image-codecs")]
+        Self::decode_extra(bytes)
+    }
+    #[cfg(feature = "image-codecs")]
+    fn decode_extra(bytes: &[u8]) -> Result<Self, Error> {
         let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|_| Error::Image)?;
@@ -110,7 +117,7 @@ impl Image {
             .into_rgba8();
         for (dst, c) in canvas.0.pixels_mut().iter_mut().zip(rgba.pixels()) {
             let [r, g, b, a] = c.0;
-            *dst = sk::ColorU8::from_rgba(r, g, b, a).premultiply()
+            *dst = resvg::tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply()
         }
         Ok(canvas.finish())
     }

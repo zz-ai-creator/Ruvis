@@ -738,7 +738,7 @@ impl Default for Fonts {
             #[cfg(windows)]
             lcd: Default::default(),
             system: None,
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "desktop-svg")]
             pending: None,
             shapes: VecDeque::new(),
             metrics: Default::default(),
@@ -787,7 +787,7 @@ pub(super) struct Fonts {
     pub(super) measure_work: Option<MeasureWork>,
     #[cfg(windows)]
     pub(super) lcd: lcd::Cache,
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "desktop-svg")]
     pending: Option<std::thread::JoinHandle<FontSystem>>,
     shapes: VecDeque<Shaped>,
     metrics: std::collections::HashMap<u64, MetricEntry>,
@@ -835,7 +835,7 @@ impl Fonts {
         {
             return Rc::clone(&hit.buffer);
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "desktop-svg")]
         if let Some(job) = self.pending.take() {
             self.system = job.join().ok();
         }
@@ -1315,7 +1315,7 @@ impl Fonts {
 }
 impl Scene {
     /// Start discovery while the native host is opening. Empty windows stay lazy.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "desktop-svg")]
     pub(crate) fn warm_fonts(&mut self) {
         if self.fonts.system.is_none()
             && self.fonts.pending.is_none()
@@ -1330,7 +1330,7 @@ impl Scene {
                 .ok();
         }
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "desktop-svg")]
     pub(crate) fn trim_window_caches(&mut self) {
         // Only derived data owned by this scene. Other windows may still
         // need shared image sources, font registrations and device objects.

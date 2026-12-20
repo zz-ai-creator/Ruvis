@@ -68,11 +68,11 @@ pub use clock::ClockId;
 
 /// Query the Windows desktop animation preference. Other builds default to motion.
 pub fn prefers_reduced_motion() -> bool {
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(all(windows, feature = "desktop-svg"))]
     {
         ruvis_surface_win::prefers_reduced_motion()
     }
-    #[cfg(not(all(windows, feature = "desktop")))]
+    #[cfg(not(all(windows, feature = "desktop-svg")))]
     {
         false
     }
@@ -345,11 +345,11 @@ pub struct Stats {
     /// Desktop draw entry through software present or GPU swap return.
     /// Includes resize and the frame hook. Excludes subsequent accessibility
     /// and IME updates. This does not measure display scanout.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "desktop-svg")]
     pub present_time: Option<std::time::Duration>,
     /// Oldest processed Wake::input enqueue through present return.
     /// Native input and Wake::update do not start this timer.
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "desktop-svg")]
     pub queued_latency: Option<std::time::Duration>,
     /// Number of intrinsic measurement callbacks, including multiple passes.
     pub measurements: usize,

@@ -9,10 +9,10 @@ pub mod texture;
 mod geometry;
 pub use geometry::{Damage, Rect};
 
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-svg")]
 extern crate std;
 /// Desktop event loop and software presentation.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "desktop-svg")]
 pub mod desktop;
 /// Retained views, layout, input and drawing.
 ///
@@ -29,6 +29,6 @@ pub mod desktop;
 ///    rendering, borrow [`Scene::pixels`](ui::Scene::pixels) until the next update.
 ///
 /// The UI dependency graph requires Rust 1.96 or later.
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-svg")]
 #[clippy::msrv = "1.96"]
 pub mod ui;
