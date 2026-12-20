@@ -799,3 +799,24 @@ fn pointer_group_drag_context_and_double_press_use_physical_edges() {
     s.pointer_move(30, 10);
     assert_eq!(s.dispatch(Input::Up(30, 10)), Some(h));
 }
+
+#[test]
+fn release_rechecks_dragover_before_drop() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let o = DragOffer::new(Transfer::Text("offer".into()), None).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.listen_drop(h, move |phase, p, _| {
+        out.borrow_mut().push(phase);
+        p[0] < 10
+    })
+    .unwrap();
+    assert!(s.drag_over(&o, [2, 2]));
+    assert!(!s.drop_offer(&o, [20, 2]));
+    assert!(!s.drag_over(&o, [20, 2]));
+    assert!(s.drop_offer(&o, [2, 2]));
+    use DropPhase::*;
+    assert_eq!(*log.borrow(), [Enter, Over, Leave, Enter, Over, Drop]);
+}
