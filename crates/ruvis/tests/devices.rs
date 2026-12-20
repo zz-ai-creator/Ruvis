@@ -1413,3 +1413,27 @@ fn pointer_exclusion_is_independent_of_keyboard_focus_and_capture() {
     s.remove(top).unwrap();
     assert_eq!(s.set_pointer_events(top, true), Err(Error::Stale));
 }
+
+#[test]
+fn environment_change_notifications() {
+    let mut s = Scene::new(300, 150, 1.).unwrap();
+    let actual = system_environment();
+    println!("{actual:?}");
+    #[cfg(all(windows, feature = "window"))]
+    assert!(actual.palette.is_some() && actual.forced_colors.is_some());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    s.on_system_environment(move |v| log.borrow_mut().push(v));
+    let mut a = actual;
+    a.forced_colors = Some(true);
+    assert!(s.set_system_environment(a));
+    assert!(!s.set_system_environment(a));
+    let mut b = a;
+    b.pointers = None;
+    b.forced_colors = Some(false);
+    assert!(s.set_system_environment(b));
+    assert_eq!(events.take(), [a, b]);
+    s.clear_system_environment();
+    assert!(s.set_system_environment(a));
+    assert!(events.borrow().is_empty());
+}

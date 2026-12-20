@@ -399,6 +399,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 self.wake.0.clone(),
             ));
         }
+        #[cfg(windows)]
+        {
+            ruvis_surface_win::watch_environment(window.as_ref());
+            self.scene.refresh_environment(true);
+        }
         window.set_visible(true);
         let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
         self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
@@ -459,6 +464,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         if core::mem::take(&mut self.visibility.resample) {
             self.scene.tick(started);
         }
+        #[cfg(windows)]
+        self.scene.refresh_environment(false);
         (self.before_render)(&mut self.scene);
         #[cfg(all(
             feature = "gles",

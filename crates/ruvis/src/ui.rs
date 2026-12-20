@@ -87,6 +87,8 @@ mod edit;
 mod input;
 mod selection;
 pub use devices::*;
+mod environment;
+pub use environment::*;
 mod intersection;
 pub use intersection::IntersectionGeometry;
 mod drag_effects;
@@ -674,6 +676,7 @@ pub struct Scene {
     preview: preview::Preview,
     callbacks: callbacks::Callbacks,
     router: route::Router,
+    environment: environment::State,
     appearance: Appearance,
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
@@ -758,6 +761,7 @@ impl Scene {
             surfaces: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             trace: Default::default(),
+            environment: Default::default(),
             appearance: Default::default(),
             input: Default::default(),
             effects: Default::default(),

@@ -228,3 +228,118 @@ pub fn double_click_metrics() -> (u32, [u32; 2]) {
         )
     }
 }
+
+static ENV_REV: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+/// Generation shared by all window observers.
+pub fn environment_revision() -> usize {
+    ENV_REV.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Monitor broadcasts on the owning thread without storing a pointer to Rust state.
+pub fn watch_environment(window: &impl HasWindowHandle) -> bool {
+    use windows_sys::Win32::{
+        Graphics::Gdi::InvalidateRect,
+        UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+    };
+    unsafe extern "system" fn receive(
+        hwnd: HWND,
+        msg: u32,
+        w: usize,
+        l: isize,
+        id: usize,
+        _: usize,
+    ) -> isize {
+        // SAFETY: comctl32 supplies live parameters on the window thread.
+        unsafe {
+            match msg {
+                WM_NCDESTROY => {
+                    RemoveWindowSubclass(hwnd, Some(receive), id);
+                }
+                WM_THEMECHANGED
+                | WM_SETTINGCHANGE
+                | WM_SYSCOLORCHANGE
+                | WM_DEVICECHANGE
+                | WM_INPUT_DEVICE_CHANGE => {
+                    ENV_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                _ => {}
+            }
+            DefSubclassProc(hwnd, msg, w, l)
+        }
+    }
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: callback has static lifetime and stores no reference to the window.
+    unsafe { SetWindowSubclass(h.hwnd.get() as HWND, Some(receive), 1, 0) != 0 }
+}
+
+/// High contrast, system RGB values, and optional mouse/touch pair.
+pub fn environment() -> (Option<bool>, [u32; 9], Option<[bool; 2]>) {
+    use windows_sys::Win32::{
+        Graphics::Gdi::*,
+        UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            Input::{GetRawInputDeviceList, RAWINPUTDEVICELIST, RIM_TYPEMOUSE},
+        },
+    };
+    let mut hc = HIGHCONTRASTW {
+        cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: SPI writes the sized local structure. We never dereference the scheme name.
+    let active = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            (&mut hc as *mut HIGHCONTRASTW).cast(),
+            0,
+        ) != 0
+    }
+    .then_some(hc.dwFlags & HCF_HIGHCONTRASTON != 0);
+    let colors = [
+        COLOR_WINDOW,
+        COLOR_WINDOWTEXT,
+        COLOR_BTNFACE,
+        COLOR_BTNTEXT,
+        COLOR_WINDOWFRAME,
+        COLOR_HIGHLIGHT,
+        COLOR_HIGHLIGHTTEXT,
+        COLOR_GRAYTEXT,
+        COLOR_HOTLIGHT,
+    ]
+    .map(|i| {
+        // SAFETY: valid constant color index.
+        let [r, g, b, _] = unsafe { GetSysColor(i) }.to_le_bytes();
+        u32::from_be_bytes([0, r, g, b])
+    });
+    let pointers = (|| {
+        // SAFETY: query count first. A hotplug race returns an error instead of writing past capacity.
+        unsafe {
+            let d = GetSystemMetrics(SM_DIGITIZER) as u32;
+            let touch = d & NID_READY != 0 && d & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH) != 0;
+            let mut count = 0;
+            let stride = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+            if GetRawInputDeviceList(null_mut(), &mut count, stride) != 0
+                || GetSystemMetrics(SM_REMOTESESSION) != 0
+            {
+                return None;
+            }
+            let mut list = vec![RAWINPUTDEVICELIST::default(); count as usize];
+            let n = GetRawInputDeviceList(list.as_mut_ptr(), &mut count, stride);
+            let mouse = list
+                .get(..n as usize)?
+                .iter()
+                .any(|v| v.dwType == RIM_TYPEMOUSE);
+            if !mouse && d & (NID_INTEGRATED_PEN | NID_EXTERNAL_PEN) != 0 {
+                return None;
+            }
+            Some([mouse, touch])
+        }
+    })();
+    (active, colors, pointers)
+}
