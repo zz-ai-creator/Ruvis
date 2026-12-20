@@ -4,10 +4,24 @@ use taffy::{
     style_helpers::{length, percent},
 };
 type Mount = Box<dyn FnMut(&mut Scene, Handle, u64) -> Result<(), Error>>;
-pub(super) struct Rows {
+struct RowIndex {
     data: Vec<(u64, f64)>,
+    positions: HashMap<u64, usize>,
+}
+pub(super) struct Rows {
+    index: RowIndex,
     live: HashMap<u64, Handle>,
     mount: Mount,
+}
+impl Rows {
+    pub(super) fn position(&self, key: u64) -> Option<usize> {
+        self.index.positions.get(&key).copied()
+    }
+    pub(super) fn bounds(&self, i: usize) -> Option<(f64, f64)> {
+        let data = &self.index.data;
+        let bottom = data.get(i)?.1;
+        Some((start(data, i), bottom))
+    }
 }
 impl Scene {
     /// Own the children of an empty viewport. The callback populates a new row root.
@@ -21,12 +35,12 @@ impl Scene {
         if !self.layout.children(h.1).unwrap().is_empty() || self.scrolls.contains_key(&h) {
             return Err(Error::Invalid);
         }
-        let (data, total) = prefix(items)?;
+        let (next_index, total) = prefix(items)?;
         self.scroll_area(h, total)?;
         self.rows.insert(
             h,
             Rows {
-                data,
+                index: next_index,
                 live: Default::default(),
                 mount: Box::new(mount),
             },
@@ -36,17 +50,18 @@ impl Scene {
     /// Replace keys and heights while preserving visible identities and the top anchor.
     pub fn update_keyed(&mut self, h: Handle, items: &[(u64, f32)]) -> Result<(), Error> {
         self.check(h)?;
-        let (data, total) = prefix(items)?;
+        let (next_index, total) = prefix(items)?;
         let rows = self.rows.get_mut(&h).ok_or(Error::Invalid)?;
         let scroll = self.scrolls.get_mut(&h).unwrap();
-        let index = rows.data.partition_point(|r| r.1 <= scroll.offset);
-        if let Some(&(key, _)) = rows.data.get(index)
-            && let Some(next) = data.iter().position(|r| r.0 == key)
+        let index = rows.index.data.partition_point(|r| r.1 <= scroll.offset);
+        if let Some(&(key, _)) = rows.index.data.get(index)
+            && let Some(next) = next_index.positions.get(&key).copied()
         {
-            scroll.offset += start(&data, next) - start(&rows.data, index);
+            scroll.offset += start(&next_index.data, next) - start(&rows.index.data, index);
         }
-        rows.data = data;
+        rows.index = next_index;
         scroll.extent = total;
+        scroll.retain_row_target(rows);
         self.invalidate_style(h);
         Ok(())
     }
@@ -60,12 +75,13 @@ impl Scene {
         let end = top + scroll.view;
         let mut rows = self.rows.remove(&h).unwrap();
         let result = (|| {
-            let first = rows.data.partition_point(|r| r.1 <= top);
-            let last = (rows.data.partition_point(|r| r.1 < end) + 1).min(rows.data.len());
+            let first = rows.index.data.partition_point(|r| r.1 <= top);
+            let last =
+                (rows.index.data.partition_point(|r| r.1 < end) + 1).min(rows.index.data.len());
             if last.saturating_sub(first) > 16384 {
                 return Err(Error::Surface);
             }
-            let visible = &rows.data[first..last];
+            let visible = &rows.index.data[first..last];
             let keys: std::collections::HashSet<_> = visible.iter().map(|r| r.0).collect();
             let mut changed = false;
             for key in rows
@@ -80,7 +96,7 @@ impl Scene {
             }
             let mut children = Vec::new();
             for (i, &(key, bottom)) in visible.iter().enumerate() {
-                let y = start(&rows.data, first + i);
+                let y = start(&rows.index.data, first + i);
                 let mut style = Style {
                     position: Position::Absolute,
                     size: Size {
@@ -122,16 +138,16 @@ impl Scene {
 fn start(data: &[(u64, f64)], i: usize) -> f64 {
     if i == 0 { 0. } else { data[i - 1].1 }
 }
-fn prefix(items: &[(u64, f32)]) -> Result<(Vec<(u64, f64)>, f64), Error> {
-    let mut keys = std::collections::HashSet::new();
+fn prefix(items: &[(u64, f32)]) -> Result<(RowIndex, f64), Error> {
+    let mut positions = HashMap::with_capacity(items.len());
     let mut total = 0.;
-    let mut data = vec![];
+    let mut data = Vec::with_capacity(items.len());
     for &(key, height) in items {
-        if !keys.insert(key) || !(1.0..=1e6).contains(&height) {
+        if positions.insert(key, data.len()).is_some() || !(1.0..=1e6).contains(&height) {
             return Err(Error::Invalid);
         }
         total += f64::from(height);
         data.push((key, total));
     }
-    Ok((data, total))
+    Ok((RowIndex { data, positions }, total))
 }

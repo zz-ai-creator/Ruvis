@@ -11,6 +11,24 @@
 
 `update_keyed` 替换序列。顶部行的键仍存在时，根据行起点变化修正滚动偏移。例如在它之前插入高度为 32 的行，偏移先增加 32，再按可滚动范围限制。用 `keyed_row` 查询已挂载的行。普通兄弟节点的完整重排使用 `reorder_children`。
 
+## 直接定位
+
+两种列表都支持 `Scene::scroll_to_index(viewport, index, align)`，索引从 0 开始，按最近一次成功更新的顺序计算。带键列表还支持 `Scene::scroll_to_key(viewport, key, align)`，按稳定的 `u64` 键定位。键索引额外占用与行数成正比的空间，平均查找时间为常数。两种方式都无需遍历或挂载中间行。
+
+```rust
+use ruvis::ui::ListAlign;
+
+scene.scroll_to_key(viewport, key, ListAlign::Nearest)?;
+scene.render()?;
+let mounted = scene.keyed_row(viewport, key);
+```
+
+`Start`、`Center` 和 `End` 按最近测得的视口逻辑高度分别对齐顶部、中心和底部，滚动位置受首尾边界限制。`Nearest` 选择最短移动距离。超高行已经覆盖整个视口时保持原位。有效定位会中断当前滚动动画，键盘焦点不会主动转移。
+
+返回类型为 `Result<bool, Error>`。偏移变化或新请求入队时返回 true，无需移动或重复提交同一待处理请求时返回 false。尚未测得正高度时，只保留最后一次定位请求，等布局可用后执行。按键定位会跟随重排，键被删除时请求失效。直接调用 `scroll_to` 会取代待处理请求。不存在的键、越界索引和不适用的视口返回 `Error::Invalid`，不打断原有滚动。过期句柄返回 `Error::Stale`。
+
+下一帧渲染后再读取挂载行。复用池可能多保留一行，判断实际可见性时还需检查 `Draw.clip`。
+
 ## 滚动一行
 
 视口容纳三行，每行高 32 个逻辑单位。滚动 32 个单位后，第一条灰色行取代顶部白色行。提供函数接收逻辑索引。

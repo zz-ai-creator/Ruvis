@@ -74,7 +74,7 @@ pub fn prefers_reduced_motion() -> bool {
         false
     }
 }
-pub use scroll::{ScrollChain, ScrollKey};
+pub use scroll::{ListAlign, ScrollChain, ScrollKey};
 mod devices;
 mod edit;
 mod input;

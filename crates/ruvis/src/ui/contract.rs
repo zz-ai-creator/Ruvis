@@ -74,6 +74,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("directwrite-masks", 1),
     ("flex-balance", 1),
     ("keyed-list", 1),
+    ("list-navigation", 1),
     ("overlay-stack", 1),
     ("gestures", 1),
     ("canvas", 1),

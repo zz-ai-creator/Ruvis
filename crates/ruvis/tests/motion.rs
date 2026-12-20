@@ -158,3 +158,159 @@ fn scrolling_keys_and_hidden_anchor() {
     assert!(s.deadline().is_none());
     assert!(s.virtual_rows(v).unwrap().1.is_empty());
 }
+
+#[test]
+fn direct_index_scroll_uses_logical_offsets_and_only_mounts_the_destination() {
+    use ruvis::ui::{Error, ListAlign::*};
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(400, 300, scale).unwrap();
+        let v = viewport(&mut s);
+        let calls = Rc::new(Cell::new(0));
+        let count = calls.clone();
+        s.virtual_list(v, 1_000_000, 20., move |i| {
+            count.set(count.get() + 1);
+            row(i)
+        })
+        .unwrap();
+        assert!(s.scroll_to_index(v, 500_000, Center).unwrap());
+        s.render().unwrap();
+        assert_eq!(s.virtual_rows(v).unwrap().0, 499_998);
+        assert_eq!(calls.get(), 6);
+        assert_eq!(s.scroll_range(v).unwrap().0, 9_999_960.);
+        assert!(!s.scroll_to_index(v, 500_000, Nearest).unwrap());
+        assert!(s.scroll_to_index(v, 500_003, Nearest).unwrap());
+        assert_eq!(s.scroll_range(v).unwrap().0, 9_999_980.);
+        assert!(s.scroll_to_index(v, 999_999, Start).unwrap());
+        s.render().unwrap();
+        assert_eq!(s.virtual_rows(v).unwrap().0, 999_995);
+        assert_eq!(s.scroll_to_index(v, 1_000_000, Start), Err(Error::Invalid));
+        assert_eq!(s.scroll_to_key(v, 2, End), Err(Error::Invalid));
+        assert_eq!(s.scroll_range(v).unwrap().0, 19_999_900.);
+        assert!(s.scroll_to_index(v, 0, End).unwrap());
+        assert_eq!(s.scroll_range(v).unwrap().0, 0.);
+    }
+}
+#[test]
+fn keyed_seek_tracks_reorders_and_fractional_heights() {
+    use ruvis::ui::{Error, ListAlign::*};
+    let mut s = Scene::new(400, 300, 1.).unwrap();
+    let v = viewport(&mut s);
+    let mut data = vec![(1, 40.5), (2, 100.), (3, 24.5), (4, 210.), (u64::MAX, 30.)];
+    s.keyed_list(v, &data, |_, _, _| Ok(())).unwrap();
+    s.render().unwrap();
+    assert!(s.keyed_row(v, u64::MAX).is_none());
+    assert!(s.scroll_to_key(v, u64::MAX, Nearest).unwrap());
+    s.render().unwrap();
+    assert!(s.keyed_row(v, u64::MAX).is_some());
+    assert_eq!(s.scroll_range(v).unwrap().0, 305.);
+    assert!(s.scroll_to_index(v, 2, Center).unwrap());
+    assert_eq!(s.scroll_range(v).unwrap().0, 102.75);
+    assert!(s.scroll_to_key(v, 4, Start).unwrap());
+    s.scroll_to(v, 190.).unwrap();
+    assert!(!s.scroll_to_key(v, 4, Nearest).unwrap());
+    data.swap(1, 2);
+    s.update_keyed(v, &data).unwrap();
+    s.scroll_to_key(v, 3, Start).unwrap();
+    assert_eq!(s.scroll_range(v).unwrap().0, 40.5);
+    assert_eq!(
+        s.update_keyed(v, &[(3, 30.), (3, 40.)]),
+        Err(Error::Invalid)
+    );
+    assert!(!s.scroll_to_index(v, 1, Start).unwrap());
+    s.update_keyed(v, &data[2..]).unwrap();
+    assert_eq!(s.scroll_to_key(v, 3, End), Err(Error::Invalid));
+    s.scroll_to_index(v, 1, End).unwrap();
+    assert_eq!(s.scroll_range(v).unwrap().0, 210.);
+}
+
+#[test]
+fn queued_seek_follows_keys_but_never_resurrects_removed_targets() {
+    use ruvis::ui::{Error, ListAlign::*};
+    let mut s = Scene::new(400, 300, 1.).unwrap();
+    let v = viewport(&mut s);
+    let mut data: Vec<_> = (0..10_000).map(|key| (key, 20.)).collect();
+    s.keyed_list(v, &data, |_, _, _| Ok(())).unwrap();
+    assert!(s.scroll_to_key(v, 77, Start).unwrap());
+    assert!(!s.scroll_to_key(v, 77, Start).unwrap());
+    assert_eq!(
+        s.scroll_to_index(v, usize::MAX, Center),
+        Err(Error::Invalid)
+    );
+    data.reverse();
+    s.update_keyed(v, &data).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_range(v).unwrap().0, 9922. * 20.);
+    assert!(s.keyed_row(v, 77).is_some());
+    s.apply(vec![Change::Layout(v, Box::new(fixed(160., 0.)))])
+        .unwrap();
+    s.render().unwrap();
+    assert!(s.scroll_to_key(v, 9998, Start).unwrap());
+    s.update_keyed(v, &[]).unwrap();
+    assert_eq!(s.scroll_to_index(v, 0, Start), Err(Error::Invalid));
+    s.scroll_to(v, 0.).unwrap();
+    s.update_keyed(v, &data).unwrap();
+    s.scroll_to_key(v, 9998, Start).unwrap();
+    data.remove(1);
+    s.update_keyed(v, &data).unwrap();
+    data.insert(1, (9998, 20.));
+    s.update_keyed(v, &data).unwrap();
+    s.apply(vec![Change::Layout(v, Box::new(fixed(160., 100.)))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_range(v).unwrap().0, 0.);
+    s.remove(v).unwrap();
+    assert_eq!(s.scroll_to_key(v, 77, Start), Err(Error::Stale));
+}
+#[test]
+fn direct_seek_interrupts_coasting_only_for_valid_targets() {
+    use ruvis::ui::{Error, ListAlign::*};
+    let mut s = Scene::new(400, 300, 1.).unwrap();
+    let v = viewport(&mut s);
+    s.virtual_list(v, 1000, 20.1, row).unwrap();
+    s.render().unwrap();
+    s.smooth_scroll(v, [0., 500.], [0., 0.], Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(s.scroll_to_index(v, 1000, Center), Err(Error::Invalid));
+    assert!(s.deadline().is_some());
+    for i in [7, 13, 15, 30, 31, 55, 77, 89, 303, 511] {
+        s.scroll_to_index(v, i, Start).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.virtual_rows(v).unwrap().0, i);
+    }
+    assert!(s.deadline().is_none());
+    let ordinary = viewport(&mut s);
+    s.scroll_area(ordinary, 1000.).unwrap();
+    assert_eq!(s.scroll_to_index(ordinary, 0, Start), Err(Error::Invalid));
+}
+
+#[test]
+fn deferred_list_navigation_coalesces_and_respects_manual_scroll() {
+    use ruvis::ui::{Event, ListAlign::*};
+    let mut s = Scene::new(400, 300, 1.).unwrap();
+    let v = viewport(&mut s);
+    s.virtual_list(v, 100, 20., row).unwrap();
+    s.trace(128);
+    s.scroll_to_index(v, 20, Start).unwrap();
+    s.scroll_to_index(v, 70, End).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_range(v).unwrap().0, 1320.);
+    assert_eq!(
+        s.records()
+            .filter(|r| matches!(r.event,Event::Scroll(h,1320.) if h==v))
+            .count(),
+        1
+    );
+    assert!(!s.scroll_to_index(v, 70, End).unwrap());
+    assert_eq!(
+        s.records()
+            .filter(|r| matches!(r.event, Event::Scroll(..)))
+            .count(),
+        1
+    );
+    let second = viewport(&mut s);
+    s.virtual_list(second, 100, 20., row).unwrap();
+    s.scroll_to_index(second, 30, Start).unwrap();
+    s.scroll_to(second, 0.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.virtual_rows(second).unwrap().0, 0);
+}

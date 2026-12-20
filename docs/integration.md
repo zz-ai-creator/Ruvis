@@ -16,6 +16,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | multiline | 1 | `text_area`, `Edit::Up/Down`, `place_caret_at` | Wrapped rows, selection, IME and history. |
 | scene-collection | 1 | `set_paint_only_updates`, `set_collection_pruning`, both enabled by default | Skip layout for paint-only changes and descendants of persistently empty hard clips. Retain node identity and layout. See `Stats::collected` and `Stats::culled_roots` with render timing enabled. |
 | scroll-xy | 1 | `scroll_axes`, `scroll_xy`, `wheel_xy`, `reveal` | `horizontal_range`, `scrollbars`. |
+| list-navigation | 1 | [Direct navigation](lists.md#direct-navigation) by index or key | Last measured viewport or deferred until first positive height. |
 | keyed-list | 1 | `keyed_list`, `update_keyed` | `keyed_row` returns mounted identities. |
 | overlay-stack | 1 | `overlay(owner, w, h, visual, modal, side)` | `active_popup`, `dismiss`. |
 | gestures | 1 | `on_gesture`, `gesture`, `dispatch_at` | Target to ancestor delivery. |

@@ -32,6 +32,35 @@ impl Scene {
         Ok(())
     }
 }
+/// Vertical alignment for direct virtual list navigation in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListAlign {
+    /// Align the row top to the viewport top.
+    Start,
+    /// Align the row and viewport centers.
+    Center,
+    /// Align the row bottom to the viewport bottom.
+    End,
+    /// Move the shortest distance to show the row, or to fill the view for tall rows.
+    #[default]
+    Nearest,
+}
+impl ListAlign {
+    fn offset(self, (top, bottom): (f64, f64), view: f64, current: f64) -> f64 {
+        let end = bottom - view;
+        match self {
+            Self::Start => top,
+            Self::Center => top + (end - top) * 0.5,
+            Self::End => end,
+            Self::Nearest => current.clamp(top.min(end), top.max(end)),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowTarget {
+    Index(usize),
+    Key(u64),
+}
 struct List {
     count: usize,
     height: f64,
@@ -52,8 +81,16 @@ pub(super) struct Scroll {
     pub(super) offset: f64,
     pub(super) view: f64,
     list: Option<List>,
+    pending_row: Option<(RowTarget, ListAlign)>,
 }
 impl Scroll {
+    pub(super) fn retain_row_target(&mut self, rows: &rows::Rows) {
+        self.pending_row = self.pending_row.filter(|(target, _)| match *target {
+            RowTarget::Key(k) => rows.position(k).is_some(),
+            RowTarget::Index(i) => rows.bounds(i).is_some(),
+        });
+    }
+
     pub(super) fn translation(&self) -> f32 {
         (self.offset - self.list.as_ref().map_or(0., |l| l.first as f64 * l.height)) as f32
     }
@@ -250,6 +287,7 @@ impl Scene {
                 offset: 0.,
                 view: 0.,
                 list: None,
+                pending_row: None,
             },
         );
         self.dirty = true;
@@ -334,6 +372,54 @@ impl Scene {
         let l = self.scrolls.get(&h)?.list.as_ref()?;
         Some((l.first, &l.slots))
     }
+    /// Position a zero-based row in a fixed-height or keyed virtual list.
+    /// Uses the last measured viewport. Before a positive height is available,
+    /// queues the request until layout. Returns true for a move or new request.
+    /// Read mounted handles after rendering. Invalid targets leave scrolling unchanged.
+    pub fn scroll_to_index(
+        &mut self,
+        h: Handle,
+        index: usize,
+        align: ListAlign,
+    ) -> Result<bool, Error> {
+        self.seek_row(h, RowTarget::Index(index), align)
+    }
+
+    /// Position a keyed row without mounting intermediate rows. Uses the most recent
+    /// successful keyed update. A queued key follows reorders and expires on removal.
+    /// See [`Self::scroll_to_index`] for return values and timing.
+    pub fn scroll_to_key(&mut self, h: Handle, key: u64, align: ListAlign) -> Result<bool, Error> {
+        self.seek_row(h, RowTarget::Key(key), align)
+    }
+
+    fn row_bounds(&self, h: Handle, target: RowTarget) -> Option<(f64, f64)> {
+        if let Some(rows) = self.rows.get(&h) {
+            return rows.bounds(match target {
+                RowTarget::Index(i) => i,
+                RowTarget::Key(k) => rows.position(k)?,
+            });
+        }
+        let RowTarget::Index(i) = target else {
+            return None;
+        };
+        let list = self.scrolls.get(&h)?.list.as_ref()?;
+        (i < list.count).then(|| (i as f64 * list.height, (i + 1) as f64 * list.height))
+    }
+
+    fn seek_row(&mut self, h: Handle, target: RowTarget, align: ListAlign) -> Result<bool, Error> {
+        self.check(h)?;
+        let bounds = self.row_bounds(h, target).ok_or(Error::Invalid)?;
+        self.stop_scroll(h);
+        let s = self.scrolls.get_mut(&h).ok_or(Error::Invalid)?;
+        if s.view <= 0. {
+            let request = (target, align);
+            self.dirty = true;
+            return Ok(s.pending_row.replace(request) != Some(request));
+        }
+        let offset = align.offset(bounds, s.view, s.offset);
+        self.scroll_to(h, offset)
+    }
+
     /// Move a viewport to a clamped logical position.
     pub fn scroll_to(&mut self, h: Handle, offset: f64) -> Result<bool, Error> {
         self.check(h)?;
@@ -341,6 +427,7 @@ impl Scene {
             return Err(Error::Invalid);
         }
         let s = self.scrolls.get_mut(&h).ok_or(Error::Invalid)?;
+        s.pending_row = None;
         let y = offset.clamp(0., (s.extent - s.view).max(0.));
         if s.offset == y {
             return Ok(false);
@@ -461,6 +548,17 @@ impl Scene {
                 self.damage.invalidate(d.clip)
             }
             s.offset = s.offset.min((s.extent - view).max(0.));
+            let s = if view > 0.
+                && let Some((target, align)) = s.pending_row.take()
+            {
+                let current = s.offset;
+                if let Some(bounds) = self.row_bounds(h, target) {
+                    self.scroll_to(h, align.offset(bounds, view, current))?;
+                }
+                self.scrolls.get_mut(&h).unwrap()
+            } else {
+                s
+            };
             if self.rows.contains_key(&h) {
                 changed |= self.sync_keyed(h)?;
                 continue;
@@ -469,7 +567,14 @@ impl Scene {
             let Some(mut list) = s.list.take() else {
                 continue;
             };
-            let first = (offset / list.height).floor() as usize;
+            // Division can round across a fractional row boundary. Compare the
+            // candidate with the same products used to position the rows.
+            let mut first = (offset / list.height).floor() as usize;
+            if first as f64 * list.height > offset {
+                first -= 1;
+            } else if first < list.count && (first + 1) as f64 * list.height <= offset {
+                first += 1;
+            }
             let n = if view <= 0. {
                 0
             } else {
