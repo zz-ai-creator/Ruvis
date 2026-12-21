@@ -108,6 +108,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("layout-boxes", 1),
     ("intersection-geometry", 1),
     ("element-blur", 1),
+    ("scroll-chain-axes", 1),
     ("visibility", 1),
     ("text-background", 1),
     ("event-coordinates", 1),

@@ -1687,7 +1687,7 @@ impl Scene {
         let node = &self.nodes[&key];
         let mut clipped = self.prune_clipped
             && key != self.root
-            && draw.is_none()
+            && geometry_draw.is_none()
             && !transformed
             && paint_shift == 0.
             && node.grid_box.is_none()

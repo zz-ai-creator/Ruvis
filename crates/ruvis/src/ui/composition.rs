@@ -294,15 +294,20 @@ impl Scene {
                 id = self.layout.parent(k);
                 continue;
             }
-            let Some(d) = n.draw else { return false };
-            let [l, t, r, b] = d.clip.edges();
-            if !(l..r).contains(&x) || !(t..b).contains(&y) {
+            if let Some(d) = n.draw {
+                let [l, t, r, b] = d.clip.edges();
+                if !(l..r).contains(&x) || !(t..b).contains(&y) {
+                    return false;
+                }
+            } else if k == h.1 || n.visible || n.local.is_none() {
                 return false;
             }
-            let p = self.unmap_pixel(d.node, x, y);
+            // A hidden ancestor still clips explicitly visible descendants.
+            let ancestor = Handle(self.id, k);
+            let p = self.unmap_pixel(ancestor, x, y);
             if k != h.1
                 && n.clip_children
-                && let Some(mask) = self.child_mask(d.node)
+                && let Some(mask) = self.child_mask(ancestor)
                 && paint::distance_edges(mask.edges, mask.radii, p.x + n.shift_phase(), p.y) > 0.
             {
                 return false;

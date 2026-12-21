@@ -40,6 +40,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | Unclamped local coordinates and optional native client origin during input. |
 | text-background | 1 | `set_text_background` | Optional text box fill independent of glyph overflow. |
 | visibility | 1 | `set_visibility` | None inherits. Explicit true restores descendants. |
+| scroll-chain-axes | 1 | `set_scroll_chain_axes` | Independent horizontal and vertical wheel policy and opt-in residual feedback. |
 | element-blur | 1 | `blur_if_focused` | Call before hiding. Only the current focus owner returns true. Stale handles fail. Hover, capture and overlays remain intact. Modal focus confinement still applies. |
 | intersection-geometry | 1 | `intersection_geometry`, `IntersectionGeometry` | Query after layout. Logical client x, y, width, height. Pass resolved top, right, bottom, left margins. Query with zero margins for the percentage base. Intermediate clips exclude the root. Some with zero area means contact. No mask, sibling occlusion or rounded-corner test. |
 | layout-boxes | 1 | `layout_boxes`, `LayoutBoxes` | Last completed layout, including offscreen boxes. None before layout or under display:none. Content offsets exclude borders. Device sizes use unscrolled content edges snapped independently before transforms. Only mounted nodes have handles. |

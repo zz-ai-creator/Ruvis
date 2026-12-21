@@ -28,8 +28,33 @@ pub enum ScrollChain {
 impl Scene {
     /// Choose how unused wheel movement crosses this viewport boundary.
     pub fn set_scroll_chain(&mut self, h: Handle, chain: ScrollChain) -> Result<(), Error> {
+        self.set_scroll_chain_axes(h, [chain; 2])
+    }
+    /// Horizontal then vertical wheel chaining.
+    pub fn set_scroll_chain_axes(
+        &mut self,
+        h: Handle,
+        chain: [ScrollChain; 2],
+    ) -> Result<(), Error> {
         self.scrolls.get_mut(&h).ok_or(Error::Invalid)?.chain = chain;
         Ok(())
+    }
+    /// Collect edge deltas independently of propagation, without drawing a platform effect.
+    pub fn set_scroll_feedback(&mut self, h: Handle, axes: [bool; 2]) -> Result<(), Error> {
+        let s = self.scrolls.get_mut(&h).ok_or(Error::Invalid)?;
+        s.feedback = axes;
+        for (v, on) in s.boundary.iter_mut().zip(axes) {
+            if !on {
+                *v = 0.
+            }
+        }
+        Ok(())
+    }
+    /// Consume accumulated horizontal and vertical edge deltas in logical pixels.
+    pub fn take_scroll_boundary(&mut self, h: Handle) -> Result<[f64; 2], Error> {
+        Ok(std::mem::take(
+            &mut self.scrolls.get_mut(&h).ok_or(Error::Invalid)?.boundary,
+        ))
     }
 }
 /// Vertical alignment for direct virtual list navigation in logical pixels.
@@ -69,7 +94,9 @@ struct List {
     row: Box<dyn Fn(usize) -> Visual>,
 }
 pub(super) struct Scroll {
-    chain: ScrollChain,
+    chain: [ScrollChain; 2],
+    feedback: [bool; 2],
+    boundary: [f64; 2],
     pub(super) motion: Option<ClockId>,
     auto: bool,
     x: f64,
@@ -278,7 +305,9 @@ impl Scene {
                 auto: false,
                 x: 0.,
                 max_x: 0.,
-                chain: ScrollChain::Edge,
+                chain: [ScrollChain::Edge; 2],
+                feedback: [false; 2],
+                boundary: [0.; 2],
                 motion: None,
                 horizontal: false,
                 vertical: true,
@@ -484,25 +513,29 @@ impl Scene {
             if let Some((offset, _)) = self.scroll_range(h) {
                 self.stop_scroll(h);
                 let left = self.scrolls[&h].x;
-                if self.scroll_xy(h, left + dx, offset + dy).unwrap_or(false) {
-                    moved = true;
-                    let range = &self.scrolls[&h];
-                    let residual = |d: f64, from: f64, to: f64, max: f64| {
-                        if from == to {
-                            d
-                        } else if range.chain == ScrollChain::Remainder && (to == 0. || to == max) {
-                            d - (to - from)
-                        } else {
-                            0.
-                        }
+                moved |= self.scroll_xy(h, left + dx, offset + dy).unwrap_or(false);
+                let max_y = self.scroll_range(h).unwrap().1;
+                let range = self.scrolls.get_mut(&h).unwrap();
+                let mut residual = |axis: usize, d: f64, from: f64, to: f64, max: f64| {
+                    let excess = if from == to {
+                        d
+                    } else if to == 0. || to == max {
+                        d - (to - from)
+                    } else {
+                        0.
                     };
-                    dx = residual(dx, left, range.x, range.max_x);
-                    dy = residual(dy, offset, range.offset, self.scroll_range(h).unwrap().1);
-                    if dx == 0. && dy == 0. {
-                        return true;
+                    if range.feedback[axis] {
+                        range.boundary[axis] += excess;
                     }
-                }
-                if self.scrolls[&h].chain == ScrollChain::Contain {
+                    match range.chain[axis] {
+                        ScrollChain::Contain => 0.,
+                        ScrollChain::Edge if from != to => 0.,
+                        _ => excess,
+                    }
+                };
+                dx = residual(0, dx, left, range.x, range.max_x);
+                dy = residual(1, dy, offset, range.offset, max_y);
+                if dx == 0. && dy == 0. {
                     break;
                 }
             }
