@@ -4,7 +4,10 @@ use taffy::{
     style_helpers::{length, percent},
 };
 type Mount = Box<dyn FnMut(&mut Scene, Handle, u64) -> Result<(), Error>>;
+mod patches;
+pub use patches::{RowPatch, RowStats};
 enum RowIndex {
+    Edited(Box<patches::Index>),
     // Integral uniform extents sum exactly while within the f64 integer range.
     Dense {
         base: u64,
@@ -20,12 +23,14 @@ enum RowIndex {
 impl RowIndex {
     fn len(&self) -> usize {
         match self {
+            Self::Edited(x) => x.len(),
             Self::Dense { count, .. } => *count,
             Self::Indexed { data, .. } => data.len(),
         }
     }
     fn item(&self, i: usize) -> (u64, f64) {
         match self {
+            Self::Edited(x) => x.item(i),
             Self::Dense {
                 base,
                 height,
@@ -47,6 +52,7 @@ impl RowIndex {
     }
     fn position(&self, key: u64) -> Option<usize> {
         match self {
+            Self::Edited(x) => x.position(key),
             Self::Dense {
                 base,
                 count,
@@ -80,6 +86,9 @@ pub(super) struct Rows {
     index: RowIndex,
     live: HashMap<u64, Handle>,
     mount: Mount,
+    pool: usize,
+    parked: std::collections::VecDeque<(u64, Handle)>,
+    stats: RowStats,
 }
 impl Rows {
     pub(super) fn position(&self, key: u64) -> Option<usize> {
@@ -109,6 +118,9 @@ impl Scene {
                 index: next_index,
                 live: Default::default(),
                 mount: Box::new(mount),
+                pool: 0,
+                parked: Default::default(),
+                stats: Default::default(),
             },
         );
         Ok(())
@@ -145,6 +157,29 @@ impl Scene {
     pub fn keyed_row(&self, h: Handle, key: u64) -> Option<Handle> {
         self.rows.get(&h)?.live.get(&key).copied()
     }
+    /// A hidden same-key subtree, if retained. Use this to update offscreen
+    /// model content. Visibility and row geometry remain managed by the list.
+    pub fn parked_row(&self, h: Handle, key: u64) -> Option<Handle> {
+        self.rows
+            .get(&h)?
+            .parked
+            .iter()
+            .find(|p| p.0 == key)
+            .map(|p| p.1)
+    }
+    fn passive_row(&self, h: Handle) -> bool {
+        !self.input.controls.contains_key(&h)
+            && !self.surfaces.contains_key(&h)
+            && !self.scrolls.contains_key(&h)
+            && !self.raw_owner(h)
+            && self.pressed_node() != Some(h)
+            && self
+                .layout
+                .children(h.1)
+                .unwrap()
+                .into_iter()
+                .all(|id| self.passive_row(Handle(self.id, id)))
+    }
     pub(super) fn sync_keyed(&mut self, h: Handle) -> Result<bool, Error> {
         let scroll = &self.scrolls[&h];
         let top = scroll.offset;
@@ -170,10 +205,42 @@ impl Scene {
                 })
                 .collect::<Vec<_>>()
             {
-                self.remove(rows.live.remove(&key).unwrap())?;
+                let root = rows.live.remove(&key).unwrap();
+                if rows.pool != 0 && rows.index.position(key).is_some() && self.passive_row(root) {
+                    let mut hidden = self.properties(root)?.1.clone();
+                    hidden.display = taffy::Display::None;
+                    self.apply(vec![Change::Layout(root, Box::new(hidden))])?;
+                    rows.parked.push_back((key, root));
+                } else {
+                    self.remove(root)?;
+                }
                 changed = true;
             }
-            let mut children = Vec::with_capacity(visible.len());
+            // Recover hits before trimming, including a complete direction reversal.
+            let retained = rows.parked.len();
+            for _ in 0..retained {
+                let (key, root) = rows.parked.pop_front().unwrap();
+                match rows.index.position(key) {
+                    Some(i) if visible.contains(&i) => {
+                        rows.live.insert(key, root);
+                        rows.stats.hits += 1;
+                        changed = true;
+                    }
+                    Some(_) if rows.pool > 0 => rows.parked.push_back((key, root)),
+                    _ => {
+                        self.remove(root)?;
+                        rows.stats.evictions += 1;
+                        changed = true;
+                    }
+                }
+            }
+            while rows.parked.len() > rows.pool {
+                self.remove(rows.parked.pop_front().unwrap().1)?;
+                rows.stats.evictions += 1;
+                changed = true;
+            }
+
+            let mut children = Vec::with_capacity(visible.len() + rows.parked.len());
             let mut layouts = Vec::new();
             for i in visible {
                 let (key, bottom) = rows.index.item(i);
@@ -204,6 +271,7 @@ impl Scene {
                         self.remove(row)?;
                         return Err(e);
                     }
+                    rows.stats.misses += 1;
                     rows.live.insert(key, row);
                     changed = true;
                     row
@@ -213,6 +281,7 @@ impl Scene {
             if !layouts.is_empty() {
                 self.apply(layouts)?;
             }
+            children.extend(rows.parked.iter().map(|p| p.1.1));
             if self.layout.children(h.1).unwrap() != children {
                 self.layout.set_children(h.1, &children).unwrap();
                 changed = true;

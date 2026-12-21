@@ -326,3 +326,37 @@ fn memory_pressure_does_not_remount_grid_or_change_pixels() {
         assert_eq!(counts, s.lifecycle_counts());
     }
 }
+
+#[test]
+fn indexed_batch_merges_overlapping_updates() {
+    let mut g = VirtualGrid::new(100000, 10000, 20., 40.).unwrap();
+    g.merges.push(GridRange {
+        start: [0, 0],
+        end: [2, 2],
+    });
+    let (mut scene, h, calls) = make(g);
+    let n = calls.get();
+    let mut ranges = vec![
+        GridRange {
+            start: [1, 1],
+            end: [2, 3]
+        };
+        100
+    ];
+    ranges.push(GridRange {
+        start: [1, 2],
+        end: [2, 4],
+    });
+    ranges.push(GridRange {
+        start: [200, 2],
+        end: [300, 30],
+    });
+    assert_eq!(scene.update_grid(h, &ranges), Ok(3));
+    assert_eq!(calls.get(), n + 3);
+    ranges.push(GridRange {
+        start: [0, 0],
+        end: [1, 10001],
+    });
+    assert_eq!(scene.update_grid(h, &ranges), Err(Error::Invalid));
+    assert_eq!(calls.get(), n + 3);
+}

@@ -789,6 +789,51 @@ impl Scene {
                 .flat_map(|r| r.cells.values().map(|c| (c.address, c.panel))),
         )
     }
+    // Index only mounted row spans. Merged cells may cover multiple tracks.
+    // Sorting the source once allows linear interval union per distinct span.
+    fn grid_updates<'a>(g: &'a Grid, ranges: &[GridRange]) -> Vec<(&'a Slot, GridRange)> {
+        let mut hits = Vec::new();
+        if ranges.is_empty() {
+            return hits;
+        }
+        let mut sorted = Vec::new();
+        if ranges.len() > 8 {
+            sorted.extend_from_slice(ranges);
+            sorted.sort_unstable_by_key(|r| r.start[1]);
+        }
+        for row in g.rows.values() {
+            let mut bands: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+            for slot in row.cells.values() {
+                let a = g.area(slot.address);
+                let hit = if sorted.is_empty() {
+                    ranges.iter().any(|r| r.intersects(a))
+                } else {
+                    let spans = bands.entry((a.start[0], a.end[0])).or_insert_with(|| {
+                        let mut spans: Vec<(usize, usize)> = Vec::new();
+                        for r in &sorted {
+                            if r.start[0] >= a.end[0] || r.end[0] <= a.start[0] {
+                                continue;
+                            }
+                            if let Some(prev) = spans.last_mut()
+                                && prev.1 >= r.start[1]
+                            {
+                                prev.1 = prev.1.max(r.end[1]);
+                            } else {
+                                spans.push((r.start[1], r.end[1]));
+                            }
+                        }
+                        spans
+                    });
+                    let i = spans.partition_point(|&(_, end)| end <= a.start[1]);
+                    spans.get(i).is_some_and(|&(start, _)| start < a.end[1])
+                };
+                if hit {
+                    hits.push((slot, a));
+                }
+            }
+        }
+        hits
+    }
     /// Refresh visible cells intersecting any supplied region once, after the host changes data.
     pub fn update_grid(&mut self, h: Handle, ranges: &[GridRange]) -> Result<usize, Error> {
         let g = self.grids.get(&h).ok_or(Error::Invalid)?;
@@ -798,30 +843,25 @@ impl Scene {
         if g.mount.is_some() {
             let g = self.grids.remove(&h).unwrap();
             let result = (|| {
-                let mut count = 0;
-                for slot in g.rows.values().flat_map(|r| r.cells.values()) {
-                    let area = g.area(slot.address);
-                    if ranges.iter().any(|r| r.intersects(area)) {
-                        g.set_cell(self, slot, area, true)?;
-                        count += 1;
-                    }
+                let hits = Self::grid_updates(&g, ranges);
+                let count = hits.len();
+                for (slot, area) in hits {
+                    g.set_cell(self, slot, area, true)?;
                 }
                 Ok(count)
             })();
             self.grids.insert(h, g);
             return result;
         }
-        let mut values = Vec::new();
-        for slot in g.rows.values().flat_map(|r| r.cells.values()) {
-            let area = g.area(slot.address);
-            if ranges.iter().any(|r| r.intersects(area)) {
-                values.push((
-                    slot.label,
-                    slot.panel,
-                    (g.provider)(slot.address),
-                    g.paint(area).0,
-                ));
-            }
+        let hits = Self::grid_updates(g, ranges);
+        let mut values = Vec::with_capacity(hits.len());
+        for (slot, area) in hits {
+            values.push((
+                slot.label,
+                slot.panel,
+                (g.provider)(slot.address),
+                g.paint(area).0,
+            ));
         }
         let style = g.config.style;
         let count = values.len();

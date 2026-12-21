@@ -89,6 +89,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("flex-balance", 1),
     ("keyed-list", 1),
     ("list-navigation", 1),
+    ("keyed-patches", 1),
     ("raw-input", 1),
     ("activation-preview", 1),
     ("clipboard-preview", 1),

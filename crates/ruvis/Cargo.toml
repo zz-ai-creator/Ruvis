@@ -15,6 +15,7 @@ include = ["src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "L
 motion-tracks = 1
 listener-lifecycle = 1
 list-navigation = 1
+keyed-patches = 1
 raw-input = 1
 activation-preview = 1
 clipboard-preview = 1

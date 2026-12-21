@@ -132,7 +132,7 @@ pub(super) struct Scroll {
     max_x: f64,
     horizontal: bool,
     vertical: bool,
-    bars: bool,
+    pub(super) bars: bool,
     pub(super) extent: f64,
     pub(super) offset: f64,
     pub(super) view: f64,
