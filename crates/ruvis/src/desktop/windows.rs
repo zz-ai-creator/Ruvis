@@ -129,7 +129,7 @@ struct Windows {
     #[cfg(all(windows, feature = "gles"))]
     startup: startup::Startup,
     #[cfg(all(windows, feature = "gles"))]
-    spare: Option<(Instant, Option<u64>, ruvis_gles::DisplayLease)>,
+    spare: startup::Idle<ruvis_gles::DisplayLease>,
     events: events::Events,
     // Source, destination and the last destination-local physical point.
     transfer: Option<(usize, usize, [i32; 2], u64)>,
@@ -148,14 +148,7 @@ impl Windows {
         {
             return;
         }
-        if self
-            .spare
-            .as_ref()
-            .is_some_and(|(until, _, _)| Instant::now() >= *until)
-        {
-            self.spare = None;
-        }
-        if self.spare.is_some()
+        if self.spare.expire(Instant::now()).is_some()
             || self.clients.iter().flatten().any(|c| {
                 c.gpu.has_display()
                     || c.startup.lease.is_some()
@@ -309,7 +302,7 @@ impl Windows {
             c.scene.cancel_drag();
             #[cfg(all(windows, feature = "gles"))]
             if let Some(lease) = c.gpu.retain_display(&c.scene) {
-                self.spare = Some(lease);
+                self.spare.insert(lease);
             }
             let parent = c.owner;
             let wake = c.wake.clone();
@@ -360,7 +353,7 @@ impl ApplicationHandler<Message> for Windows {
     fn suspended(&mut self, e: &ActiveEventLoop) {
         #[cfg(all(windows, feature = "gles"))]
         {
-            self.spare = None;
+            self.spare.0.clear();
         }
         for c in self.clients.iter_mut().rev().flatten() {
             c.suspended(e)
@@ -556,26 +549,27 @@ impl ApplicationHandler<Message> for Windows {
             self.forward_drag(i, position)
         }
         if let Some(c) = &mut self.clients[i] {
-            // The context constructor upgrades the display's thread-local weak
-            // reference. Release our temporary pin even when opening fails.
             #[cfg(all(windows, feature = "gles"))]
-            let _pin = if let Some((until, adapter, _)) = &self.spare {
-                if Instant::now() >= *until {
-                    self.spare = None;
-                    None
-                } else if matches!(event, WindowEvent::RedrawRequested)
-                    && c.scene
-                        .startup_angle()
-                        .is_some_and(|(key, _, _)| key == *adapter)
-                {
-                    self.spare.take()
-                } else {
-                    None
+            let key = if matches!(event, WindowEvent::RedrawRequested) {
+                self.spare.expire(Instant::now());
+                let key = c.scene.startup_angle().map(|v| v.0);
+                if c.scene.angle_reset {
+                    if let Some(id) = key {
+                        self.spare.remove(id);
+                    }
                 }
+                key
             } else {
                 None
             };
             c.window_event(e, id, event);
+            // A deferred or occluded redraw must not consume a live device.
+            #[cfg(all(windows, feature = "gles"))]
+            if let Some(id) = key
+                && c.gpu.has_display()
+            {
+                self.spare.remove(id);
+            }
             if c.error.is_some() {
                 self.error = c.error.take()
             }
@@ -600,7 +594,7 @@ impl ApplicationHandler<Message> for Windows {
     fn memory_warning(&mut self, e: &ActiveEventLoop) {
         #[cfg(all(windows, feature = "gles"))]
         {
-            self.spare = None;
+            self.spare.0.clear();
         }
         for client in self.clients.iter_mut().flatten() {
             client.memory_warning(e);
@@ -617,15 +611,10 @@ impl ApplicationHandler<Message> for Windows {
             exit_before_wait(e);
             return;
         }
+        #[cfg(not(all(windows, feature = "gles")))]
         let mut deadline = None;
         #[cfg(all(windows, feature = "gles"))]
-        if let Some((expires, _, _)) = &self.spare {
-            if Instant::now() >= *expires {
-                self.spare = None;
-            } else {
-                deadline = Some(*expires);
-            }
-        }
+        let mut deadline = self.spare.expire(Instant::now());
         for c in self.clients.iter_mut().flatten() {
             c.about_to_wait(e);
             #[cfg(windows)]
@@ -733,7 +722,7 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
         #[cfg(all(windows, feature = "gles"))]
         startup,
         #[cfg(all(windows, feature = "gles"))]
-        spare: None,
+        spare: startup::Idle(Vec::new()),
         events: observer,
         transfer: None,
         clients,

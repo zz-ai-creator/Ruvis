@@ -508,6 +508,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             // A prepared display still needs a window context, surface and
             // first GPU draw. In progressive mode keep that work off the first
             // presentation even if preparation raced ahead of the first redraw.
+            if self.scene.angle_reset {
+                self.startup.lease = None;
+            }
             let handoff = self.startup.lease.is_some()
                 && self.gate.last.is_none()
                 && self.scene.startup_angle().is_some()

@@ -309,8 +309,15 @@ impl Slot {
         {
             return Some("Transformed subtree".into());
         }
+        let mut opening = std::time::Duration::ZERO;
+        let mut open = |adapter| {
+            let start = std::time::Instant::now();
+            let result = Graphics::open(window.clone(), adapter);
+            opening += start.elapsed();
+            result
+        };
         if self.gpu.is_none() {
-            match Graphics::open(window.clone(), self.adapter) {
+            match open(self.adapter) {
                 Ok(g) => {
                     self.gpu = Some(g);
                     scene.redraw_all()
@@ -372,6 +379,8 @@ impl Slot {
                     let swap = std::time::Instant::now();
                     stats.egl_time = gpu.driver.present_timed()?;
                     stats.swap_time = swap.elapsed();
+                    stats.gpu_display_reused = gpu.driver.reused_display();
+                    stats.program_memory_hits = gpu.driver.memory_hits();
                     [stats.program_hits, stats.program_links] = gpu.driver.program_counts();
                     stats.gpu_renderer = Some(gpu.driver.renderer.clone());
                     stats.gpu_batches = gpu.driver.calls;
@@ -380,7 +389,9 @@ impl Slot {
                     Ok(stats)
                 });
             match result {
-                Ok(stats) => {
+                Ok(mut stats) => {
+                    stats.gpu_open_time = opening;
+                    stats.gpu_retries = attempt;
                     *output = Some(stats);
                     self.software = false;
                     return None;
@@ -394,7 +405,7 @@ impl Slot {
                     }
                     self.gpu = None;
                     if attempt == 0
-                        && let Ok(g) = Graphics::open(window.clone(), self.adapter)
+                        && let Ok(g) = open(self.adapter)
                     {
                         self.gpu = Some(g);
                         continue;
@@ -2452,7 +2463,10 @@ mod tests {
         s.apply(std::vec![red]).unwrap();
         let mut frame = None;
         assert_eq!(host.draw(&mut s, &window, &mut frame), None);
-        assert!(frame.take().unwrap().gpu_renderer.is_some());
+        let replay = frame.take().unwrap();
+        assert!(replay.gpu_renderer.is_some());
+        assert_eq!(replay.gpu_retries, 1);
+        assert!(replay.program_memory_hits <= replay.program_hits);
         assert!(s.pixels().iter().all(|&v| v == 0xff0000));
         host.fail_swaps = 2;
         s.apply(std::vec![blue]).unwrap();

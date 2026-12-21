@@ -28,14 +28,17 @@ for adapter in a.adapters:
     phases = {}
 
     first_visible = {}
+    lifecycle = {}
 
     def run(mode, retention, gap, delay, i, progressive=False):
         path = root / f"{adapter}-{mode}-{i}.log"
         env = dict(os.environ, RUVIS_PROGRAM_CACHE=str(cache), RUVIS_ANGLE_TRACE="1")
         flags = ["--progressive"] if progressive else []
+        started = time.perf_counter_ns()
         with path.open("wb") as f:
             subprocess.run([a.exe.resolve(), str(adapter), "--lifetime", str(retention), str(gap), str(delay), *flags],
                            cwd=root, stdout=f, stderr=subprocess.STDOUT, env=env, timeout=45, check=True)
+        process_us = (time.perf_counter_ns() - started) // 1000
         log = path.read_text()
         hw = [s.split(" ", 5) for s in log.splitlines() if s.startswith("hardware ")]
         assert [s[1] for s in hw] == ["1", "2"], path
@@ -56,6 +59,17 @@ for adapter in a.adapters:
             assert log.count("angle reuse ") == reuse + 1, path
         else:
             assert log.count("angle reuse ") == reuse, path
+        frames = [s.split() for s in log.splitlines() if s.startswith("lifecycle ")]
+        assert [row[1] for row in frames] == ["1", "2"], path
+        assert frames[1][3] == str(bool(reuse)).lower(), path
+        records = []
+        for row, hardware in zip(frames, hw):
+            _, _, opening, reused, memory, retries, swap, resident = row
+            assert int(retries) == 0 and 0 <= int(memory) <= int(hardware[3]), path
+            records.append(dict(open_us=int(opening), reused=reused == "true",
+                                memory_hits=int(memory), disk_hits=int(hardware[3])-int(memory),
+                                swap_us=int(swap), resident_bytes=int(resident)))
+        lifecycle.setdefault(mode, []).append(dict(process_us=process_us, frames=records))
         second = log.split("hardware 1 ", 1)[1]
         marks = {k: int(v) for k, v in re.findall(r"^angle ([a-z-]+) ([0-9]+) us$", second, re.M)}
         assert {"create-context", "bind", "quad", "mesh", "fill", "effects"} <= marks.keys(), path
@@ -82,6 +96,6 @@ for adapter in a.adapters:
     name = names.pop()
     assert name not in report
     medians = {key: list(map(statistics.median, zip(*values))) for key, values in samples.items()}
-    report[name] = dict(ms=medians, rounds=samples, second_us=phases, first_visible_ms=first_visible)
+    report[name] = dict(ms=medians, lifecycle=lifecycle, rounds=samples, second_us=phases, first_visible_ms=first_visible)
     print(name, medians, flush=True)
     (root / "results.json").write_text(json.dumps(report, indent=2))

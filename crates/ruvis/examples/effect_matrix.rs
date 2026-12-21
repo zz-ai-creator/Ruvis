@@ -554,6 +554,15 @@ fn lifetime(luid: u64) {
                 st.program_links,
                 st.gpu_renderer.as_ref().unwrap()
             );
+            println!(
+                "lifecycle {index} {} {} {} {} {} {}",
+                st.gpu_open_time.as_micros(),
+                st.gpu_display_reused,
+                st.program_memory_hits,
+                st.gpu_retries,
+                st.swap_time.as_micros(),
+                st.gpu_resident_bytes
+            );
             done = true;
             assert!(wake.close());
         });

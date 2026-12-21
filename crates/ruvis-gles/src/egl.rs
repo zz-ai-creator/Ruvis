@@ -253,10 +253,16 @@ pub(super) fn prepare_display(
     adapter: Option<u64>,
     effects: bool,
 ) -> Result<(PreparedDisplay, [usize; 2]), String> {
-    let driver = super::Driver::create(None, adapter, effects)?;
-    let counts = driver.program_counts();
-    let display = driver.egl.d.clone();
-    drop(driver);
+    // Compile only. Window VAOs, textures and buffers belong to the event thread.
+    let mut trace = super::StartupTrace::start();
+    let (egl, g) = Context::open(None, adapter)?;
+    trace.mark("context");
+    let programs = super::Programs::load(&g, adapter, effects, &mut trace)?;
+    let counts = [programs.cache.hits, programs.cache.links];
+    let display = egl.d.clone();
+    drop(programs);
+    drop(g);
+    drop(egl);
     let d = Rc::try_unwrap(display).map_err(|_| "ANGLE display still in use")?;
     // SAFETY: the private worker has destroyed its only context and surface.
     unsafe {
@@ -269,6 +275,7 @@ pub(super) fn prepare_display(
 }
 
 pub struct Context {
+    pub reused: bool,
     pub partial: bool,
     immediate: bool,
     d: Rc<Display>,
@@ -320,6 +327,7 @@ impl Context {
             }
             trace.mark("create-context");
             let mut c = Self {
+                reused: Rc::strong_count(&d) > 1,
                 partial: false,
                 immediate: false,
                 d,

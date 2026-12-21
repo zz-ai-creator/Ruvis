@@ -102,7 +102,11 @@ impl StartupTrace {
         }
     }
 }
-fn quad_shader(effects: bool) -> String {
+fn quad_shader(effects: bool) -> &'static str {
+    static SOURCES: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    SOURCES[effects as usize].get_or_init(|| build_quad_shader(effects))
+}
+fn build_quad_shader(effects: bool) -> String {
     let texture = if cfg!(all(windows, feature = "texture-d3d11")) {
         "#define RUVIS_TEXTURE\n"
     } else {
@@ -140,29 +144,22 @@ fn storage(g: &gl::Context, tex: Texture, [w, h]: Size) {
         );
     }
 }
-impl Driver {
-    /// Retain the display on this thread without keeping the window or context.
-    #[cfg(windows)]
-    pub fn display_lease(&self) -> DisplayLease {
-        self.egl.lease()
-    }
-    pub fn open(window: Arc<Window>, adapter: Option<u64>) -> Result<Self, String> {
-        Self::create(Some(window), adapter, false)
-    }
-    /// Create a surfaceless ANGLE context with a retained offscreen framebuffer.
-    pub fn offscreen(adapter: Option<u64>) -> Result<Self, String> {
-        Self::create(None, adapter, false)
-    }
-    fn create(
-        window: Option<Arc<Window>>,
+struct Programs {
+    renderer: String,
+    cache: program_cache::Cache,
+    program: gl::NativeProgram,
+    effects_program: Option<gl::NativeProgram>,
+    mesh: gl::NativeProgram,
+    fill: gl::NativeProgram,
+}
+impl Programs {
+    fn load(
+        g: &gl::Context,
         adapter: Option<u64>,
         effects: bool,
+        trace: &mut StartupTrace,
     ) -> Result<Self, String> {
-        let mut trace = StartupTrace::start();
-        let (egl, g) = egl::Context::open(window, adapter)?;
-        trace.mark("context");
-        // SAFETY: the new ES 3 context is current. Context destruction releases
-        // all its GL objects, including partially initialized shader resources.
+        // SAFETY: both callers own the current ES 3 context and discard it on failure.
         unsafe {
             let renderer = g.get_parameter_string(gl::RENDERER);
             if !renderer.contains("ANGLE") {
@@ -203,26 +200,69 @@ impl Driver {
             if !renderer.contains("Direct3D11") || renderer.contains("Microsoft Basic Render") {
                 return Err(format!("Expected hardware D3D11, received {renderer}"));
             }
-            let mut cache = program_cache::Cache::new(&g, &renderer, adapter);
+            let mut cache = program_cache::Cache::new(g, &renderer, adapter);
             // Do not serialize independent links on the first status query.
             // ANGLE schedules backend work if parallel compilation is available.
-            let quad = cache.begin(&g, include_str!("quad.vert"), &quad_shader(false))?;
+            let quad = cache.begin(g, include_str!("quad.vert"), quad_shader(false))?;
             let fx = effects
-                .then(|| cache.begin(&g, include_str!("quad.vert"), &quad_shader(true)))
+                .then(|| cache.begin(g, include_str!("quad.vert"), quad_shader(true)))
                 .transpose()?;
-            let mesh = cache.begin(&g, include_str!("mesh.vert"), include_str!("mesh.frag"))?;
-            let fill = cache.begin(&g, include_str!("fill.vert"), include_str!("fill.frag"))?;
+            let mesh = cache.begin(g, include_str!("mesh.vert"), include_str!("mesh.frag"))?;
+            let fill = cache.begin(g, include_str!("fill.vert"), include_str!("fill.frag"))?;
             trace.mark("submit-links");
-            let program = cache.finish(&g, quad)?;
+            let program = cache.finish(g, quad)?;
             trace.mark("quad");
-            let effects_program = fx.map(|pending| cache.finish(&g, pending)).transpose()?;
+            let effects_program = fx.map(|pending| cache.finish(g, pending)).transpose()?;
             if effects {
                 trace.mark("effects");
             }
-            let mesh = cache.finish(&g, mesh)?;
+            let mesh = cache.finish(g, mesh)?;
             trace.mark("mesh");
-            let fill = cache.finish(&g, fill)?;
+            let fill = cache.finish(g, fill)?;
             trace.mark("fill");
+            Ok(Self {
+                renderer,
+                cache,
+                program,
+                effects_program,
+                mesh,
+                fill,
+            })
+        }
+    }
+}
+impl Driver {
+    /// Retain the display on this thread without keeping the window or context.
+    #[cfg(windows)]
+    pub fn display_lease(&self) -> DisplayLease {
+        self.egl.lease()
+    }
+    pub fn open(window: Arc<Window>, adapter: Option<u64>) -> Result<Self, String> {
+        Self::create(Some(window), adapter, false)
+    }
+    /// Create a surfaceless ANGLE context with a retained offscreen framebuffer.
+    pub fn offscreen(adapter: Option<u64>) -> Result<Self, String> {
+        Self::create(None, adapter, false)
+    }
+    fn create(
+        window: Option<Arc<Window>>,
+        adapter: Option<u64>,
+        effects: bool,
+    ) -> Result<Self, String> {
+        let mut trace = StartupTrace::start();
+        let (egl, g) = egl::Context::open(window, adapter)?;
+        trace.mark("context");
+        // SAFETY: the new ES 3 context is current. Context destruction releases
+        // all its GL objects, including partially initialized shader resources.
+        unsafe {
+            let Programs {
+                renderer,
+                cache,
+                program,
+                effects_program,
+                mesh,
+                fill,
+            } = Programs::load(&g, adapter, effects, &mut trace)?;
             g.use_program(Some(program));
             let vao = g.create_vertex_array()?;
             g.bind_vertex_array(Some(vao));
@@ -389,6 +429,14 @@ impl Driver {
             self.flush()
         }
     }
+    /// Successful binary restores from process memory in this context.
+    pub fn memory_hits(&self) -> usize {
+        self.cache.memory_hits
+    }
+    /// Whether this context acquired an already initialized display.
+    pub fn reused_display(&self) -> bool {
+        self.egl.reused
+    }
     /// Binary hits and source links in this context.
     pub fn program_counts(&self) -> [usize; 2] {
         [self.cache.hits, self.cache.links]
@@ -432,7 +480,7 @@ impl Driver {
             self.effects_program = Some(self.cache.link(
                 &self.gl,
                 include_str!("quad.vert"),
-                &quad_shader(true),
+                quad_shader(true),
             )?);
             trace.mark("effects");
         }

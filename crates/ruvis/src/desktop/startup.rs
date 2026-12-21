@@ -18,11 +18,33 @@ pub(super) struct Preparation {
     notify: std::sync::mpsc::Sender<EventLoopProxy<Message>>,
 }
 
+// Keep at most two idle adapters. Never move contexts or window surfaces.
+pub(super) struct Idle<T>(pub(super) Vec<(Instant, Option<u64>, T)>);
+impl<T> Idle<T> {
+    pub(super) fn expire(&mut self, now: Instant) -> Option<Instant> {
+        self.0.retain(|e| e.0 > now);
+        self.0.iter().map(|e| e.0).min()
+    }
+    pub(super) fn remove(&mut self, key: Option<u64>) {
+        self.0.retain(|e| e.1 != key)
+    }
+    pub(super) fn insert(&mut self, lease: (Instant, Option<u64>, T)) {
+        self.remove(lease.1);
+        self.0.push(lease);
+        self.0.sort_by_key(|e| e.0);
+        if self.0.len() > 2 {
+            self.0.remove(0);
+        }
+    }
+}
+fn plan(requests: impl Iterator<Item = (Option<u64>, bool, bool)>) -> Option<(Option<u64>, bool)> {
+    let mut eligible = requests.filter(|r| r.2);
+    let (adapter, fx, _) = eligible.next()?;
+    Some((adapter, fx || eligible.any(|r| r.0 == adapter && r.1)))
+}
 impl Preparation {
     pub(super) fn begin<'a>(scenes: impl IntoIterator<Item = &'a Scene>) -> Option<Self> {
-        let (adapter, effects, true) = scenes.into_iter().find_map(Scene::startup_angle)? else {
-            return None;
-        };
+        let (adapter, effects) = plan(scenes.into_iter().filter_map(Scene::startup_angle))?;
         let (notify, receiver) = std::sync::mpsc::channel::<EventLoopProxy<Message>>();
         ruvis_gles::prepare_window_display(adapter, effects, move |display| {
             if let Ok(proxy) = receiver.recv() {
@@ -63,6 +85,35 @@ impl Startup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_deadlines_and_adapter_selection() {
+        let now = Instant::now();
+        let later = now + std::time::Duration::from_secs(1);
+        let mut idle = Idle(Vec::new());
+        idle.insert((now, None, 0));
+        idle.insert((later, Some(1), 1));
+        idle.insert((later, Some(2), 2));
+        idle.insert((later, Some(1), 3));
+        assert_eq!(idle.expire(now), Some(later));
+        assert_eq!(idle.0, [(later, Some(2), 2), (later, Some(1), 3)]);
+        idle.remove(Some(1));
+        assert_eq!(idle.expire(later), None);
+        assert_eq!(
+            plan(
+                [
+                    (None, true, false),
+                    (Some(1), false, true),
+                    (None, true, true)
+                ]
+                .into_iter()
+            ),
+            Some((Some(1), false))
+        );
+        assert_eq!(
+            plan([(None, false, true), (None, true, true)].into_iter()),
+            Some((None, true))
+        );
+    }
     #[test]
     fn delay_counts_only_committed_frames() {
         let mut s = Scene::new(2, 2, 1.).unwrap();

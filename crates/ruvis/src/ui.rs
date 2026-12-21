@@ -297,6 +297,14 @@ pub struct Stats {
     pub swap_time: std::time::Duration,
     /// Software presentation while a Windows ANGLE device is being prepared.
     pub provisional: bool,
+    /// Time spent opening desktop GPU contexts in this submitted frame, including retries.
+    pub gpu_open_time: std::time::Duration,
+    /// True when the current desktop context joined a live display.
+    pub gpu_display_reused: bool,
+    /// Number of failed desktop submissions replayed before this frame succeeded.
+    pub gpu_retries: usize,
+    /// Process memory subset of program_hits.
+    pub program_memory_hits: usize,
     /// Program binaries reused in this desktop context since creation.
     pub program_hits: usize,
     /// Source links in this desktop context since creation.
@@ -785,7 +793,7 @@ pub struct Scene {
     #[cfg(all(windows, feature = "gles"))]
     angle_retention: std::time::Duration,
     #[cfg(all(windows, feature = "gles"))]
-    angle_reset: bool,
+    pub(crate) angle_reset: bool,
     #[cfg(all(windows, feature = "gles"))]
     progressive: bool,
     #[cfg(all(windows, feature = "gles"))]

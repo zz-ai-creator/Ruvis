@@ -60,6 +60,7 @@ pub(super) struct Pending {
 pub(super) struct Cache {
     namespace: u64,
     dir: Option<PathBuf>,
+    pub memory_hits: usize,
     pub hits: usize,
     pub links: usize,
     enabled: bool,
@@ -89,6 +90,7 @@ impl Cache {
             dir: std::env::var_os("RUVIS_PROGRAM_CACHE")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute()),
+            memory_hits: 0,
             hits: 0,
             links: 0,
             enabled,
@@ -107,28 +109,32 @@ impl Cache {
     // Only batch startup programs whose context is discarded on any error.
     pub fn begin(&mut self, g: &gl::Context, vert: &str, frag: &str) -> Result<Pending, String> {
         let id = hash((self.namespace, vert, frag));
-        let path = self
-            .dir
-            .as_ref()
-            .map(|p| p.join(format!("ruvis-{id:016x}.bin")));
+        let path = || {
+            self.dir
+                .as_ref()
+                .map(|p| p.join(format!("ruvis-{id:016x}.bin")))
+        };
         if self.enabled {
-            let cached = MEMORY
-                .lock()
-                .ok()
-                .and_then(|m| m.iter().find(|e| e.0 == id).map(|e| e.1.clone()))
-                .or_else(|| {
-                    let mut data = Vec::new();
-                    fs::File::open(path.as_ref()?)
-                        .ok()?
-                        .take((LIMIT + 1) as u64)
-                        .read_to_end(&mut data)
-                        .ok()?;
-                    let binary = decode(id, &data);
-                    if binary.is_none() {
-                        let _ = fs::remove_file(path.as_ref()?);
-                    }
-                    binary.map(Arc::new)
-                });
+            let resident = MEMORY.lock().ok().and_then(|mut m| {
+                let i = m.iter().rposition(|e| e.0 == id)?;
+                m[i..].rotate_left(1);
+                Some(m.last()?.1.clone())
+            });
+            let hit = resident.is_some();
+            let cached = resident.or_else(|| {
+                let path = path();
+                let mut data = Vec::new();
+                fs::File::open(path.as_ref()?)
+                    .ok()?
+                    .take((LIMIT + 1) as u64)
+                    .read_to_end(&mut data)
+                    .ok()?;
+                let binary = decode(id, &data);
+                if binary.is_none() {
+                    let _ = fs::remove_file(path.as_ref()?);
+                }
+                binary.map(Arc::new)
+            });
             if let Some(binary) = cached {
                 // SAFETY: validated length and identity. ES checks driver compatibility.
                 unsafe {
@@ -136,7 +142,11 @@ impl Cache {
                     g.program_binary(p, &binary);
                     if g.get_program_link_status(p) {
                         self.hits += 1;
-                        remember(id, binary);
+                        if hit {
+                            self.memory_hits += 1;
+                        } else {
+                            remember(id, binary);
+                        }
                         return Ok(Pending {
                             program: p,
                             store: None,
@@ -150,7 +160,7 @@ impl Cache {
                 if let Ok(mut entries) = MEMORY.lock() {
                     entries.retain(|e| e.0 != id);
                 }
-                if let Some(file) = &path {
+                if let Some(file) = path() {
                     let _ = fs::remove_file(file);
                 }
             }
@@ -159,7 +169,7 @@ impl Cache {
         let p = link_program(g, vert, frag, self.enabled)?;
         Ok(Pending {
             program: p,
-            store: Some((id, path)),
+            store: Some((id, path())),
         })
     }
 
