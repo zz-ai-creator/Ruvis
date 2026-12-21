@@ -1,0 +1,55 @@
+# GPU device lifetime and presentation stability
+
+The Windows desktop host owns device policy. The GLES driver owns EGL handles, the program cache and GL state. Software stays the default. Browser WebGL2 uses the browser's own context lifecycle. No Windows adapter identifier is inferred from a browser renderer string.
+
+## Implementation and validation plan
+
+1. **P12-1 Measurement.** Launch independent child windows from a software controller. Collect visible and hardware timestamps, EGL phases, first swap and process duration. The process measurement includes both windows, the requested idle gap and shutdown. Never subtract a child-relative timestamp to estimate teardown.
+2. **P12-2 Ownership.** Upgrade a live display for the exact adapter key on its owning thread. A default key is distinct from an explicit LUID. Each window creates a private context and surface. Reuse one context across frames of the same window. Never share VAOs, textures or back buffers between windows.
+3. **P12-3 Preparation.** Choose the first eligible prewarm request, union effects for enabled requests on that adapter and reserve one worker. The worker validates the renderer and links programs without constructing draw buffers or atlases. Destroy its context and release its EGL thread before adoption. A failed preparation permits the normal foreground attempt.
+4. **P12-4 Programs.** Construct each shader variant once. Promote memory hits in place, resolve disk paths lazily and validate binary links. Keep the existing capacity, driver namespace, invalidation and source compilation path. The cache lock never spans a driver call.
+5. **P12-5 Idle devices.** In run_windows, set_angle_retention defaults to zero and caps each lease at 30 seconds. Keep at most two adapter keys. Replace the same key and evict the earliest deadline on overflow. Wait for the next expiration without polling. Suspend and memory pressure clear idle pins.
+6. **P12-6 Recovery.** A deferred redraw leaves the idle lease intact. Reset releases the matching idle pin and startup handoff. Live siblings still own their display. A successful hardware present invalidates the software presentation. Replay a failed swap once with full damage, then fall back for software-compatible scenes. External D3D textures still require hardware.
+7. **P12-7 Diagnostics.** Desktop Stats.gpu_open_time sums foreground opens during a successfully submitted frame. gpu_display_reused describes the context, gpu_retries counts replays, program_memory_hits is a subset of program_hits. Resident bytes count tracked allocations only. Use the application stages for queue, EGL and delayed timer samples. Keep raw outliers.
+8. **P12-8 Acceptance.** Compare matched Release builds, verify renderer identity and unchanged pixels, exercise expiry, recreation and injected failures. Cross-check Ruvue windows and Explorer navigation separately. Software, hardware and WebGL2 results are distinct. Keep every original startup and frame threshold.
+
+```powershell
+python tools/verify.py L3
+python tools/device_lifetime.py $effects $intel $nvidia --rounds 3 --progressive
+python tools/application_performance.py $settings $intel $nvidia --runtime --rounds 3 --targets --chrome $chrome
+python tools/gpu_start.py $effects $intel $nvidia --chrome $chrome --startup-targets --baseline $p7
+```
+
+## Release comparison
+
+Windows x64 · ANGLE D3D11 · bbf920e → a6e2aed · Medians of three runs in ms.
+
+| Settings | First / 首屏 | Ready / 就绪 | Median / 中位 | P95 |
+|---|---:|---:|---:|---:|
+| Windows CPU |46.824→48.880|46.824→48.880|0.355→0.344|0.497→0.505|
+| Intel UHD |76.660→88.340|76.660→88.340|6.916→6.919|7.176→7.171|
+| Intel progressive |58.130→51.898|85.941→80.337|6.892→6.916|7.201→7.768|
+| RTX 3060 Laptop |878.816→858.898|878.816→858.898|6.920→6.922|7.256→7.182|
+| RTX progressive |49.082→62.612|503.126→514.243|6.922→6.939|7.184→7.212|
+| Web CPU |188.8→180.3|188.8→180.3|2.5→2.7|3.3→5.0|
+| WebGL2 Intel UHD |184.2→181.4|184.2→181.4|0.9→0.9|1.2→1.3|
+
+Both builds passed the application thresholds. Desktop GPU resident bytes stayed at 4,792,624. Intel EGL peak rose from 8.154 to 27.269 ms. The first direct RTX run took 1714.558 ms. The progressive path exposes usable software content while GPU readiness still depends on the driver.
+
+With the candidate, retaining the device across a 20 ms gap reduced second-window median from 74.767 to 34.505 ms on Intel and 285.540 to 38.082 ms on NVIDIA. Foreground opens with retention took 2.459 and 1.847 ms respectively. Both loaded five programs from memory. The baseline already supported retention, with second-window medians of 49.692 and 38.362 ms. Independent runs do not establish a causal improvement. Grid batch intervals for software, Intel and NVIDIA changed from 10.697/9.614/9.208 to 11.015/8.989/8.250 ms.
+
+The separate effect gate failed. Intel and NVIDIA disk init took 102.089/354.543 ms against a 30 ms limit, cold first draw took 346.691/245.602 ms against 200 ms and synchronized steady medians reached 2.2304/0.7606 ms above the reference P90. WebGL2 submission met the 0.1 ms reference. Keep failures in the comparison.
+
+Ruvue a252098 exercised modal ownership, rebuilds and shutdown. Eleven windows reused displays with three memory hits each. All 148 logged Intel frames had zero fallback or retries. Alternating host first-frame medians were 326.88→322.62 ms for Intel and 37.60→44.71 ms for software. Explorer with Ruvue a03e74e passed nine picker cases, 48 scrolls each for 10k and 100k and three exit cases per backend and revision. Intel 100k working set rose from 133.14 to 134.47 MiB. No discrete GPU or physical device loss was tested in those apps.
+
+## Paired diagnostics
+
+Run the original gates in both orders with isolated output directories. Any failed run yields a failing exit status. The reference is the original P7 results.json, and the two executables are the P11 and P12 effect_matrix builds with matching ANGLE DLLs. Adapter arguments are machine-specific LUIDs.
+
+Across two runs per build, Intel and NVIDIA median worker times changed from 48.80→44.65 and 259.68→245.28 ms. Prepared foreground opens took 1.59→1.48 and 1.20→1.10 ms. Disk initialization took 43.92→44.21 and 251.50→246.39 ms. All four runs failed startup. Cold draw medians were 178.02→171.17 and 176.09→168.20 ms. Synchronized medians were 1.678→1.746 and 0.458→0.430 ms. Individual Intel samples still failed. These small samples cannot establish a stable speedup.
+
+Local L3 passed 20 stages including 12 feature configurations. Workspace tests passed 551 with 50 ignored. Separate runs covered nine release tests, the 20k-frame soak and 43 ANGLE tests per adapter configuration including injected swap failures. Some tests choose the default device independently. The macOS rerun covered the base revision only.
+
+```powershell
+python tools/device_pairs.py $baseEffects $effects $p7 $intel $nvidia
+```

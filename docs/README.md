@@ -27,6 +27,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Runtime and memory at scale](scale.md)
 - [Incremental updates and virtualization](incremental.md)
 - [Lazy rows and resource budgets](budgets.md)
+- [GPU device lifetime and presentation stability](device-runtime.md)
 - [Text layout and glyph rendering](text.md)
 
 ## Interaction
