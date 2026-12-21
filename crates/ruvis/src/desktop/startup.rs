@@ -8,6 +8,7 @@ use std::rc::Rc;
 pub(super) struct Startup {
     // Some(None) denotes an in-flight preparation on the default adapter.
     pending: Option<Option<u64>>,
+    pub(super) retained: Option<Option<u64>>,
     pub(super) lease: Option<Rc<DisplayLease>>,
 }
 
@@ -58,12 +59,21 @@ impl Preparation {
     pub(super) fn attach(self, proxy: EventLoopProxy<Message>) -> Startup {
         Startup {
             pending: self.notify.send(proxy).ok().map(|()| self.adapter),
+            retained: None,
             lease: None,
         }
     }
 }
 
 impl Startup {
+    // No worker can be reserved while another adapter is live. A cold
+    // foreground open still gets one software frame in progressive mode.
+    pub(super) fn handoff(&self, scene: &Scene) -> bool {
+        !self.pending()
+            && !scene.angle_reset
+            && scene.software_start_allowed()
+            && matches!(scene.startup_angle(), Some((key, _, true)) if Some(key) != self.retained)
+    }
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -152,10 +162,31 @@ mod tests {
     }
 
     #[test]
+    fn progressive_only_defers_cold_eligible_windows() {
+        let mut s = Scene::new(2, 2, 1.).unwrap();
+        let mut startup = Startup::default();
+        s.prefer_angle(true);
+        assert!(!startup.handoff(&s));
+        s.set_progressive_start(true);
+        assert!(startup.handoff(&s));
+        startup.retained = Some(None);
+        assert!(!startup.handoff(&s));
+        s.set_angle_adapter(Some(7));
+        assert!(startup.handoff(&s));
+        startup.retained = None;
+        s.set_angle_prewarm(false);
+        assert!(!startup.handoff(&s));
+        s.set_angle_prewarm(true);
+        s.request_angle_reset();
+        assert!(!startup.handoff(&s));
+    }
+
+    #[test]
     fn failed_worker_releases_the_foreground_open() {
         let mut s = Scene::new(2, 2, 1.).unwrap();
         let mut startup = Startup {
             pending: Some(None),
+            retained: None,
             lease: None,
         };
         assert!(!startup.waiting(&s));

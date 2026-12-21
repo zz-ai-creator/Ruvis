@@ -399,13 +399,31 @@ impl ApplicationHandler<Message> for Windows {
             spec.modal = modal;
             #[cfg(all(windows, feature = "gles"))]
             self.prepare_child(&spec.scene, &proxy);
+            #[cfg(all(windows, feature = "gles"))]
+            let startup = {
+                let mut startup = self.startup.clone();
+                if !startup.pending()
+                    && !spec.scene.angle_reset
+                    && let Some((adapter, _, _)) = spec.scene.startup_angle()
+                {
+                    startup.lease = self
+                        .clients
+                        .iter()
+                        .flatten()
+                        .filter(|c| !c.scene.angle_reset)
+                        .find_map(|c| c.gpu.share_display(adapter))
+                        .map(std::rc::Rc::new);
+                    startup.retained = startup.lease.as_ref().map(|_| adapter);
+                }
+                startup
+            };
             let id = self.clients.len();
             self.clients.push(Some(make_client(
                 id,
                 spec,
                 proxy,
                 #[cfg(all(windows, feature = "gles"))]
-                self.startup.clone(),
+                startup,
             )));
             self.resumed(e);
             return;
@@ -553,6 +571,9 @@ impl ApplicationHandler<Message> for Windows {
             let key = if matches!(event, WindowEvent::RedrawRequested) {
                 self.spare.expire(Instant::now());
                 let key = c.scene.startup_angle().map(|v| v.0);
+                if c.gate.last.is_none() && c.startup.lease.is_none() {
+                    c.startup.retained = key.filter(|id| self.spare.0.iter().any(|e| e.1 == *id));
+                }
                 if c.scene.angle_reset {
                     if let Some(id) = key {
                         self.spare.remove(id);

@@ -246,6 +246,16 @@ impl Slot {
         self.gpu.is_some()
     }
 
+    // Bridge the gap between child creation and its first draw if the source
+    // window closes. The new window must still create its own GL context.
+    #[cfg(windows)]
+    pub(crate) fn share_display(&self, adapter: Option<u64>) -> Option<ruvis_gles::DisplayLease> {
+        if self.adapter != adapter {
+            return None;
+        }
+        Some(self.gpu.as_ref()?.driver.display_lease())
+    }
+
     #[cfg(windows)]
     pub(crate) fn retain_display(
         &self,
@@ -2506,11 +2516,19 @@ mod tests {
         let (expiry, _, lease) = host.retain_display(&s).unwrap();
         assert!(expiry <= std::time::Instant::now() + std::time::Duration::from_secs(30));
         drop(lease);
+        let bridge = host.share_display(adapter).unwrap();
+        assert!(
+            host.share_display(Some(adapter.unwrap_or_default().wrapping_add(1)))
+                .is_none()
+        );
         s.prefer_angle(false);
         assert!(host.draw(&mut s, &window, &mut frame).is_none());
         s.prefer_angle(true);
         assert!(host.draw(&mut s, &window, &mut frame).is_none());
-        assert!(frame.take().unwrap().gpu_renderer.is_some());
+        let reopened = frame.take().unwrap();
+        assert!(reopened.gpu_renderer.is_some());
+        assert!(reopened.gpu_display_reused);
+        drop(bridge);
 
         // A second window sharing the display must not destroy the first
         // context or leave the wrong framebuffer bound after it retires.

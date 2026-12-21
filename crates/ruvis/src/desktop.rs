@@ -511,10 +511,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             if self.scene.angle_reset {
                 self.startup.lease = None;
             }
-            let handoff = self.startup.lease.is_some()
-                && self.gate.last.is_none()
-                && self.scene.startup_angle().is_some()
-                && self.scene.software_start_allowed();
+            let handoff = self.gate.last.is_none() && self.startup.handoff(&self.scene);
             if handoff {
                 (None, true)
             } else {
@@ -611,8 +608,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             #[cfg(all(windows, feature = "gles"))]
             {
                 stats.provisional = provisional;
-                if provisional && self.startup.lease.is_some() {
-                    // AngleReady was already delivered. Schedule one handoff.
+                if provisional && !self.startup.pending() && !self.scene.defer_angle() {
+                    // No worker notification remains. Schedule one handoff.
                     window.request_redraw();
                 }
                 if self.scene.defer_angle() {

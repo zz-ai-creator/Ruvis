@@ -117,3 +117,44 @@ Keep actual idle samples and fresh process samples separate.
 python tools/gpu_power.py $angleDirectory $nvidia --angle --pairs 4 --idle 2
 python tools/gpu_compare.py $original $previous $candidate --adapters $nvidia --cycles 4
 ```
+
+## Window handoff and filter linking
+
+When a new child requests the adapter of an active sibling, the event thread
+takes a display lease before creating the child window. The sibling can close
+before the child draws. The lease bridges that gap and is released after the
+open attempt. Contexts and surfaces remain private. Reset and memory pressure
+can discard this pin. Idle retention deadlines still apply to closed windows.
+
+With progressive startup and prewarming enabled, a cold window can present
+software once even if another adapter prevents a background reservation.
+A pending worker signals completion. Otherwise the first software present
+requests one follow-up draw. A matching live or retained display goes straight
+to hardware. A change of adapter invalidates that fast path. Explicit delay,
+reset and hardware-only textures keep their own startup policies.
+
+Small two-dimensional filters and separable passes share one shader tap loop.
+A row-major walk retains summation order, transparent edges skip invalid taps
+and clamped edges use the active extent. This reduces the number of loops and
+texture fetch sites the linker must lower. Check both link latency and steady
+GPU completion, since these costs can move independently.
+
+In ten alternating cold launches per build and adapter against 10a699c,
+the median remaining link wait fell from 152.10 to 134.65 ms on NVIDIA
+and from 155.55 to 135.61 ms on Intel. First draw P90 fell from 413.36
+to 184.11 ms and from 322.50 to 166.32 ms respectively. Each adapter still
+exceeded 200 ms once, both in the fifth candidate round. Concurrent builds
+limit attribution. Median steady P90 changed from 0.529 to 0.495 ms on
+NVIDIA and from 1.656 to 1.737 ms on Intel.
+
+Across three real-window trials per mode, the candidate's first visible
+frame with direct versus progressive startup took 406.68 versus 51.64 ms
+on NVIDIA and 252.72 versus 71.99 ms on Intel. Releasing versus keeping the
+display gave second hardware frames at 277.61 versus 39.31 ms and 277.18
+versus 123.02 ms. These within-build comparisons measure policy choices.
+They do not establish an improvement over the previous progressive path.
+The standalone gate still failed both cached startup limits and Intel first
+draw and steady time. WebGL2 submission was 0.1 ms on the final run and
+0.3 ms on the earlier failed run. Keep all results.
+
+A separate two-pair ABBA run confirmed the direction of steady P90 on Intel (1.675 to 1.693 ms) and NVIDIA (0.482 to 0.448 ms). All four invocations failed startup. Candidate median disk initialization took 47.02 and 259.70 ms, including 42.65 and 253.22 ms inside eglInitialize.
