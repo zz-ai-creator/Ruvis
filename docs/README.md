@@ -24,6 +24,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Indexed drawings and editor viewports](drawing.md)
 - [Scrolling and virtual lists](lists.md)
 - [Two-dimensional virtual grids](grid.md)
+- [Runtime and memory at scale](scale.md)
 - [Text layout and glyph rendering](text.md)
 
 ## Interaction

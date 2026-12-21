@@ -24,6 +24,7 @@
 - [带空间索引的绘图与编辑器视口](drawing.zh-CN.md)
 - [滚动与虚拟列表](lists.zh-CN.md)
 - [二维虚拟网格](grid.zh-CN.md)
+- [大规模应用的运行效率与内存](scale.zh-CN.md)
 - [文字排版与字形绘制](text.zh-CN.md)
 
 ## 交互

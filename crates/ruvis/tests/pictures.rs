@@ -420,3 +420,22 @@ fn picture_replacement_preserves_authored_sizing() {
         .unwrap();
     assert_eq!(height(&mut scene), 10.);
 }
+
+#[test]
+fn budget_reduction_keeps_live_images_and_recent_keys() {
+    let mut cache = ImageCache::new(128);
+    let png = resvg::tiny_skia::Pixmap::new(4, 4)
+        .unwrap()
+        .encode_png()
+        .unwrap();
+    let a = cache.load("a", &png).unwrap();
+    cache.load("b", &png).unwrap();
+    cache.load("a", &[]).unwrap();
+    cache.set_budget(64);
+    assert_eq!(cache.bytes(), 64);
+    assert!(cache.load("b", &[]).is_err());
+    assert!(cache.load("a", &[]).is_ok());
+    cache.set_budget(0);
+    assert_eq!(cache.bytes(), 0);
+    assert_eq!(a.intrinsic_size(), [4., 4.]);
+}

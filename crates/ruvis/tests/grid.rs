@@ -279,3 +279,50 @@ fn offscreen_merge_anchor_and_batch_validation() {
     assert_eq!(s.horizontal_range(h), Some((0., 0.)));
     assert_eq!(s.scroll_range(h), Some((0., 0.)));
 }
+
+#[test]
+fn unchanged_tracks_are_idle_and_changed_tracks_resync() {
+    let (mut s, h, calls) = make(VirtualGrid::new(1000000, 1000, 20., 80.).unwrap());
+    let n = calls.get();
+    let key = s.grid_cell(h, [0, 0]).unwrap();
+    s.freeze_grid(h, [0, 0]).unwrap();
+    s.resize_grid_track(h, 1, 0, 80.).unwrap();
+    assert_eq!(s.render().unwrap().layout_passes, 0);
+    assert_eq!(calls.get(), n);
+    s.resize_grid_track(h, 1, 0, 160.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.grid_hit(h, 120, 10), Some([0, 0]));
+    assert_eq!(s.grid_cell(h, [0, 0]), Some(key));
+    s.freeze_grid(h, [1, 1]).unwrap();
+    s.reveal_grid_cell(h, [999999, 999]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.grid_hit(h, 10, 10), Some([0, 0]));
+    assert!(s.grid_cell(h, [999999, 999]).is_some());
+}
+
+#[test]
+fn memory_pressure_does_not_remount_grid_or_change_pixels() {
+    let (mut s, h, calls) = make(VirtualGrid::new(1000000, 1000, 20., 80.).unwrap());
+    let pixels = s.pixels().to_vec();
+    let n = calls.get();
+    let counts = s.lifecycle_counts();
+    for _ in 0..8 {
+        s.trim_window_caches();
+        assert_eq!(s.text_cache_entries(), (0, 0));
+        assert_eq!(s.render_cache_bytes(), 0);
+        s.select_grid(
+            h,
+            Some(GridRange {
+                start: [0, 0],
+                end: [1, 1],
+            }),
+        )
+        .unwrap();
+        s.render().unwrap();
+        s.select_grid(h, None).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == pixels);
+        assert_eq!(calls.get(), n);
+        assert_eq!(counts, s.lifecycle_counts());
+    }
+}

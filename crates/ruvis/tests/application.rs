@@ -2603,3 +2603,33 @@ fn popup_closing_paths_do_not_request_cancel() {
         assert_eq!(log.take(), [(root, why)]);
     }
 }
+
+#[test]
+fn keyed_dense_reverse_sparse_and_idle() {
+    let mut s = Scene::new(120, 120, 1.).unwrap();
+    let h = s
+        .append(s.root(), at(0., 0., 120., 120.), Visual::Empty)
+        .unwrap();
+    let mut data: Vec<_> = (0..10000).map(|i| (u64::MAX - i, 20.)).collect();
+    s.keyed_list(h, &data, |_, _, _| Ok(())).unwrap();
+    s.scroll_to_key(h, u64::MAX - 5000, ListAlign::Start)
+        .unwrap();
+    s.render().unwrap();
+    let anchor = s.keyed_row(h, u64::MAX - 5000).unwrap();
+    s.update_keyed(h, &data).unwrap();
+    assert_eq!(s.render().unwrap().layout_passes, 0);
+    data.reverse();
+    s.update_keyed(h, &data).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.keyed_row(h, u64::MAX - 5000), Some(anchor));
+    data[0] = (0, 10.25);
+    s.update_keyed(h, &data).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_range(h).unwrap().0, 4999. * 20. - 9.75);
+    data[1] = data[0];
+    assert!(s.update_keyed(h, &data).is_err());
+    assert_eq!(s.keyed_row(h, u64::MAX - 5000), Some(anchor));
+    s.trim_window_caches();
+    assert_eq!(s.text_cache_entries(), (0, 0));
+    assert_eq!(s.keyed_row(h, u64::MAX - 5000), Some(anchor));
+}
