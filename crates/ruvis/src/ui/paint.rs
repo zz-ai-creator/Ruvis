@@ -2597,6 +2597,7 @@ impl Scene {
                 stats.painted += 1;
                 continue;
             }
+            #[cfg(windows)]
             let [x, y, _, _] = local.edges();
             let text_start = (self.render_timing
                 && (n.editor.is_some() || matches!(n.visual, Visual::Text(..))))

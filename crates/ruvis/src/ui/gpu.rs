@@ -3,6 +3,7 @@
 use super::text::{CacheKey, Color, GlyphCache};
 use super::*;
 use backend::{Backend, Frame};
+mod effects;
 use ruvis_gles::{Driver, Instance, SIDE};
 #[cfg(not(target_arch = "wasm32"))]
 use winit::window::Window;
@@ -1284,6 +1285,7 @@ impl Graphics {
     }
 }
 struct Group {
+    effect: Option<(Handle, Rect)>,
     end: usize,
     restore: Option<Instance>,
     bars: Vec<Rect>,
@@ -1322,7 +1324,7 @@ impl Backend for Graphics {
             .commands
             .iter()
             .enumerate()
-            .filter(|(_, d)| s.effect_tile(d.node))
+            .filter(|(_, d)| s.effect_tile(d.node) && !s.direct_fx(d.node))
             .map(|(i, _)| s.paint_region(frame.commands, i))
             .reduce(|a, b| a.bounding_box(b));
         if patch.is_some() {
@@ -1385,6 +1387,9 @@ impl Backend for Graphics {
                     if let Some(q) = group.restore {
                         self.driver.restore(q)
                     }
+                    if let Some((h, rect)) = group.effect {
+                        self.end_fx(s, h, rect, stats)?;
+                    }
                     bytes -= group.bytes;
                 }
                 let Some(&cmd) = frame.commands.get(index) else {
@@ -1392,6 +1397,7 @@ impl Backend for Graphics {
                 };
                 if let Some((rect, mask, end)) = pending.take() {
                     if end == index + 1
+                        && !s.effect_tile(cmd.node)
                         && !s.texture_node(cmd.node)
                         && let Some((ink, radii)) = s.clipped_fill(cmd.node)
                     {
@@ -1421,6 +1427,7 @@ impl Backend for Graphics {
                     q[7][3] = 1.;
                     q[8] = [x as f32, y as f32, (b - y) as f32, 0.];
                     groups.push(Group {
+                        effect: None,
                         end,
                         restore: Some(q),
                         bars: Vec::new(),
@@ -1483,7 +1490,9 @@ impl Backend for Graphics {
                     q[8] = [outline.width; 4];
                     q
                 });
-                let simple = n.inset_shadows.is_empty()
+                let direct = s.direct_fx(cmd.node);
+                let simple = !direct
+                    && n.inset_shadows.is_empty()
                     && !s.texture_node(cmd.node)
                     && !n.native
                     && n.indicator.is_none()
@@ -1499,7 +1508,8 @@ impl Backend for Graphics {
                     && matches!(n.visual, Visual::Panel(_, 0.))
                     && n.editor.is_none();
 
-                let single = !s.texture_node(cmd.node)
+                let single = !direct
+                    && !s.texture_node(cmd.node)
                     && n.indicator.is_none()
                     && n.opacity < 1.
                     && n.end == index + 1
@@ -1541,6 +1551,7 @@ impl Backend for Graphics {
                 }
                 let n = &s.nodes[&cmd.node.1];
                 let mut group = Group {
+                    effect: None,
                     end: n.end,
                     bars,
                     focus,
@@ -1548,7 +1559,20 @@ impl Backend for Graphics {
                     restore: None,
                     bytes: 0,
                 };
-                if !n.transformed
+                if direct {
+                    let [l, t, r, b] = region.edges();
+                    let snapshot = (r - l) as usize * (b - t) as usize * 4;
+                    group.bytes = snapshot * (1 + usize::from(n.opacity < 1.));
+                    let peak = bytes + group.bytes + 2 * snapshot;
+                    if peak > s.gpu_budget.isolation_bytes {
+                        return Err(Error::Surface);
+                    }
+                    bytes += group.bytes;
+                    stats.composition_bytes = stats.composition_bytes.max(peak);
+                    stats.gpu_isolations += 1;
+                    self.begin_fx(s, cmd.node, region, stats)?;
+                    group.effect = Some((cmd.node, region));
+                } else if !n.transformed
                     && !leaf
                     && (n.opacity < 1. || n.clip_radius > 0. || n.radial_mask.is_some())
                 {
@@ -1576,7 +1600,8 @@ impl Backend for Graphics {
                     }
                     group.restore = Some(q);
                 }
-                if group.restore.is_some()
+                if group.effect.is_some()
+                    || group.restore.is_some()
                     || !group.bars.is_empty()
                     || group.focus.is_some()
                     || group.outer.is_some()
@@ -1593,7 +1618,7 @@ impl Backend for Graphics {
                     }
                 }
                 if let Some(clip) = clip
-                    && (base.is_none() || cmd.node.1 != s.root)
+                    && (direct || base.is_none() || cmd.node.1 != s.root)
                 {
                     self.live_bytes = bytes;
                     self.visual(
@@ -1636,7 +1661,9 @@ impl Backend for Graphics {
                         self.driver.draw_stream(t.id, q);
                     }
                     let layers = &s.nodes[&cmd.node.1].inset_shadows;
-                    if !layers.is_empty()
+                    if direct && !layers.is_empty() {
+                        self.inset_fx(s, cmd.node, region, stats)?;
+                    } else if !layers.is_empty()
                         && let Some(mask) = s.padding_mask(cmd.node)
                         && mask.edges[0] < mask.edges[2]
                         && mask.edges[1] < mask.edges[3]
@@ -1670,6 +1697,7 @@ impl Backend for Graphics {
             }
             if let Some(rect) = patch.and_then(|v| v.intersection(area)) {
                 let [l, t, r, b] = rect.edges();
+                stats.gpu_effect_fallback_pixels += (r - l) as usize * (b - t) as usize;
                 let stride = s.width as usize;
                 let len = stride.checked_mul(b as usize).ok_or(Error::Surface)?;
                 self.effect_pixels
@@ -2433,6 +2461,10 @@ impl AngleRenderer {
     pub fn recreate(&mut self, adapter: Option<u64>) -> Result<(), String> {
         *self = Self::new(adapter)?;
         Ok(())
+    }
+    /// Wait for completion after rendering. Intended only for measurement.
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.gpu.driver.finish()
     }
     /// Enqueue one RGBA8 framebuffer transfer and return its byte count.
     /// A second request before completion returns an error.

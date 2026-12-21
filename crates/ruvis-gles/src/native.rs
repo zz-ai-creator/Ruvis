@@ -29,6 +29,7 @@ pub struct Driver {
     streams: std::collections::HashMap<u64, texture::Stream>,
     pub renderer: String,
     program: gl::NativeProgram,
+    effects_enabled: bool,
     canvas_program: Option<gl::NativeProgram>,
     fill: gl::NativeProgram,
     mesh: gl::NativeProgram,
@@ -44,6 +45,24 @@ pub struct Driver {
     batch: Vec<Instance>,
     pub calls: usize,
     pending_read: Option<(gl::NativeBuffer, gl::Fence, Size, i32)>,
+}
+
+fn quad_shader(effects: bool) -> String {
+    let texture = if cfg!(all(windows, feature = "texture-d3d11")) {
+        "#define RUVIS_TEXTURE\n"
+    } else {
+        ""
+    };
+    let mode = if effects {
+        ""
+    } else {
+        "#define RUVIS_NO_EFFECTS\n"
+    };
+    include_str!("quad.frag").replacen(
+        "#version 300 es",
+        &format!("#version 300 es\n{texture}{mode}"),
+        1,
+    )
 }
 
 fn storage(g: &gl::Context, tex: Texture, [w, h]: Size) {
@@ -119,14 +138,7 @@ impl Driver {
                 return Err(format!("Expected hardware D3D11, received {renderer}"));
             }
             let link = |v: &str, f: &str| link_program(&g, v, f);
-            let fragment = include_str!("quad.frag");
-            #[cfg(all(windows, feature = "texture-d3d11"))]
-            let fragment = &fragment.replacen(
-                "#version 300 es",
-                "#version 300 es\n#define RUVIS_TEXTURE",
-                1,
-            );
-            let program = link(include_str!("quad.vert"), fragment)?;
+            let program = link(include_str!("quad.vert"), &quad_shader(false))?;
             let mesh = link(include_str!("mesh.vert"), include_str!("mesh.frag"))?;
             let fill = link(include_str!("fill.vert"), include_str!("fill.frag"))?;
             g.use_program(Some(program));
@@ -160,6 +172,7 @@ impl Driver {
                 streams: Default::default(),
                 renderer,
                 program,
+                effects_enabled: false,
                 canvas_program: None,
                 fill,
                 mesh,
@@ -266,6 +279,9 @@ impl Driver {
                     .use_program(Some(if fill { self.fill } else { self.program }));
             }
         }
+        if q[7][0] == 14. || self.batch.first().is_some_and(|q| q[7][0] == 14.) {
+            self.flush();
+        }
         // LCD masks use one constant source color per batch.
         if self.batch.first().is_some_and(|first| {
             (first[7][0] == 4. || q[7][0] == 4.) && (first[7][0] != q[7][0] || first[2] != q[2])
@@ -276,6 +292,39 @@ impl Driver {
         if self.batch.len() == 4096 {
             self.flush()
         }
+    }
+    /// Upgrade the current quad program only when a layer needs effect passes.
+    pub fn enable_effects(&mut self) -> Result<(), String> {
+        if self.effects_enabled {
+            return Ok(());
+        }
+        self.flush();
+        let g = &self.gl;
+        let program = link_program(g, include_str!("quad.vert"), &quad_shader(true))?;
+        let [w, h] = self.size;
+        // SAFETY: the current frame owns the context. The replacement program
+        // uses the same vertex layout and sampler units as the ordinary quads.
+        unsafe {
+            g.use_program(Some(program));
+            g.uniform_2_f32(
+                g.get_uniform_location(program, "viewport").as_ref(),
+                w as f32,
+                if self.egl.partial { h } else { -h } as f32,
+            );
+            g.delete_program(self.program);
+        }
+        self.program = program;
+        self.filling = false;
+        self.effects_enabled = true;
+        Ok(())
+    }
+    /// Synchronize for diagnostics only.
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.egl.bind(self.size)?;
+        self.flush();
+        // SAFETY: bind made the driver's own context current.
+        unsafe { self.gl.finish() };
+        Ok(())
     }
     pub fn flush(&mut self) {
         self.flush_with(self.atlas)
@@ -295,13 +344,27 @@ impl Driver {
             g.bind_texture(gl::TEXTURE_2D, Some(tex));
             g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytes, gl::STREAM_DRAW);
             let lcd = self.batch[0][7][0] == 4.;
+            let operation = self.batch[0][7][0];
+            if operation == 20. {
+                g.blend_color(0., 0., 0., self.batch[0][7][1]);
+                g.blend_func(gl::ONE_MINUS_CONSTANT_ALPHA, gl::CONSTANT_ALPHA);
+            }
+            if operation == 19. {
+                g.blend_func(gl::ONE, gl::ZERO);
+            }
+            if operation == 10. {
+                g.blend_func(gl::ONE_MINUS_DST_ALPHA, gl::ONE);
+            }
+            if operation == 14. {
+                g.blend_func(gl::ZERO, gl::SRC_ALPHA);
+            }
             if lcd {
                 let [r, gc, b, _] = self.batch[0][2];
                 g.blend_color(r, gc, b, 1.);
                 g.blend_func(gl::CONSTANT_COLOR, gl::ONE_MINUS_SRC_COLOR);
             }
             g.draw_arrays_instanced(gl::TRIANGLE_STRIP, 0, 4, self.batch.len() as i32);
-            if lcd {
+            if lcd || operation == 20. || operation == 19. || operation == 10. || operation == 14. {
                 g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             }
         }

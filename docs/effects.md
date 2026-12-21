@@ -1,5 +1,7 @@
 # Layer effects and persistent overlays
 
+[Native GPU effects](gpu-effects.md)
+
 Probe `layer-effects = 1` and `top-layer = 1` separately. The host resolves CSS, state and dismissal policy. Scene accepts logical pixels, colors, layer order and handles.
 
 ## Implementation sequence and data flow
@@ -10,7 +12,7 @@ Probe `layer-effects = 1` and `top-layer = 1` separately. The host resolves CSS,
 4. Recover premultiplied subtree color and alpha with black and white mattes. Each `LayerStyle.filters` entry consumes the previous result, including color matrices, linear channel transfers and alpha shadows. Shadow blur is twice sigma. Expand sampling bounds cumulatively within ancestor and viewport clips. Limit chains to 16 filters, nesting to four and the outer surface to 8,388,608 pixels with lower limits at depth. A blurred inset mask can occupy up to 16,777,216 pixels. Oversize allocations return errors.
 5. `set_outline_pattern` chooses Solid, Dotted or Dashed on a rounded centerline using the existing offset, width and ink. Hit geometry stays unchanged. The host resolves system colors.
 6. `set_top_layer(h,true)` projects the mounted box into absolute viewport layout and restores logical ownership after layout. Paint, hit testing and geometry bypass original ancestor clips and transforms. Promotion order defines stacking below transient popups. Pass false to restore flow. Removal unregisters the handle. The host manages Escape, outside presses, focus and cancellation. Scene roots, flattened wrappers and transient popup roots cannot be promoted.
-7. Ordinary GPU primitives stay direct. On opaque GLES and WebGL2 targets complex effects replay the scene inside the combined effect bounds on the CPU, including backdrop and later occlusion. The GPU composites tiles up to 512×512 with atlas mirror deltas and no production readback. Distant effects can span the viewport. Scratch storage can retain one client-sized RGB buffer. Scene layers conservatively invalidate the viewport. Transparent WebGL2 targets and mixing with external GPU textures are unsupported.
+7. On the default hybrid path ordinary GPU primitives stay direct. On opaque GLES and WebGL2 targets complex effects replay the scene inside the combined effect bounds on the CPU, including backdrop and later occlusion. The GPU composites tiles up to 512×512 with atlas mirror deltas and no production readback. Distant effects can span the viewport. Scratch storage can retain one client-sized RGB buffer. Scene layers conservatively invalidate the viewport. Transparent WebGL2 targets and mixing with external GPU textures are unsupported.
 
 ## Verification
 

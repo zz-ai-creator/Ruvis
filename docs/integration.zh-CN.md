@@ -39,6 +39,7 @@
 | drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | 各回调与旧接口共用槽位。最终源端探测与结束使用收到释放事件的窗口修饰键快照。取消保留最近源端采样。 |
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | 目标内坐标不夹取，桌面输入期间可查询客户区屏幕原点。 |
 | layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [图层效果](effects.zh-CN.md) |
+| gpu-effects | 1 | `Scene::set_gpu_effects` | [GPU 原生效果](gpu-effects.zh-CN.md) |
 | top-layer | 1 | `set_top_layer`, `top_layers` | [图层效果](effects.zh-CN.md) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [水平行内格式化与基线](inline.zh-CN.md) |
 | display-contents | 1 | `set_display_contents` | [透明布局包装盒](inline.zh-CN.md) |

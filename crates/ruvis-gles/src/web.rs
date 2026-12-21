@@ -29,6 +29,9 @@ impl Driver {
         unsafe { clear_box(l, t, r, b, c.as_ptr()) }
     }
     pub fn add(&mut self, q: Instance) {
+        if q[7][0] == 14. || self.pending.first().is_some_and(|q| q[7][0] == 14.) {
+            self.flush();
+        }
         self.pending.push(q)
     }
     pub fn flush(&mut self) {

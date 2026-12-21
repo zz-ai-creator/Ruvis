@@ -296,3 +296,37 @@ fn rounded_inset_priority_and_clear() {
         assert_eq!(s.pixels(), base);
     }
 }
+
+#[test]
+fn independent_damage() {
+    let mut s = Scene::new(400, 160, 1.).unwrap();
+    s.set_gpu_effects(true);
+    let root = s.root();
+    let mut children = Vec::new();
+    for x in [20., 300.] {
+        let group = add(&mut s, Visual::Empty, root, [x, 20., 64., 64.]);
+        s.set_layer_style(
+            group,
+            Some(LayerStyle {
+                filters: vec![Effect::GaussianBlur(2.)],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        children.push(add(&mut s, panel(0), group, [8., 8., 32., 32.]));
+    }
+    s.render().unwrap();
+    s.set_opacity(children[0], 0.5).unwrap();
+    let stats = s.render().unwrap();
+    assert_eq!(stats.damage.unwrap().edges(), [14, 14, 90, 90]);
+    let group = s.node_parent(children[0]).unwrap();
+    s.set_layer_style(group, None).unwrap();
+    assert_eq!(
+        s.render().unwrap().damage.unwrap().edges(),
+        [14, 14, 90, 90]
+    );
+    let partial = s.pixels().to_vec();
+    s.set_gpu_effects(false);
+    s.render().unwrap();
+    assert_eq!(s.pixels(), partial);
+}

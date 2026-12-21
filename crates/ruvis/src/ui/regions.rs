@@ -45,6 +45,15 @@ impl Regions {
         }
         self.parts.push(r);
     }
+    // Joining damage regions can expose another backdrop. Expand to closure.
+    pub(super) fn expand_effects(&mut self, mut layers: Vec<Rect>) {
+        while let Some(i) = layers
+            .iter()
+            .position(|r| self.parts.iter().any(|d| d.intersection(*r).is_some()))
+        {
+            self.invalidate(layers.swap_remove(i));
+        }
+    }
     pub(super) fn take(&mut self) -> Vec<Rect> {
         self.bounds = None;
         std::mem::take(&mut self.parts)

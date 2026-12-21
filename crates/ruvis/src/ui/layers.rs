@@ -110,14 +110,39 @@ impl Default for LayerStyle {
     }
 }
 impl Scene {
+    /// Opt into native effect passes on GLES/WebGL2. Software rendering is unchanged.
+    /// Inspect Stats for direct passes and any resolved fallback pixels.
+    pub fn set_gpu_effects(&mut self, enabled: bool) {
+        if self.native_effects != enabled {
+            self.native_effects = enabled;
+            self.invalidate_layers();
+        }
+    }
     pub(super) fn invalidate_layers(&mut self) {
         if let Some(r) = Rect::new(0, 0, self.width as i32, self.height as i32) {
             self.damage.invalidate(r);
         }
     }
-    /// Apply a subtree layer. Opaque GPU targets composite software-resolved tiles.
+    fn effect_extent(&self, h: Handle) -> Option<Rect> {
+        if !self.native_effects {
+            return None;
+        }
+        self.list
+            .iter()
+            .position(|d| d.node == h)
+            .map(|i| self.paint_region(&self.list, i))
+    }
+    fn invalidate_effect(&mut self, h: Handle, old: Option<Rect>) {
+        if let (Some(a), Some(b)) = (old, self.effect_extent(h)) {
+            self.damage.invalidate(a.bounding_box(b));
+        } else {
+            self.invalidate_layers();
+        }
+    }
+    /// Apply a subtree layer. GPU targets resolve tiles unless native passes are enabled.
     pub fn set_layer_style(&mut self, h: Handle, style: Option<LayerStyle>) -> Result<(), Error> {
         self.check(h)?;
+        let old_extent = self.effect_extent(h);
         if let Some(s) = style {
             if s.backgrounds.len() > 16
                 || s.filters.len() > 16
@@ -144,7 +169,7 @@ impl Scene {
         } else if self.effects.remove(&h).is_none() {
             return Ok(());
         }
-        self.invalidate_layers();
+        self.invalidate_effect(h, old_extent);
         Ok(())
     }
     pub(super) fn paint_effects(
@@ -450,6 +475,7 @@ impl Scene {
         value: Option<PreciseLayers>,
     ) -> Result<(), Error> {
         self.check(h)?;
+        let old_extent = self.effect_extent(h);
         if let Some(s) = value {
             if s.backgrounds.len() > 16
                 || !s.backgrounds.iter().chain(&s.mask).all(PreciseFill::valid)
@@ -463,7 +489,7 @@ impl Scene {
         } else if self.precise.remove(&h).is_none() {
             return Ok(());
         }
-        self.invalidate_layers();
+        self.invalidate_effect(h, old_extent);
         Ok(())
     }
 }

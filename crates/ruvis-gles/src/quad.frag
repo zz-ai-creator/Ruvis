@@ -615,7 +615,106 @@ void main(){
     }
 }
 #else
+#ifndef RUVIS_NO_EFFECTS
+// Effect snapshots use client coordinates even on bottom-up EGL surfaces.
+vec4 effectSample(ivec2 p,bool extendEdge) {
+    ivec2 size=ivec2(data.zw);
+    if(!extendEdge && (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,size))))return vec4(0.);
+    p=clamp(p,ivec2(0),size-1);
+    if(viewport.y>0.)p.y=size.y-1-p.y;
+    return texelFetch(source,p,0);
+}
+// Range reduction confines the alternating atan series to |z| <= tan(pi/8).
+// Native two-argument atan precision varies between GLES implementations.
+float conicAngle(vec2 v){
+    vec2 a=abs(v);
+    if(max(a.x,a.y)==0.)return 0.;
+    float z=min(a.x,a.y)/max(a.x,a.y);
+    bool octant=z>0.414213562373095;
+    if(octant)z=(z-1.)/(z+1.);
+    float k=z*z;
+    float sum=1./21.;
+    for(int j=19;j>=1;j-=2)sum=1./float(j)-k*sum;
+    float angle=z*sum+(octant?.7853981633974483:0.);
+    if(a.y>a.x)angle=1.5707963267948966-angle;
+    if(v.x<0.)angle=3.141592653589793-angle;
+    return v.y<0.?-angle:angle;
+}
+vec4 effectPixel(){
+    vec2 center=floor(pixel)+.5;
+    ivec2 p=ivec2(floor(center-data.xy));
+    if(mode.x==20.)return effectSample(p,false);
+    if(mode.x==19.){
+        if(all(greaterThanEqual(center,box.xy)) && all(lessThan(center,box.zw)))discard;
+        return effectSample(p,false);
+    }
+    if(mode.x==10. || mode.x==18.)return effectSample(p,false)*mode.y;
+    if(mode.x==11.){
+        int radius=int(mode.z);
+        bool clampEdge=mode.w>0.;
+        ivec2 stepDir=ivec2(box.xy);
+        vec4 sum=vec4(0.);
+        vec4 weights[5]=vec4[5](c0,c1,axis,radii,border);
+        if(box.z==-2.){
+            for(int y=-radius;y<=radius;y++)for(int x=-radius;x<=radius;x++)
+                sum+=floor(effectSample(p+ivec2(x,y),clampEdge)*255.+.5)*(c0[abs(x)]*c0[abs(y)]);
+            return meshPixel(sum/255.,false);
+        }
+        for(int i=-radius;i<=radius;i++){
+            int k=abs(i);
+            float weight=box.z<0.?box.w:(radius<20?weights[k/4][k%4]:exp(-.5*pow(float(k)/box.z,2.))*box.w);
+            sum+=floor(effectSample(p+i*stepDir,clampEdge)*255.+.5)*weight;
+        }
+        return box.z<0.?floor(sum+.5)/255.:meshPixel(sum/255.);
+    }
+    if(mode.x==12.)return c0*effectSample(p-ivec2(roundEven(c1.xy)),false).a;
+    if(mode.x==13.){
+        vec4 src=effectSample(p,false);
+        if(src.a==0. && mode.z==0.)return vec4(0.);
+        vec4 s=vec4(src.rgb/max(src.a,1./255.),src.a);
+        if(mode.z>0.)s=floor(s*255.+.5)/255.;
+        vec4 outColor=clamp(vec4(dot(s,c0),dot(s,c1),dot(s,axis),dot(s,radii))+border,0.,1.);
+        if(mode.z>0.)outColor=floor(outColor*255.)/255.;
+        float alpha=floor(outColor.a*255.+.5);
+        return vec4(floor(outColor.rgb*alpha+.5),alpha)/255.;
+    }
+    if(mode.x==14. || mode.x==15.){
+        vec2 uv=(center-box.xy)/(box.zw-box.xy);
+        if(mode.x==14. && (any(lessThan(uv,vec2(0.)))||any(greaterThanEqual(uv,vec2(1.)))))return vec4(0.);
+        vec2 v=uv-axis.xy;
+        float t=0.;
+        if(mode.z==1.)t=dot(v,axis.zw)/dot(axis.zw,axis.zw);
+        if(mode.z==2.)t=length(v/axis.zw);
+        if(mode.z==3.){
+            v*=data.xy;
+            t=fract(conicAngle(v)/6.28318530718-axis.z);
+        }
+        if(mode.w>0.)t=radii.z+mod(t-radii.z,radii.w-radii.z);
+        if(t<border.x || t>=border.y)discard;
+        float f=radii.x==radii.y?step(radii.x,t):clamp((t-radii.x)/(radii.y-radii.x),0.,1.);
+        vec4 c=mix(c0,c1,f);
+        if(mode.x==14.)return vec4(c.a);
+        ivec2 cell=ivec2(center);
+        int order=orderedBits(cell.x)|(orderedBits(cell.y)<<1);
+        float threshold=floor((float(order)+.5)*255./64.+.5)/255.;
+        float a=floor(c.a*255.+.5);
+        return vec4(min(floor(c.rgb*255.+threshold),vec3(a)),a)/255.;
+    }
+    if(mode.x==16.) {
+        float a=any(greaterThanEqual(box.xy,box.zw))?0.:clamp(.5-distanceToEdges(center,box,radii),0.,1.);
+        return vec4(a);
+    }
+    if(mode.x==17.){
+        float outer=clamp(.5-distanceToEdges(center,box,radii),0.,1.);
+        return c0*outer*(1.-effectSample(p,false).a);
+    }
+    return vec4(0.);
+}
+#endif
 void main(){
+#ifndef RUVIS_NO_EFFECTS
+    if(mode.x>=10.){color=effectPixel();return;}
+#endif
     if(mode.x==9.) {
         vec2 samplePos=floor(pixel)+.5;
         float cov=1.;

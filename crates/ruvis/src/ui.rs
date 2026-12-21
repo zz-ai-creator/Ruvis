@@ -362,6 +362,10 @@ pub struct Stats {
     /// Offscreen isolation groups visited during presentation.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_isolations: usize,
+    /// Native scene effect passes submitted without CPU pixel replay.
+    pub gpu_effect_passes: usize,
+    /// Client pixels resolved on the CPU for fallback effect tiles.
+    pub gpu_effect_fallback_pixels: usize,
     /// Storage bytes for the atlas, CPU mirrors and cached program data.
     #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub gpu_resident_bytes: usize,
@@ -700,6 +704,7 @@ pub struct Scene {
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
     precise: HashMap<Handle, PreciseLayers>,
+    native_effects: bool,
     top_layers: Vec<Handle>,
     clocks: clock::Clocks,
     motions: motion::Motions,
@@ -789,6 +794,7 @@ impl Scene {
             input: Default::default(),
             effects: Default::default(),
             precise: Default::default(),
+            native_effects: false,
             top_layers: Vec::new(),
             clocks: Default::default(),
             motions: Default::default(),
@@ -2198,6 +2204,7 @@ impl Scene {
             self.visited = 0;
             self.fonts.measure_work = Some(Default::default());
         }
+        let layout_changed = self.dirty;
         let layout = self.resolve_layout(&mut stats);
         if let Some(work) = self.fonts.measure_work.take() {
             stats.collected = self.visited;
@@ -2213,9 +2220,25 @@ impl Scene {
             stats.layout_time = t.elapsed();
         }
         self.notify_scroll();
-        if (!self.effects.is_empty() || !self.precise.is_empty()) && self.damage.pending().is_some()
+        if (self.native_effects || !self.effects.is_empty() || !self.precise.is_empty())
+            && self.damage.pending().is_some()
         {
-            self.invalidate_layers();
+            if layout_changed || !self.native_effects {
+                self.invalidate_layers();
+            } else {
+                let spans = self
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| {
+                        self.effects.contains_key(&d.node)
+                            || self.precise.contains_key(&d.node)
+                            || !self.nodes[&d.node.1].inset_shadows.is_empty()
+                    })
+                    .map(|(i, _)| self.paint_region(&self.list, i))
+                    .collect();
+                self.damage.expand_effects(spans);
+            }
         }
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);

@@ -1,6 +1,6 @@
-export async function connect(c, memory) {
+export async function connect(c, memory, { alpha = false } = {}) {
   const g = c.getContext("webgl2", {
-    alpha: false,
+    alpha,
     antialias: false,
     depth: false,
     stencil: false,
@@ -76,6 +76,7 @@ export async function connect(c, memory) {
   resize();
   let atlas,
     stack = [];
+  const pool = [];
   const stats = { calls: 0, instances: 0, uploads: 0, bytes: 0 };
   function draw(ptr, n, tex) {
     const isolated = n === 1 && new Float32Array(memory().buffer, ptr + 112, 1)[0] === 9;
@@ -90,7 +91,16 @@ export async function connect(c, memory) {
       new Uint8Array(memory().buffer, ptr, n * 144),
       g.STREAM_DRAW,
     );
+    const op = new Float32Array(memory().buffer, ptr + 112, 1)[0];
+    if (op === 20) {
+      g.blendColor(0,0,0,new Float32Array(memory().buffer, ptr+116, 1)[0]);
+      g.blendFunc(g.ONE_MINUS_CONSTANT_ALPHA, g.CONSTANT_ALPHA);
+    }
+    if (op === 19) g.blendFunc(g.ONE, g.ZERO);
+    if (op === 10) g.blendFunc(g.ONE_MINUS_DST_ALPHA, g.ONE);
+    if (op === 14) g.blendFunc(g.ZERO, g.SRC_ALPHA);
     g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, n);
+    if (op === 20 || op === 19 || op === 10 || op === 14) g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
     if (isolated) g.useProgram(p);
     stats.calls++;
     stats.instances += n;
@@ -127,13 +137,21 @@ export async function connect(c, memory) {
       stats.bytes += w * h * 4;
     },
     save_box(l, t, r, b) {
-      stack.push(texture(r - l, b - t));
+      const w=r-l,h=b-t,i=stack.length;
+      let slot=pool[i];
+      if (!slot || slot.w<w || slot.h<h) {
+        if (pool.slice(0,i).reduce((n,p)=>n+p.w*p.h,w*h)>32000000)
+          throw Error("Backdrop budget exceeded");
+        for (const p of pool.splice(i)) g.deleteTexture(p.tex);
+        pool.push(slot={tex:texture(w,h),w,h});
+      }
+      bind(slot.tex);
+      stack.push(slot.tex);
       g.copyTexSubImage2D(T, 0, 0, 0, l, t, r - l, b - t);
     },
     restore_box(ptr) {
       const t = stack.pop();
       draw(ptr, 1, t);
-      g.deleteTexture(t);
     },
   };
   env.resize_atlas(1);

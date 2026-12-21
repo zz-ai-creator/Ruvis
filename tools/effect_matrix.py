@@ -26,29 +26,54 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
     page = browser.new_page()
     page.goto(f"http://127.0.0.1:{server.server_port}/")
     print(browser.version)
-    print(page.evaluate("""async () => {
+    print(page.evaluate("""async native => {
         const {connect}=await import("./webgl.js");
         const bytes=await (await fetch("effect_matrix.wasm")).arrayBuffer();
         async function create(){
             let api;
             const canvas=new OffscreenCanvas(192,128);
-            const d=await connect(canvas,()=>api.memory);
+            const d=await connect(canvas,()=>api.memory,{alpha:native===2});
             api=(await WebAssembly.instantiate(bytes,{env:d.env})).instance.exports;
-            return {d,api};
+            return {d,api,ctx:canvas.getContext("webgl2")};
         }
         const cpu=await create(), gpu=await create(), samples=[];
         const ptr=cpu.api.blur_reference();
         window.reference=Array.from(new Uint32Array(cpu.api.memory.buffer,ptr,400*160));
-        for(let i=0;i<12;i++){
+        const draw=(api,i,gl)=>native?api.native_frame(i,gl,native===2):api.effect_frame(i,gl);
+        for(let i=0;i<(native?52:12);i++){
             let t=performance.now();
-            const ptr=cpu.api.effect_frame(i,false);
+            const ptr=draw(cpu.api,i,false);
             const sw=performance.now()-t;
             const p=new Uint32Array(cpu.api.memory.buffer,ptr,192*128);
             t=performance.now();
-            const uploaded=gpu.api.effect_frame(i,true);
+            const uploaded=draw(gpu.api,i,true);
             gpu.d.present();
             const gl=performance.now()-t;
+            if(native && uploaded) throw Error("unexpected upload");
+            if(i>=12){
+                gpu.ctx.finish();
+                samples.push([sw,gl,uploaded,performance.now()-t]);continue
+            }
+            if(native===2){
+                const ctx=gpu.ctx, pixels=new Uint8Array(192*128*4);
+                if(!ctx.getContextAttributes().alpha) throw Error("canvas lacks alpha");
+                ctx.bindFramebuffer(ctx.READ_FRAMEBUFFER,null);
+                ctx.readPixels(0,0,192,128,ctx.RGBA,ctx.UNSIGNED_BYTE,pixels);
+                ctx.bindFramebuffer(ctx.READ_FRAMEBUFFER,ctx.getParameter(ctx.DRAW_FRAMEBUFFER_BINDING));
+                if(pixels[3]!==255 || pixels[pixels.length-1]!==0) throw Error("canvas opacity");
+            }
             const q=await gpu.d.readback();
+            if(native===2){
+                if(q[3]!==255 || q[q.length-1]!==0) throw Error("opaque/transparent boundaries");
+                let soft=false;
+                for(let j=0;j<q.length;j+=4){
+                    const a=q[j+3];
+                    if(Math.max(q[j],q[j+1],q[j+2])>a) throw Error("invalid premultiplication");
+                    soft ||= a>0 && a<255;
+                }
+                if(!soft) throw Error("missing filtered alpha");
+                continue;
+            }
             let diff=0;
             for(let j=0;j<p.length;j++){
                 if((p[j]&0xffffff)!==((q[j*4]<<16)|(q[j*4+1]<<8)|q[j*4+2])) diff++;
@@ -57,7 +82,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
             samples.push([sw,gl,uploaded]);
         }
         return [gpu.d.renderer,samples];
-    }"""))
+    }""", 2 if "--transparent" in sys.argv else int("--native" in sys.argv)))
     reference = page.evaluate("window.reference")
     page.set_viewport_size({"width": 400, "height": 160})
     box = '<div class="box"><div class="half"></div><div class="glass"></div></div>'

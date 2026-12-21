@@ -357,3 +357,76 @@ fn fractional_portrait() {
     assert_eq!(b.pixels()[120], 0xffffff);
     assert_ne!(b.pixels()[416], 0xffffff);
 }
+
+#[test]
+#[ignore = "Requires ANGLE and a physical D3D11 adapter"]
+fn filtered_private_texture() {
+    let device = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
+    let render = |texture| {
+        let (mut s, _, parent) = fixture(1., ImageFit::Stretch, texture, device, false);
+        s.set_gpu_effects(true);
+        s.set_layer_style(
+            parent,
+            Some(LayerStyle {
+                filters: vec![
+                    Effect::GaussianBlur(2.),
+                    Effect::ComponentTransfer([0.5, 1., 1., 1.], [0.; 4]),
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let stats = s.render_angle().unwrap();
+        assert!(stats.gpu_effect_passes >= 3 && stats.gpu_fallback.is_none());
+        assert_eq!(stats.gpu_effect_fallback_pixels, 0);
+        s.pixels().to_vec()
+    };
+    let expected = render(false);
+    let actual = render(true);
+    assert_eq!(
+        expected.iter().zip(&actual).filter(|(a, b)| a != b).count(),
+        0
+    );
+}
+
+#[test]
+#[ignore = "Requires ANGLE and a physical D3D11 adapter"]
+fn masked_color_matrix() {
+    let device = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
+    let (mut s, _, parent) = fixture(1., ImageFit::Stretch, false, device, false);
+    s.set_gpu_effects(true);
+    let swap = [
+        0., 1., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1., 0.,
+    ];
+    s.set_layer_style(
+        parent,
+        Some(LayerStyle {
+            filters: vec![Effect::ColorMatrix(swap)],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let full = [1.; 4];
+    let clear = [0.; 4];
+    s.set_precise_layers(
+        parent,
+        Some(PreciseLayers {
+            backgrounds: vec![],
+            mask: Some(PreciseFill {
+                field: Field::Linear {
+                    start: [0.; 2],
+                    end: [1., 0.],
+                },
+                repeat: false,
+                stops: vec![(0., full), (0.25, full), (0.25, clear), (1., clear)],
+            }),
+        }),
+    )
+    .unwrap();
+    let stats = s.render_angle().unwrap();
+    assert!(stats.gpu_effect_passes >= 3 && stats.gpu_fallback.is_none());
+    assert_eq!(stats.gpu_effect_fallback_pixels, 0);
+    assert_eq!(s.pixels()[1018], 0x00ff00);
+    assert_eq!(s.pixels()[1019], 0x0000ff);
+    assert_eq!(s.pixels()[4018], 0xff0000);
+}

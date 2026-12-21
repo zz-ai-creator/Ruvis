@@ -1,0 +1,306 @@
+//! Use the current framebuffer as a working surface. Each pass samples a
+//! distinct saved texture. Restore the destination behind the filtered source.
+use super::*;
+
+fn pass(rect: Rect, op: f32) -> Instance {
+    let mut q = quad(rect, rect, op, 1.);
+    let [l, t, r, b] = edges(rect);
+    q[8] = [l, t, r - l, b - t];
+    q
+}
+impl Scene {
+    pub(super) fn direct_fx(&self, h: Handle) -> bool {
+        let n = &self.nodes[&h.1];
+        self.native_effects
+            && self.effect_tile(h)
+            && n.local.is_some()
+            && !n.transformed
+            && n.clip_radius == 0.
+            && n.radial_mask.is_none()
+            && (n.outer_outline.is_none() || n.outline_pattern == OutlinePattern::Solid)
+            && self
+                .effects
+                .get(&h)
+                .is_none_or(|v| v.blend == BlendMode::SourceOver)
+    }
+}
+impl Graphics {
+    fn save_fx(&mut self, r: Rect) -> Result<(), Error> {
+        self.driver.save(r.edges()).map_err(|_| Error::Surface)
+    }
+    fn apply_fx(&mut self, r: Rect, q: Instance, stats: &mut Stats) -> Result<(), Error> {
+        self.save_fx(r)?;
+        self.driver.clear(r.edges(), [0.; 4]);
+        self.driver.restore(q);
+        stats.gpu_effect_passes += 1;
+        Ok(())
+    }
+    fn blur_fx(
+        &mut self,
+        r: Rect,
+        sigma: f32,
+        boxes: bool,
+        extend: bool,
+        stats: &mut Stats,
+    ) -> Result<(), Error> {
+        if sigma <= 0. {
+            return Ok(());
+        }
+        let mut q = pass(r, 11.);
+        q[7][3] = f32::from(extend);
+        let approx = !boxes && sigma > 16.;
+        let boxes = boxes || approx;
+        if boxes {
+            let radius = if approx {
+                ((sigma * sigma + 0.25).sqrt() - 0.5).round()
+            } else {
+                sigma.floor()
+            };
+            if radius > 1024. {
+                return Err(Error::Surface);
+            }
+            q[7][2] = radius;
+            q[1][2] = -1.;
+            q[1][3] = 1. / (2. * radius + 1.);
+        } else {
+            let weights = primitives::effects::gaussian_kernel(sigma);
+            let radius = weights.len() / 2;
+            q[7][2] = radius as f32;
+            q[1][2] = sigma;
+            q[1][3] = weights[radius];
+            for (k, w) in weights[radius..].iter().take(20).enumerate() {
+                q[2 + k / 4][k % 4] = *w;
+            }
+            if radius <= 2 {
+                q[1][2] = -2.;
+                return self.apply_fx(r, q, stats);
+            }
+        }
+        for _ in 0..if boxes { 3 } else { 1 } {
+            for axis in [[1., 0.], [0., 1.]] {
+                q[1][..2].copy_from_slice(&axis);
+                self.apply_fx(r, q, stats)?;
+            }
+        }
+        Ok(())
+    }
+    fn fill_fx(
+        &mut self,
+        r: Rect,
+        local: Rect,
+        fill: &PreciseFill,
+        mask: bool,
+        physical: bool,
+        stats: &mut Stats,
+    ) {
+        let mut q = quad(local, r, if mask { 14. } else { 15. }, 1.);
+        q[7][3] = f32::from(fill.repeat);
+        let [l, t, x, y] = edges(local);
+        match fill.field {
+            Field::Solid(_) => {}
+            Field::Linear {
+                start: [a, b],
+                end: [c, d],
+            } => {
+                q[7][2] = 1.;
+                q[4] = [a, b, c - a, d - b];
+            }
+            Field::Radial {
+                center: [a, b],
+                radii: [c, d],
+            } => {
+                q[7][2] = 2.;
+                q[4] = [a, b, c, d];
+            }
+            Field::Conic {
+                center: [a, b],
+                turns,
+            } => {
+                q[7][2] = 3.;
+                q[4] = [a, b, turns, 0.];
+            }
+        }
+        q[8] = if physical {
+            [x - l, y - t, 0., 0.]
+        } else {
+            [1., 1., 0., 0.]
+        };
+        let c = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
+        for (i, pair) in fill.stops.windows(2).enumerate() {
+            let [(a, ca), (b, cb)] = [pair[0], pair[1]];
+            q[2] = c(ca);
+            q[3] = c(cb);
+            q[5] = [a, b, fill.stops[0].0, fill.stops.last().unwrap().0];
+            q[6] = [
+                if i == 0 { -f32::MAX } else { a },
+                if i + 2 == fill.stops.len() {
+                    f32::MAX
+                } else {
+                    b
+                },
+                0.,
+                0.,
+            ];
+            self.driver.add(q);
+            stats.gpu_effect_passes += 1;
+        }
+    }
+    fn fields_fx(&mut self, s: &Scene, h: Handle, r: Rect, mask: bool, stats: &mut Stats) {
+        let local = s.nodes[&h.1].local.unwrap();
+        if let Some(st) = s.effects.get(&h) {
+            let fields = if mask {
+                st.mask.as_slice()
+            } else {
+                &st.backgrounds
+            };
+            for f in fields {
+                let straight = |ink| {
+                    let [_, a, b, c] = paint::solid(ink, s.accent).to_be_bytes();
+                    [a, b, c, paint::alpha(ink)].map(|v| v as f32 / 255.)
+                };
+                let stops = if let Field::Solid(ink) = f.field {
+                    vec![(0., straight(ink)), (1., straight(ink))]
+                } else {
+                    f.stops.iter().map(|(t, c)| (*t, straight(*c))).collect()
+                };
+                let fill = PreciseFill {
+                    field: f.field.clone(),
+                    repeat: false,
+                    stops,
+                };
+                self.fill_fx(r, local, &fill, mask, false, stats);
+            }
+        }
+        if let Some(st) = s.precise.get(&h) {
+            for fill in if mask {
+                st.mask.as_slice()
+            } else {
+                &st.backgrounds
+            } {
+                self.fill_fx(r, local, fill, mask, true, stats)
+            }
+        }
+    }
+    pub(super) fn begin_fx(
+        &mut self,
+        s: &Scene,
+        h: Handle,
+        r: Rect,
+        stats: &mut Stats,
+    ) -> Result<(), Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.driver.enable_effects().map_err(|_| Error::Surface)?;
+        let node = &s.nodes[&h.1];
+        if node.opacity < 1. {
+            self.save_fx(r)?;
+        }
+        if let Some(st) = s.effects.get(&h)
+            && st.backdrop_blur > 0.
+        {
+            self.save_fx(r)?;
+            self.blur_fx(r, st.backdrop_blur * s.scale, false, true, stats)?;
+            let mut q = pass(r, 19.);
+            q[1] = node
+                .draw
+                .and_then(|d| d.clip.intersection(node.local?))
+                .map(edges)
+                .unwrap_or_default();
+            self.driver.restore(q);
+        }
+        self.save_fx(r)?;
+        self.driver.clear(r.edges(), [0.; 4]);
+
+        Ok(())
+    }
+    pub(super) fn end_fx(
+        &mut self,
+        s: &Scene,
+        h: Handle,
+        r: Rect,
+        stats: &mut Stats,
+    ) -> Result<(), Error> {
+        if (s.effects.get(&h).is_some_and(|v| !v.backgrounds.is_empty())
+            || s.precise.get(&h).is_some_and(|v| !v.backgrounds.is_empty()))
+            && let Some(clip) = r.intersection(s.nodes[&h.1].local.unwrap())
+        {
+            self.save_fx(r)?;
+            self.driver.clear(r.edges(), [0.; 4]);
+            self.fields_fx(s, h, clip, false, stats);
+            self.driver.restore(pass(r, 18.));
+        }
+        if let Some(st) = s.effects.get(&h) {
+            for fx in &st.filters {
+                match *fx {
+                    Effect::Blur(v) => self.blur_fx(r, v * s.scale, true, false, stats)?,
+                    Effect::GaussianBlur(v) => self.blur_fx(r, v * s.scale, false, false, stats)?,
+                    Effect::Shadow([x, y], v, ink) => {
+                        self.save_fx(r)?;
+                        let mut q = pass(r, 12.);
+                        q[2] = rgba(ink, s.accent);
+                        q[3] = [(x * s.scale).round(), (y * s.scale).round(), 0., 0.];
+                        self.apply_fx(r, q, stats)?;
+                        self.blur_fx(r, v * s.scale * 0.5, false, false, stats)?;
+                        self.driver.restore(pass(r, 18.));
+                    }
+                    Effect::ColorMatrix(m) => {
+                        let mut q = pass(r, 13.);
+                        for i in 0..4 {
+                            q[i + 2].copy_from_slice(&m[5 * i..5 * i + 4]);
+                            q[6][i] = m[5 * i + 4];
+                        }
+                        self.apply_fx(r, q, stats)?;
+                    }
+                    Effect::ComponentTransfer(a, b) => {
+                        let mut q = pass(r, 13.);
+                        q[7][2] = 1.;
+                        for i in 0..4 {
+                            q[i + 2][i] = a[i];
+                        }
+                        q[6] = b;
+                        self.apply_fx(r, q, stats)?;
+                    }
+                }
+            }
+        }
+        self.fields_fx(s, h, r, true, stats);
+        let opacity = s.nodes[&h.1].opacity;
+        self.driver.restore(pass(r, 10.));
+        if opacity < 1. {
+            let mut q = pass(r, 20.);
+            q[7][1] = opacity;
+            self.driver.restore(q);
+            stats.gpu_effect_passes += 1;
+        }
+        stats.gpu_effect_passes += 1;
+        Ok(())
+    }
+    pub(super) fn inset_fx(
+        &mut self,
+        s: &Scene,
+        h: Handle,
+        r: Rect,
+        stats: &mut Stats,
+    ) -> Result<(), Error> {
+        let Some(m) = s.padding_mask(h) else {
+            return Ok(());
+        };
+        for sh in s.nodes[&h.1].inset_shadows.iter().rev() {
+            self.save_fx(r)?;
+            self.driver.clear(r.edges(), [0.; 4]);
+            let mut q = pass(r, 16.);
+            let [l, t, b, d] = m.edges;
+            let [x, y, z] = [sh.x, sh.y, sh.spread].map(|v| v * s.scale);
+            q[1] = [l + x + z, t + y + z, b + x - z, d + y - z];
+            q[5] = m.radii.map(|a| if a == 0. { 0. } else { (a - z).max(0.) });
+            self.driver.add(q);
+            self.blur_fx(r, sh.blur * s.scale * 0.5, false, false, stats)?;
+            let mut tint = pass(r, 17.);
+            tint[1] = m.edges;
+            tint[5] = m.radii;
+            tint[2] = rgba(sh.color, s.accent);
+            self.apply_fx(r, tint, stats)?;
+            self.driver.restore(pass(r, 10.));
+        }
+        Ok(())
+    }
+}

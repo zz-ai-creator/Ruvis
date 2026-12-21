@@ -75,10 +75,87 @@ pub fn fixture() -> (Scene, Handle) {
 pub fn step(s: &mut Scene, h: Handle, i: u32) {
     s.set_opacity(h, (i % 10) as f32 / 10.).unwrap()
 }
+#[cfg(any(
+    all(windows, feature = "gles"),
+    all(target_arch = "wasm32", feature = "webgl2")
+))]
+fn native_fixture() -> (Scene, Handle) {
+    let (mut s, h) = fixture();
+    let layer = s.node_parent(h).unwrap();
+    s.set_outer_outline(layer, None).unwrap();
+    s.set_gpu_effects(true);
+    (s, h)
+}
+#[cfg(all(windows, feature = "gles"))]
+fn bench(luid: u64) {
+    let mut gpu = AngleRenderer::new(Some(luid)).unwrap();
+    let (mut cpu, a) = native_fixture();
+    let (mut scene, b) = native_fixture();
+    let mut total = 0;
+    for i in 0..52 {
+        step(&mut cpu, a, i);
+        step(&mut scene, b, i);
+        let now = std::time::Instant::now();
+        cpu.render().unwrap();
+        let sw = now.elapsed().as_nanos();
+        let now = std::time::Instant::now();
+        let stats = gpu.render(&mut scene, i < 12).unwrap();
+        let ns = now.elapsed().as_nanos();
+        gpu.finish().unwrap();
+        let completed = now.elapsed().as_nanos();
+        assert_eq!(stats.gpu_upload_bytes, 0);
+        if i == 0 {
+            println!("{:?}", stats.gpu_renderer);
+        }
+        assert!(
+            stats.gpu_effect_passes > 0
+                && stats.gpu_effect_fallback_pixels == 0
+                && stats.gpu_fallback.is_none()
+        );
+        let mut diff = 0;
+        let mut peak = 0;
+        if i < 12 {
+            for (&x, &y) in cpu.pixels().iter().zip(scene.pixels()) {
+                if x != y {
+                    diff += 1;
+                    for (a, b) in x.to_be_bytes().into_iter().zip(y.to_be_bytes()) {
+                        peak = peak.max(a.abs_diff(b));
+                    }
+                }
+            }
+            total += diff;
+        } else {
+            assert_eq!(stats.gpu_readback_bytes, 0);
+        }
+        println!(
+            "{i} {sw} {ns} {} {} {} {diff} {peak} {completed}",
+            stats.gpu_upload_bytes, stats.gpu_readback_bytes, stats.gpu_effect_passes
+        );
+    }
+    assert_eq!(total, 0);
+}
 #[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
 mod web {
     use super::*;
     thread_local! {static STATE:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let (s,h)=fixture();(s,h,WebGlRenderer::new().unwrap())});}
+    #[unsafe(no_mangle)]
+    pub extern "C" fn native_frame(i: u32, gpu: bool, transparent: bool) -> usize {
+        thread_local! {static FX:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let (s,h)=native_fixture();(s,h,WebGlRenderer::new().unwrap())});}
+        FX.with_borrow_mut(|(s, h, g)| {
+            step(s, *h, i);
+            if gpu {
+                if i == 0 {
+                    g.set_transparent(transparent);
+                }
+                let stats = g.render(s).unwrap();
+                assert!(stats.gpu_effect_passes > 0 && stats.gpu_effect_fallback_pixels == 0);
+                stats.gpu_upload_bytes
+            } else {
+                s.render().unwrap();
+                s.pixels().as_ptr() as usize
+            }
+        })
+    }
     #[unsafe(no_mangle)]
     pub extern "C" fn blur_reference() -> *const u32 {
         fn reference() -> Scene {
@@ -135,6 +212,10 @@ mod web {
 }
 #[allow(dead_code)]
 fn main() {
+    #[cfg(all(windows, feature = "gles"))]
+    if let Some(luid) = std::env::args().nth(1) {
+        return bench(luid.parse().unwrap());
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (mut s, h) = fixture();
