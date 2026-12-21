@@ -7,6 +7,7 @@ type Mount = Box<dyn FnMut(&mut Scene, Handle, u64) -> Result<(), Error>>;
 mod patches;
 pub use patches::{RowPatch, RowStats};
 enum RowIndex {
+    Frozen(Box<patches::Frozen>),
     Edited(Box<patches::Index>),
     // Integral uniform extents sum exactly while within the f64 integer range.
     Dense {
@@ -23,6 +24,7 @@ enum RowIndex {
 impl RowIndex {
     fn len(&self) -> usize {
         match self {
+            Self::Frozen(x) => x.index.len(),
             Self::Edited(x) => x.len(),
             Self::Dense { count, .. } => *count,
             Self::Indexed { data, .. } => data.len(),
@@ -30,6 +32,7 @@ impl RowIndex {
     }
     fn item(&self, i: usize) -> (u64, f64) {
         match self {
+            Self::Frozen(x) => x.index.item(i),
             Self::Edited(x) => x.item(i),
             Self::Dense {
                 base,
@@ -52,6 +55,7 @@ impl RowIndex {
     }
     fn position(&self, key: u64) -> Option<usize> {
         match self {
+            Self::Frozen(x) => x.position(key),
             Self::Edited(x) => x.position(key),
             Self::Dense {
                 base,
@@ -87,6 +91,7 @@ pub(super) struct Rows {
     live: HashMap<u64, Handle>,
     mount: Mount,
     pool: usize,
+    bytes: usize,
     parked: std::collections::VecDeque<(u64, Handle)>,
     stats: RowStats,
 }
@@ -111,14 +116,64 @@ impl Scene {
             return Err(Error::Invalid);
         }
         let (next_index, total) = prefix(items)?;
+        self.install_rows(h, next_index, total, Box::new(mount))
+    }
+    /// Install consecutive keys with no per-record storage. Mount is called on demand.
+    pub fn keyed_range(
+        &mut self,
+        h: Handle,
+        first: u64,
+        count: usize,
+        height: f32,
+        mount: impl FnMut(&mut Scene, Handle, u64) -> Result<(), Error> + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if !self.layout.children(h.1).unwrap().is_empty()
+            || self.scrolls.contains_key(&h)
+            || !(1.0..=1e6).contains(&height)
+            || height.fract() != 0.
+            || first.checked_add(count.saturating_sub(1) as u64).is_none()
+        {
+            return Err(Error::Invalid);
+        }
+        self.install_rows(
+            h,
+            RowIndex::Dense {
+                base: first,
+                count,
+                height: height.into(),
+                descending: false,
+            },
+            count as f64 * f64::from(height),
+            Box::new(mount),
+        )
+    }
+    /// Current logical range from scroll geometry. Empty until the viewport has height.
+    pub fn keyed_visible_range(&self, h: Handle) -> Option<std::ops::Range<usize>> {
+        let index = &self.rows.get(&h)?.index;
+        let s = self.scrolls.get(&h)?;
+        if s.view <= 0. {
+            return Some(0..0);
+        }
+        let first = index.partition(|y| y <= s.offset);
+        Some(first..(index.partition(|y| y < s.offset + s.view) + 1).min(index.len()))
+    }
+    fn install_rows(
+        &mut self,
+        h: Handle,
+        next_index: RowIndex,
+        total: f64,
+        mount: Mount,
+    ) -> Result<(), Error> {
         self.scroll_area(h, total)?;
         self.rows.insert(
             h,
             Rows {
                 index: next_index,
                 live: Default::default(),
-                mount: Box::new(mount),
+                mount,
                 pool: 0,
+                bytes: usize::MAX,
                 parked: Default::default(),
                 stats: Default::default(),
             },
@@ -166,6 +221,28 @@ impl Scene {
             .iter()
             .find(|p| p.0 == key)
             .map(|p| p.1)
+    }
+    /// Limit retained roots by estimated node, style and owned label storage at layout.
+    pub fn set_row_cache_bytes(&mut self, h: Handle, bytes: usize) -> Result<(), Error> {
+        let r = self.rows.get_mut(&h).ok_or(Error::Invalid)?;
+        r.bytes = bytes;
+        if r.stats.parked_bytes > bytes {
+            self.invalidate_style(h)
+        }
+        Ok(())
+    }
+    fn row_charge(&self, h: Handle) -> usize {
+        let text = match self.properties(h).unwrap().0 {
+            Visual::Text(s, ..) => s.capacity(),
+            _ => 0,
+        };
+        self.layout
+            .children(h.1)
+            .unwrap()
+            .into_iter()
+            .fold(size_of::<Node>() + size_of::<Style>() + text, |n, id| {
+                n.saturating_add(self.row_charge(Handle(self.id, id)))
+            })
     }
     fn passive_row(&self, h: Handle) -> bool {
         !self.input.controls.contains_key(&h)
@@ -234,7 +311,18 @@ impl Scene {
                     }
                 }
             }
-            while rows.parked.len() > rows.pool {
+            let mut retained_bytes = 0usize;
+            let mut keep = 0;
+            for &(_, root) in rows.parked.iter().rev().take(rows.pool) {
+                let cost = self.row_charge(root);
+                if cost > rows.bytes - retained_bytes || !self.passive_row(root) {
+                    break;
+                }
+                retained_bytes += cost;
+                keep += 1;
+            }
+            rows.stats.parked_bytes = retained_bytes;
+            while rows.parked.len() > keep {
                 self.remove(rows.parked.pop_front().unwrap().1)?;
                 rows.stats.evictions += 1;
                 changed = true;

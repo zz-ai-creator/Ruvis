@@ -1579,6 +1579,18 @@ impl Scene {
         for n in self.nodes.values_mut() {
             n.clear_layer();
         }
+        self.clear_text_entries();
+    }
+    pub(super) fn text_entries(&self) -> usize {
+        let (layouts, glyphs) = self.text_cache_entries();
+        layouts + glyphs + self.fonts.metrics.len()
+    }
+    pub(super) fn trim_text_entries(&mut self, limit: usize) {
+        if self.text_entries() > limit {
+            self.clear_text_entries()
+        }
+    }
+    fn clear_text_entries(&mut self) {
         self.fonts.cache = GlyphCache::new();
         self.fonts.shapes = Default::default();
         self.fonts.metrics = Default::default();

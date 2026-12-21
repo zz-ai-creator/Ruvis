@@ -67,6 +67,8 @@ mod rows;
 pub use grid::{GridAxis, GridCell, GridRange, GridStyle, VirtualGrid};
 pub use resources::{Canvas, ImageCache, ImageFit};
 pub use route::{Gesture, KeyInput};
+mod budgets;
+pub use budgets::*;
 pub use rows::{RowPatch, RowStats};
 mod scroll;
 pub use clock::ClockId;
