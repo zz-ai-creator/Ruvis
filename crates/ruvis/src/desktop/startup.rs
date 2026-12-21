@@ -42,6 +42,10 @@ impl Preparation {
 }
 
 impl Startup {
+    pub(super) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn ready(&mut self, scene: &Scene, lease: Option<Rc<DisplayLease>>) {
         if let Some(adapter) = self.pending.take()
             && scene

@@ -137,6 +137,41 @@ struct Windows {
     error: Option<String>,
 }
 impl Windows {
+    /// A software controller can open its first GPU window long after launch.
+    /// Prefer a live display over a worker. ANGLE reserves the whole event thread,
+    /// so siblings that switch backend during preparation must also see pending.
+    #[cfg(all(windows, feature = "gles"))]
+    fn prepare_child(&mut self, scene: &Scene, proxy: &EventLoopProxy<Message>) {
+        if !scene.software_start_allowed()
+            || !matches!(scene.startup_angle(), Some((_, _, true)))
+            || self.startup.pending()
+        {
+            return;
+        }
+        if self
+            .spare
+            .as_ref()
+            .is_some_and(|(until, _, _)| Instant::now() >= *until)
+        {
+            self.spare = None;
+        }
+        if self.spare.is_some()
+            || self.clients.iter().flatten().any(|c| {
+                c.gpu.has_display()
+                    || c.startup.lease.is_some()
+                    || c.scene.startup_angle().is_some()
+            })
+        {
+            return;
+        }
+        if let Some(prep) = startup::Preparation::begin([scene]) {
+            self.startup = prep.attach(proxy.clone());
+            for c in self.clients.iter_mut().flatten() {
+                c.startup = self.startup.clone();
+            }
+        }
+    }
+
     fn blocked(&self, i: usize) -> bool {
         self.clients
             .iter()
@@ -369,6 +404,8 @@ impl ApplicationHandler<Message> for Windows {
             let mut spec = make();
             spec.owner = owned.then_some(i);
             spec.modal = modal;
+            #[cfg(all(windows, feature = "gles"))]
+            self.prepare_child(&spec.scene, &proxy);
             let id = self.clients.len();
             self.clients.push(Some(make_client(
                 id,

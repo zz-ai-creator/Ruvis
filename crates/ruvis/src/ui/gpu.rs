@@ -189,7 +189,8 @@ impl Scene {
         self.immediate = enabled;
     }
 
-    /// Allow interactive software frames during initial ANGLE preparation.
+    /// Prefer an interactive software first frame during ANGLE preparation and
+    /// when opening a new window while the event loop has no active display.
     /// Off by default. Hardware texture registrations always wait for ANGLE.
     #[cfg(windows)]
     pub fn set_progressive_start(&mut self, enabled: bool) {
@@ -240,6 +241,11 @@ pub(crate) struct Slot {
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Slot {
+    #[cfg(windows)]
+    pub(crate) fn has_display(&self) -> bool {
+        self.gpu.is_some()
+    }
+
     #[cfg(windows)]
     pub(crate) fn retain_display(
         &self,

@@ -520,6 +520,8 @@ fn lifetime(luid: u64) {
         let (mut s, h) = native_fixture();
         step(&mut s, h, 5);
         s.prefer_angle(true);
+        let progressive = std::env::args().any(|arg| arg == "--progressive");
+        s.set_progressive_start(progressive);
         s.set_angle_start_delay(delay);
         s.set_angle_retention(Duration::from_millis(retention));
         s.set_angle_adapter(Some(luid));
@@ -537,6 +539,11 @@ fn lifetime(luid: u64) {
                 println!("software {index} {}", start.elapsed().as_micros());
                 count += 1;
                 assert!(wake.request_redraw());
+                return;
+            }
+            if progressive && st.provisional {
+                assert!(st.gpu_renderer.is_none());
+                println!("provisional {index} {}", start.elapsed().as_micros());
                 return;
             }
             assert!(!st.provisional && st.gpu_effect_passes > 0);

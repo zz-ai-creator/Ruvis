@@ -73,3 +73,27 @@ Application, window, paired software, desktop GPU and WebGL2 steady-state checks
 Three standalone Vaymuu editor runs reported Intel ANGLE with zero readbacks. Median time to window visibility was 56.63 ms. Visibility can precede scene submission. The isolated application builds kept their existing policies.
 
 RV-Explorer software runs sent 48 scrolls per directory at 10,000 / 100,000 entries. Message-only candidate runs recorded 17 / 0 and 0 / 0 frames with scroll changes. The original physical cursor mode recorded 46 / 48 initially, 46 / 48 on P6 and 48 / 48 on the P7 rerun. Keep the strict assertions and initial failures. Input variability prevents attributing any speed change to the library.
+
+## Windows device power and first presentation
+
+Run on a quiet Windows x64 desktop with a local ANGLE directory and current discrete adapter LUID. The uniquely named ETW session requires trace privileges. Raw ETL and XML contain system-wide events and machine details. Keep them in a private build directory. Unrelated workloads can affect the trace. The tool uses tracerpt. The ETL can also be inspected with Windows Performance Toolkit.
+
+```powershell
+python -B tools/gpu_power.py <ANGLE-directory> 102017 --pairs 3 --idle 1.5
+python -B tools/device_lifetime.py <effect_matrix.exe> 92382 102017 --rounds 5 --progressive
+```
+
+The probe brackets D3D11CreateDevice with ETW markers in fresh processes. On Windows 10 build 19045, RTX 3060 Laptop creation after 1.5 seconds idle took 1424, 763 and 923 ms. All three intervals contained DxgKrnl event 237 DpiRequestDevicePowerIrp with DevicePowerState=1 (D0). Immediate retries took 240, 235 and 248 ms with no such IRP. Both groups contained event 236 DpiRequestDevicePowerState. ETW marker durations agreed with independent timing within 33 microseconds and reported zero losses. Adapter handles are trace-local slots without direct LUID mapping. This supports a wake correlation. It does not establish D3cold, wattage or a breakdown inside the driver. Idle gaps are diagnostic only. Runtime adds no delay or artificial GPU activity.
+
+A child opened by a software host can opt into `set_progressive_start(true)`. With no live display, retained lease or scheduled GPU window, preparation runs on a worker while software can handle input. If preparation finishes first, keep the lease through a successful software presentation and request one GPU redraw. Shared textures still require hardware. A matching retained device is reused directly with a fresh context per window. For successive windows on one adapter, set a bounded `set_angle_retention` on the closing scene. The default remains zero. Avoid pinning discrete devices across unrelated work.
+
+Five alternating window rounds, medians in milliseconds. Compare direct and progressive launch on the first child, immediate release and five-second retention on the second. Same adapter program cache, 20 ms gap. Progressive first visibility is software. Each child has its own presentation context and the retained pair initializes one display.
+
+| Adapter | Direct GPU | Progressive visible | Progressive GPU ready | Second GPU after release | Second GPU reused |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Intel UHD | 115.5 | 54.8 | 107.2 | 112.3 | 46.0 |
+| RTX 3060 Laptop | 996.0 | 52.9 | 384.6 | 270.6 | 40.5 |
+
+The three-round Settings application gate passed. Initially Intel progressive median first presentation took 111.0 ms, exceeding 100 ms. Handling early worker completion gave Intel / RTX first visibility 84.6 / 89.9 ms and GPU readiness 133.1 / 533.0 ms. Direct GPU first visibility was 130.9 / 879.6 ms and desktop software 69.0 ms. Browser software / WebGL2 startup was 211.8 / 185.9 ms. Initial power state was uncontrolled. These samples cannot establish driver acceleration.
+
+The independent offscreen gate still failed. Intel / RTX disk-hit initialization 42.36 / 250.82 ms exceeded 30 ms. Cold draw 182.17 / 207.69 ms exceeded 200 ms on RTX. Intel steady 1.858 ms exceeded P7 p90 1.811 ms. Thresholds are unchanged.

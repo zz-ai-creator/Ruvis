@@ -505,10 +505,21 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             if waiting && !self.scene.software_start_allowed() {
                 return Ok(());
             }
-            (
-                self.startup.lease.take(),
-                waiting || self.scene.defer_angle(),
-            )
+            // A prepared display still needs a window context, surface and
+            // first GPU draw. In progressive mode keep that work off the first
+            // presentation even if preparation raced ahead of the first redraw.
+            let handoff = self.startup.lease.is_some()
+                && self.gate.last.is_none()
+                && self.scene.startup_angle().is_some()
+                && self.scene.software_start_allowed();
+            if handoff {
+                (None, true)
+            } else {
+                (
+                    self.startup.lease.take(),
+                    waiting || self.scene.defer_angle(),
+                )
+            }
         };
         #[cfg(all(
             feature = "gles",
@@ -597,6 +608,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             #[cfg(all(windows, feature = "gles"))]
             {
                 stats.provisional = provisional;
+                if provisional && self.startup.lease.is_some() {
+                    // AngleReady was already delivered. Schedule one handoff.
+                    window.request_redraw();
+                }
                 if self.scene.defer_angle() {
                     self.scene.presented_angle_delay();
                 }

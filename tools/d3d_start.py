@@ -30,7 +30,7 @@ def check(hr):
         raise OSError(f"HRESULT {hr & 0xffffffff:#x}")
 
 
-def main():
+def main(marker=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("luid", type=int)
@@ -86,9 +86,13 @@ def main():
         d3d = c.WinDLL("d3d11.dll", winmode=0x800)
         levels = (U * 4)(0xb100, 0xb000, 0xa100, 0xa000)
         mark("d3d_library")
+        if marker:
+            marker("create-start")
         check(d3d.D3D11CreateDevice(adapter, 0, None, 0, levels, len(levels), 7,
                                     c.byref(device), None, c.byref(context)))
         mark("create_device")
+        if marker:
+            marker("create-stop")
         imported = create(0x33a1, device, None)  # EGL_D3D11_DEVICE_ANGLE
         if not imported:
             raise RuntimeError("ANGLE rejected D3D11 device")
