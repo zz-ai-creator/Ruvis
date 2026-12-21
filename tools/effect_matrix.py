@@ -1,7 +1,7 @@
 """Run after building the webgl2 effect_matrix example. Pass Chrome as argv[1]."""
 import functools
 import io
-from PIL import Image
+from PIL import Image, ImageChops
 import http.server
 import os
 import shutil
@@ -114,6 +114,29 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
             if(fresh.length!==restored.length || restored.some((v,i)=>v!==fresh[i]))
                 throw Error("restored RGBA mismatch");
         }
+        if(native===1){
+            const a=await create(), b=await create();
+            window.maskCases=[];
+            for(let i=0;i<4;i++){
+                const start=a.api.mask_reference(i,false);
+                const expected=new Uint32Array(a.api.memory.buffer,start,192*128);
+                if(b.api.mask_reference(i,true))throw Error("mask upload");
+                b.d.present();
+                const actual=await b.d.readback();
+                for(let j=0;j<expected.length;j++){
+                    const rgb=(actual[j*4]<<16)|(actual[j*4+1]<<8)|actual[j*4+2];
+                    if(actual[j*4+3]!==255 || rgb!==(expected[j]&0xffffff))throw Error("mask "+i+" at "+j+" "+rgb+" vs "+expected[j]);
+                }
+                window.maskCases.push(Array.from(expected));
+            }
+            for(const i of [4,5]){
+                if(b.api.mask_reference(i,true)) throw Error("outline upload");
+                b.d.present();
+                const actual=await b.d.readback();
+                const row=Array.from({length:42},(_,x)=>actual[(192*6+x+10)*4]);
+                if(!row.includes(255) || !row.some(v=>v<128)) throw Error("outline "+i);
+            }
+        }
         return [gpu.d.renderer,samples];
     }""", 2 if "--transparent" in sys.argv else int("--native" in sys.argv)))
     reference = page.evaluate("window.reference")
@@ -137,5 +160,34 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
         print("Chrome RGB", left, diff)
         if diff:
             raise AssertionError((left, diff))
+    if "--native" in sys.argv:
+        page.set_viewport_size({"width":192,"height":128})
+        for i, op in enumerate(("add","subtract","intersect","exclude")):
+            page.set_content("""<style>
+            body{margin:0;display:flex;flex-wrap:wrap}
+            div{width:96px;height:96px}
+            #m{background:red;mask-image:linear-gradient(black 50%,transparent 50%),
+              linear-gradient(to right,black 50%,transparent 50%);mask-composite:"""+op+"""}
+            #b{background:linear-gradient(to right,white 50%,blue 50%)}
+            #s{width:192px;height:32px;background:red;box-shadow:inset 4px 0 0 2px black;
+               filter:invert(1) url(#removeGreen)}
+            </style><div id=m></div><div id=b></div><div id=s></div>
+            <svg width="0" height="0" style="position:absolute"><filter id="removeGreen"
+            color-interpolation-filters="sRGB"><feComponentTransfer><feFuncG type="linear"
+            slope="0"/></feComponentTransfer></filter></svg>""")
+            image=Image.open(io.BytesIO(page.screenshot())).convert("RGB")
+            values=page.evaluate("i=>window.maskCases[i]",i)
+            reference = Image.new("RGB", (192, 128))
+            if len(values) != reference.width * reference.height:
+                raise AssertionError("incorrect software frame length")
+            reference.putdata([((v >> 16) & 255, (v >> 8) & 255, v & 255) for v in values])
+            delta = ImageChops.difference(image, reference)
+            differences = sum(rgb != (0, 0, 0) for rgb in delta.getdata())
+            print("Chrome mask, hard stops, shadow and filters", op, differences, file=sys.stderr)
+            image.save(site / f"{op}-chrome.png")
+            reference.save(site / f"{op}-software.png")
+            delta.save(site / f"{op}-diff.png")
+            if differences:
+                raise AssertionError((op, differences, delta.getbbox(), delta.getextrema()))
     browser.close()
     server.shutdown()

@@ -31,7 +31,7 @@ export async function connect(c, memory, { alpha = false } = {}) {
     return p;
   }
   const p = link("");
-  let canvasProgram, effectsProgram, pathsProgram, warming;
+  let canvasProgram, effectsProgram, pathsProgram, detailProgram, warming;
   async function prewarm() {
     if (effectsProgram) return;
     if (warming) return warming;
@@ -127,7 +127,11 @@ export async function connect(c, memory, { alpha = false } = {}) {
       g.useProgram(pathsProgram);
       g.uniform2f(g.getUniformLocation(pathsProgram, "viewport"), w, -h);
     }
-    if (op >= 10) {
+    if (op === 24 || op === 26) {
+      detailProgram ??= link("#define RUVIS_DETAIL\n");
+      g.useProgram(detailProgram);
+      g.uniform2f(g.getUniformLocation(detailProgram, "viewport"), w, -h);
+    } else if (op >= 10) {
       effectsProgram ??= link("#define RUVIS_EFFECTS\n");
       g.useProgram(effectsProgram);
       g.uniform2f(g.getUniformLocation(effectsProgram, "viewport"), w, -h);
@@ -137,10 +141,18 @@ export async function connect(c, memory, { alpha = false } = {}) {
       g.blendFunc(g.ONE_MINUS_CONSTANT_ALPHA, g.CONSTANT_ALPHA);
     }
     if (op === 19) g.blendFunc(g.ONE, g.ZERO);
+    if (op === 25) g.blendFunc(g.ONE,g.ONE_MINUS_SRC_COLOR);
     if (op === 10) g.blendFunc(g.ONE_MINUS_DST_ALPHA, g.ONE);
-    if (op === 14) g.blendFunc(g.ZERO, g.SRC_ALPHA);
+    if (op === 14) {
+      const composite = new Float32Array(memory().buffer, ptr+104, 1)[0];
+      if (composite === 1) g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
+      else if (composite === 2) g.blendFunc(g.ONE_MINUS_DST_ALPHA, g.ZERO);
+      else if (composite === 3) g.blendFunc(g.ONE_MINUS_DST_ALPHA, g.ONE_MINUS_SRC_ALPHA);
+      else g.blendFunc(g.ZERO, g.SRC_ALPHA);
+    }
+    if (op === 23) g.blendFunc(g.DST_ALPHA, g.ZERO);
     g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, n);
-    if (op === 20 || op === 19 || op === 10 || op === 14) g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
+    if (op === 25 || op === 23 || op === 20 || op === 19 || op === 10 || op === 14) g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
     if (isolated || op === 8 || op >= 10) g.useProgram(p);
     stats.calls++;
     stats.instances += n;

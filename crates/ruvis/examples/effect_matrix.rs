@@ -295,6 +295,97 @@ mod web {
             }
         })
     }
+    // Independent CPU and WebGL instances. Keep this fixture outside timed frames.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn mask_reference(index: usize, gpu: bool) -> usize {
+        FX.with_borrow_mut(|(s, _, g)| {
+            *s = Scene::new(192, 128, 1.).unwrap();
+            let root = s.root();
+            add(s, panel(0xffffff), root, [0., 0., 192., 128.]);
+            if index >= 4 {
+                let h = add(s, panel(0xff0000), root, [8., 8., 48., 48.]);
+                s.set_outer_outline(h, Some((2., Ink::Rgb(0)))).unwrap();
+                s.set_outline_pattern(
+                    h,
+                    if index == 4 {
+                        OutlinePattern::Dotted
+                    } else {
+                        OutlinePattern::Dashed
+                    },
+                )
+                .unwrap();
+                s.set_gpu_effects(true);
+                let st = g.render(s).unwrap();
+                assert!(st.gpu_effect_passes > 0 && st.gpu_effect_fallback_pixels == 0);
+                return st.gpu_upload_bytes;
+            }
+            let h = add(s, panel(0xff0000), root, [0., 0., 96., 96.]);
+            let step = |end| PreciseFill {
+                field: Field::Linear {
+                    start: [0., 0.],
+                    end,
+                },
+                stops: vec![(0., [1.; 4]), (0.5, [1.; 4]), (0.5, [0.; 4]), (1., [0.; 4])],
+                repeat: false,
+            };
+            use MaskComposite::*;
+            s.set_mask_stack(
+                h,
+                &[
+                    (Add, step([1., 0.])),
+                    ([Add, Subtract, Intersect, Exclude][index], step([0., 1.])),
+                ],
+            )
+            .unwrap();
+            let bg = add(s, Visual::Empty, root, [96., 0., 96., 96.]);
+            let mut gradient = step([1., 0.]);
+            gradient.stops[2].1 = [0., 0., 1., 1.];
+            gradient.stops[3].1 = [0., 0., 1., 1.];
+            s.set_precise_layers(
+                bg,
+                Some(PreciseLayers {
+                    backgrounds: vec![gradient],
+                    mask: None,
+                }),
+            )
+            .unwrap();
+            let line = add(s, panel(0xff0000), root, [0., 96., 192., 32.]);
+            s.set_inset_shadow_layers(
+                line,
+                &[Shadow {
+                    x: 4.,
+                    spread: 2.,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            s.set_layer_style(
+                line,
+                Some(LayerStyle {
+                    filters: vec![
+                        Effect::ComponentTransfer([-1., -1., -1., 1.], [1., 1., 1., 0.]),
+                        Effect::ComponentTransfer([1., 0., 1., 1.], [0., 0., 0., 0.]),
+                    ],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            s.set_gpu_effects(true);
+            if gpu {
+                let st = g.render(s).unwrap();
+                assert!(
+                    st.gpu_effect_passes > 0
+                        && st.gpu_effect_fallback_pixels == 0
+                        && st.gpu_fallback.is_none()
+                );
+                st.gpu_upload_bytes
+            } else {
+                s.render().unwrap();
+                s.pixels().as_ptr() as usize
+            }
+        })
+    }
     #[unsafe(no_mangle)]
     pub extern "C" fn blur_reference() -> *const u32 {
         fn reference() -> Scene {

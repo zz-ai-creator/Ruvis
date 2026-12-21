@@ -6,9 +6,27 @@
 
 Earlier measurements are reproduction data, not current failure counts. IDs belong to Ruvis. See the [integration contract](integration.md) and [correctness plan](correctness.md).
 
-- Pointer exclusion, independent focus and activation, targeted blur, scale queries and offscreen layout boxes are available. Persistent top layers and size containment remain separate.
+- Native APIs cover hit testing, focus and activation, targeted blur, offscreen boxes, [size containment](inline.md) and [persistent top layers](effects.md).
 - Tab stops, underline offsets and text shadows cover ordinary text. Windows supplies system colors, pointer capabilities and file picking. Sliders expose semantics and requests. The host owns stepping, gestures and appearance.
 - Ruvue owns CSS parsing, form validation, tag defaults and diagnostics. Recheck the renderer with matching inputs before attributing historical differences.
+
+## Pre-P8 audit
+
+Static review covered Ruvis `2231965` and local Ruvue main `a4bf19a`. Ruvue pins 0.2.3 in `ruvue-build/src/renderer.rs`. Its `ruvue-backend-ruvis/src/emit/runtime.inc` still calls `set_layer_style`, `set_inset_shadows` and the unified `set_scroll_chain`. The development host uses `LayerFill` and `Effect::Blur`. Verify native support and host mapping separately. Historical Chrome measurements remain reproduction evidence. This audit did not recapture them.
+
+The table records the P7 baseline and initial plan. See [advanced effects](gpu-effects.md) for the current implementation, direct GPU paths and fallback boundaries.
+
+| Proposed order | Work and acceptance |
+| --- | --- |
+| P8-8 establish controls | Pin browser, fonts, adapter, backend and scale. Save per-frame RGBA, difference bounds, `gpu_effect_passes`, `gpu_effect_fallback_pixels`, `gpu_fallback`, `gpu_upload_bytes` and `gpu_readback_bytes`. Classify direct, hybrid, software fallback and errors separately. |
+| P8-4 masks | Ordinary and precise layers each have a single mask. Add ordered union, intersection, subtraction and exclusion. Test nested clips and dynamic removal. |
+| P8-7 compositing | Isolate combinations of transforms, rounded clips, radial masks and blends beyond `SourceOver`. Prioritize direct GPU support by fallback area and upload volume. |
+| P8-5 outlines | Extend dotted and dashed software outlines to direct GPU rendering. Compare corners, offsets and partial repaints. |
+| P8-6 text | Transparent editor LCD is verified only in software. Check grayscale fallback, text shadows and selection separately and record platform differences. |
+| P8-1 through P8-3 reuse existing APIs | Verify precise gradients with coincident stops, inset and outer shadows with offset and spread, then Gaussian blur and filter order. Compare isolated native cases before generated hosts. |
+| P8-8 full regression | Replay strict fixtures and independent probes on software, integrated and discrete GPUs and WebGL2. Verify execution paths even when pixels match. |
+
+Track [device startup](device-lifetime.md) separately. P7 Intel and NVIDIA cold first frames took 182.39 and 182.53 ms, within the 200 ms gate. Disk-cache initialization took 33.28 and 262.42 ms, both above the 30 ms gate. Keep the original gates and include preparation costs.
 
 ## Unsupported interfaces
 
@@ -122,9 +140,9 @@ The host can already map lists, headings, groups, descriptions, mixed checkbox s
 
 Four release and theme frames retained a one-pixel vertical shift despite passing the aggregate checks. A standalone test with registry Ruvis 0.2.1 translated a 160 × 40 panel down one logical pixel. Without a reset the translation persisted. Applying `set_transform(h, Affine::default())` restored the complete frame and hit target immediately and at 1 and 3 seconds. Hosts should compare previous and current transforms after resolving independent translation on both sides. Ruvue corrected the previous transform comparison on the 0.2.1 compatibility path. Mean absolute error returned to baseline in all four frames.
 
-**Inset shadow geometry (CSS-25, partial)**
+**Inset shadow geometry (CSS-25, native API available, integration pending)**
 
-See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
+Use `set_inset_shadow_layers` for offsets, blur and signed spread. See `shadows` and `rounded_inset_priority_and_clear` in `tests/effects2.rs`.
 
 `Scene::set_inset_shadows` accepts nonnegative spread and ink only. Neither axis offset nor blur is expressible. Compare `box-shadow: inset 0 0 6px rgba(0,0,0,.2)` with a separate asymmetric offset case on rounded and square boxes. Verify the padding edge, layer order and clearing on software and GLES.
 
@@ -142,17 +160,17 @@ Labels accept tab stops, underline offsets and shadows. Use `ParagraphStyle` for
 
 **Forced colors (CSS-28, partial)**
 
-Ruvue reported 528 `forced-colors` diagnostics across six CSS libraries with Ruvis 0.2.3. These count diagnostic occurrences, not distinct failures. Prioritize the initial state and palette snapshot together with live updates. Never infer high contrast from a light or dark theme.
+On Windows, `Scene::system_environment()` exposes optional `forced_colors` and `palette` fields. Subscribe with `on_system_environment`. The 528 diagnostics in the 0.2.3 six-library audit count historical occurrences.
 
-The desktop theme signal does not identify forced colors. No public API exposes activation, the system color palette or changes to either. Verify inactive and active startup, switching modes while a window is open and changing the palette while active. Compare system canvas, text, button and selection colors against platform values. Ruvis should expose platform state and updates. Ruvue evaluates media queries and resolves system colors. Keep diagnostics when the platform state is unavailable.
+Test both startup states, live changes and palette-only changes. Hosts evaluate media queries and system colors. Keep unknown values on other platforms without injected data. Theme alone cannot establish forced colors.
 
 Include `ButtonText` in palette checks with forced colors both on and off. Resolve it from the platform independently of the outline style (CSS-50).
 
-**Dotted box outlines (CSS-50, partial)**
+**Dotted box outlines (CSS-50, native API available, integration pending)**
 
-See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
+Use `set_outline_pattern` for dots or dashes and `SystemPalette::button_text` for color. See `outline_patterns`. Untransformed outlines support direct rendering with GPU effects enabled. Check joins and seams independently.
 
-Ruvue verified ordinary text and panel solid outlines with `set_outer_outline` and `set_outline_offset` on 0.2.3. Outline regions matched Chrome RGB across four paths and three frames each. Four six-library diagnostics remain for `outline: 1px dotted ButtonText`. The box API accepts width and ink only. Canvas and vector dashes do not expose a box outline style.
+Ruvue verified ordinary text and panel solid outlines with `set_outer_outline` and `set_outline_offset` on 0.2.3. Outline regions matched Chrome RGB across four paths and three frames each. Four six-library diagnostics remain for `outline: 1px dotted ButtonText`. The old box API accepted width and ink only. Canvas and vector dashes do not expose a box outline style.
 
 Isolate the two gaps with a dotted outline in a literal color and a solid outline in `ButtonText`. Then retest the original declaration. Check corner spacing, offsets, ancestor clipping and damage after removal at multiple scales. Keep diagnostics for unsupported styles and unavailable system colors.
 
@@ -162,7 +180,7 @@ Windows layout-aware fields center a normal line before splitting extra leading.
 
 **Pointer precision and hover capability (CSS-30, partial)**
 
-Ruvue reported 52 input-device diagnostics in the same six-library check with Ruvis 0.2.3. Collect platform capability snapshots and change notifications before enabling media queries. Avoid fixed device assumptions per platform.
+Windows exposes primary precision, hover and aggregate capabilities through `SystemEnvironment::pointers`. The primary device can be unknown. Use the CSS-28 subscription. The 52 diagnostics refer to 0.2.3.
 
 `PointerDevice` identifies an event source, `Scene::contact` describes an active contact and `last_input_modality` records recent interaction. Neither these APIs nor `WindowState` provide a stable primary pointer capability snapshot or change notifications. A keyboard event or touch on a hybrid device cannot determine mouse availability.
 
@@ -208,33 +226,33 @@ Uniform-width mixed circular corners use a tessellated centerline. GPU compositi
 
 Software layer backgrounds sample the local box, independent of overflowing glyph and child bounds. Native regression checks 1×, 1.25× and 2× with mutation and removal. Host coverage depends on CSS-38.
 
-**Conic backgrounds and radial masks (CSS-39, partial)**
+**Conic backgrounds and radial masks (CSS-39, native API available, integration pending)**
 
-See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
+Use `set_precise_layers` for physical aspect ratio, repeats and coincident stops. See `physical_angle_and_mask` and `repeat_stops_and_restore`. The following gradient restrictions apply to legacy `LayerFill`.
 
 Software Scene layers support `Field::Conic` backgrounds and a `Field::Radial` alpha mask via `Scene::set_layer_style`. Version 0.2.3 rejected this style on GPU. Opaque targets now support hybrid compositing. Coordinates are normalized independently by axis. Angles start on positive X and increase clockwise in turns. Stops require 2–256 strictly increasing positions in [0, 1]. A single revolution does not implement arbitrary repeating periods or coincident hard stops. Canvas2D and retained Drawing brushes accept `Gradient::conic` in radians. Scene also supports a circular two-stop subtree mask via `set_radial_mask` on software and GLES.
 
-In a 160 × 80 box the ray from the center to the bottom-right corner makes an angle of 26.565° with the positive X axis in physical space. Independently normalized axes give 45°. Compare this case with a square before introducing a physical-coordinate or aspect-ratio option. Keep the rectangular case diagnostic until supported.
+A ray from center to bottom right in a 160 × 80 box measures 26.565°. The legacy UV path gives 45°. Compare square and rectangular boxes with identical stops and record the host API.
 
 Ruvue resolves custom property registration and cascade. Test dynamic start angles, rectangular boxes, repeated sectors, hard seams and a masked progress ring at 0%, 50% and 100%. Compare software and direct GPU support separately. Keep diagnostics for unsupported combinations.
 
-**Software blur and backdrop blur (CSS-40, partial)**
+**Software blur and backdrop blur (CSS-40, native API available, integration pending)**
 
 See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
 
 Ruvue's `tools/css-compat/blur.py` at `167eeed` compares a 96 × 96 white box with a black left half and a 4 px blur. Both software hosts using Ruvis 0.2.3 report gray values 117 and 138 at x = 47 and 48 on the center row. Chrome reports 115 and 140. Blur differs at 3,422 pixels (MAE 5.5085), backdrop blur at 1,932 (MAE 1.2146). Removing the effect restores exact agreement. Check the three box passes and layer clipping independently before assigning a cause. The original GPU comparison was not run. The new GaussianBlur and backdrop probe matches all three Chrome regions. Legacy Blur keeps its box semantics.
 
-**Persistent top-layer elements (CSS-41, partial)**
+**Persistent top-layer elements (CSS-41, native API available, integration pending)**
 
-See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
+Use `set_top_layer(h, true)` to promote, false to restore, and `top_layers()` to inspect ordering. See `persistent`.
 
-In 0.2.3, `Scene::anchored_overlay_with` creates a fresh root and `dismiss` removes its subtree. `restore_on_outside` controls focus restoration. It cannot disable dismissal. Ruvis needs reversible promotion of an existing subtree and independent outside-press and Escape policies. Ruvue owns source identity, cancellable opening via `beforetoggle` and delivery of `toggle`.
+The separate `anchored_overlay_with` API creates a transient root and `dismiss` removes its subtree. For persistent layers the host manages outside presses, Escape, `beforetoggle` and `toggle`.
 
 Verify that cancelling opening leaves stacking and focus unchanged. Open two manual popovers, edit a child and click outside, then press Escape. Both must stay open. Close either independently, reopen it and check handles, text, selection, listeners, focus, hit order and accessibility. Also verify automatic dismissal separately.
 
 Ruvue reports that after Escape closes an autofocus auto child, Chrome leaves focus on the document body for an auto parent and restores the child trigger for a manual parent. Verify both with original listeners attached. In candidate `2a691cd`, hiding the focused control can redirect focus to the first sequential control. Calling `set_focusable(h, Some(false))` before hiding clears that control's focus but also changes its eligibility. `Input::Blur` affects window interactions including captures and hints.
 
-Evaluate a public element-only clear operation through `focus_control(None)` that preserves eligibility, capture and input modality. Check composition cancellation, pending Space activation, one focus notification, repeated clears and modal focus confinement. Ruvue chooses restoration policy based on the popover chain.
+Use `blur_if_focused(h)` to clear matching focus. Verify IME cancellation, pending Space activation, a single notification, repeated calls and modal confinement.
 
 **Resolution queries before layout (CSS-45, available)**
 
@@ -246,9 +264,9 @@ Ruvue verified the candidate against Chrome in two hosts, six frames each, with 
 
 `layout_boxes` exposes offscreen geometry. With `SizeContainment::Inline` an absolute container around a 180 × 48 child measures 0 × 48. Hosts select query containers, evaluate conditions and detect cycles. [Inline layout and advanced typography](inline.md)
 
-**Translucent gradient compositing (CSS-47, partial)**
+**Translucent gradient compositing (CSS-47, native API available, integration pending)**
 
-See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
+Preserve floating-point RGBA through compositing with `PreciseFill`. The native `exact_alpha` test covers precision. Replay the legacy host measurements below with the original inputs.
 
 In Ruvue's `tools/css-compat/background_stack.py`, inspect the 96 × 96 box starting at (208, 0). A transparent conic layer covers a uniform 50% red linear gradient over blue. Overflow is hidden, isolating this case from CSS-43. In both initial and restored captures, Chrome splits the pixels evenly between (128, 0, 127) and (127, 0, 127). Both software hosts produce only (128, 0, 127). Each comparison differs at 4,608 pixels with RGB MAE 0.1667. Removing the images restores exact blue.
 
@@ -260,13 +278,13 @@ Ruvue's `tools/css-compat/layers.py --paired` compares both software hosts with 
 
 **File selection (CSS-48, partial)**
 
-The six-library audit after the progress changes counted 272 `file-control` diagnostics, including 99 from daisyUI. Counts describe CSS occurrences, not distinct defects. Neither 0.2.3 nor candidates `3541092` and `2a691cd` expose a file picker. Desktop file drops and supported clipboard reads supply existing paths via `Transfer::Files`. They cannot request user selection.
+Windows desktop queues requests through `Wake::pick_files`. The callback receives the request ID and `Selected`, `Cancelled` or `Failed`. Other platforms currently report failure. The earlier audit counted 272 file-part diagnostics.
 
-Evaluate an optional asynchronous host picker with an owning window and separate results for cancellation, failure and selection. Browser hosts must respect user activation and opaque file access. Test single and multiple selection, filters, cancellation with an existing selection, focus restoration and owner destruction. Ruvue owns HTML state, events and file-selector button styling. Keep unsupported diagnostics until verified.
+The trusted host checks user activation and manages path authorization, stale requests and focus restoration. Test single and multiple selections, filters, cancellation and owner teardown. Keep paths private to the host.
 
 **Interactive range controls (CSS-49, partial)**
 
-The same audit counted 173 `range-parts` diagnostics, including 61 from daisyUI. The versions above have no slider role. `ProgressBar` exposes read-only progress and `SpinButton` requires an editor. Reuse numeric validation, key routing and gestures where applicable. Candidate `2a691cd` also provides per-pointer capture. Prioritize a distinct slider role with range, value text, orientation and accessible value adjustment before claiming track or thumb compatibility.
+Use `Role::Slider`, `set_slider` and `on_slider_request` for range, value text and accessibility requests. The earlier audit counted 173 part diagnostics. Hosts implement interaction and appearance.
 
 Verify focus, disabled state, track clicks, captured thumb drags, cancellation, arrow keys, Home/End, step rounding and clamping across horizontal, vertical and RTL cases. Compare assistive actions with keyboard and pointer results. Ruvue owns HTML value rules, part styling and input/change event timing.
 

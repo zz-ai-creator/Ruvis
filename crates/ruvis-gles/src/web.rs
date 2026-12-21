@@ -34,7 +34,9 @@ impl Driver {
     }
     pub fn add(&mut self, q: Instance) {
         if self.pending.first().is_some_and(|first| {
-            (q[7][0] >= 10.) != (first[7][0] >= 10.) || (q[7][0] == 8.) != (first[7][0] == 8.)
+            matches!(q[7][0], 24. | 26.) != matches!(first[7][0], 24. | 26.)
+                || (q[7][0] >= 10.) != (first[7][0] >= 10.)
+                || (q[7][0] == 8.) != (first[7][0] == 8.)
         }) {
             self.flush();
         }

@@ -21,7 +21,26 @@ Scene owns drawing order and damage. The backend saves the destination rectangle
 
 ## Limits
 
-Check `Stats::gpu_effect_passes`, `gpu_effect_fallback_pixels`, `gpu_fallback` and transfer counters together. Transformed groups, rounded clipping, separate radial masks, non-SourceOver blending and patterned outlines may still require software replay on opaque targets. Unsafe replay on transparent or external targets and exhausted budgets can return errors. Text and images may still use atlases. Fixture parity does not imply pixel identity across arbitrary CSS effects.
+Check `Stats::gpu_effect_passes`, `gpu_effect_fallback_pixels`, `gpu_fallback` and transfer counters together. Transformed groups and blends beyond SourceOver and Screen may still require software replay on opaque targets. Unsafe replay on transparent or external targets and exhausted budgets can return errors. Text and images may still use atlases. Fixture parity does not imply pixel identity across arbitrary CSS effects.
+
+## P8 advanced effects and visual acceptance
+
+### Architecture and implementation order
+
+Freeze P8-8 controls first. Verify fields, shadows and filters before combining masks, outlines, text and groups. Scene owns nodes, order and damage. Software composites premultiplied pixels. Both GPU hosts share instances, the effects shader and blend operations. Drivers manage intermediate textures. Deploy the WebGL host, WASM and shaders together.
+
+| Area | Implementation and validation |
+| --- | --- |
+| P8-1 gradients | Use half-open stop intervals. Skip empty interior intervals while preserving endpoint extension. Test coincident stops, repetition, physical aspect ratio and fractional alpha. |
+| P8-2 shadows | Bilinearly sample source alpha at physical offsets with transparent exterior before blur. Inset spread uses the inner edge. Check signed half pixels, removal and layer order. |
+| P8-3 filters | Preserve declaration order. Evaluate component transfer in straight byte space before premultiplication. Invert then remove green to distinguish reversed order. Test blur and backdrop separately. |
+| P8-4 masks | `Scene::set_mask_stack(h, &[(MaskComposite, PreciseFill)])` accepts up to 16 fields bottom first. Seed with the first alpha. Empty clears and invalid leaves prior state intact. Multiply by existing masks. |
+| P8-5 outlines | Accumulate arc length along the rounded centerline for direct GPU dots and dashes. Software retains stroked paths. Antialiasing at joins and seams may differ. |
+| P8-6 text | Reuse one scratch mask across text shadows. GPU caches the raster in the atlas. Check that opacity changes avoid reupload. Transparent editor LCD remains software only. |
+| P8-7 compositing | Clip the subtree before backgrounds, filters and masks. Blend before group opacity. Untransformed effects support rounded clips, radial masks and Screen. Test rotated groups for tile replay and pixel fidelity. |
+| P8-8 integration | `tools/effect_matrix.py --native` compares independent cases for four masks, hard stops, inset shadow and ordered filters. Separate validation from timing. Retain startup, steady-state and context recovery gates. |
+
+Let s denote incoming alpha and d accumulated alpha. Add, Subtract, Intersect and Exclude compute `s+d*(1-s)`, `s*(1-d)`, `s*d` and `s*(1-d)+d*(1-s)`. Reverse CSS lists with each operator attached to its layer. The GPU saves the source, clears the workspace, accumulates masks and restores the source using destination alpha. Intermediate RGBA8 rounding may differ from floating-point software accumulation.
 
 ## Reproduction
 
@@ -53,3 +72,25 @@ Chrome 159.0.8154.108 used Intel ANGLE D3D11. Each entry is median / P90 in ms f
 First native use in this run, including shader initialization and validation readback, took 5.341 s on Intel and 5.181 s on NVIDIA. This can stall an interactive frame. Measure cold and warm starts separately before enabling effects in a latency-sensitive window.
 
 [Startup and recovery](gpu-start.md)
+
+## P8 measurements
+
+Windows x64 Release with Chrome 159.0.8154.108 using Intel ANGLE D3D11. The 12 validation and 40 timing frames follow the protocol above. Values are median / P90 in ms. Desktop rows use the disk-cache run. Software is paired with the GPU in each row. WebGL2 completion measures host calls only.
+
+| Backend | Software | GPU submission | Including finish |
+| --- | ---: | ---: | ---: |
+| Intel UHD | 13.789 / 14.844 | 0.141 / 0.192 | 1.500 / 1.799 |
+| RTX 3060 Laptop | 13.885 / 14.022 | 0.108 / 0.253 | 0.456 / 0.747 |
+| WebGL2 | 13.55 / 15.00 | 0.10 / 0.20 | 0.10 / 0.20 |
+
+Run `tools/gpu_start.py` with both LUIDs, `--chrome`, `--startup-targets` and the P7 `--baseline`. Steady state passed and startup failed. First draws took 364.34 and 273.40 ms against 200 ms. Disk-cache device initialization took 36.32 and 246.03 ms against 30 ms. First draw timing starts after device creation. Runs isolate program caches and leave driver caches intact. Patterned outlines and fractional shadow sampling link a detail program on first use. The standard performance fixture excludes this cost.
+
+Each hardware path matched software RGB for 12 frames with no pixel uploads or timed validation readbacks. Three Chrome blur regions and four mask combinations matched exactly. Separate `effects2` and `text_effects` tests check stroke gaps, half-pixel shadows, rotated replay and text texture reuse. These checks do not establish arbitrary outline, font or gradient parity with Chrome at every scale.
+
+A separate comparison alternated P7 `2231965` and the candidate in the order P7, P8, P8, P7, P7, P8. Both desktop executables had the same name and ANGLE DLLs with a private program cache per run. Values in ms are medians of three run medians, with a separate median of three first draws. Software timings varied. Steady GPU differences were small. Both adapters regressed on cold first draw and need investigation. The original gate above remains authoritative.
+
+| Path | P7 → P8 software | P7 → P8 including finish | P7 → P8 cold first draw |
+| --- | ---: | ---: | ---: |
+| Intel UHD | 13.644 → 14.362 | 1.730 → 1.733 | 189.47 → 253.37 |
+| RTX 3060 Laptop | 13.931 → 14.262 | 0.446 → 0.445 | 184.36 → 216.09 |
+| WebGL2 | 13.2 → 14.8 | 0.1 → 0.1 | Unmeasured |

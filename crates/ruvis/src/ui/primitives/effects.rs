@@ -381,9 +381,17 @@ pub(in crate::ui) fn shadow_only(
     let color = rgba(ink, accent);
     let w = layer.width() as i32;
     let h = layer.height() as i32;
-    let dx = ((x * scale).round() as i32).clamp(-w, w);
-    let dy = ((y * scale).round() as i32).clamp(-h, h);
-    layer.data_mut().fill(0);
+    let dx = (x * scale).clamp(-(w as f32), w as f32);
+    let dy = (y * scale).clamp(-(h as f32), h as f32);
+    let (tx, ty) = (dx - dx.floor(), dy - dy.floor());
+    let (dx, dy) = (dx.floor() as i32, dy.floor() as i32);
+    let sample = |x: i32, y: i32| {
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            original.data()[4 * (y * w + x) as usize + 3] as f32
+        } else {
+            0.
+        }
+    };
     for (i, pixel) in layer
         .data_mut()
         .as_chunks_mut::<4>()
@@ -393,14 +401,29 @@ pub(in crate::ui) fn shadow_only(
     {
         let x = i as i32 % w - dx;
         let y = i as i32 / w - dy;
-        if (0..w).contains(&x) && (0..h).contains(&y) {
-            let a = (original.data()[4 * (y * w + x) as usize + 3] as u32 * color[3] as u32 + 127)
-                / 255;
-            for k in 0..3 {
-                pixel[k] = ((a * color[k] as u32 + 127) / 255) as u8
-            }
-            pixel[3] = a as u8
+        let mut alpha = sample(x, y);
+        if tx != 0. || ty != 0. {
+            let row = |j| sample(x, j) * (1. - tx) + sample(x - 1, j) * tx;
+            alpha = row(y) * (1. - ty) + row(y - 1) * ty;
         }
+        let a = (alpha * color[3] as f32 / 255.).round() as u32;
+        for k in 0..3 {
+            pixel[k] = ((a * color[k] as u32 + 127) / 255) as u8;
+        }
+        pixel[3] = a as u8;
     }
     gaussian(layer, sigma);
+}
+
+#[test]
+fn fractional_shadow_preserves_coverage() {
+    let mut original = Pixmap::new(3, 3).unwrap();
+    original.data_mut()[16..20].fill(255);
+    let mut mask = original.clone();
+    for (x, y, i) in [(0.5, 0., 5), (-0.5, 0., 3), (0., 0.5, 7), (0., -0.5, 1)] {
+        shadow_only(&mut mask, &original, [x, y], 0., Ink::Rgb(0), 1., 0);
+        for (j, p) in mask.pixels().iter().enumerate() {
+            assert_eq!(p.alpha(), if j == 4 || j == i { 128 } else { 0 });
+        }
+    }
 }

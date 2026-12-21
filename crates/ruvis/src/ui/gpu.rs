@@ -58,7 +58,7 @@ impl Scene {
     fn effect_tile(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];
         self.effects.contains_key(&h)
-            || self.precise.contains_key(&h)
+            || self.has_fields(h)
             || (n.outer_outline.is_some() && n.outline_pattern != OutlinePattern::Solid)
             || n.inset_shadows
                 .iter()
@@ -1626,6 +1626,10 @@ impl Backend for Graphics {
                     q[6] = rgba(outline.ink, s.accent);
                     q[7][2] = outline.width;
                     q[8] = [outline.width; 4];
+                    if n.outline_pattern != OutlinePattern::Solid && s.direct_fx(cmd.node) {
+                        q[7][0] = 24.;
+                        q[7][3] = f32::from(n.outline_pattern == OutlinePattern::Dotted);
+                    }
                     q
                 });
                 let direct = s.direct_fx(cmd.node);

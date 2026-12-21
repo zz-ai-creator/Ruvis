@@ -295,6 +295,16 @@ vec4 meshPixel(vec4 v,bool guard){
 }
 vec4 meshPixel(vec4 v){return meshPixel(v,true);}
 int orderedBits(int n){return ((n&1)<<4)|((n&2)<<1)|((n&4)>>2);}
+#if defined(RUVIS_DETAIL) || defined(RUVIS_EFFECTS)
+// Effect snapshots use client coordinates even on bottom-up EGL surfaces.
+vec4 effectSample(ivec2 p,bool extendEdge) {
+    ivec2 size=ivec2(data.zw);
+    bool valid=extendEdge || all(equal(p,clamp(p,ivec2(0),size-1)));
+    p=clamp(p,ivec2(0),size-1);
+    if(viewport.y>0.)p.y=size.y-1-p.y;
+    return valid ? texelFetch(source,p,0) : vec4(0.);
+}
+#endif
 #ifdef RUVIS_CANVAS
 float coverageAt(int i,vec2 p){
     vec4 b=recordAt(i+1);
@@ -626,15 +636,61 @@ void main(){
             color=meshPixel(c0*coverage,false)*mode.y;
         }else color=c0*(mode.y*pathCoverage());
 }
-#elif defined(RUVIS_EFFECTS)
-// Effect snapshots use client coordinates even on bottom-up EGL surfaces.
-vec4 effectSample(ivec2 p,bool extendEdge) {
-    ivec2 size=ivec2(data.zw);
-    bool valid=extendEdge || all(equal(p,clamp(p,ivec2(0),size-1)));
-    p=clamp(p,ivec2(0),size-1);
-    if(viewport.y>0.)p.y=size.y-1-p.y;
-    return valid ? texelFetch(source,p,0) : vec4(0.);
+#elif defined(RUVIS_DETAIL)
+// Closest point along the clockwise rounded centreline. Track arc length
+// across corner quadrants so the dash phase never restarts at an edge.
+float patternedStroke(vec2 p){
+    float h=mode.z*.5;
+    vec4 r=max(radii-h,vec4(0.));
+    vec4 b=box+vec4(h,h,-h,-h);
+    vec2 corners[4]=vec2[4](b.xy,b.zy,b.zw,b.xw);
+    vec2 dirs[4]=vec2[4](vec2(1,0),vec2(0,1),vec2(-1,0),vec2(0,-1));
+    float len=0.,best=1e30,along=0.;
+    for(int i=0;i<4;i++){
+        int j=(i+1)%4;
+        vec2 d=dirs[i],n=dirs[j];
+        vec2 a=corners[i]+d*r[i],end=corners[j]-d*r[j];
+        float w=max(0.,dot(end-a,d));
+        float x=clamp(dot(p-a,d),0.,w);
+        float dist=length(p-a-d*x);
+        if(dist<best){best=dist;along=len+x;}
+        len+=w;
+        vec2 v=p-end-n*r[j];
+        float vx=dot(v,d),vy=-dot(v,n);
+        if(r[j]>0. && vx>0. && vy>0.){
+            dist=abs(length(v)-r[j]);
+            if(dist<best){best=dist;along=len+r[j]*atan(vx,vy);}
+        }
+        len+=1.57079632679*r[j];
+    }
+    float gap;
+    if(mode.w>0.){
+        float period=4.*h;
+        float phase=mod(along,period);
+        float nearest=min(phase, min(period-phase,len-along));
+        gap=length(vec2(nearest,best))-h;
+    }else{
+        float x=abs(mod(along,12.*h)-3.*h)-3.*h;
+        vec2 delta=vec2(x,best-h);
+        gap=length(max(delta,vec2(0.)))+min(max(delta.x,delta.y),0.);
+    }
+    return clamp(.5-gap,0.,1.);
 }
+void main(){
+    vec2 center=floor(pixel)+.5;
+    if(mode.x==24.){
+        color=border*patternedStroke(center);
+        return;
+    }
+    ivec2 at=ivec2(floor(center-data.xy))-ivec2(floor(c1.xy));
+    vec2 t=fract(c1.xy);
+    float coverage=mix(mix(effectSample(at,false).a,effectSample(at-ivec2(1,0),false).a,t.x),
+                 mix(effectSample(at-ivec2(0,1),false).a,effectSample(at-1,false).a,t.x),t.y);
+    // Quantize the mask alpha before tinting, as in the software shadow.
+    float a=floor(coverage*c0.a*255.+.5);
+    color=vec4(floor(c0.rgb/max(c0.a,1./255.)*a+.5),a)/255.;
+}
+#elif defined(RUVIS_EFFECTS)
 // Range reduction confines the alternating atan series to |z| <= tan(pi/8).
 // Native two-argument atan precision varies between GLES implementations.
 float conicAngle(vec2 v){
@@ -653,6 +709,11 @@ float conicAngle(vec2 v){
 }
 vec4 effectPixel(){
     vec2 center=floor(pixel)+.5;
+    if(mode.x==14. && mode.z==4.){
+        float a=clamp(.5-distanceToBox(center),0.,1.);
+        if(mode.w>0.)a*=mix(c1.x,c1.y,clamp((length(center-c0.xy)-c0.z)/(c0.w-c0.z),0.,1.));
+        return vec4(a);
+    }
     ivec2 p=ivec2(floor(center-data.xy));
     // Share the four fetches without changing the order of the reductions.
     vec4 result=vec4(0.);
@@ -665,12 +726,12 @@ vec4 effectPixel(){
         vec4 bl=effectSample(a+ivec2(0,1),e),br=effectSample(a+ivec2(1),e);
         result=mode.x==21. ? .25*(tl+tr+bl+br):mix(mix(tl,tr,f.x),mix(bl,br,f.x),f.y);
     }
-    else if(mode.x==20.)result=effectSample(p,false);
+    else if(mode.x==23. || mode.x==20.)result=effectSample(p,false);
     else if(mode.x==19.){
         if(all(greaterThanEqual(center,box.xy)) && all(lessThan(center,box.zw)))discard;
         result=effectSample(p,false);
     }
-    else if(mode.x==10. || mode.x==18.)result=effectSample(p,false)*mode.y;
+    else if(mode.x==25. || mode.x==10. || mode.x==18.)result=effectSample(p,false)*mode.y;
     else if(mode.x==11.){
         int radius=int(mode.z);
         bool clampEdge=mode.w>0.;
@@ -698,9 +759,14 @@ vec4 effectPixel(){
         vec4 src=effectSample(p,false);
         if(src.a==0. && mode.z==0.)return vec4(0.);
         vec4 s=vec4(src.rgb/max(src.a,1./255.),src.a);
-        if(mode.z>0.)s=floor(s*255.+.5)/255.;
-        vec4 outColor=clamp(vec4(dot(s,c0),dot(s,c1),dot(s,axis),dot(s,radii))+border,0.,1.);
-        if(mode.z>0.)outColor=floor(outColor*255.)/255.;
+        vec4 outColor;
+        if(mode.z>0.){
+            // Match the byte-domain component LUT before truncation.
+            vec4 bytes=floor(s*255.+.5);
+            outColor=clamp(floor(bytes*vec4(c0.x,c1.y,axis.z,radii.w)+255.*border),0.,255.)/255.;
+        }else{
+            outColor=clamp(vec4(dot(s,c0),dot(s,c1),dot(s,axis),dot(s,radii))+border,0.,1.);
+        }
         float alpha=floor(outColor.a*255.+.5);
         result=vec4(floor(outColor.rgb*alpha+.5),alpha)/255.;
     }

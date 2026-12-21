@@ -330,3 +330,132 @@ fn independent_damage() {
     s.render().unwrap();
     assert_eq!(s.pixels(), partial);
 }
+
+fn alpha_step(vertical: bool) -> PreciseFill {
+    PreciseFill {
+        field: Field::Linear {
+            start: [0., 0.],
+            end: if vertical { [0., 1.] } else { [1., 0.] },
+        },
+        stops: vec![(0., [1.; 4]), (0.5, [1.; 4]), (0.5, [0.; 4]), (1., [0.; 4])],
+        repeat: false,
+    }
+}
+fn operators(mut render: impl FnMut(&mut Scene)) {
+    use MaskComposite::*;
+    let mut s = Scene::new(64, 64, 1.).unwrap();
+    let root = s.root();
+    add(&mut s, panel(0x00ff00), root, [0., 0., 64., 64.]);
+    let h = add(&mut s, panel(0xff0000), root, [8., 8., 48., 48.]);
+    s.set_gpu_effects(true);
+    for (op, bits) in [(Add, 7), (Intersect, 1), (Subtract, 2), (Exclude, 6)] {
+        s.set_mask_stack(h, &[(Subtract, alpha_step(false)), (op, alpha_step(true))])
+            .unwrap();
+        let mut bad = alpha_step(true);
+        bad.stops[0].0 = f32::NAN;
+        assert!(s.set_mask_stack(h, &[(Add, bad)]).is_err());
+        render(&mut s);
+        for y in 8..56 {
+            for x in 8..56 {
+                let bit = usize::from(x >= 32) + 2 * usize::from(y >= 32);
+                assert_eq!(
+                    s.pixels()[y * 64 + x],
+                    if bits & (1 << bit) != 0 {
+                        0xff0000
+                    } else {
+                        0x00ff00
+                    },
+                    "{op:?} {x} {y}"
+                );
+            }
+        }
+    }
+    s.set_mask_stack(h, &[]).unwrap();
+    s.set_clip_radius(h, 12.).unwrap();
+    s.set_layer_style(
+        h,
+        Some(LayerStyle {
+            blend: tiny_skia::BlendMode::Screen,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    render(&mut s);
+    assert_eq!(s.pixels()[8 * 64 + 8], 0x00ff00);
+    assert_eq!(s.pixels()[32 * 64 + 32], 0xffff00);
+    s.set_clip_radius(h, 0.).unwrap();
+    s.set_layer_style(
+        h,
+        Some(LayerStyle {
+            filters: vec![Effect::Shadow([1.5, 0.], 0., Ink::Rgb(0))],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    render(&mut s);
+    assert_eq!(s.pixels()[32 * 64 + 56], 0);
+    assert_eq!(s.pixels()[32 * 64 + 57], 0x007f00);
+    s.set_layer_style(h, None).unwrap();
+    s.set_outer_outline(h, Some((2., Ink::Rgb(0)))).unwrap();
+    for pattern in [OutlinePattern::Dotted, OutlinePattern::Dashed] {
+        s.set_outline_pattern(h, pattern).unwrap();
+        render(&mut s);
+        let row = &s.pixels()[6 * 64 + 10..6 * 64 + 52];
+        assert!(row.contains(&0x00ff00));
+        assert!(row.iter().any(|&c| c < 0x008000));
+    }
+}
+#[test]
+fn mask_stack() {
+    operators(|s| {
+        s.render().unwrap();
+    })
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE"]
+fn mask_stack_angle() {
+    let mut gpu = AngleRenderer::new(
+        std::env::var("RUVIS_TEST_LUID")
+            .ok()
+            .map(|v| v.parse().unwrap()),
+    )
+    .unwrap();
+    operators(|s| {
+        let st = gpu.render(s, true).unwrap();
+        assert!(st.gpu_fallback.is_none());
+        assert_eq!(st.gpu_effect_fallback_pixels, 0);
+        assert!(st.gpu_effect_passes > 0);
+    })
+}
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE"]
+fn transformed_mask_replay_angle() {
+    let mut s = Scene::new(64, 64, 1.).unwrap();
+    let root = s.root();
+    let h = add(&mut s, panel(0xff0000), root, [8., 8., 48., 48.]);
+    s.set_mask_stack(h, &[(MaskComposite::Add, alpha_step(false))])
+        .unwrap();
+    s.set_transform(
+        h,
+        Affine {
+            degrees: 30.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_gpu_effects(true);
+    s.render().unwrap();
+    let expected = s.pixels().to_vec();
+    let mut gpu = AngleRenderer::new(
+        std::env::var("RUVIS_TEST_LUID")
+            .ok()
+            .map(|v| v.parse().unwrap()),
+    )
+    .unwrap();
+    let st = gpu.render(&mut s, true).unwrap();
+    assert!(st.gpu_effect_fallback_pixels > 0 && st.gpu_fallback.is_none());
+    assert_eq!(s.pixels(), expected);
+}

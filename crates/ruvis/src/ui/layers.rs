@@ -326,7 +326,8 @@ impl Scene {
         for fx in &style.filters {
             apply(&mut src, fx)
         }
-        if style.mask.is_some() || precise.is_some_and(|v| v.mask.is_some()) {
+        let stack = self.mask_stacks.get(&cmd.node);
+        if stack.is_some() || style.mask.is_some() || precise.is_some_and(|v| v.mask.is_some()) {
             for (i, p) in src.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (u, v) = uv(i);
                 let a = if (0.0..1.).contains(&u) && (0.0..1.).contains(&v) {
@@ -335,6 +336,23 @@ impl Scene {
                     }) * precise
                         .and_then(|v| v.mask.as_ref())
                         .map_or(1., |m| m.sample(u, v, size)[3])
+                        * stack.map_or(1., |layers| {
+                            layers.iter().enumerate().fold(0., |dst, (i, (op, fill))| {
+                                let src = fill.sample(u, v, size)[3];
+                                if i == 0 {
+                                    src
+                                } else {
+                                    match op {
+                                        MaskComposite::Add => src + dst * (1. - src),
+                                        MaskComposite::Subtract => src * (1. - dst),
+                                        MaskComposite::Intersect => src * dst,
+                                        MaskComposite::Exclude => {
+                                            src * (1. - dst) + dst * (1. - src)
+                                        }
+                                    }
+                                }
+                            })
+                        })
                 } else {
                     0.
                 };
@@ -498,6 +516,47 @@ impl Scene {
             return Ok(());
         }
         self.invalidate_effect(h, old_extent);
+        Ok(())
+    }
+}
+
+/// Porter-Duff combination of an incoming alpha field with the accumulated mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskComposite {
+    /// Source over destination.
+    Add,
+    /// Source outside destination.
+    Subtract,
+    /// Source inside destination.
+    Intersect,
+    /// Non-overlapping areas.
+    Exclude,
+}
+impl Scene {
+    pub(super) fn has_fields(&self, h: Handle) -> bool {
+        self.precise.contains_key(&h) || self.mask_stacks.contains_key(&h)
+    }
+    /// Set up to 16 alpha fields, bottom first. The first operator is ignored.
+    /// Multiplies existing masks. An empty slice removes only this stack.
+    pub fn set_mask_stack(
+        &mut self,
+        h: Handle,
+        layers: &[(MaskComposite, PreciseFill)],
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if layers.len() > 16 || !layers.iter().all(|(_, f)| f.valid()) {
+            return Err(Error::Invalid);
+        }
+        if self.mask_stacks.get(&h).map_or(&[][..], Vec::as_slice) == layers {
+            return Ok(());
+        }
+        let old = self.effect_extent(h);
+        if layers.is_empty() {
+            self.mask_stacks.remove(&h);
+        } else {
+            self.mask_stacks.insert(h, layers.to_vec());
+        }
+        self.invalidate_effect(h, old);
         Ok(())
     }
 }

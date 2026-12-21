@@ -788,7 +788,7 @@ impl Scene {
         if (n.opacity < 1.
             || n.radial_mask.is_some()
             || self.effects.contains_key(&cmd.node)
-            || self.precise.contains_key(&cmd.node))
+            || self.has_fields(cmd.node))
             && n.visible_axes != [false; 2]
             && n.clip_radius == 0.
         {
@@ -1359,8 +1359,10 @@ impl Fonts {
                     },
                 );
                 if let Some(mut dst) = background {
+                    // shadow_only overwrites every pixel. Share one scratch image
+                    // across the stack and keep the original glyph coverage intact.
+                    let mut mask = Pixmap::new(width, height).ok_or(Error::Surface)?;
                     for shadow in node.text_shadows.iter().flat_map(|v| v.iter()).rev() {
-                        let mut mask = layer.clone();
                         primitives::effects::shadow_only(
                             &mut mask,
                             &layer,
@@ -1975,7 +1977,7 @@ impl Scene {
             if let Some((rect, mask, end)) = pending.take() {
                 if end == index + 1
                     && !self.effects.contains_key(&cmd.node)
-                    && !self.precise.contains_key(&cmd.node)
+                    && !self.has_fields(cmd.node)
                     && let Some((ink, radii)) = self.clipped_fill(cmd.node)
                 {
                     if let Some(region) = cmd.clip.intersection(rect) {
@@ -2013,7 +2015,7 @@ impl Scene {
                     .effects
                     .get(&cmd.node)
                     .cloned()
-                    .or_else(|| self.precise.contains_key(&cmd.node).then(Arc::default))
+                    .or_else(|| self.has_fields(cmd.node).then(Arc::default))
             {
                 skip = self.nodes[&cmd.node.1]
                     .end

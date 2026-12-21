@@ -60,6 +60,7 @@ pub struct Driver {
     pub renderer: String,
     program: gl::NativeProgram,
     paths_program: Option<gl::NativeProgram>,
+    detail_program: Option<gl::NativeProgram>,
     effects_program: Option<gl::NativeProgram>,
     canvas_program: Option<gl::NativeProgram>,
     fill: gl::NativeProgram,
@@ -240,6 +241,7 @@ impl Driver {
                 renderer,
                 program,
                 paths_program: None,
+                detail_program: None,
                 effects_program: None,
                 canvas_program: None,
                 fill,
@@ -351,7 +353,9 @@ impl Driver {
             }
         }
         if self.batch.first().is_some_and(|first| {
-            (q[7][0] >= 10.) != (first[7][0] >= 10.) || (q[7][0] == 8.) != (first[7][0] == 8.)
+            matches!(q[7][0], 24. | 26.) != matches!(first[7][0], 24. | 26.)
+                || (q[7][0] >= 10.) != (first[7][0] >= 10.)
+                || (q[7][0] == 8.) != (first[7][0] == 8.)
         }) {
             self.flush();
         }
@@ -382,6 +386,22 @@ impl Driver {
                 1,
             );
             self.paths_program = Some(self.cache.link(
+                &self.gl,
+                include_str!("quad.vert"),
+                &frag,
+            )?);
+        }
+        Ok(())
+    }
+    /// Lazily link patterned outlines and fractional shadow sampling.
+    pub fn enable_detail_effects(&mut self) -> Result<(), String> {
+        if self.detail_program.is_none() {
+            let frag = include_str!("quad.frag").replacen(
+                "#version 300 es",
+                "#version 300 es\n#define RUVIS_DETAIL",
+                1,
+            );
+            self.detail_program = Some(self.cache.link(
                 &self.gl,
                 include_str!("quad.vert"),
                 &frag,
@@ -432,6 +452,8 @@ impl Driver {
             if operation >= 10. || operation == 8. {
                 let p = if operation == 8. {
                     self.paths_program
+                } else if matches!(operation, 24. | 26.) {
+                    self.detail_program
                 } else {
                     self.effects_program
                 }
@@ -451,11 +473,22 @@ impl Driver {
             if operation == 19. {
                 g.blend_func(gl::ONE, gl::ZERO);
             }
+            if operation == 25. {
+                g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_COLOR);
+            }
             if operation == 10. {
                 g.blend_func(gl::ONE_MINUS_DST_ALPHA, gl::ONE);
             }
             if operation == 14. {
-                g.blend_func(gl::ZERO, gl::SRC_ALPHA);
+                match self.batch[0][6][2] as u8 {
+                    1 => g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA),
+                    2 => g.blend_func(gl::ONE_MINUS_DST_ALPHA, gl::ZERO),
+                    3 => g.blend_func(gl::ONE_MINUS_DST_ALPHA, gl::ONE_MINUS_SRC_ALPHA),
+                    _ => g.blend_func(gl::ZERO, gl::SRC_ALPHA),
+                }
+            }
+            if operation == 23. {
+                g.blend_func(gl::DST_ALPHA, gl::ZERO);
             }
             if lcd {
                 let [r, gc, b, _] = self.batch[0][2];
@@ -466,7 +499,14 @@ impl Driver {
             if operation >= 10. || operation == 8. {
                 g.use_program(Some(self.program));
             }
-            if lcd || operation == 20. || operation == 19. || operation == 10. || operation == 14. {
+            if lcd
+                || operation == 25.
+                || operation == 23.
+                || operation == 20.
+                || operation == 19.
+                || operation == 10.
+                || operation == 14.
+            {
                 g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             }
         }

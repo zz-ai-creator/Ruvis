@@ -727,6 +727,7 @@ pub struct Scene {
     appearance: Appearance,
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
+    mask_stacks: HashMap<Handle, Vec<(MaskComposite, PreciseFill)>>,
     precise: HashMap<Handle, PreciseLayers>,
     native_effects: bool,
     multiscale: bool,
@@ -830,6 +831,7 @@ impl Scene {
             appearance: Default::default(),
             input: Default::default(),
             effects: Default::default(),
+            mask_stacks: Default::default(),
             precise: Default::default(),
             native_effects: false,
             multiscale: false,
@@ -1070,6 +1072,7 @@ impl Scene {
         self.set_z_index(h, 0)?;
         let closed = self.close_scope(h);
         self.retire_devices(h);
+        self.mask_stacks.remove(&h);
         self.precise.remove(&h);
         self.top_layers.retain(|&k| k != h);
         if self.effects.remove(&h).is_some() {
@@ -2280,7 +2283,10 @@ impl Scene {
             stats.layout_time = t.elapsed();
         }
         self.notify_scroll();
-        if (self.native_effects || !self.effects.is_empty() || !self.precise.is_empty())
+        if (self.native_effects
+            || !self.effects.is_empty()
+            || !self.precise.is_empty()
+            || !self.mask_stacks.is_empty())
             && self.damage.pending().is_some()
         {
             if layout_changed || !self.native_effects {
@@ -2292,7 +2298,7 @@ impl Scene {
                     .enumerate()
                     .filter(|(_, d)| {
                         self.effects.contains_key(&d.node)
-                            || self.precise.contains_key(&d.node)
+                            || self.has_fields(d.node)
                             || !self.nodes[&d.node.1].inset_shadows.is_empty()
                     })
                     .map(|(i, _)| self.paint_region(&self.list, i))

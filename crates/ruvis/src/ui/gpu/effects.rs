@@ -15,13 +15,10 @@ impl Scene {
             && self.effect_tile(h)
             && n.local.is_some()
             && !n.transformed
-            && n.clip_radius == 0.
-            && n.radial_mask.is_none()
-            && (n.outer_outline.is_none() || n.outline_pattern == OutlinePattern::Solid)
             && self
                 .effects
                 .get(&h)
-                .is_none_or(|v| v.blend == BlendMode::SourceOver)
+                .is_none_or(|v| matches!(v.blend, BlendMode::SourceOver | BlendMode::Screen))
     }
 }
 impl Graphics {
@@ -112,11 +109,11 @@ impl Graphics {
         r: Rect,
         local: Rect,
         fill: &PreciseFill,
-        mask: bool,
+        mask: Option<MaskComposite>,
         physical: bool,
         stats: &mut Stats,
     ) {
-        let mut q = quad(local, r, if mask { 14. } else { 15. }, 1.);
+        let mut q = quad(local, r, if mask.is_some() { 14. } else { 15. }, 1.);
         q[7][3] = f32::from(fill.repeat);
         let [l, t, x, y] = edges(local);
         match fill.field {
@@ -151,6 +148,11 @@ impl Graphics {
         let c = |[r, g, b, a]: [f32; 4]| [r * a, g * a, b * a, a];
         for (i, pair) in fill.stops.windows(2).enumerate() {
             let [(a, ca), (b, cb)] = [pair[0], pair[1]];
+            // Interior coincident stops have empty half-open domains. End
+            // intervals still extend outside the ramp when not repeating.
+            if a == b && i > 0 && i + 2 < fill.stops.len() {
+                continue;
+            }
             q[2] = c(ca);
             q[3] = c(cb);
             q[5] = [a, b, fill.stops[0].0, fill.stops.last().unwrap().0];
@@ -164,6 +166,12 @@ impl Graphics {
                 0.,
                 0.,
             ];
+            q[6][2] = match mask {
+                Some(MaskComposite::Add) => 1.,
+                Some(MaskComposite::Subtract) => 2.,
+                Some(MaskComposite::Exclude) => 3.,
+                _ => 0.,
+            };
             self.driver.add(q);
             stats.gpu_effect_passes += 1;
         }
@@ -191,7 +199,14 @@ impl Graphics {
                     repeat: false,
                     stops,
                 };
-                self.fill_fx(r, local, &fill, mask, false, stats);
+                self.fill_fx(
+                    r,
+                    local,
+                    &fill,
+                    mask.then_some(MaskComposite::Intersect),
+                    false,
+                    stats,
+                );
             }
         }
         if let Some(st) = s.precise.get(&h) {
@@ -200,7 +215,14 @@ impl Graphics {
             } else {
                 &st.backgrounds
             } {
-                self.fill_fx(r, local, fill, mask, true, stats)
+                self.fill_fx(
+                    r,
+                    local,
+                    fill,
+                    mask.then_some(MaskComposite::Intersect),
+                    true,
+                    stats,
+                )
             }
         }
     }
@@ -214,6 +236,12 @@ impl Graphics {
         #[cfg(not(target_arch = "wasm32"))]
         self.driver.enable_effects().map_err(|_| Error::Surface)?;
         let node = &s.nodes[&h.1];
+        #[cfg(not(target_arch = "wasm32"))]
+        if node.outer_outline.is_some() && node.outline_pattern != OutlinePattern::Solid {
+            self.driver
+                .enable_detail_effects()
+                .map_err(|_| Error::Surface)?;
+        }
         if node.opacity < 1. {
             self.save_fx(r)?;
         }
@@ -242,6 +270,22 @@ impl Graphics {
         r: Rect,
         stats: &mut Stats,
     ) -> Result<(), Error> {
+        // Clip the painted subtree before backgrounds and filters, as in paint_effects.
+        let n = &s.nodes[&h.1];
+        if n.clip_radius > 0. || n.radial_mask.is_some() {
+            let mut q = quad(n.local.unwrap(), r, 14., 1.);
+            q[1] = n.paint_edges();
+            q[5] = [n.clip_radius * s.scale; 4];
+            q[7][2] = 4.;
+            if let Some(mask) = n.radial_mask {
+                let m = mask.resolve(q[1], s.scale);
+                q[2] = [m.center[0], m.center[1], m.radii[0], m.radii[1]];
+                q[3] = [m.alpha[0], m.alpha[1], 0., 0.];
+                q[7][3] = 1.;
+            }
+            self.driver.add(q);
+            stats.gpu_effect_passes += 1;
+        }
         if (s.effects.get(&h).is_some_and(|v| !v.backgrounds.is_empty())
             || s.precise.get(&h).is_some_and(|v| !v.backgrounds.is_empty()))
             && let Some(clip) = r.intersection(s.nodes[&h.1].local.unwrap())
@@ -260,7 +304,14 @@ impl Graphics {
                         self.save_fx(r)?;
                         let mut q = pass(r, 12.);
                         q[2] = rgba(ink, s.accent);
-                        q[3] = [(x * s.scale).round(), (y * s.scale).round(), 0., 0.];
+                        q[3] = [x * s.scale, y * s.scale, 0., 0.];
+                        if q[3][0].fract() != 0. || q[3][1].fract() != 0. {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            self.driver
+                                .enable_detail_effects()
+                                .map_err(|_| Error::Surface)?;
+                            q[7][0] = 26.;
+                        }
                         self.apply_fx(r, q, stats)?;
                         self.blur_fx(r, v * s.scale * 0.5, false, false, stats)?;
                         self.driver.restore(pass(r, 18.));
@@ -286,8 +337,22 @@ impl Graphics {
             }
         }
         self.fields_fx(s, h, r, true, stats);
+        if let Some(stack) = s.mask_stacks.get(&h) {
+            self.save_fx(r)?;
+            self.driver.clear(r.edges(), [0.; 4]);
+            for (i, (op, fill)) in stack.iter().enumerate() {
+                let op = if i == 0 { MaskComposite::Add } else { *op };
+                self.fill_fx(r, s.nodes[&h.1].local.unwrap(), fill, Some(op), true, stats);
+            }
+            self.driver.restore(pass(r, 23.));
+            stats.gpu_effect_passes += 1;
+        }
         let opacity = s.nodes[&h.1].opacity;
-        self.driver.restore(pass(r, 10.));
+        let screen = s
+            .effects
+            .get(&h)
+            .is_some_and(|v| v.blend == BlendMode::Screen);
+        self.driver.restore(pass(r, if screen { 25. } else { 10. }));
         if opacity < 1. {
             let mut q = pass(r, 20.);
             q[7][1] = opacity;

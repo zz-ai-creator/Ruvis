@@ -84,3 +84,51 @@ fn underline_and_shadow_restore() {
     s.render().unwrap();
     assert_eq!(s.pixels(), pixels);
 }
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE"]
+fn shadow_atlas_angle() {
+    let (mut s, h) = label("Coverage");
+    let mut renderer = AngleRenderer::new(
+        std::env::var("RUVIS_TEST_LUID")
+            .ok()
+            .map(|v| v.parse().unwrap()),
+    )
+    .unwrap();
+    s.set_gpu_effects(true);
+    let red = Shadow {
+        x: 100.5,
+        color: Ink::Rgb(0xff0000),
+        ..Default::default()
+    };
+    let blue = Shadow {
+        x: 110.,
+        blur: 4.,
+        color: Ink::Rgb(255),
+        ..Default::default()
+    };
+    s.set_text_shadows(h, &[red, blue]).unwrap();
+    let st = renderer.render(&mut s, true).unwrap();
+    assert!(st.gpu_fallback.is_none() && st.gpu_upload_bytes > 0);
+    let pixels = s.pixels().to_vec();
+    assert!(
+        pixels
+            .chunks(300)
+            .any(|row| row[100..200].contains(&0xff0000))
+    );
+    s.set_opacity(h, 0.5).unwrap();
+    let st = renderer.render(&mut s, true).unwrap();
+    assert_eq!(st.gpu_upload_bytes, 0);
+    assert_ne!(s.pixels(), pixels);
+    s.set_opacity(h, 1.).unwrap();
+    renderer.render(&mut s, true).unwrap();
+    assert_eq!(s.pixels(), pixels);
+    s.set_text_shadows(h, &[]).unwrap();
+    renderer.render(&mut s, true).unwrap();
+    assert!(
+        s.pixels()
+            .chunks(300)
+            .all(|row| row[100..200].iter().all(|&p| p == 0xffffff))
+    );
+}
