@@ -291,7 +291,10 @@ impl Scene {
             };
             if k != h.1 && !n.clip_children && n.visible_axes != [false; 2] && n.clip_radius == 0. {
                 // The target clip already includes every constrained ancestor axis.
-                id = self.layout.parent(k);
+                id = self
+                    .layout
+                    .parent(k)
+                    .filter(|_| !self.top_layers.contains(&Handle(self.id, k)));
                 continue;
             }
             if let Some(d) = n.draw {
@@ -332,7 +335,10 @@ impl Scene {
             if !(l..r).contains(&p.x) || !(t..b).contains(&p.y) {
                 return false;
             }
-            id = self.layout.parent(k)
+            id = self
+                .layout
+                .parent(k)
+                .filter(|_| !self.top_layers.contains(&Handle(self.id, k)))
         }
         true
     }

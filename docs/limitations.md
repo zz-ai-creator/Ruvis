@@ -122,7 +122,9 @@ The host can already map lists, headings, groups, descriptions, mixed checkbox s
 
 Four release and theme frames retained a one-pixel vertical shift despite passing the aggregate checks. A standalone test with registry Ruvis 0.2.1 translated a 160 × 40 panel down one logical pixel. Without a reset the translation persisted. Applying `set_transform(h, Affine::default())` restored the complete frame and hit target immediately and at 1 and 3 seconds. Hosts should compare previous and current transforms after resolving independent translation on both sides. Ruvue corrected the previous transform comparison on the 0.2.1 compatibility path. Mean absolute error returned to baseline in all four frames.
 
-**Inset shadow geometry (CSS-25, open)**
+**Inset shadow geometry (CSS-25, partial)**
+
+See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
 
 `Scene::set_inset_shadows` accepts nonnegative spread and ink only. Neither axis offset nor blur is expressible. Compare `box-shadow: inset 0 0 6px rgba(0,0,0,.2)` with a separate asymmetric offset case on rounded and square boxes. Verify the padding edge, layer order and clearing on software and GLES.
 
@@ -147,6 +149,8 @@ The desktop theme signal does not identify forced colors. No public API exposes 
 Include `ButtonText` in palette checks with forced colors both on and off. Resolve it from the platform independently of the outline style (CSS-50).
 
 **Dotted box outlines (CSS-50, partial)**
+
+See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
 
 Ruvue verified ordinary text and panel solid outlines with `set_outer_outline` and `set_outline_offset` on 0.2.3. Outline regions matched Chrome RGB across four paths and three frames each. Four six-library diagnostics remain for `outline: 1px dotted ButtonText`. The box API accepts width and ink only. Canvas and vector dashes do not expose a box outline style.
 
@@ -206,17 +210,23 @@ Software layer backgrounds sample the local box, independent of overflowing glyp
 
 **Conic backgrounds and radial masks (CSS-39, partial)**
 
-Software Scene layers support `Field::Conic` backgrounds and a `Field::Radial` alpha mask via `Scene::set_layer_style`. Explicit GPU rendering rejects this layer style. Coordinates are normalized independently by axis. Angles start on positive X and increase clockwise in turns. Stops require 2–256 strictly increasing positions in [0, 1]. A single revolution does not implement arbitrary repeating periods or coincident hard stops. Canvas2D and retained Drawing brushes accept `Gradient::conic` in radians. Scene also supports a circular two-stop subtree mask via `set_radial_mask` on software and GLES.
+See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
+
+Software Scene layers support `Field::Conic` backgrounds and a `Field::Radial` alpha mask via `Scene::set_layer_style`. Version 0.2.3 rejected this style on GPU. Opaque targets now support hybrid compositing. Coordinates are normalized independently by axis. Angles start on positive X and increase clockwise in turns. Stops require 2–256 strictly increasing positions in [0, 1]. A single revolution does not implement arbitrary repeating periods or coincident hard stops. Canvas2D and retained Drawing brushes accept `Gradient::conic` in radians. Scene also supports a circular two-stop subtree mask via `set_radial_mask` on software and GLES.
 
 In a 160 × 80 box the ray from the center to the bottom-right corner makes an angle of 26.565° with the positive X axis in physical space. Independently normalized axes give 45°. Compare this case with a square before introducing a physical-coordinate or aspect-ratio option. Keep the rectangular case diagnostic until supported.
 
 Ruvue resolves custom property registration and cascade. Test dynamic start angles, rectangular boxes, repeated sectors, hard seams and a masked progress ring at 0%, 50% and 100%. Compare software and direct GPU support separately. Keep diagnostics for unsupported combinations.
 
-**Software blur and backdrop blur (CSS-40, open)**
+**Software blur and backdrop blur (CSS-40, partial)**
 
-Ruvue's `tools/css-compat/blur.py` at `167eeed` compares a 96 × 96 white box with a black left half and a 4 px blur. Both software hosts using Ruvis 0.2.3 report gray values 117 and 138 at x = 47 and 48 on the center row. Chrome reports 115 and 140. Blur differs at 3,422 pixels (MAE 5.5085), backdrop blur at 1,932 (MAE 1.2146). Removing the effect restores exact agreement. Check the three box passes and layer clipping independently before assigning a cause. GPU results remain unverified.
+See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
 
-**Persistent top-layer elements (CSS-41, open)**
+Ruvue's `tools/css-compat/blur.py` at `167eeed` compares a 96 × 96 white box with a black left half and a 4 px blur. Both software hosts using Ruvis 0.2.3 report gray values 117 and 138 at x = 47 and 48 on the center row. Chrome reports 115 and 140. Blur differs at 3,422 pixels (MAE 5.5085), backdrop blur at 1,932 (MAE 1.2146). Removing the effect restores exact agreement. Check the three box passes and layer clipping independently before assigning a cause. The original GPU comparison was not run. The new GaussianBlur and backdrop probe matches all three Chrome regions. Legacy Blur keeps its box semantics.
+
+**Persistent top-layer elements (CSS-41, partial)**
+
+See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
 
 In 0.2.3, `Scene::anchored_overlay_with` creates a fresh root and `dismiss` removes its subtree. `restore_on_outside` controls focus restoration. It cannot disable dismissal. Ruvis needs reversible promotion of an existing subtree and independent outside-press and Escape policies. Ruvue owns source identity, cancellable opening via `beforetoggle` and delivery of `toggle`.
 
@@ -236,7 +246,9 @@ Ruvue verified the candidate against Chrome in two hosts, six frames each, with 
 
 `layout_boxes` exposes offscreen geometry. With `SizeContainment::Inline` an absolute container around a 180 × 48 child measures 0 × 48. Hosts select query containers, evaluate conditions and detect cycles. [Inline layout and advanced typography](inline.md)
 
-**Translucent gradient compositing (CSS-47, open)**
+**Translucent gradient compositing (CSS-47, partial)**
+
+See [Layer effects](effects.md) for the native API and verification scope. The following notes describe the earlier baseline and remaining integration checks.
 
 In Ruvue's `tools/css-compat/background_stack.py`, inspect the 96 × 96 box starting at (208, 0). A transparent conic layer covers a uniform 50% red linear gradient over blue. Overflow is hidden, isolating this case from CSS-43. In both initial and restored captures, Chrome splits the pixels evenly between (128, 0, 127) and (127, 0, 127). Both software hosts produce only (128, 0, 127). Each comparison differs at 4,608 pixels with RGB MAE 0.1667. Removing the images restores exact blue.
 

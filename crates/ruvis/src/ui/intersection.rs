@@ -189,7 +189,11 @@ impl Scene {
                 return None;
             }
             path.push(k);
-            id = self.layout.parent(k);
+            id = if self.top_layers.contains(&Handle(self.id, k)) {
+                None
+            } else {
+                self.layout.parent(k)
+            };
         }
         // Replay only the ancestor chain. A culled branch can retain stale Draw
         // coordinates even though its layout and scroll offsets are current.

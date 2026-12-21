@@ -405,7 +405,14 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
-        let visible = layers.iter().copied().filter(|(spread, _)| *spread > 0.);
+        let visible = layers
+            .iter()
+            .filter(|(s, _)| *s > 0.)
+            .map(|&(spread, color)| Shadow {
+                spread,
+                color,
+                ..Default::default()
+            });
         if self.nodes[&h.1]
             .inset_shadows
             .iter()
@@ -414,6 +421,29 @@ impl Scene {
         {
             self.nodes.get_mut(&h.1).unwrap().inset_shadows = visible.collect();
             self.invalidate_paint(h);
+        }
+        Ok(())
+    }
+    /// Inner shadows in front-to-back order. Blur is twice the Gaussian sigma.
+    pub fn set_inset_shadow_layers(&mut self, h: Handle, layers: &[Shadow]) -> Result<(), Error> {
+        self.check(h)?;
+        if layers.iter().any(|s| !s.valid()) {
+            return Err(Error::Invalid);
+        }
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.inset_shadows != layers {
+            n.inset_shadows = layers.to_vec();
+            self.invalidate_paint(h);
+        }
+        Ok(())
+    }
+    /// Set the pattern independently of outline width, offset and ink.
+    pub fn set_outline_pattern(&mut self, h: Handle, pattern: OutlinePattern) -> Result<(), Error> {
+        self.check(h)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.outline_pattern != pattern {
+            n.outline_pattern = pattern;
+            self.invalidate_layers();
         }
         Ok(())
     }

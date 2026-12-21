@@ -1,5 +1,15 @@
 use super::*;
 use tiny_skia as sk;
+/// Pattern along the outline centerline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlinePattern {
+    /// Continuous.
+    Solid,
+    /// Round dots.
+    Dotted,
+    /// Alternating strokes and gaps.
+    Dashed,
+}
 
 /// Layer coordinate space is the physical axis-aligned border box, normalized to `[0, 1]`.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,24 +66,10 @@ impl LayerFill {
             && self.stops.windows(2).all(|w| w[0].0 < w[1].0)
     }
     fn sample(&self, x: f32, y: f32, accent: u32) -> Ink {
-        let t = match self.field {
-            Field::Solid(c) => return c,
-            Field::Linear {
-                start: [a, b],
-                end: [c, d],
-            } => {
-                let (dx, dy) = (c - a, d - b);
-                ((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy)
-            }
-            Field::Radial {
-                center: [a, b],
-                radii: [rx, ry],
-            } => ((x - a) / rx).hypot((y - b) / ry),
-            Field::Conic {
-                center: [a, b],
-                turns,
-            } => ((y - b).atan2(x - a) / core::f32::consts::TAU - turns).rem_euclid(1.),
-        };
+        if let Field::Solid(c) = self.field {
+            return c;
+        }
+        let t = self.field.parameter(x, y, [1., 1.]);
         let i = self.stops.partition_point(|s| s.0 <= t);
         if i == 0 {
             return self.stops[0].1;
@@ -119,8 +115,7 @@ impl Scene {
             self.damage.invalidate(r);
         }
     }
-    /// Apply a clipped software layer. Clearing releases its style. Explicit GPU requests
-    /// reject this operation rather than silently counting a software render as GPU.
+    /// Apply a subtree layer. Opaque GPU targets composite software-resolved tiles.
     pub fn set_layer_style(&mut self, h: Handle, style: Option<LayerStyle>) -> Result<(), Error> {
         self.check(h)?;
         if let Some(s) = style {
@@ -129,7 +124,8 @@ impl Scene {
                 || !s.backgrounds.iter().chain(&s.mask).all(LayerFill::valid)
                 || !(0.0..=128.).contains(&s.backdrop_blur)
                 || !s.filters.iter().all(|f| match f {
-                    Effect::Blur(r) => (0.0..=128.).contains(r),
+                    Effect::ComponentTransfer(a, b) => a.iter().chain(b).all(|v| v.is_finite()),
+                    Effect::GaussianBlur(r) | Effect::Blur(r) => (0.0..=128.).contains(r),
                     Effect::Shadow(p, r, _) => {
                         p.iter().all(|v| v.is_finite() && v.abs() <= 4096.)
                             && (0.0..=128.).contains(r)
@@ -188,7 +184,7 @@ impl Scene {
             let [_, red, green, blue] = self.pixels[offset(i)].to_be_bytes();
             *p = [red, green, blue, 255];
         }
-        let original = (opacity < 1.).then(|| back.clone());
+        let original = (opacity < 1. || style.backdrop_blur > 0.).then(|| back.clone());
         let mut src = Pixmap::new(w, h).ok_or(Error::Surface)?;
         // The host framebuffer is RGB. Two matte renders recover the premultiplied
         // channels and transmittance without assuming that any color is transparent.
@@ -216,14 +212,20 @@ impl Scene {
                 }
             }
         }
-        let [x, y, right, bottom] = cmd.bounds.edges();
+        let precise = self.precise.get(&cmd.node);
+        let local = self.nodes[&cmd.node.1].local.unwrap_or(cmd.bounds);
+        let [x0, y0, x1, y1] = local.edges();
+        let size = [(x1 - x0) as f32, (y1 - y0) as f32];
         let uv = |i: usize| {
+            let px = l + (i % w as usize) as i32;
+            let py = t + (i / w as usize) as i32;
+            let point = self.unmap_pixel(cmd.node, px, py);
             (
-                ((l - x) as f32 + (i % w as usize) as f32 + 0.5) / (right - x) as f32,
-                ((t - y) as f32 + (i / w as usize) as f32 + 0.5) / (bottom - y) as f32,
+                (point.x - x0 as f32) / size[0],
+                (point.y - y0 as f32) / size[1],
             )
         };
-        if !style.backgrounds.is_empty() {
+        if !style.backgrounds.is_empty() || precise.is_some_and(|v| !v.backgrounds.is_empty()) {
             let mut bg = Pixmap::new(w, h).ok_or(Error::Surface)?;
             for (i, p) in bg.pixels_mut().iter_mut().enumerate() {
                 // The compositing surface may include overflowing children or ink.
@@ -234,15 +236,7 @@ impl Scene {
                 if !(cl..cr).contains(&px) || !(ct..cb).contains(&py) {
                     continue;
                 }
-                let Some(local) = self.nodes[&cmd.node.1].local else {
-                    continue;
-                };
-                let [x0, y0, x1, y1] = local.edges();
-                let point = self.unmap_pixel(cmd.node, px, py);
-                let (u, v) = (
-                    (point.x - x0 as f32) / (x1 - x0) as f32,
-                    (point.y - y0 as f32) / (y1 - y0) as f32,
-                );
+                let (u, v) = uv(i);
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
@@ -259,6 +253,26 @@ impl Scene {
                         mix(color.green(), p.green()),
                         mix(color.blue(), p.blue()),
                         mix(color.alpha(), p.alpha()),
+                    )
+                    .unwrap();
+                }
+                if let Some(layers) = precise
+                    && !layers.backgrounds.is_empty()
+                {
+                    let mut c = [p.red(), p.green(), p.blue(), p.alpha()].map(|x| x as f32 / 255.);
+                    for fill in &layers.backgrounds {
+                        let f = fill.sample(u, v, size);
+                        c = std::array::from_fn(|k| f[k] + c[k] * (1. - f[3]));
+                    }
+                    let a = (255. * c[3]).round() as u8;
+                    let quantize = |v: f32| {
+                        ((v * 255. + primitives::gradient_threshold(px, py)).floor() as u8).min(a)
+                    };
+                    *p = sk::PremultipliedColorU8::from_rgba(
+                        quantize(c[0]),
+                        quantize(c[1]),
+                        quantize(c[2]),
+                        a,
                     )
                     .unwrap();
                 }
@@ -279,18 +293,36 @@ impl Scene {
         for fx in &style.filters {
             apply(&mut src, fx)
         }
-        if let Some(mask) = &style.mask {
+        if style.mask.is_some() || precise.is_some_and(|v| v.mask.is_some()) {
             for (i, p) in src.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (u, v) = uv(i);
-                let a = u16::from(paint::alpha(mask.sample(u, v, self.accent)));
+                let a = if (0.0..1.).contains(&u) && (0.0..1.).contains(&v) {
+                    style.mask.as_ref().map_or(1., |m| {
+                        paint::alpha(m.sample(u, v, self.accent)) as f32 / 255.
+                    }) * precise
+                        .and_then(|v| v.mask.as_ref())
+                        .map_or(1., |m| m.sample(u, v, size)[3])
+                } else {
+                    0.
+                };
                 for c in p {
-                    *c = ((u16::from(*c) * a + 127) / 255) as u8
+                    *c = (*c as f32 * a).round() as u8
                 }
             }
         }
         if style.backdrop_blur > 0. {
-            apply(&mut back, &Effect::Blur(style.backdrop_blur));
-            for p in back.pixels_mut() {
+            primitives::effects::backdrop(&mut back, style.backdrop_blur * self.scale);
+            let [cl, ct, cr, cb] = cmd.clip.edges();
+            for (i, p) in back.pixels_mut().iter_mut().enumerate() {
+                let (u, v) = uv(i);
+                if !(0.0..1.).contains(&u)
+                    || !(0.0..1.).contains(&v)
+                    || !(cl..cr).contains(&(l + (i % w as usize) as i32))
+                    || !(ct..cb).contains(&(t + (i / w as usize) as i32))
+                {
+                    *p = original.as_ref().unwrap().pixels()[i];
+                    continue;
+                }
                 let c = p.demultiply();
                 *p = sk::ColorU8::from_rgba(c.red(), c.green(), c.blue(), 255).premultiply()
             }
@@ -321,6 +353,117 @@ impl Scene {
             self.pixels[offset(i)] = color;
         }
         stats.composition_bytes = stats.composition_bytes.max(len * 12);
+        Ok(())
+    }
+}
+
+impl Field {
+    fn parameter(&self, x: f32, y: f32, size: [f32; 2]) -> f32 {
+        match *self {
+            Field::Solid(_) => 0.,
+            Field::Linear {
+                start: [a, b],
+                end: [c, d],
+            } => {
+                let (dx, dy) = (c - a, d - b);
+                ((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy)
+            }
+            Field::Radial {
+                center: [a, b],
+                radii: [rx, ry],
+            } => ((x - a) / rx).hypot((y - b) / ry),
+            Field::Conic {
+                center: [a, b],
+                turns,
+            } => (((y - b) * size[1]).atan2((x - a) * size[0]) / core::f32::consts::TAU - turns)
+                .rem_euclid(1.),
+        }
+    }
+}
+/// Straight sRGB and alpha in 0..=1. Conic angles use physical box dimensions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreciseFill {
+    /// Non-solid field geometry.
+    pub field: Field,
+    /// Ordered offsets and straight RGBA values.
+    pub stops: Vec<(f32, [f32; 4])>,
+    /// Repeat between the outer stops.
+    pub repeat: bool,
+}
+/// Additional floating-point backgrounds and alpha mask.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct PreciseLayers {
+    /// Bottom first, above byte backgrounds.
+    pub backgrounds: Vec<PreciseFill>,
+    /// Multiplies the group alpha.
+    pub mask: Option<PreciseFill>,
+}
+impl PreciseFill {
+    fn valid(&self) -> bool {
+        !matches!(self.field, Field::Solid(_))
+            && self
+                .stops
+                .iter()
+                .all(|(_, c)| c.iter().all(|v| (0.0..=1.).contains(v)))
+            && (2..=256).contains(&self.stops.len())
+            && self.stops.iter().all(|s| (0.0..=1.).contains(&s.0))
+            && self.stops.windows(2).all(|w| w[0].0 <= w[1].0)
+            && (!self.repeat || self.stops[0].0 < self.stops.last().unwrap().0)
+            && LayerFill {
+                field: self.field.clone(),
+                stops: vec![(0., Ink::Rgb(0)), (1., Ink::Rgb(0))],
+            }
+            .valid()
+    }
+    fn sample(&self, u: f32, v: f32, size: [f32; 2]) -> [f32; 4] {
+        let mut t = self.field.parameter(u, v, size);
+        let (a, b) = (self.stops[0].0, self.stops.last().unwrap().0);
+        if self.repeat {
+            t = a + (t - a).rem_euclid(b - a)
+        }
+        let i = self
+            .stops
+            .partition_point(|s| s.0 <= t)
+            .clamp(1, self.stops.len() - 1);
+        let (l, c) = self.stops[i - 1];
+        let (r, d) = self.stops[i];
+        let f = if r == l {
+            if t < l { 0. } else { 1. }
+        } else {
+            ((t - l) / (r - l)).clamp(0., 1.)
+        };
+        let premul = |mut c: [f32; 4]| {
+            for i in 0..3 {
+                c[i] *= c[3]
+            }
+            c
+        };
+        let (c, d) = (premul(c), premul(d));
+        std::array::from_fn(|j| c[j] + (d[j] - c[j]) * f)
+    }
+}
+impl Scene {
+    /// Set floating point fields independently of byte layer styles. None clears them.
+    pub fn set_precise_layers(
+        &mut self,
+        h: Handle,
+        value: Option<PreciseLayers>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(s) = value {
+            if s.backgrounds.len() > 16
+                || !s.backgrounds.iter().chain(&s.mask).all(PreciseFill::valid)
+            {
+                return Err(Error::Invalid);
+            }
+            if self.precise.get(&h) == Some(&s) {
+                return Ok(());
+            }
+            self.precise.insert(h, s);
+        } else if self.precise.remove(&h).is_none() {
+            return Ok(());
+        }
+        self.invalidate_layers();
         Ok(())
     }
 }

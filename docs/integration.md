@@ -38,6 +38,8 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | file-picker | 1 | `desktop::Wake::pick_files` | Windows desktop only. A trusted host checks activation, expands MIME to extensions, and keeps paths private. A true return indicates queuing only. The callback may run on a worker. |
 | drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | Each hook shares its legacy slot. The final source probe and end use the release window event snapshot. Cancellation retains the last source sample. |
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | Unclamped local coordinates and optional native client origin during input. |
+| layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [Layer effects](effects.md) |
+| top-layer | 1 | `set_top_layer`, `top_layers` | [Layer effects](effects.md) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [Horizontal lines and baselines](inline.md) |
 | display-contents | 1 | `set_display_contents` | [Box tree projection](inline.md) |
 | size-containment | 1 | `set_size_containment` | [Intrinsic sizing isolation](inline.md) |

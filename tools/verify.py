@@ -13,11 +13,11 @@ import feature_matrix as matrix
 
 ROOT = matrix.ROOT
 GROUPS = {
-    "layout": ("flow grid rows scroll intersection resize", "block_controls block_flow grid intersection layout_boxes scene style"),
+    "layout": ("flow grid rows scroll intersection resize", "block_controls block_flow grid intersection layout_boxes scene style effects2"),
     "input": ("input route preview devices drag_effects popup callbacks forms selection edit", "application devices edit forms password scene"),
     "text": ("text runs lcd edit selection", "edit password text_effects text_runs block_controls"),
-    "drawing": ("drawing canvas authoring coverage paint layers primitives vector composition", "authoring canvas canvas_pipeline canvas_resources composition drawing graphics paint_resources path_submission pictures vector"),
-    "backend": ("backend gpu surface texture_surface environment", "media media_profile surface_bitmap surfaces texture texture_d3d11 composition"),
+    "drawing": ("drawing canvas authoring coverage paint layers primitives vector composition", "authoring canvas canvas_pipeline canvas_resources composition drawing graphics paint_resources path_submission pictures vector effects2"),
+    "backend": ("backend gpu surface texture_surface environment", "media media_profile surface_bitmap surfaces texture texture_d3d11 composition effects2"),
 }
 PROFILES = {
     "layout": {"ui-core", "desktop"},

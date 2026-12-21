@@ -111,6 +111,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scroll-chain-axes", 1),
     ("visibility", 1),
     ("inline-context", 1),
+    ("layer-effects", 1),
+    ("top-layer", 1),
     ("display-contents", 1),
     ("size-containment", 1),
     ("paragraph-style", 1),

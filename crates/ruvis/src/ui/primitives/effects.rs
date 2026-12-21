@@ -15,7 +15,14 @@ pub enum Effect {
     /// Gaussian standard deviation in local units.
     GaussianBlur(f32),
 }
-fn pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, vertical: bool) {
+fn pass<const CLAMP: bool>(
+    src: &[u8],
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    r: usize,
+    vertical: bool,
+) {
     let (lines, len, step, stride) = if vertical {
         (w, h, w * 4, 4)
     } else {
@@ -38,20 +45,29 @@ fn pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, vertical: bool
                 if i > r {
                     sum[k] -= src[start + (i - r - 1) * step + k] as u32
                 }
-                dst[start + i * step + k] = ((sum[k] + count / 2) / count) as u8;
+                let mut value = sum[k];
+                if CLAMP {
+                    value += r.saturating_sub(i) as u32 * src[start + k] as u32
+                        + (i + r + 1).saturating_sub(len) as u32
+                            * src[start + (len - 1) * step + k] as u32;
+                }
+                dst[start + i * step + k] = ((value + count / 2) / count) as u8;
             }
         }
     }
 }
 fn blur(layer: &mut Pixmap, r: usize) {
+    box_passes::<false>(layer, r)
+}
+fn box_passes<const CLAMP: bool>(layer: &mut Pixmap, r: usize) {
     if r == 0 {
         return;
     }
     let (w, h) = (layer.width() as usize, layer.height() as usize);
     let mut tmp = std::vec![0;layer.data().len()];
     for _ in 0..3 {
-        pass(layer.data(), &mut tmp, w, h, r, false);
-        pass(&tmp, layer.data_mut(), w, h, r, true);
+        pass::<CLAMP>(layer.data(), &mut tmp, w, h, r, false);
+        pass::<CLAMP>(&tmp, layer.data_mut(), w, h, r, true);
     }
 }
 fn rgba(ink: Ink, accent: u32) -> [u8; 4] {
@@ -110,12 +126,27 @@ pub(in crate::ui) fn gaussian_kernel(sigma: f32) -> std::rc::Rc<[f32]> {
     })
 }
 fn gaussian(p: &mut Pixmap, sigma: f32) {
+    gaussian_edges::<false>(p, sigma)
+}
+// The captured backdrop is opaque up to the sampling boundary. Unlike
+// isolated foreground ink it does not fade into transparent pixels there.
+pub(in crate::ui) fn backdrop(p: &mut Pixmap, sigma: f32) {
+    gaussian_edges::<true>(p, sigma)
+}
+fn gaussian_edges<const CLAMP: bool>(p: &mut Pixmap, sigma: f32) {
+    let sample = |pos: usize, radius: usize, len: usize| {
+        if CLAMP {
+            pos.saturating_sub(radius).min(len - 1)
+        } else {
+            pos.wrapping_sub(radius)
+        }
+    };
     if sigma <= 0. {
         return;
     }
     if sigma > 16. {
         // Three boxes of radius r have combined variance r*(r+1).
-        blur(p, ((sigma * sigma + 0.25).sqrt() - 0.5).round() as usize);
+        box_passes::<CLAMP>(p, ((sigma * sigma + 0.25).sqrt() - 0.5).round() as usize);
         return;
     }
     let kernel = gaussian_kernel(sigma);
@@ -126,12 +157,12 @@ fn gaussian(p: &mut Pixmap, sigma: f32) {
         for (i, pixel) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let mut sum = [0.; 4];
             for (dy, &wy) in kernel.iter().enumerate() {
-                let y = (i / w + dy).wrapping_sub(radius);
+                let y = sample(i / w + dy, radius, h);
                 if y >= h {
                     continue;
                 }
                 for (dx, &wx) in kernel.iter().enumerate() {
-                    let x = (i % w + dx).wrapping_sub(radius);
+                    let x = sample(i % w + dx, radius, w);
                     if x >= w {
                         continue;
                     }
@@ -157,7 +188,7 @@ fn gaussian(p: &mut Pixmap, sigma: f32) {
             let pos = (i / step) % len;
             let mut sums = [0.; 4];
             for (k, &weight) in kernel.iter().enumerate() {
-                let at = (pos + k).wrapping_sub(kernel.len() / 2);
+                let at = sample(pos + k, kernel.len() / 2, len);
                 if at < len {
                     let j = (i - pos * step + at * step) * 4;
                     for c in 0..4 {

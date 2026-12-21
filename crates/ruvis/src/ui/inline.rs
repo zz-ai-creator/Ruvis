@@ -83,6 +83,7 @@ impl Scene {
         self.check(h)?;
         if enabled
             && (h.1 == self.root
+                || self.top_layers.contains(&h)
                 || self.nodes[&h.1].editor.is_some()
                 || self.owns_grid_children(h)
                 || self.rows.contains_key(&h))
@@ -195,11 +196,53 @@ impl Scene {
         }
         d
     }
+    /// Promote a mounted box into the viewport stack. Demotion restores normal flow.
+    /// Ownership, focus and dismissal remain under application control.
+    pub fn set_top_layer(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if enabled
+            && (h.1 == self.root
+                || self.transparent_box(h.1)
+                || self.popup.iter().chain(&self.hint).any(|p| p.root == h))
+        {
+            return Err(Error::Invalid);
+        }
+        if enabled != self.top_layers.contains(&h) {
+            if enabled {
+                self.top_layers.push(h)
+            } else {
+                self.top_layers.retain(|&v| v != h)
+            }
+            self.wake_branch(h.1);
+            self.dirty = true;
+            self.invalidate_layers();
+        }
+        Ok(())
+    }
+    /// Persistent top layers from back to front, below transient modal layers.
+    pub fn top_layers(&self) -> &[Handle] {
+        &self.top_layers
+    }
     pub(super) fn project_boxes(&mut self) -> Projection {
         let mut p = Projection {
             stale: std::mem::take(&mut self.formatting.fragments),
             ..Default::default()
         };
+        for i in 0..self.top_layers.len() {
+            let k = self.top_layers[i].1;
+            if let Some(parent) = self.layout.parent(k)
+                && parent != self.root
+            {
+                p.tree.push((parent, self.layout.children(parent).unwrap()));
+                p.tree
+                    .push((self.root, self.layout.children(self.root).unwrap()));
+                self.layout.remove_child(parent, k).unwrap();
+                self.layout.add_child(self.root, k).unwrap();
+            }
+            let mut s = self.layout.style(k).unwrap().clone();
+            s.position = taffy::Position::Absolute;
+            self.projected_style(k, &mut p, s);
+        }
         for (k, (_, lines)) in &mut self.formatting.lines {
             if self.layout.style(*k).unwrap().display == Display::None
                 || self.formatting.contents.contains(k)

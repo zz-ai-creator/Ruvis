@@ -1,0 +1,298 @@
+#![cfg(feature = "ui")]
+use ruvis::ui::{taffy::prelude::*, *};
+fn add(s: &mut Scene, visual: Visual, h: Handle, [x, y, w, b]: [f32; 4]) -> Handle {
+    s.append(
+        h,
+        Style {
+            position: Position::Absolute,
+            inset: Rect {
+                left: length(x),
+                top: length(y),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(w),
+                height: length(b),
+            },
+            ..Default::default()
+        },
+        visual,
+    )
+    .unwrap()
+}
+
+fn panel(c: u32) -> Visual {
+    Visual::Panel(Ink::Rgb(c), 0.)
+}
+#[test]
+fn persistent() {
+    let mut s = Scene::new(160, 120, 1.).unwrap();
+    let root = s.root();
+    let p = add(&mut s, panel(0), root, [80., 0., 24., 24.]);
+    let h = add(&mut s, panel(123), p, [4., 4., 16., 16.]);
+    let j = add(&mut s, panel(234), p, [4., 4., 16., 16.]);
+    s.render().unwrap();
+    s.control(h, "test", Role::Button).unwrap();
+    for _ in 0..3 {
+        for k in [h, j] {
+            s.set_top_layer(k, true).unwrap();
+        }
+        s.render().unwrap();
+        assert_eq!(s.top_layers(), &[h, j]);
+        assert_eq!(s.node_parent(h), Some(p));
+        assert_eq!(s.pixels()[10 * 160 + 10], 234);
+        s.set_top_layer(j, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels()[1610], 123);
+        assert_eq!(s.hit_test(10, 10), Some(h));
+        assert_eq!(
+            s.intersection_geometry(h, None, [0.; 4])
+                .unwrap()
+                .unwrap()
+                .target_rect[0],
+            4.
+        );
+        s.set_top_layer(h, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels()[1690], 234);
+    }
+    s.set_top_layer(h, true).unwrap();
+    s.remove(p).unwrap();
+    assert!(s.top_layers().is_empty());
+}
+#[test]
+fn shadows() {
+    let mut s = Scene::new(100, 80, 1.).unwrap();
+    let root = s.root();
+    let h = add(&mut s, panel(0xffffff), root, [10., 10., 60., 48.]);
+    let mut sh = Shadow {
+        x: 4.,
+        color: Ink::Rgb(0),
+        ..Default::default()
+    };
+    s.set_inset_shadow_layers(h, &[sh]).unwrap();
+    s.render().unwrap();
+    assert_eq!(&s.pixels()[3010..3015], &[0, 0, 0, 0, 0xffffff]);
+    sh.blur = 4.;
+    sh.spread = -1.;
+    s.set_inset_shadow_layers(h, &[sh]).unwrap();
+    s.render().unwrap();
+    assert!((1..255).contains(&(s.pixels()[3013] & 255)));
+    s.set_inset_shadow_layers(h, &[]).unwrap();
+    s.set_layer_style(
+        h,
+        Some(LayerStyle {
+            filters: vec![
+                Effect::Shadow([8., 0.], 0., Ink::Rgb(0)),
+                Effect::Shadow([0., 6.], 0., Ink::Rgb(123)),
+            ],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[3074], 0);
+    assert_eq!(s.pixels()[6074], 123);
+}
+#[test]
+fn outline_patterns() {
+    let mut s = Scene::new(128, 96, 1.).unwrap();
+    let root = s.root();
+    let h = add(&mut s, panel(0xffffff), root, [16., 16., 96., 48.]);
+    s.set_outer_outline(h, Some((4., Ink::Rgb(0)))).unwrap();
+    let mut counts = vec![];
+    for k in [
+        OutlinePattern::Dotted,
+        OutlinePattern::Dashed,
+        OutlinePattern::Solid,
+    ] {
+        s.set_outline_pattern(h, k).unwrap();
+        s.render().unwrap();
+        counts.push(s.pixels().iter().filter(|&&p| p != 0xffffff).count());
+    }
+    assert!(
+        counts[0] > 0 && counts[0] != counts[1] && counts[1] < counts[2],
+        "{counts:?}"
+    );
+}
+#[test]
+fn exact_alpha() {
+    let mut s = Scene::new(96, 96, 1.).unwrap();
+    let root = s.root();
+    add(&mut s, panel(255), root, [0., 0., 96., 96.]);
+    let h = add(&mut s, Visual::Empty, root, [0., 0., 96., 96.]);
+    for (alpha, count) in [(0.5, 4608), (128. / 255., 0)] {
+        let c = [1., 0., 0., alpha];
+        s.set_precise_layers(
+            h,
+            Some(PreciseLayers {
+                backgrounds: vec![PreciseFill {
+                    field: Field::Linear {
+                        start: [0., 0.],
+                        end: [1., 0.],
+                    },
+                    stops: vec![(0., c), (1., c)],
+                    repeat: false,
+                }],
+                mask: None,
+            }),
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels().iter().filter(|&&p| p == 0x7f007f).count(), count);
+        assert_eq!(
+            s.pixels().iter().filter(|&&p| p == 0x80007f).count(),
+            9216 - count
+        );
+    }
+}
+#[test]
+fn blur_step() {
+    let mut s = Scene::new(96, 96, 1.).unwrap();
+    let root = s.root();
+    let h = add(&mut s, panel(0xffffff), root, [0., 0., 96., 96.]);
+    add(&mut s, panel(0), h, [0., 0., 48., 96.]);
+    s.set_layer_style(
+        h,
+        Some(LayerStyle {
+            filters: vec![Effect::GaussianBlur(4.)],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!([s.pixels()[4655] & 255, s.pixels()[4656] & 255], [115, 140]);
+}
+
+#[test]
+fn physical_angle_and_mask() {
+    let mut s = Scene::new(160, 80, 1.).unwrap();
+    let root = s.root();
+    let h = add(&mut s, Visual::Empty, root, [0., 0., 160., 80.]);
+    let fill = PreciseFill {
+        field: Field::Conic {
+            center: [0.5, 0.5],
+            turns: 0.,
+        },
+        stops: vec![(0., [0., 0., 0., 1.]), (1., [1., 0., 0., 1.])],
+        repeat: false,
+    };
+    let mut layers = PreciseLayers {
+        backgrounds: vec![fill],
+        mask: None,
+    };
+    s.set_precise_layers(h, Some(layers.clone())).unwrap();
+    s.render().unwrap();
+    let corner = s.pixels()[12799] >> 16;
+    assert!((18..=19).contains(&corner));
+    layers.mask = Some(PreciseFill {
+        field: Field::Radial {
+            center: [0.5; 2],
+            radii: [0.5; 2],
+        },
+        stops: vec![(0., [1.; 4]), (1., [0.; 4])],
+        repeat: false,
+    });
+    s.set_precise_layers(h, Some(layers.clone())).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[12799], 0xffffff);
+    assert_ne!(s.pixels()[6480], 0xffffff);
+    layers.backgrounds[0].stops[0].1[2] = f32::NAN;
+    assert!(s.set_precise_layers(h, Some(layers)).is_err());
+    s.set_precise_layers(h, None).unwrap();
+    s.render().unwrap();
+    assert!(s.pixels().iter().all(|p| *p == 0xffffff));
+}
+#[test]
+fn backdrop_halo() {
+    let mut s = Scene::new(96, 96, 1.).unwrap();
+    let root = s.root();
+    add(&mut s, panel(0), root, [0., 0., 48., 96.]);
+    let h = add(&mut s, Visual::Empty, root, [48., 8., 40., 72.]);
+    s.set_layer_style(
+        h,
+        Some(LayerStyle {
+            backdrop_blur: 4.,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[4655], 0);
+    assert_eq!(s.pixels()[4656] & 255, 140);
+    for y in 8..80 {
+        assert_eq!(s.pixels()[y * 96 + 48] & 255, 140);
+    }
+    s.set_layer_style(h, None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[4656], 0xffffff);
+}
+
+#[test]
+fn repeat_stops_and_restore() {
+    let mut s = Scene::new(80, 20, 1.).unwrap();
+    let root = s.root();
+    let h = add(&mut s, Visual::Empty, root, [0., 0., 80., 20.]);
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let gradient = PreciseFill {
+        field: Field::Linear {
+            start: [0., 0.],
+            end: [1., 0.],
+        },
+        repeat: true,
+        stops: vec![(0., red), (0.25, red), (0.25, blue), (0.5, blue)],
+    };
+    s.set_precise_layers(
+        h,
+        Some(PreciseLayers {
+            backgrounds: vec![gradient],
+            mask: None,
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    for (i, &pixel) in s.pixels().iter().enumerate() {
+        assert_eq!(pixel, if i % 40 < 20 { 0xff0000 } else { 255 });
+    }
+}
+#[test]
+fn rounded_inset_priority_and_clear() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(200, 200, scale).unwrap();
+        let root = s.root();
+        let h = add(
+            &mut s,
+            Visual::Panel(Ink::Rgb(0xffffff), 12.),
+            root,
+            [0., 0., 80., 80.],
+        );
+        s.render().unwrap();
+        let base = s.pixels().to_vec();
+        s.set_inset_shadow_layers(
+            h,
+            &[
+                Shadow {
+                    spread: 3.,
+                    color: Ink::Rgb(255),
+                    ..Default::default()
+                },
+                Shadow {
+                    spread: 8.,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        s.render().unwrap();
+        let row = (40. * scale) as usize * 200;
+        assert_eq!(s.pixels()[0], base[0]);
+        assert_eq!(s.pixels()[row + 1], 255);
+        assert_eq!(s.pixels()[row + (5. * scale) as usize], 0);
+        s.set_inset_shadow_layers(h, &[]).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels(), base);
+    }
+}

@@ -54,9 +54,18 @@ impl Scene {
             false
         }
     }
+    fn effect_tile(&self, h: Handle) -> bool {
+        let n = &self.nodes[&h.1];
+        self.effects.contains_key(&h)
+            || self.precise.contains_key(&h)
+            || (n.outer_outline.is_some() && n.outline_pattern != OutlinePattern::Solid)
+            || n.inset_shadows
+                .iter()
+                .any(|s| s.blur != 0. || s.x != 0. || s.y != 0. || s.spread < 0.)
+    }
     fn unsupported_transform(&self, d: &Draw) -> bool {
-        if self.effects.contains_key(&d.node) {
-            return true;
+        if self.effect_tile(d.node) {
+            return self.texture_node(d.node);
         }
         let n = &self.nodes[&d.node.1];
         // A solid leaf needs only the inverse map and its local shape.
@@ -282,6 +291,7 @@ enum Resource {
     Lcd(CacheKey, u32),
     Layer(Handle),
     Tile(Handle, i32, i32),
+    EffectTile(i32, i32),
     Vector(u64),
     Boundary(u64, [u32; 6]),
     ScaledEdges(u64, u32, bool),
@@ -396,6 +406,7 @@ impl Mirrors {
     }
 }
 struct Graphics {
+    effect_pixels: Vec<u32>,
     #[cfg(target_arch = "wasm32")]
     transparent: bool,
     live_bytes: usize,
@@ -446,6 +457,7 @@ impl Graphics {
             driver: Driver::open(window, adapter)?,
             atlas: Atlas::default(),
             live_bytes: 0,
+            effect_pixels: Vec::new(),
         })
     }
     fn upload(
@@ -457,7 +469,10 @@ impl Graphics {
         stats: &mut Stats,
     ) -> Result<Entry, Error> {
         let limit = self.atlas.budget.mirror_bytes;
-        let layer = matches!(key, Resource::Layer(_) | Resource::Tile(..));
+        let layer = matches!(
+            key,
+            Resource::Layer(_) | Resource::Tile(..) | Resource::EffectTile(..)
+        );
         if layer && data.len() <= limit {
             let mut mirror = self.atlas.mirrors.take(key).unwrap_or_default();
             if let Some(&e) = self.atlas.slots.get(&key)
@@ -549,7 +564,10 @@ impl Graphics {
         if matches!(key, Resource::Isolated(_)) {
             stats.gpu_layer_bytes += data.len();
         }
-        if matches!(key, Resource::Layer(_) | Resource::Tile(..)) {
+        if matches!(
+            key,
+            Resource::Layer(_) | Resource::Tile(..) | Resource::EffectTile(..)
+        ) {
             stats.gpu_layer_bytes += data.len();
             if data.len() <= limit {
                 self.atlas.mirrors.put(key, data.to_vec(), limit);
@@ -1298,6 +1316,24 @@ impl Backend for Graphics {
             self.driver.reset_atlas(1);
         }
         self.atlas.frame = self.atlas.frame.wrapping_add(1);
+        // Resolve destination-dependent effects in client space. Replay only the
+        // affected rectangle, including later siblings, without reading GPU pixels.
+        let patch = frame
+            .commands
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| s.effect_tile(d.node))
+            .map(|(i, _)| s.paint_region(frame.commands, i))
+            .reduce(|a, b| a.bounding_box(b));
+        if patch.is_some() {
+            #[cfg(target_arch = "wasm32")]
+            if self.transparent {
+                return Err(Error::Surface);
+            }
+            if frame.commands.iter().any(|d| s.texture_node(d.node)) {
+                return Err(Error::Surface);
+            }
+        }
         for &area in frame.regions {
             let root = &s.nodes[&s.root];
             let base = if let Visual::Panel(ink, 0.) = root.visual
@@ -1608,7 +1644,10 @@ impl Backend for Graphics {
                         let mut shadow = quad(local, clip, 0., 1.);
                         shadow[1] = mask.edges;
                         shadow[5] = mask.radii;
-                        for &(spread, ink) in layers.iter().rev() {
+                        for &Shadow {
+                            spread, color: ink, ..
+                        } in layers.iter().rev()
+                        {
                             shadow[6] = rgba(ink, s.accent);
                             shadow[7][2] = spread * s.scale;
                             shadow[8] = [spread * s.scale; 4];
@@ -1626,6 +1665,40 @@ impl Backend for Graphics {
                             self.upload(key, [side as i32; 2], [0; 2], mask.data(), stats)?
                         };
                         self.sprite(entry, x, y, clip, 1.);
+                    }
+                }
+            }
+            if let Some(rect) = patch.and_then(|v| v.intersection(area)) {
+                let [l, t, r, b] = rect.edges();
+                let stride = s.width as usize;
+                let len = stride.checked_mul(b as usize).ok_or(Error::Surface)?;
+                self.effect_pixels
+                    .try_reserve(len.saturating_sub(self.effect_pixels.len()))
+                    .map_err(|_| Error::Surface)?;
+                self.effect_pixels.resize(len, 0);
+                std::mem::swap(&mut self.effect_pixels, &mut s.pixels);
+                let result = s.paint(
+                    frame.commands,
+                    rect,
+                    stats,
+                    &mut backend::Software::default(),
+                );
+                std::mem::swap(&mut self.effect_pixels, &mut s.pixels);
+                result?;
+                for y in (t..b).step_by(512) {
+                    for x in (l..r).step_by(512) {
+                        let (w, h) = ((r - x).min(512), (b - y).min(512));
+                        let mut bytes = Vec::with_capacity((w * h * 4) as usize);
+                        for j in y..y + h {
+                            let start = j as usize * stride + x as usize;
+                            for c in &self.effect_pixels[start..start + w as usize] {
+                                let [_, red, green, blue] = c.to_be_bytes();
+                                bytes.extend([red, green, blue, 255]);
+                            }
+                        }
+                        let entry =
+                            self.upload(Resource::EffectTile(x, y), [w, h], [0; 2], &bytes, stats)?;
+                        self.sprite(entry, x, y, rect, 1.);
                     }
                 }
             }
@@ -2269,6 +2342,7 @@ impl WebGlRenderer {
                 driver: Driver::offscreen(None).map_err(|_| Error::Surface)?,
                 atlas: Atlas::default(),
                 live_bytes: 0,
+                effect_pixels: Vec::new(),
             },
             None,
         ))
@@ -2349,6 +2423,7 @@ impl AngleRenderer {
                 driver: Driver::offscreen(adapter)?,
                 atlas: Atlas::default(),
                 live_bytes: 0,
+                effect_pixels: Vec::new(),
             },
             token: NEXT.fetch_add(1, Ordering::Relaxed),
             scene: None,
@@ -2386,9 +2461,12 @@ impl AngleRenderer {
         if s.offscreen_frame == self.token {
             s.offscreen_frame = 0
         } else {
-            gpu.atlas
-                .slots
-                .retain(|key, _| !matches!(key, Resource::Layer(_) | Resource::Tile(..)));
+            gpu.atlas.slots.retain(|key, _| {
+                !matches!(
+                    key,
+                    Resource::Layer(_) | Resource::Tile(..) | Resource::EffectTile(..)
+                )
+            });
             s.redraw_all()
         }
         let frame = s.render_to(|s, parts, stats| {

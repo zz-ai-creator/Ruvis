@@ -185,6 +185,62 @@ fn over(rgb: u32, old: u32, alpha: u32) -> u32 {
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
+impl OuterOutline {
+    fn stroke_mask(
+        &self,
+        pattern: OutlinePattern,
+        inverse: sk::Transform,
+    ) -> Result<Pixmap, Error> {
+        let [x, y, r, b] = self.clip.edges();
+        let mut img = Pixmap::new((r - x) as u32, (b - y) as u32).ok_or(Error::Surface)?;
+        let [l, t, r, b] = self.edges;
+        let w = self.width;
+        let (l, t, r, b) = (l + w / 2., t + w / 2., r - w / 2., b - w / 2.);
+        let [a, c, d, e] = self.radii.map(|v| (v - w / 2.).max(0.));
+        let mut path = sk::PathBuilder::new();
+        let k = 4. * (2_f32.sqrt() - 1.) / 3.;
+        path.move_to(l + a, t);
+        path.line_to(r - c, t);
+        path.cubic_to(r - c + k * c, t, r, t + c - k * c, r, t + c);
+        path.line_to(r, b - d);
+        path.cubic_to(r, b - d + k * d, r - d + k * d, b, r - d, b);
+        path.line_to(l + e, b);
+        path.cubic_to(l + e - k * e, b, l, b - e + k * e, l, b - e);
+        path.line_to(l, t + a);
+        path.cubic_to(l, t + a - k * a, l + a - k * a, t, l + a, t);
+        path.close();
+        let dotted = pattern == OutlinePattern::Dotted;
+        let stroke = sk::Stroke {
+            width: w,
+            line_cap: if dotted {
+                sk::LineCap::Round
+            } else {
+                sk::LineCap::Butt
+            },
+            dash: sk::StrokeDash::new(
+                if dotted {
+                    vec![0., 2. * w]
+                } else {
+                    vec![3. * w, 3. * w]
+                },
+                0.,
+            ),
+            ..Default::default()
+        };
+        if let Some(path) = path.finish()
+            && let Some(tr) = inverse.invert()
+        {
+            img.stroke_path(
+                &path,
+                &sk::Paint::default(),
+                &stroke,
+                tr.post_translate(-(x as f32), -(y as f32)),
+                None,
+            );
+        }
+        Ok(img)
+    }
+}
 impl Scene {
     // A single solid fill can combine both coverages before quantization.
     // More complex subtrees need an isolated backdrop instead.
@@ -639,27 +695,80 @@ pub struct TextMetrics {
     pub height: f32,
 }
 impl Scene {
-    fn paint_inset_shadow(&mut self, h: Handle, clip: Rect, spread: f32, ink: Ink) {
+    fn paint_inset_shadow(&mut self, h: Handle, clip: Rect, shadow: Shadow) -> Result<(), Error> {
+        let spread = shadow.spread * self.scale;
+        let ink = shadow.color;
         let Some(mask) = self.padding_mask(h) else {
-            return;
+            return Ok(());
         };
         let [x, y, u, v] = mask.edges;
         if x >= u || y >= v {
-            return;
+            return Ok(());
         }
-        let hole = [x + spread, y + spread, u - spread, v - spread];
-        let inner = mask.radii.map(|r| (r - spread).max(0.));
+        let dx = shadow.x * self.scale;
+        let dy = shadow.y * self.scale;
+        let hole = [
+            x + spread + dx,
+            y + spread + dy,
+            u - spread + dx,
+            v - spread + dy,
+        ];
+        let inner = mask
+            .radii
+            .map(|r| if r == 0. { 0. } else { (r - spread).max(0.) });
+        let distance = |a, b| {
+            if hole[0] >= hole[2] || hole[1] >= hole[3] {
+                f32::INFINITY
+            } else {
+                distance_edges(hole, inner, a, b)
+            }
+        };
         let [l, t, r, b] = clip.edges();
+        let sigma = shadow.blur * self.scale * 0.5;
+        let blurred = if sigma > 0. {
+            let pad = (3. * sigma).ceil() + 1.;
+            let (left, top) = (x.floor() - pad, y.floor() - pad);
+            let (w, h) = (
+                (u.ceil() - left + pad) as u32,
+                (v.ceil() - top + pad) as u32,
+            );
+            if u64::from(w) * u64::from(h) > 16777216 {
+                return Err(Error::Surface);
+            }
+            let mut img = Pixmap::new(w, h).ok_or(Error::Surface)?;
+            for (k, p) in img.pixels_mut().iter_mut().enumerate() {
+                let a = coverage::edge(distance(
+                    left + (k as u32 % w) as f32 + 0.5,
+                    top + (k as u32 / w) as f32 + 0.5,
+                ));
+                *p = sk::ColorU8::from_rgba(0, 0, 0, (255. * a).round() as u8).premultiply();
+            }
+            primitives::effects::apply_group(
+                &mut img,
+                &Effect::GaussianBlur(sigma),
+                1.,
+                self.accent,
+            );
+            Some((img, left, top))
+        } else {
+            None
+        };
         for j in t..b {
             for i in l..r {
                 let mut p = sk::Point::from_xy(i as f32 + 0.5, j as f32 + 0.5);
                 mask.inverse.map_point(&mut p);
                 let d = distance_edges(mask.edges, mask.radii, p.x, p.y);
                 let outer = coverage::edge(d);
-                let inside = if hole[0] >= hole[2] || hole[1] >= hole[3] {
-                    0.
+                if outer <= 0. {
+                    continue;
+                }
+                let inside = if let Some((img, left, top)) = &blurred {
+                    outer
+                        * img
+                            .pixel((p.x - left) as u32, (p.y - top) as u32)
+                            .map_or(0., |v| v.alpha() as f32 / 255.)
                 } else {
-                    coverage::edge(d.max(distance_edges(hole, inner, p.x, p.y)))
+                    coverage::edge(d.max(distance(p.x, p.y)))
                 };
                 if outer > inside {
                     blend_single(
@@ -670,12 +779,16 @@ impl Scene {
                 }
             }
         }
+        Ok(())
     }
     pub(super) fn paint_region(&self, commands: &[Draw], index: usize) -> Rect {
         let cmd = commands[index];
         let n = &self.nodes[&cmd.node.1];
         let mut region = n.shadow_clip.map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
-        if (n.opacity < 1. || n.radial_mask.is_some() || self.effects.contains_key(&cmd.node))
+        if (n.opacity < 1.
+            || n.radial_mask.is_some()
+            || self.effects.contains_key(&cmd.node)
+            || self.precise.contains_key(&cmd.node))
             && n.visible_axes != [false; 2]
             && n.clip_radius == 0.
         {
@@ -684,6 +797,29 @@ impl Scene {
                 if let Some(shadow) = self.nodes[&child.node.1].shadow_clip {
                     region = region.bounding_box(shadow);
                 }
+            }
+        }
+        if let Some(style) = self.effects.get(&cmd.node) {
+            let mut pad = 3. * style.backdrop_blur;
+            for f in &style.filters {
+                pad += match *f {
+                    Effect::Blur(v) | Effect::GaussianBlur(v) => v * 3.,
+                    Effect::Shadow([x, y], r, _) => x.abs().max(y.abs()) + r * 1.5,
+                    _ => 0.,
+                }
+            }
+            let pad = (pad * self.scale).ceil() as i32;
+            let [l, t, r, b] = region.edges();
+            if pad > 0
+                && let Some(expanded) = Rect::new(
+                    l.saturating_sub(pad),
+                    t.saturating_sub(pad),
+                    r.saturating_add(pad),
+                    b.saturating_add(pad),
+                )
+                && let Some(clip) = n.effect_clip.and_then(|c| c.intersection(expanded))
+            {
+                return clip;
             }
         }
         region
@@ -1652,8 +1788,8 @@ impl Scene {
             // restoring an enclosing opacity group.
             if let Some((h, rect)) = inset.take() {
                 for i in (0..self.nodes[&h.1].inset_shadows.len()).rev() {
-                    let (spread, ink) = self.nodes[&h.1].inset_shadows[i];
-                    self.paint_inset_shadow(h, rect, spread * self.scale, ink);
+                    let shadow = self.nodes[&h.1].inset_shadows[i];
+                    self.paint_inset_shadow(h, rect, shadow)?;
                 }
             }
             while groups
@@ -1698,6 +1834,12 @@ impl Scene {
                         let [l, t, r, b] = outline.clip.edges();
                         let [l0, t0, r0, b0] = outline.edges;
                         let w = outline.width;
+                        let pattern = self.nodes[&h.1].outline_pattern;
+                        let dashed = if pattern != OutlinePattern::Solid {
+                            Some(outline.stroke_mask(pattern, self.nodes[&h.1].inverse)?)
+                        } else {
+                            None
+                        };
                         let inner = [l0 + w, t0 + w, r0 - w, b0 - w];
                         let inverse = self.nodes[&h.1].inverse;
                         let radii = outline.radii.map(|v| (v - outline.width).max(0.));
@@ -1707,16 +1849,21 @@ impl Scene {
                                 inverse.map_point(&mut p);
                                 let px = p.x;
                                 let radius = outline.radii[0];
-                                let edge =
-                                    if outline.radii == [radius; 4] && radius >= w + 0.5 && w >= 1.
-                                    {
-                                        coverage::round_stroke(outline.edges, radius, w, px, p.y)
-                                    } else {
-                                        let outer =
-                                            distance_edges(outline.edges, outline.radii, px, p.y);
-                                        let inside = distance_edges(inner, radii, px, p.y);
-                                        coverage::band(outer, inside)
-                                    };
+                                let edge = if let Some(img) = &dashed {
+                                    img.pixel((x - l) as u32, (y - t) as u32).unwrap().alpha()
+                                        as f32
+                                        / 255.
+                                } else if outline.radii == [radius; 4]
+                                    && radius >= w + 0.5
+                                    && w >= 1.
+                                {
+                                    coverage::round_stroke(outline.edges, radius, w, px, p.y)
+                                } else {
+                                    let outer =
+                                        distance_edges(outline.edges, outline.radii, px, p.y);
+                                    let inside = distance_edges(inner, radii, px, p.y);
+                                    coverage::band(outer, inside)
+                                };
                                 if edge > 0. {
                                     blend(
                                         &mut self.pixels[y as usize * stride + x as usize],
@@ -1779,6 +1926,7 @@ impl Scene {
             if let Some((rect, mask, end)) = pending.take() {
                 if end == index + 1
                     && !self.effects.contains_key(&cmd.node)
+                    && !self.precise.contains_key(&cmd.node)
                     && let Some((ink, radii)) = self.clipped_fill(cmd.node)
                 {
                     if let Some(region) = cmd.clip.intersection(rect) {
@@ -1812,7 +1960,11 @@ impl Scene {
                 });
             }
             if !(index == first && pass.is_some())
-                && let Some(style) = self.effects.get(&cmd.node).cloned()
+                && let Some(style) = self
+                    .effects
+                    .get(&cmd.node)
+                    .cloned()
+                    .or_else(|| self.precise.contains_key(&cmd.node).then(Arc::default))
             {
                 skip = self.nodes[&cmd.node.1]
                     .end

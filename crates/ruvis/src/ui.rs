@@ -458,7 +458,9 @@ struct Node {
     indicator: Option<Ink>,
     progress: Option<Box<forms::Progress>>,
     focus_ring: bool,
-    inset_shadows: Vec<(f32, Ink)>,
+    inset_shadows: Vec<Shadow>,
+    outline_pattern: OutlinePattern,
+    effect_clip: Option<Rect>,
     inset_outline: Option<(f32, Ink)>,
     outline_offset: f32,
     outer_outline: Option<(f32, Ink)>,
@@ -648,6 +650,8 @@ impl Node {
             progress: None,
             focus_ring: true,
             inset_shadows: Vec::new(),
+            outline_pattern: OutlinePattern::Solid,
+            effect_clip: None,
             inset_outline: None,
             outline_offset: 0.,
             outer_outline: None,
@@ -695,6 +699,8 @@ pub struct Scene {
     appearance: Appearance,
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
+    precise: HashMap<Handle, PreciseLayers>,
+    top_layers: Vec<Handle>,
     clocks: clock::Clocks,
     motions: motion::Motions,
     popup: Vec<popup::Popup>,
@@ -782,6 +788,8 @@ impl Scene {
             appearance: Default::default(),
             input: Default::default(),
             effects: Default::default(),
+            precise: Default::default(),
+            top_layers: Vec::new(),
             clocks: Default::default(),
             motions: Default::default(),
             popup: Vec::new(),
@@ -1005,6 +1013,8 @@ impl Scene {
         self.set_z_index(h, 0)?;
         let closed = self.close_scope(h);
         self.retire_devices(h);
+        self.precise.remove(&h);
+        self.top_layers.retain(|&k| k != h);
         if self.effects.remove(&h).is_some() {
             self.invalidate_layers();
         }
@@ -1183,7 +1193,7 @@ impl Scene {
                                     e.ink == Some(Ink::Accent)
                                         || matches!(e.placeholder, Some((_, Ink::Accent)))
                                 })
-                                || n.inset_shadows.iter().any(|(_, ink)| *ink == Ink::Accent)
+                                || n.inset_shadows.iter().any(|s| s.color == Ink::Accent)
                                 || matches!(n.inset_outline, Some((_, Ink::Accent)))
                                 || matches!(n.outer_outline, Some((_, Ink::Accent)))
                                 || n.decoration.border == Some(Ink::Accent)
@@ -1379,7 +1389,11 @@ impl Scene {
             .popup_position(key, l.size.width, l.size.height)
             .unwrap_or((x + l.location.x, y + l.location.y));
         let s = self.scale;
-        let p = self.layout.parent(key).map(|id| &self.nodes[&id]);
+        let p = self
+            .layout
+            .parent(key)
+            .filter(|_| !self.top_layers.contains(&Handle(self.id, key)))
+            .map(|id| &self.nodes[&id]);
         let affine = self.nodes[&key].affine;
         let matrix = self.nodes[&key].matrix;
         let geometry = self.motions.geometry(Handle(self.id, key));
@@ -1575,6 +1589,7 @@ impl Scene {
             }
         }
         n.local = bounds;
+        n.effect_clip = parent;
         if let Some(ratio) = n.clip_ratio {
             n.clip_radius = ratio * l.size.width.min(l.size.height);
         }
@@ -1778,10 +1793,10 @@ impl Scene {
                 .map_or(0., scroll::Scroll::translation)
         };
         let overlays = if key == self.root {
-            self.popup
+            self.top_layers
                 .iter()
-                .chain(&self.hint)
-                .map(|p| p.root.1)
+                .map(|h| h.1)
+                .chain(self.popup.iter().chain(&self.hint).map(|p| p.root.1))
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -1796,11 +1811,33 @@ impl Scene {
             let child = sorted
                 .as_ref()
                 .map_or_else(|| self.layout.child_at_index(key, i).unwrap(), |v| v[i]);
-            if !overlays.contains(&child) {
+            if !overlays.contains(&child) && !self.top_layers.contains(&Handle(self.id, child)) {
                 clipped &= self.collect(child, x, y, child_clip);
             }
         }
         for child in overlays {
+            if self.top_layers.contains(&Handle(self.id, child)) {
+                let mut k = Some(child);
+                let mut visible = true;
+                while let Some(id) = k {
+                    if self.layout.style(id).unwrap().display == taffy::Display::None {
+                        visible = false;
+                        break;
+                    }
+                    k = self.layout.parent(id);
+                }
+                self.collect(
+                    child,
+                    0.,
+                    0.,
+                    if visible {
+                        Rect::new(0, 0, self.width as i32, self.height as i32)
+                    } else {
+                        None
+                    },
+                );
+                continue;
+            }
             self.collect(
                 child,
                 x,
@@ -2176,7 +2213,8 @@ impl Scene {
             stats.layout_time = t.elapsed();
         }
         self.notify_scroll();
-        if !self.effects.is_empty() && self.damage.pending().is_some() {
+        if (!self.effects.is_empty() || !self.precise.is_empty()) && self.damage.pending().is_some()
+        {
             self.invalidate_layers();
         }
         if let Some(area) = self.damage.pending() {
