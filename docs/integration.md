@@ -40,6 +40,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | Unclamped local coordinates and optional native client origin during input. |
 | layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [Layer effects](effects.md) |
 | gpu-effects | 1 | `Scene::set_gpu_effects` | [Native GPU effects](gpu-effects.md) |
+| gpu-startup | 1 | `set_multiscale_blur`, `AngleRenderer::prewarm`, `trim_effects` | [Startup and recovery](gpu-start.md) |
 | top-layer | 1 | `set_top_layer`, `top_layers` | [Layer effects](effects.md) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [Horizontal lines and baselines](inline.md) |
 | display-contents | 1 | `set_display_contents` | [Box tree projection](inline.md) |

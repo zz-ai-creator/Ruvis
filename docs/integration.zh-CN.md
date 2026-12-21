@@ -40,6 +40,7 @@
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | 目标内坐标不夹取，桌面输入期间可查询客户区屏幕原点。 |
 | layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [图层效果](effects.zh-CN.md) |
 | gpu-effects | 1 | `Scene::set_gpu_effects` | [GPU 原生效果](gpu-effects.zh-CN.md) |
+| gpu-startup | 1 | `set_multiscale_blur`, `AngleRenderer::prewarm`, `trim_effects` | [启动与恢复](gpu-start.zh-CN.md) |
 | top-layer | 1 | `set_top_layer`, `top_layers` | [图层效果](effects.zh-CN.md) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [水平行内格式化与基线](inline.zh-CN.md) |
 | display-contents | 1 | `set_display_contents` | [透明布局包装盒](inline.zh-CN.md) |

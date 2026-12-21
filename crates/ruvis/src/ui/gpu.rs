@@ -407,6 +407,8 @@ impl Mirrors {
     }
 }
 struct Graphics {
+    inset_key: Option<(Instance, Instance, f32, bool)>,
+    multiscale: bool,
     effect_pixels: Vec<u32>,
     #[cfg(target_arch = "wasm32")]
     transparent: bool,
@@ -458,6 +460,8 @@ impl Graphics {
             driver: Driver::open(window, adapter)?,
             atlas: Atlas::default(),
             live_bytes: 0,
+            inset_key: None,
+            multiscale: false,
             effect_pixels: Vec::new(),
         })
     }
@@ -751,6 +755,8 @@ impl Graphics {
                 }
                 entry
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            self.driver.enable_paths().map_err(|_| Error::Surface)?;
             let mut q = quad(local, region, 8., opacity);
             q[2] = rgba(shape.ink, s.accent);
             if boundary.is_some() || entry.offset[1] == 2 {
@@ -1310,6 +1316,8 @@ fn outside(outer: Rect, inner: Rect) -> impl Iterator<Item = Rect> {
 
 impl Backend for Graphics {
     fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
+        self.driver.scratch_limit(s.gpu_budget.isolation_bytes);
+        self.multiscale = s.multiscale;
         if self.atlas.budget != s.gpu_budget {
             self.atlas = Atlas {
                 budget: s.gpu_budget,
@@ -1739,6 +1747,7 @@ impl Backend for Graphics {
                 .map(|(_, p)| p.len())
                 .sum::<usize>()
             + 4 * (self.atlas.side as usize).pow(2);
+        stats.gpu_scratch_bytes = self.driver.scratch_bytes();
         Ok(())
     }
 }
@@ -2370,6 +2379,8 @@ impl WebGlRenderer {
                 driver: Driver::offscreen(None).map_err(|_| Error::Surface)?,
                 atlas: Atlas::default(),
                 live_bytes: 0,
+                inset_key: None,
+                multiscale: false,
                 effect_pixels: Vec::new(),
             },
             None,
@@ -2451,6 +2462,8 @@ impl AngleRenderer {
                 driver: Driver::offscreen(adapter)?,
                 atlas: Atlas::default(),
                 live_bytes: 0,
+                inset_key: None,
+                multiscale: false,
                 effect_pixels: Vec::new(),
             },
             token: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -2461,6 +2474,30 @@ impl AngleRenderer {
     pub fn recreate(&mut self, adapter: Option<u64>) -> Result<(), String> {
         *self = Self::new(adapter)?;
         Ok(())
+    }
+    /// Allocated scratch and retained intermediate bytes in the current context.
+    pub fn effect_bytes(&self) -> usize {
+        self.gpu.driver.scratch_bytes()
+    }
+    /// Release inactive scratch and filtered intermediates between frames.
+    pub fn trim_effects(&mut self) -> Result<(), String> {
+        self.gpu.driver.trim_effects()?;
+        self.gpu.inset_key = None;
+        Ok(())
+    }
+    /// Spawn before any ANGLE windows open. Poll is_finished before joining.
+    /// The worker drops its own context before handing back the binary cache counts.
+    pub fn prewarm(adapter: Option<u64>) -> std::thread::JoinHandle<Result<[usize; 2], String>> {
+        std::thread::spawn(move || {
+            let mut driver = Driver::offscreen(adapter)?;
+            driver.begin([1, 1])?;
+            driver.enable_effects()?;
+            Ok(driver.program_counts())
+        })
+    }
+    /// Number of binary hits and source links for this renderer.
+    pub fn program_counts(&self) -> [usize; 2] {
+        self.gpu.driver.program_counts()
     }
     /// Wait for completion after rendering. Intended only for measurement.
     pub fn finish(&mut self) -> Result<(), String> {

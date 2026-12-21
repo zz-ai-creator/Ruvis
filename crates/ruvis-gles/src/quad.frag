@@ -614,8 +614,17 @@ void main(){
         return;
     }
 }
-#else
-#ifndef RUVIS_NO_EFFECTS
+#elif defined(RUVIS_PATHS)
+void main(){
+        if(c1.w>0.){
+            vec3 pos=vec3(floor(pixel)+.5,1.);
+            vec2 p=vec2(dot(c1.xyz,pos),dot(axis.xyz,pos));
+            if(axis.w==0. && (any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy))))discard;
+            float coverage=c1.w==2.?stripCoverage(p+vec2(radii.z,border.z)):implicitCoverage(-1,p);
+            color=meshPixel(c0*coverage,false)*mode.y;
+        }else color=c0*(mode.y*pathCoverage());
+}
+#elif defined(RUVIS_EFFECTS)
 // Effect snapshots use client coordinates even on bottom-up EGL surfaces.
 vec4 effectSample(ivec2 p,bool extendEdge) {
     ivec2 size=ivec2(data.zw);
@@ -643,6 +652,20 @@ float conicAngle(vec2 v){
 vec4 effectPixel(){
     vec2 center=floor(pixel)+.5;
     ivec2 p=ivec2(floor(center-data.xy));
+    if(mode.x==21.) {
+        ivec2 v=p*2;
+        bool e=mode.w>0.;
+        return .25*(effectSample(v,e)+effectSample(v+ivec2(1,0),e)
+            +effectSample(v+ivec2(0,1),e)+effectSample(v+ivec2(1),e));
+    }
+    if(mode.x==22.) {
+        vec2 v=(vec2(p)+.5)*.5-.5;
+        ivec2 a=ivec2(floor(v));
+        vec2 f=fract(v);
+        bool e=mode.w>0.;
+        return mix(mix(effectSample(a,e),effectSample(a+ivec2(1,0),e),f.x),
+                   mix(effectSample(a+ivec2(0,1),e),effectSample(a+ivec2(1),e),f.x),f.y);
+    }
     if(mode.x==20.)return effectSample(p,false);
     if(mode.x==19.){
         if(all(greaterThanEqual(center,box.xy)) && all(lessThan(center,box.zw)))discard;
@@ -710,11 +733,9 @@ vec4 effectPixel(){
     }
     return vec4(0.);
 }
-#endif
+void main(){color=effectPixel();}
+#else
 void main(){
-#ifndef RUVIS_NO_EFFECTS
-    if(mode.x>=10.){color=effectPixel();return;}
-#endif
     if(mode.x==9.) {
         vec2 samplePos=floor(pixel)+.5;
         float cov=1.;
@@ -741,16 +762,6 @@ void main(){
             }
         }
         color=c0*(mode.y*clamp(cov,0.,1.));
-        return;
-    }
-    if(mode.x==8.) {
-        if(c1.w>0.){
-            vec3 pos=vec3(floor(pixel)+.5,1.);
-            vec2 p=vec2(dot(c1.xyz,pos),dot(axis.xyz,pos));
-            if(axis.w==0. && (any(lessThan(p,vec2(0.)))||any(greaterThanEqual(p,box.zw-box.xy))))discard;
-            float coverage=c1.w==2.?stripCoverage(p+vec2(radii.z,border.z)):implicitCoverage(-1,p);
-            color=meshPixel(c0*coverage,false)*mode.y;
-        }else color=c0*(mode.y*pathCoverage());
         return;
     }
     float opacity=mode.y;

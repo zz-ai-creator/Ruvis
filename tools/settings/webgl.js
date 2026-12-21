@@ -12,25 +12,45 @@ export async function connect(c, memory, { alpha = false } = {}) {
     : g.getParameter(g.RENDERER);
   const sources = await Promise.all(["quad.vert", "quad.frag"].map(async file =>
     (await fetch(file)).text()));
-  function link(defines) {
+  const parallel = g.getExtension("KHR_parallel_shader_compile");
+  function link(defines, pending = false) {
     const p = g.createProgram();
     for (const [i, type] of [g.VERTEX_SHADER, g.FRAGMENT_SHADER].entries()) {
       const shader = g.createShader(type);
       g.shaderSource(shader, sources[i].replace("#version 300 es",
         "#version 300 es\n#define RUVIS_WEBGL\n" + defines));
       g.compileShader(shader);
-      if (!g.getShaderParameter(shader, g.COMPILE_STATUS))
+      if (!pending && !g.getShaderParameter(shader, g.COMPILE_STATUS))
         throw Error(g.getShaderInfoLog(shader));
       g.attachShader(p, shader);
       g.deleteShader(shader);
     }
     g.linkProgram(p);
-    if (!g.getProgramParameter(p, g.LINK_STATUS))
+    if (!pending && !g.getProgramParameter(p, g.LINK_STATUS))
       throw Error(g.getProgramInfoLog(p));
     return p;
   }
   const p = link("");
-  let canvasProgram;
+  let canvasProgram, effectsProgram, pathsProgram, warming;
+  async function prewarm() {
+    if (effectsProgram) return;
+    if (warming) return warming;
+    warming = (async () => {
+      const program = link("#define RUVIS_EFFECTS\n", true);
+      try {
+        while (parallel && !g.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) {
+          if (g.isContextLost()) throw Error("Context lost");
+          await new Promise(resolve => setTimeout(resolve, 4));
+        }
+        if (!g.getProgramParameter(program, g.LINK_STATUS))
+          throw Error(g.getProgramInfoLog(program));
+        if (!effectsProgram) effectsProgram = program;
+      } finally {
+        if (effectsProgram !== program) g.deleteProgram(program);
+      }
+    })();
+    try { await warming; } finally { warming = undefined; }
+  }
   g.useProgram(p);
 
   g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer());
@@ -77,6 +97,16 @@ export async function connect(c, memory, { alpha = false } = {}) {
   let atlas,
     stack = [];
   const pool = [];
+  let cached, limit=32000000, idle=0;
+  function evict() {
+    if (cached) g.deleteTexture(cached.tex);
+    cached=undefined;
+  }
+  function trim() {
+    evict();
+    for (const slot of pool.splice(stack.length)) g.deleteTexture(slot.tex);
+    idle=0;
+  }
   const stats = { calls: 0, instances: 0, uploads: 0, bytes: 0 };
   function draw(ptr, n, tex) {
     const isolated = n === 1 && new Float32Array(memory().buffer, ptr + 112, 1)[0] === 9;
@@ -92,6 +122,16 @@ export async function connect(c, memory, { alpha = false } = {}) {
       g.STREAM_DRAW,
     );
     const op = new Float32Array(memory().buffer, ptr + 112, 1)[0];
+    if (op === 8) {
+      pathsProgram ??= link("#define RUVIS_PATHS\n");
+      g.useProgram(pathsProgram);
+      g.uniform2f(g.getUniformLocation(pathsProgram, "viewport"), w, -h);
+    }
+    if (op >= 10) {
+      effectsProgram ??= link("#define RUVIS_EFFECTS\n");
+      g.useProgram(effectsProgram);
+      g.uniform2f(g.getUniformLocation(effectsProgram, "viewport"), w, -h);
+    }
     if (op === 20) {
       g.blendColor(0,0,0,new Float32Array(memory().buffer, ptr+116, 1)[0]);
       g.blendFunc(g.ONE_MINUS_CONSTANT_ALPHA, g.CONSTANT_ALPHA);
@@ -101,7 +141,7 @@ export async function connect(c, memory, { alpha = false } = {}) {
     if (op === 14) g.blendFunc(g.ZERO, g.SRC_ALPHA);
     g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, n);
     if (op === 20 || op === 19 || op === 10 || op === 14) g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
-    if (isolated) g.useProgram(p);
+    if (isolated || op === 8 || op >= 10) g.useProgram(p);
     stats.calls++;
     stats.instances += n;
   }
@@ -136,11 +176,33 @@ export async function connect(c, memory, { alpha = false } = {}) {
       stats.uploads++;
       stats.bytes += w * h * 4;
     },
+    scratch_bytes() {
+      return 4*pool.reduce((n,p)=>n+p.w*p.h,cached?cached.w*cached.h:0);
+    },
+    scratch_limit(bytes) {
+      limit=Math.min(32000000, Math.floor((bytes>>>0)/4));
+      stack.length=0;
+      if (++idle>=120 || env.scratch_bytes()>limit*4) trim();
+    },
+    retain_box(l,t,r,b) {
+      evict();
+      env.save_box(l,t,r,b);
+      stack.pop();
+      cached=pool.splice(stack.length,1)[0];
+    },
+    reuse_box(ptr) {
+      if (!cached) return false;
+      draw(ptr,1,cached.tex);
+      return true;
+    },
     save_box(l, t, r, b) {
+      idle=0;
       const w=r-l,h=b-t,i=stack.length;
       let slot=pool[i];
       if (!slot || slot.w<w || slot.h<h) {
-        if (pool.slice(0,i).reduce((n,p)=>n+p.w*p.h,w*h)>32000000)
+        const used=pool.slice(0,i).reduce((n,p)=>n+p.w*p.h,w*h);
+        if (cached && used+cached.w*cached.h>limit) evict();
+        if (used>limit)
           throw Error("Backdrop budget exceeded");
         for (const p of pool.splice(i)) g.deleteTexture(p.tex);
         pool.push(slot={tex:texture(w,h),w,h});
@@ -193,5 +255,5 @@ export async function connect(c, memory, { alpha = false } = {}) {
       g.deleteBuffer(buffer);
     }
   }
-  return { env, renderer, present, resize, stats, check, readback };
+  return { env, renderer, present, resize, stats, check, readback, trim, prewarm };
 }

@@ -32,14 +32,36 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
         async function create(){
             let api;
             const canvas=new OffscreenCanvas(192,128);
-            const d=await connect(canvas,()=>api.memory,{alpha:native===2});
-            api=(await WebAssembly.instantiate(bytes,{env:d.env})).instance.exports;
-            return {d,api,ctx:canvas.getContext("webgl2")};
+            let d=await connect(canvas,()=>api.memory,{alpha:native===2});
+            const env=Object.fromEntries(Object.keys(d.env).map(k=>[k,(...args)=>d.env[k](...args)]));
+            api=(await WebAssembly.instantiate(bytes,{env})).instance.exports;
+            const ctx=canvas.getContext("webgl2");
+            async function restore(){
+                const ext=ctx.getExtension("WEBGL_lose_context");
+                if(!ext) throw Error("Missing loss probe");
+                await new Promise((resolve,reject)=>{
+                    const timeout=setTimeout(()=>reject(Error("restore timed out")),10000);
+                    canvas.addEventListener("webglcontextlost",e=>{
+                        e.preventDefault();
+                        setTimeout(()=>ext.restoreContext(),50);
+                    },{once:true});
+                    canvas.addEventListener("webglcontextrestored",()=>{
+                        clearTimeout(timeout);
+                        resolve();
+                    },{once:true});
+                    ext.loseContext();
+                });
+                d=await connect(canvas,()=>api.memory,{alpha:native===2});
+                api.rebuild();
+            }
+            return {get d(){return d},api,ctx,restore};
         }
         const cpu=await create(), gpu=await create(), samples=[];
+        if(native)await gpu.d.prewarm();
         const ptr=cpu.api.blur_reference();
         window.reference=Array.from(new Uint32Array(cpu.api.memory.buffer,ptr,400*160));
         const draw=(api,i,gl)=>native?api.native_frame(i,gl,native===2):api.effect_frame(i,gl);
+        let fresh;
         for(let i=0;i<(native?52:12);i++){
             let t=performance.now();
             const ptr=draw(cpu.api,i,false);
@@ -63,6 +85,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
                 if(pixels[3]!==255 || pixels[pixels.length-1]!==0) throw Error("canvas opacity");
             }
             const q=await gpu.d.readback();
+            if(i===0)fresh=q;
             if(native===2){
                 if(q[3]!==255 || q[q.length-1]!==0) throw Error("opaque/transparent boundaries");
                 let soft=false;
@@ -80,6 +103,16 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
             }
             if(diff) throw Error(i+" pixels "+diff);
             samples.push([sw,gl,uploaded]);
+        }
+        if(native){
+            gpu.d.trim();
+            if(gpu.d.env.scratch_bytes()!==0)throw Error("scratch not released");
+            await gpu.restore();
+            draw(gpu.api,0,true);
+            gpu.d.present();
+            const restored=await gpu.d.readback();
+            if(fresh.length!==restored.length || restored.some((v,i)=>v!==fresh[i]))
+                throw Error("restored RGBA mismatch");
         }
         return [gpu.d.renderer,samples];
     }""", 2 if "--transparent" in sys.argv else int("--native" in sys.argv)))

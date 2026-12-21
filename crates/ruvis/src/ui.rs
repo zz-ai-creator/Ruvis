@@ -364,6 +364,12 @@ pub struct Stats {
     pub gpu_isolations: usize,
     /// Native scene effect passes submitted without CPU pixel replay.
     pub gpu_effect_passes: usize,
+    /// Intermediate texture hits on this frame.
+    pub gpu_effect_hits: usize,
+    /// Allocated scratch storage including the retained intermediate.
+    pub gpu_scratch_bytes: usize,
+    /// Number of downsample levels built during this frame.
+    pub gpu_blur_levels: usize,
     /// Client pixels resolved on the CPU for fallback effect tiles.
     pub gpu_effect_fallback_pixels: usize,
     /// Storage bytes for the atlas, CPU mirrors and cached program data.
@@ -705,6 +711,7 @@ pub struct Scene {
     effects: HashMap<Handle, Arc<LayerStyle>>,
     precise: HashMap<Handle, PreciseLayers>,
     native_effects: bool,
+    multiscale: bool,
     top_layers: Vec<Handle>,
     clocks: clock::Clocks,
     motions: motion::Motions,
@@ -795,6 +802,7 @@ impl Scene {
             effects: Default::default(),
             precise: Default::default(),
             native_effects: false,
+            multiscale: false,
             top_layers: Vec::new(),
             clocks: Default::default(),
             motions: Default::default(),

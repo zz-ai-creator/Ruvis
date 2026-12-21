@@ -29,6 +29,7 @@ def report(path):
     print(renderer)
     for label, values in zip(("software", "submit", "finish"), zip(*timed)):
         print(label, "median / p90 ms", *summary(values))
+    return renderer, [summary(v) for v in zip(*timed)]
 
 
 if __name__ == "__main__":

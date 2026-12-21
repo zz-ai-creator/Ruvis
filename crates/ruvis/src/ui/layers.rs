@@ -110,6 +110,14 @@ impl Default for LayerStyle {
     }
 }
 impl Scene {
+    /// Opt into approximate pyramid blur for large native GPU effects.
+    /// Defaults to false. Does not change software blur.
+    pub fn set_multiscale_blur(&mut self, enabled: bool) {
+        if self.multiscale != enabled {
+            self.multiscale = enabled;
+            self.invalidate_layers();
+        }
+    }
     /// Opt into native effect passes on GLES/WebGL2. Software rendering is unchanged.
     /// Inspect Stats for direct passes and any resolved fallback pixels.
     pub fn set_gpu_effects(&mut self, enabled: bool) {

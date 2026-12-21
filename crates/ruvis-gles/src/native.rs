@@ -5,6 +5,8 @@
 mod egl;
 #[path = "mesh.rs"]
 mod mesh;
+#[path = "program_cache.rs"]
+mod program_cache;
 #[cfg(all(windows, feature = "texture-d3d11"))]
 #[path = "texture.rs"]
 pub mod texture;
@@ -23,13 +25,15 @@ type Size = [i32; 2];
 /// An event-thread renderer. Call begin before drawing each window, and
 /// finish presenting that window before switching to another context.
 pub struct Driver {
+    cache: program_cache::Cache,
     gl: gl::Context,
     egl: egl::Context,
     #[cfg(all(windows, feature = "texture-d3d11"))]
     streams: std::collections::HashMap<u64, texture::Stream>,
     pub renderer: String,
     program: gl::NativeProgram,
-    effects_enabled: bool,
+    paths_program: Option<gl::NativeProgram>,
+    effects_program: Option<gl::NativeProgram>,
     canvas_program: Option<gl::NativeProgram>,
     fill: gl::NativeProgram,
     mesh: gl::NativeProgram,
@@ -41,6 +45,9 @@ pub struct Driver {
     fbo: gl::NativeFramebuffer,
     size: Size,
     pool: Vec<(Texture, Size)>,
+    retained: Option<(Texture, Size)>,
+    limit: i64,
+    idle: u32,
     depth: usize,
     batch: Vec<Instance>,
     pub calls: usize,
@@ -54,9 +61,9 @@ fn quad_shader(effects: bool) -> String {
         ""
     };
     let mode = if effects {
-        ""
+        "#define RUVIS_EFFECTS\n"
     } else {
-        "#define RUVIS_NO_EFFECTS\n"
+        ""
     };
     include_str!("quad.frag").replacen(
         "#version 300 es",
@@ -137,7 +144,8 @@ impl Driver {
             if !renderer.contains("Direct3D11") || renderer.contains("Microsoft Basic Render") {
                 return Err(format!("Expected hardware D3D11, received {renderer}"));
             }
-            let link = |v: &str, f: &str| link_program(&g, v, f);
+            let mut cache = program_cache::Cache::new(&g, &renderer, adapter);
+            let mut link = |v: &str, f: &str| cache.link(&g, v, f);
             let program = link(include_str!("quad.vert"), &quad_shader(false))?;
             let mesh = link(include_str!("mesh.vert"), include_str!("mesh.frag"))?;
             let fill = link(include_str!("fill.vert"), include_str!("fill.frag"))?;
@@ -168,11 +176,13 @@ impl Driver {
             Ok(Self {
                 egl,
                 gl: g,
+                cache,
                 #[cfg(all(windows, feature = "texture-d3d11"))]
                 streams: Default::default(),
                 renderer,
                 program,
-                effects_enabled: false,
+                paths_program: None,
+                effects_program: None,
                 canvas_program: None,
                 fill,
                 mesh,
@@ -184,6 +194,9 @@ impl Driver {
                 fbo,
                 size: [0; 2],
                 pool: vec![],
+                retained: None,
+                limit: 32_000_000,
+                idle: 0,
                 depth: 0,
                 batch: Vec::new(),
                 calls: 0,
@@ -279,6 +292,11 @@ impl Driver {
                     .use_program(Some(if fill { self.fill } else { self.program }));
             }
         }
+        if self.batch.first().is_some_and(|first| {
+            (q[7][0] >= 10.) != (first[7][0] >= 10.) || (q[7][0] == 8.) != (first[7][0] == 8.)
+        }) {
+            self.flush();
+        }
         if q[7][0] == 14. || self.batch.first().is_some_and(|q| q[7][0] == 14.) {
             self.flush();
         }
@@ -293,29 +311,35 @@ impl Driver {
             self.flush()
         }
     }
-    /// Upgrade the current quad program only when a layer needs effect passes.
-    pub fn enable_effects(&mut self) -> Result<(), String> {
-        if self.effects_enabled {
-            return Ok(());
-        }
-        self.flush();
-        let g = &self.gl;
-        let program = link_program(g, include_str!("quad.vert"), &quad_shader(true))?;
-        let [w, h] = self.size;
-        // SAFETY: the current frame owns the context. The replacement program
-        // uses the same vertex layout and sampler units as the ordinary quads.
-        unsafe {
-            g.use_program(Some(program));
-            g.uniform_2_f32(
-                g.get_uniform_location(program, "viewport").as_ref(),
-                w as f32,
-                if self.egl.partial { h } else { -h } as f32,
+    /// Binary hits and source links in this context.
+    pub fn program_counts(&self) -> [usize; 2] {
+        [self.cache.hits, self.cache.links]
+    }
+    /// Prepare path coverage only for scenes with analytic vector commands.
+    pub fn enable_paths(&mut self) -> Result<(), String> {
+        if self.paths_program.is_none() {
+            let frag = include_str!("quad.frag").replacen(
+                "#version 300 es",
+                "#version 300 es\n#define RUVIS_PATHS",
+                1,
             );
-            g.delete_program(self.program);
+            self.paths_program = Some(self.cache.link(
+                &self.gl,
+                include_str!("quad.vert"),
+                &frag,
+            )?);
         }
-        self.program = program;
-        self.filling = false;
-        self.effects_enabled = true;
+        Ok(())
+    }
+    /// Compile a separate effect pipeline on demand. No general UI shader is replaced.
+    pub fn enable_effects(&mut self) -> Result<(), String> {
+        if self.effects_program.is_none() {
+            self.effects_program = Some(self.cache.link(
+                &self.gl,
+                include_str!("quad.vert"),
+                &quad_shader(true),
+            )?);
+        }
         Ok(())
     }
     /// Synchronize for diagnostics only.
@@ -345,6 +369,21 @@ impl Driver {
             g.buffer_data_u8_slice(gl::ARRAY_BUFFER, bytes, gl::STREAM_DRAW);
             let lcd = self.batch[0][7][0] == 4.;
             let operation = self.batch[0][7][0];
+            if operation >= 10. || operation == 8. {
+                let p = if operation == 8. {
+                    self.paths_program
+                } else {
+                    self.effects_program
+                }
+                .expect("pipeline must be prepared before submission");
+                g.use_program(Some(p));
+                let [w, h] = self.size;
+                g.uniform_2_f32(
+                    g.get_uniform_location(p, "viewport").as_ref(),
+                    w as f32,
+                    if self.egl.partial { h } else { -h } as f32,
+                );
+            }
             if operation == 20. {
                 g.blend_color(0., 0., 0., self.batch[0][7][1]);
                 g.blend_func(gl::ONE_MINUS_CONSTANT_ALPHA, gl::CONSTANT_ALPHA);
@@ -364,6 +403,9 @@ impl Driver {
                 g.blend_func(gl::CONSTANT_COLOR, gl::ONE_MINUS_SRC_COLOR);
             }
             g.draw_arrays_instanced(gl::TRIANGLE_STRIP, 0, 4, self.batch.len() as i32);
+            if operation >= 10. || operation == 8. {
+                g.use_program(Some(self.program));
+            }
             if lcd || operation == 20. || operation == 19. || operation == 10. || operation == 14. {
                 g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             }
@@ -412,12 +454,75 @@ impl Driver {
         }
         Ok(())
     }
+    /// Reclaim scratch when the host is idle or under memory pressure.
+    pub fn trim_effects(&mut self) -> Result<(), String> {
+        if self.depth != 0 {
+            return Err("Active effect stack".into());
+        }
+        self.egl.bind(self.size)?;
+        self.scratch_limit(0);
+        Ok(())
+    }
+    /// Actual allocated RGBA scratch and retained intermediate bytes.
+    pub fn scratch_bytes(&self) -> usize {
+        self.pool
+            .iter()
+            .chain(self.retained.iter())
+            .map(|(_, s)| s[0] as usize * s[1] as usize * 4)
+            .sum()
+    }
+    fn discard_retained(&mut self) {
+        if let Some((t, _)) = self.retained.take() {
+            // SAFETY: driver owns the current context and the idle snapshot.
+            unsafe { self.gl.delete_texture(t) }
+        }
+    }
+    /// Called at frame start before any snapshots are live.
+    pub fn scratch_limit(&mut self, bytes: usize) {
+        self.limit = (bytes / 4).min(32_000_000) as i64;
+        self.idle = self.idle.saturating_add(1);
+        if self.idle >= 120 || self.scratch_bytes() > bytes {
+            self.discard_retained();
+            // SAFETY: begin discarded all previous stack references.
+            for (tex, _) in self.pool.drain(self.depth..) {
+                unsafe { self.gl.delete_texture(tex) }
+            }
+            self.idle = 0;
+        }
+    }
+    /// Retain an independent intermediate in place of the last cached one.
+    pub fn remember_box(&mut self, b: [i32; 4]) -> Result<(), String> {
+        self.discard_retained();
+        self.save(b)?;
+        self.depth -= 1;
+        self.retained = Some(self.pool.swap_remove(self.depth));
+        Ok(())
+    }
+    pub fn reuse_box(&mut self, q: Instance) -> bool {
+        let Some((texture, _)) = self.retained else {
+            return false;
+        };
+        self.flush();
+        self.add(q);
+        self.flush_with(texture);
+        true
+    }
     pub fn save(&mut self, [l, t, r, b]: [i32; 4]) -> Result<(), String> {
         if l < 0 || t < 0 || l >= r || t >= b || r > self.size[0] || b > self.size[1] {
             return Err("Invalid backdrop bounds".into());
         }
         self.flush();
+        self.idle = 0;
         let size = [r - l, b - t];
+        if self.retained.is_some()
+            && self.scratch_bytes() as i64 / 4 + i64::from(size[0]) * i64::from(size[1])
+                > self.limit
+        {
+            self.discard_retained();
+        }
+        let retained = self
+            .retained
+            .map_or(0, |(_, s)| i64::from(s[0]) * i64::from(s[1]));
         let g = &self.gl;
         // SAFETY: copy between the current canvas and a distinct scratch texture.
         unsafe {
@@ -426,12 +531,12 @@ impl Driver {
             let pixels = |[w, h]: Size| i64::from(w) * i64::from(h);
             let total: i64 = self.pool.iter().map(|(_, cap)| pixels(*cap)).sum();
             let old = self.pool.get(self.depth).map_or(0, |(_, cap)| pixels(*cap));
-            if total - old + pixels(size) > 32_000_000 {
+            if total - old + pixels(size) + retained > self.limit {
                 for (texture, _) in self.pool.drain(self.depth..) {
                     g.delete_texture(texture);
                 }
                 let live: i64 = self.pool.iter().map(|(_, cap)| pixels(*cap)).sum();
-                if live + pixels(size) > 32_000_000 {
+                if live + pixels(size) + retained > self.limit {
                     return Err("Backdrop budget exceeded".into());
                 }
             }
@@ -657,7 +762,12 @@ mod tests {
     }
 }
 
-fn link_program(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::NativeProgram, String> {
+fn link_program(
+    g: &gl::Context,
+    vert: &str,
+    frag: &str,
+    cache: bool,
+) -> Result<gl::NativeProgram, String> {
     // SAFETY: the caller has made this context current on the rendering thread.
     unsafe {
         let program = g.create_program()?;
@@ -670,6 +780,9 @@ fn link_program(g: &gl::Context, vert: &str, frag: &str) -> Result<gl::NativePro
             }
             g.attach_shader(program, shader);
             g.delete_shader(shader);
+        }
+        if cache {
+            g.program_binary_retrievable_hint(program, true);
         }
         g.link_program(program);
         if !g.get_program_link_status(program) {
@@ -690,7 +803,9 @@ impl Driver {
                 "#version 300 es\n#define RUVIS_CANVAS",
                 1,
             );
-            let p = link_program(&self.gl, include_str!("quad.vert"), &frag)?;
+            let p = self
+                .cache
+                .link(&self.gl, include_str!("quad.vert"), &frag)?;
             self.canvas_program = Some(p);
             p
         };

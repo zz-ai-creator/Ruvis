@@ -88,7 +88,49 @@ fn native_fixture() -> (Scene, Handle) {
 }
 #[cfg(all(windows, feature = "gles"))]
 fn bench(luid: u64) {
+    if std::env::args().any(|v| v == "--prewarm") {
+        let now = std::time::Instant::now();
+        let task = AngleRenderer::prewarm(Some(luid));
+        eprintln!(
+            "warm={:?} us={}",
+            task.join().unwrap().unwrap(),
+            now.elapsed().as_micros()
+        );
+    }
+    let start = std::time::Instant::now();
     let mut gpu = AngleRenderer::new(Some(luid)).unwrap();
+    eprintln!("init_us={}", start.elapsed().as_micros());
+    if std::env::args().any(|v| v == "--startup") {
+        let (mut scene, b) = native_fixture();
+        step(&mut scene, b, 0);
+        let now = std::time::Instant::now();
+        let st = gpu.render(&mut scene, false).unwrap();
+        let submit = now.elapsed().as_micros();
+        gpu.finish().unwrap();
+        assert_eq!(
+            (
+                st.gpu_upload_bytes,
+                st.gpu_readback_bytes,
+                st.gpu_effect_fallback_pixels
+            ),
+            (0, 0, 0)
+        );
+        assert!(st.gpu_effect_passes > 0);
+        eprintln!(
+            "submit_us={submit} first_us={} initial={:?}",
+            now.elapsed().as_micros(),
+            gpu.program_counts()
+        );
+        let transfer = std::time::Instant::now();
+        gpu.request_readback().unwrap();
+        while gpu.poll_readback().unwrap().is_none() {
+            assert!(transfer.elapsed().as_secs() < 10);
+            std::thread::yield_now();
+        }
+        eprintln!("transfer_us={}", transfer.elapsed().as_micros());
+        // Start the independent 52-frame run with a cold intermediate cache.
+        gpu.trim_effects().unwrap();
+    }
     let (mut cpu, a) = native_fixture();
     let (mut scene, b) = native_fixture();
     let mut total = 0;
@@ -112,6 +154,11 @@ fn bench(luid: u64) {
                 && stats.gpu_effect_fallback_pixels == 0
                 && stats.gpu_fallback.is_none()
         );
+        assert!(stats.gpu_scratch_bytes > 0);
+        if i == 0 {
+            eprintln!("scratch={}", stats.gpu_scratch_bytes);
+        }
+        assert_eq!(stats.gpu_effect_hits, usize::from(i != 0));
         let mut diff = 0;
         let mut peak = 0;
         if i < 12 {
@@ -132,15 +179,92 @@ fn bench(luid: u64) {
             stats.gpu_upload_bytes, stats.gpu_readback_bytes, stats.gpu_effect_passes
         );
     }
+    let expected = cpu.pixels().to_vec();
+    let frame = gpu.render(&mut scene, false).unwrap();
+    assert_eq!((frame.gpu_batches, frame.gpu_effect_passes), (0, 0));
+    gpu.trim_effects().unwrap();
+    assert_eq!(gpu.effect_bytes(), 0);
+    for i in 52..54 {
+        if i == 53 {
+            gpu.recreate(Some(luid)).unwrap();
+        }
+        step(&mut scene, b, i);
+        step(&mut cpu, a, i);
+        cpu.render().unwrap();
+        let st = gpu.render(&mut scene, true).unwrap();
+        assert_eq!(st.gpu_effect_hits, 0);
+        assert_eq!(scene.pixels(), cpu.pixels());
+        assert_ne!(scene.pixels(), expected);
+    }
+    let budget = scene.gpu_budget();
+    scene
+        .set_gpu_budget(GpuBudget {
+            isolation_bytes: 1024,
+            ..budget
+        })
+        .unwrap();
+    assert!(gpu.render(&mut scene, false).is_err());
+    assert_eq!(gpu.effect_bytes(), 0);
+    scene.set_gpu_budget(budget).unwrap();
+    gpu.render(&mut scene, true).unwrap();
+    assert_eq!(scene.pixels(), cpu.pixels());
+    let layer = scene.node_parent(b).unwrap();
+    scene
+        .set_layer_style(
+            layer,
+            Some(LayerStyle {
+                filters: vec![Effect::GaussianBlur(36.)],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let mut base: Vec<u32> = vec![];
+    for fast in [false, true] {
+        scene.set_multiscale_blur(fast);
+        let mut samples = vec![];
+        for i in 0..11 {
+            step(&mut scene, b, i);
+            let now = std::time::Instant::now();
+            let st = gpu.render(&mut scene, i == 0).unwrap();
+            gpu.finish().unwrap();
+            assert_eq!(st.gpu_blur_levels > 0, fast);
+            assert_eq!(st.gpu_effect_fallback_pixels, 0);
+            if i > 0 {
+                samples.push(now.elapsed().as_micros());
+                continue;
+            }
+            if fast {
+                let mut peak = 0;
+                for (x, y) in base.iter().zip(scene.pixels()) {
+                    for k in [0, 8, 16] {
+                        peak = peak.max(((*x >> k) & 255u32).abs_diff((*y >> k) & 255u32));
+                    }
+                }
+                eprintln!("approx_peak={peak}");
+            } else {
+                base = scene.pixels().to_vec();
+            }
+        }
+        samples.sort();
+        eprintln!(
+            "pyramid={fast} median_us={}",
+            (samples[4] + samples[5]) as f64 / 2.
+        );
+    }
+    eprintln!("programs={:?}", gpu.program_counts());
     assert_eq!(total, 0);
 }
 #[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
 mod web {
     use super::*;
     thread_local! {static STATE:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let (s,h)=fixture();(s,h,WebGlRenderer::new().unwrap())});}
+    thread_local! {static FX:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let (s,h)=native_fixture();(s,h,WebGlRenderer::new().unwrap())});}
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rebuild() {
+        FX.with_borrow_mut(|(_, _, g)| g.context_restored().unwrap());
+    }
     #[unsafe(no_mangle)]
     pub extern "C" fn native_frame(i: u32, gpu: bool, transparent: bool) -> usize {
-        thread_local! {static FX:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let (s,h)=native_fixture();(s,h,WebGlRenderer::new().unwrap())});}
         FX.with_borrow_mut(|(s, h, g)| {
             step(s, *h, i);
             if gpu {
@@ -148,6 +272,7 @@ mod web {
                     g.set_transparent(transparent);
                 }
                 let stats = g.render(s).unwrap();
+                assert_eq!(stats.gpu_effect_hits, usize::from(i > 0));
                 assert!(stats.gpu_effect_passes > 0 && stats.gpu_effect_fallback_pixels == 0);
                 stats.gpu_upload_bytes
             } else {

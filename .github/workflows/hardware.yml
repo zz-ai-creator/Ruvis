@@ -7,6 +7,10 @@ on:
         type: choice
         required: true
         options: [Windows, Linux, macOS]
+      adapter_luid:
+        description: Optional Windows decimal DXGI LUID for the GPU startup gate
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
@@ -45,8 +49,26 @@ jobs:
           target/debug/examples/platform_probe 2>&1 | tee renderer.log || failed=1
           target/debug/examples/platform_probe --window 2>&1 | tee -a renderer.log || failed=1
           exit "$failed"
+      - if: runner.os == 'Windows' && inputs.adapter_luid != ''
+        name: Measure program cache and steady state
+        shell: pwsh
+        env:
+          ADAPTER: ${{ inputs.adapter_luid }}
+          CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          if ($env:ADAPTER -notmatch '^[0-9]+$') { throw 'Expected decimal DXGI LUID' }
+          cargo build --locked --release -p ruvis --features desktop,gles --example effect_matrix
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/platform/stage.py "$env:CHROME" target/release/examples
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tools/gpu_start.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hardware-${{ inputs.platform }}-${{ github.sha }}
-          path: renderer.log
+          path: |
+            renderer.log
+            target/gpu-start/*/results.json
+            target/gpu-start/*/*/*.log
+            target/gpu-start/*/*/*.err

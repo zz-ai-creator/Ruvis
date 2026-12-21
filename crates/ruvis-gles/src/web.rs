@@ -8,6 +8,10 @@ unsafe extern "C" {
     fn upload_box(x: i32, y: i32, w: i32, h: i32, p: *const u8);
     fn save_box(l: i32, t: i32, r: i32, b: i32);
     fn restore_box(q: *const Instance);
+    fn retain_box(l: i32, t: i32, r: i32, b: i32);
+    fn reuse_box(q: *const Instance) -> bool;
+    fn scratch_limit(bytes: usize);
+    fn scratch_bytes() -> usize;
 }
 pub struct Driver {
     pending: Vec<Instance>,
@@ -29,6 +33,11 @@ impl Driver {
         unsafe { clear_box(l, t, r, b, c.as_ptr()) }
     }
     pub fn add(&mut self, q: Instance) {
+        if self.pending.first().is_some_and(|first| {
+            (q[7][0] >= 10.) != (first[7][0] >= 10.) || (q[7][0] == 8.) != (first[7][0] == 8.)
+        }) {
+            self.flush();
+        }
         if q[7][0] == 14. || self.pending.first().is_some_and(|q| q[7][0] == 14.) {
             self.flush();
         }
@@ -57,6 +66,21 @@ impl Driver {
         }
         unsafe { upload_box(x, y, w, h, p.as_ptr()) };
         Ok(())
+    }
+    pub fn remember_box(&mut self, [l, t, r, b]: [i32; 4]) -> Result<(), String> {
+        self.flush();
+        unsafe { retain_box(l, t, r, b) };
+        Ok(())
+    }
+    pub fn reuse_box(&mut self, q: Instance) -> bool {
+        self.flush();
+        unsafe { reuse_box(&q) }
+    }
+    pub fn scratch_limit(&mut self, bytes: usize) {
+        unsafe { scratch_limit(bytes) }
+    }
+    pub fn scratch_bytes(&self) -> usize {
+        unsafe { scratch_bytes() }
     }
     pub fn save(&mut self, [l, t, r, b]: [i32; 4]) -> Result<(), String> {
         self.flush();

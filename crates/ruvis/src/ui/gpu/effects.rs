@@ -46,6 +46,29 @@ impl Graphics {
         if sigma <= 0. {
             return Ok(());
         }
+        if self.multiscale && sigma > 16. && !boxes {
+            let [x, y, b, d] = r.edges();
+            if b - x >= 4 && d - y >= 4 {
+                let half = Rect::new(x, y, x + (b - x + 1) / 2, y + (d - y + 1) / 2)
+                    .ok_or(Error::Surface)?;
+                self.save_fx(r)?;
+                self.driver.clear(r.edges(), [0.; 4]);
+                let mut down = pass(r, 21.);
+                down[0] = edges(half);
+                down[7][3] = f32::from(extend);
+                self.driver.restore(down);
+                stats.gpu_blur_levels += 1;
+                stats.gpu_effect_passes += 2;
+                self.blur_fx(half, sigma * 0.5, false, extend, stats)?;
+                self.save_fx(half)?;
+                self.driver.clear(r.edges(), [0.; 4]);
+                let mut up = pass(half, 22.);
+                up[0] = edges(r);
+                up[7][3] = f32::from(extend);
+                self.driver.restore(up);
+                return Ok(());
+            }
+        }
         let mut q = pass(r, 11.);
         q[7][3] = f32::from(extend);
         let approx = !boxes && sigma > 16.;
@@ -292,13 +315,23 @@ impl Graphics {
             let [x, y, z] = [sh.x, sh.y, sh.spread].map(|v| v * s.scale);
             q[1] = [l + x + z, t + y + z, b + x - z, d + y - z];
             q[5] = m.radii.map(|a| if a == 0. { 0. } else { (a - z).max(0.) });
-            self.driver.add(q);
-            self.blur_fx(r, sh.blur * s.scale * 0.5, false, false, stats)?;
             let mut tint = pass(r, 17.);
             tint[1] = m.edges;
             tint[5] = m.radii;
             tint[2] = rgba(sh.color, s.accent);
-            self.apply_fx(r, tint, stats)?;
+            let sigma = sh.blur * s.scale * 0.5;
+            let key = (q, tint, sigma, self.multiscale);
+            if self.inset_key.as_ref() == Some(&key) && self.driver.reuse_box(pass(r, 18.)) {
+                stats.gpu_effect_hits += 1;
+            } else {
+                self.driver.add(q);
+                self.blur_fx(r, sigma, false, false, stats)?;
+                self.apply_fx(r, tint, stats)?;
+                self.driver
+                    .remember_box(r.edges())
+                    .map_err(|_| Error::Surface)?;
+                self.inset_key = Some(key);
+            }
             self.driver.restore(pass(r, 10.));
         }
         Ok(())

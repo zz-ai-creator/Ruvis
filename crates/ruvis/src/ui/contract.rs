@@ -112,6 +112,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("visibility", 1),
     ("inline-context", 1),
     ("gpu-effects", 1),
+    ("gpu-startup", 1),
     ("layer-effects", 1),
     ("top-layer", 1),
     ("display-contents", 1),

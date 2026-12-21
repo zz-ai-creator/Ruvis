@@ -51,3 +51,5 @@ Chrome 159.0.8154.108 used Intel ANGLE D3D11. Each entry is median / P90 in ms f
 | WebGL2 · Intel UHD | 13.5 / 13.7 | 0.1 / 0.1 | 0.1 / 0.2 |
 
 First native use in this run, including shader initialization and validation readback, took 5.341 s on Intel and 5.181 s on NVIDIA. This can stall an interactive frame. Measure cold and warm starts separately before enabling effects in a latency-sensitive window.
+
+[Startup and recovery](gpu-start.md)
