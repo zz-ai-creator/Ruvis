@@ -4,6 +4,8 @@ Start from [Settings](README.md#run-settings) for a desktop issue, or [Browser S
 
 ## Check a change
 
+See [verification](docs/verification.md) for L0¨CL4 commands, module selection, the full matrix and timing comparisons. The individual commands below are available for troubleshooting.
+
 Run from the workspace root. The first pair checks the default core and the README example.
 
 ```sh

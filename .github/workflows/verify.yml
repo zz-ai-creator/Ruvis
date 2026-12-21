@@ -1,0 +1,48 @@
+name: Engine regression
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 3 * * 1'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref_protected || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || 'dev' }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ github.job }}-engine-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
+          env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
+          cache-on-failure: false
+      - run: python tools/test_verify.py
+      - name: Run impacted checks or full regression
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FULL: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          if ($env:FULL -eq 'true' -or !$env:BASE) {
+            python tools/verify.py L3
+          } else {
+            python tools/verify.py L2 --base $env:BASE
+          }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification
+          path: target/verification

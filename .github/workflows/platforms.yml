@@ -1,5 +1,13 @@
 name: Release platforms
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 3 * * 1'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref_protected || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || 'dev' }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -24,11 +32,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ github.job }}-${{ matrix.backend }}-${{ matrix.device }}-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
+          env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
+          cache-on-failure: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev mesa-vulkan-drivers libvulkan1 vulkan-tools
-      - run: cargo check -p ruvis --no-default-features
-      - run: cargo check -p ruvis --features ${{ matrix.backend }} --example platform_probe
-      - run: cargo build -p ruvis --features ${{ matrix.backend }} --example platform_probe
+      - if: matrix.backend == 'desktop'
+        run: cargo check --locked -p ruvis --no-default-features
+      - run: cargo build --locked -p ruvis --features ${{ matrix.backend }} --example platform_probe
       - if: matrix.backend == 'gles'
         id: chrome
         uses: browser-actions/setup-chrome@v2
@@ -50,7 +63,7 @@ jobs:
         name: Build the CPU Vulkan diagnostic separately
         env:
           RUVIS_PROBE_LAVAPIPE: '1'
-        run: cargo build -p ruvis --features gles --example platform_probe
+        run: cargo build --locked -p ruvis --features gles --example platform_probe
       - if: matrix.backend == 'gles'
         run: python tools/platform/stage.py "${{ steps.chrome.outputs.chrome-path }}" target/debug/examples
       - shell: bash
@@ -78,9 +91,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ github.job }}-${{ matrix.backend }}-${{ matrix.device }}-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
+          env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
+          cache-on-failure: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev
-      - run: cargo check --locked -p ruvis --features gles --example platform_probe
       - run: cargo build --locked -p ruvis --features gles --example platform_probe
   browser:
     runs-on: ubuntu-latest
@@ -89,8 +106,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ github.job }}-${{ matrix.backend }}-${{ matrix.device }}-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
+          env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
+          cache-on-failure: false
       - run: google-chrome --version
-      - run: cargo build -p ruvis --example platform_probe --target wasm32-unknown-unknown
+      - run: cargo build --locked -p ruvis --example platform_probe --target wasm32-unknown-unknown
       - shell: bash
         run: |
           set -eo pipefail
@@ -109,6 +131,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ github.job }}-${{ matrix.backend }}-${{ matrix.device }}-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
+          env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
+          cache-on-failure: false
       - run: python3 tools/settings/build.py
       - run: python3 -m pip install playwright==1.56.0 pillow==11.3.0
       - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk

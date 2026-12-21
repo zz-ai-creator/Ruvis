@@ -1,5 +1,13 @@
 name: API documentation
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 3 * * 1'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref_protected || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || 'dev' }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -10,6 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ github.job }}-rustdoc-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
+          env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
+          cache-on-failure: false
       - run: cargo doc --locked -p ruvis --no-deps
       - run: cargo test --locked -p ruvis --doc
       - run: cargo test --locked -p ruvis --all-features --doc

@@ -39,5 +39,10 @@ def check(features, expected):
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", nargs="?", choices=PROFILES)
+    selected = parser.parse_args().profile
     for profile, required in PROFILES.items():
-        check(profile, required)
+        if selected is None or selected == profile:
+            check(profile, required)

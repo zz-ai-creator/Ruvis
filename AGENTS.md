@@ -22,6 +22,8 @@ Follow the [release policy](CONTRIBUTING.md#release-branches). Keep changes for 
 
 ## Verify the change
 
+Follow the [verification levels](docs/verification.md). Use L0 for a core check, L1 for focused iteration and L2 for changed modules. Escalate uncertain impact to L3. Keep the complete feature matrix for integration and require L4 before release. Report skipped stages, ignored tests and actual backends. Never substitute a cached result for a test run.
+
 1. Reproduce the issue with a minimal test in `crates/ruvis/tests/` or a focused unit test. Check old and new bounds after layout, scrolling and resize when relevant.
 2. Run the matching commands in [CONTRIBUTING.md](CONTRIBUTING.md). Keep generated hosts, profiles, caches and test output under the ignored `target/` directory.
 3. For visual changes, compare identical fixtures and scales. Keep exact assertions. Report differing pixels and channel maxima. Fix shared geometry or sampling without adding control-specific offsets or colors.

@@ -1,0 +1,25 @@
+# Verification
+
+Run Python 3.11+ from the repository root. Use a writable, ignored target directory per worktree. Keep the Cargo download cache separate from build outputs. Install the Rust components rustfmt and Clippy. L4 also requires the wasm32-unknown-unknown target and an interactive desktop.
+
+| Level | Command | Scope |
+| --- | --- | --- |
+| L0 | `python tools/verify.py L0` | Dependency-free core compilation |
+| L1 | `python tools/verify.py L1 --module input` | Core, all-feature library tests and selected integration suites |
+| L2 | `python tools/verify.py L2 --base origin/main` | Union of affected suites plus individual Cargo profiles |
+| L3 | `python tools/verify.py L3` | Workspace, UI, desktop GLES, Settings, lint, doctests and 12 independent feature profiles |
+| L4 | `python tools/verify.py L4` | L3, desktop smoke and native/WebGL2 docs locally. Also require hosted platform and API documentation checks on the same revision. |
+
+Pass `--plan` to inspect commands without executing them. Repeat `--module` for layout, input, text, drawing or backend. Explicit modules override automatic selection and are for iteration only. With no override, L1 and L2 inspect tracked changes against the base and untracked non-ignored files. Unknown paths, an unavailable base or no detected changes select L3. The planner maps files conservatively and does not prove independence. Shared changes require full integration before release. Run `python tools/test_verify.py` to check selection and invalidation.
+
+Each run creates `target/verification/<timestamp>/report.json` and per-stage logs. Inspect return codes, skipped stages and ignored test lines. A stage without tests may be a build. Counts include each configuration independently. The same named test can exercise different cfg branches. Compare a second identical invocation with `--compare <previous-report.json>` to record per-stage time differences. The comparison rejects mismatched fingerprints, missing stages, failed references and changed test names or outcomes. It reruns all selected commands. Keep cold and warm runs separate. Use repeated measurements on an idle machine before treating timing changes as trends.
+
+## Automation and isolation
+
+Engine regression runs L2 for development and L3 on main, release branches, tags, manual and weekly runs. Platform and rustdoc jobs still run independently. Superseded development runs may be cancelled. Release runs keep unique concurrency groups. Each desktop host OS checks the minimal core once. A locked build of the platform probe covers compilation and linking. The Linux Lavapipe build changes the probe environment and remains separate. See [platforms](platforms.md) for actual backend requirements. A browser WebGL2 context, software Vulkan and dedicated hardware have distinct evidence requirements. Run Hardware rendering on the dedicated runner for GPU acceptance.
+
+Use the same compiled host within one configuration. The Settings browser suite shares the browser and creates isolated pages. Reuse compiled window and font fixtures while keeping separate process launches for cold startup, close, resource destruction and GPU context loss. Never reuse a live scene, font registry or graphics context across those boundaries. The native probe and its window invocation remain separate.
+
+Hosted dependency caches are partitioned by runner, toolchain, job, backend, manifest, lockfile, source and configuration. Cargo validates restored inputs. No test outcome is cached. Use separate build directories across worktrees to avoid locks and stale generated hosts. A shared download cache is sufficient for now. To reproduce the build comparison run `python tools/verify_bench.py` with dependencies already fetched. It writes two fresh targets under `target/verify-bench`, measures check/build versus build with identical desktop settings, repeats both warm, and verifies the same contract and media tests.
+
+Visual references remain freshly sampled. Before enabling reuse require the exact fixture, assets, fonts, browser build, OS, GPU and driver, backend, scale, viewport, locale, theme and sampling method. Unknown or changed inputs require recapture. Keep stability repeats and raw pixel assertions even on a cache hit. The build fingerprint alone cannot authorize image reuse.
