@@ -158,3 +158,47 @@ draw and steady time. WebGL2 submission was 0.1 ms on the final run and
 0.3 ms on the earlier failed run. Keep all results.
 
 A separate two-pair ABBA run confirmed the direction of steady P90 on Intel (1.675 to 1.693 ms) and NVIDIA (0.482 to 0.448 ms). All four invocations failed startup. Candidate median disk initialization took 47.02 and 259.70 ms, including 42.65 and 253.22 ms inside eglInitialize.
+
+## Starting before scene construction
+
+On Windows with GLES, an application that knows its adapter up front can
+start one worker while constructing the first scene. The second
+argument to the worker constructor selects whether to link effects as well.
+Pass the same adapter to the scene. Do not open a second renderer during
+preparation. Dropping the ticket disconnects the handoff but does not abort
+a driver call. Without a ticket, the ordinary host starts preparation after
+the application has supplied its scene.
+
+```rust,ignore
+let ticket = ruvis::desktop::AngleStartup::begin(adapter, false);
+let mut scene = build_scene();
+scene.set_angle_adapter(adapter);
+scene.prefer_angle(true);
+ticket.run_interactive("Editor", scene, activate, presented)?;
+```
+
+Measure with `python tools/application_performance.py settings.exe $intel $nvidia --early --runtime --targets --rounds 4`.
+The clock starts before preparation and scene construction. The early path
+waits for a hardware presentation. Progressive startup separately measures
+the first visible software frame and hardware readiness.
+
+The filter program keeps the small square kernel in a single row-major loop.
+Long separable passes have their own loop with an incremental texture address,
+so they carry no square-kernel cursor or per-tap kernel dispatch. Both paths
+retain the same weights, tap order, active bounds and byte quantization.
+
+Against 5c060e0 in ten alternating runs per build and adapter, Intel median
+steady P90 dropped from 1.805 to 1.659 ms and NVIDIA rose from 0.426 to
+0.473 ms. First draw medians rose from 156.89 to 164.21 ms and 159.00
+to 162.63 ms. All 40 first draws stayed under 200 ms. Cached initialization
+still failed the 30 ms limit at 46.35 and 249.76 ms. A separate Intel sweep
+found mixed small-kernel performance and faster long passes. At sigma 12,
+both shader versions differed from software by 572 and 592 pixels on two
+frames of a 320 by 224 isolated blur. This strict check remains open.
+
+Four Settings rounds gave normal versus early first presentation medians
+of 78.74 versus 77.13 ms on Intel and 575.59 versus 666.03 ms on NVIDIA.
+Six alternating pairs after three seconds idle gave 92.01 versus 94.93 ms
+and 833.64 versus 830.90 ms respectively. Scene setup took around 1 ms.
+There is no demonstrated consistent speedup for this small scene. Keep
+early preparation opt-in and use progressive startup for early interaction.

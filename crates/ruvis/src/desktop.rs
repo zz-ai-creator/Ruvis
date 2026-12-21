@@ -1097,6 +1097,36 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         self.update_cursor(e);
     }
 }
+/// Optional Windows prewarm started before constructing the first scene.
+/// Consume on the event thread. Do not open another ANGLE renderer while
+/// preparation is outstanding. Dropping the ticket abandons the result,
+/// but cannot interrupt an in-flight driver call.
+#[cfg(all(windows, feature = "gles"))]
+#[must_use]
+#[derive(Default)]
+pub struct AngleStartup(Option<startup::Preparation>);
+
+#[cfg(all(windows, feature = "gles"))]
+impl AngleStartup {
+    /// Start a worker for the requested adapter and optional effect pipeline.
+    /// If thread creation fails, normal desktop startup remains available.
+    pub fn begin(adapter: Option<u64>, effects: bool) -> Self {
+        Self(startup::Preparation::start(adapter, effects))
+    }
+
+    /// Run the window. The scene still selects the backend and adapter.
+    /// An unmatched display is discarded before a different adapter opens.
+    pub fn run_interactive(
+        self,
+        title: &str,
+        scene: Scene,
+        activate: impl FnMut(&mut Scene, Handle),
+        on_present: impl FnMut(&Scene, &Stats, &Wake),
+    ) -> Result<(), String> {
+        run_frame_loop(title, scene, None, activate, |_| {}, on_present, self.0)
+    }
+}
+
 /// Run one native window on the main thread. The callback follows a successful presentation.
 pub fn run(
     title: &str,
@@ -1125,7 +1155,16 @@ pub fn run_with_frame(
     before_render: impl FnMut(&mut Scene) + 'static,
     on_present: impl FnMut(&Scene, &Stats, &Wake),
 ) -> Result<(), String> {
-    run_frame_loop(title, scene, None, activate, before_render, on_present)
+    run_frame_loop(
+        title,
+        scene,
+        None,
+        activate,
+        before_render,
+        on_present,
+        #[cfg(all(windows, feature = "gles"))]
+        None,
+    )
 }
 /// Run a single window at a fixed number of physical pixels per logical unit.
 /// The client size and pixel wheel deltas use this scale independently of
@@ -1148,6 +1187,8 @@ pub fn run_with_frame_at_scale(
         activate,
         before_render,
         on_present,
+        #[cfg(all(windows, feature = "gles"))]
+        None,
     )
 }
 fn run_frame_loop(
@@ -1157,10 +1198,11 @@ fn run_frame_loop(
     activate: impl FnMut(&mut Scene, Handle),
     before_render: impl FnMut(&mut Scene) + 'static,
     on_present: impl FnMut(&Scene, &Stats, &Wake),
+    #[cfg(all(windows, feature = "gles"))] early: Option<startup::Preparation>,
 ) -> Result<(), String> {
     let mut scene = scene;
     #[cfg(all(windows, feature = "gles"))]
-    let preparation = startup::Preparation::begin([&scene]);
+    let preparation = early.or_else(|| startup::Preparation::begin([&scene]));
     scene.warm_fonts();
     let mut builder = EventLoop::<Message>::with_user_event();
     #[cfg(all(windows, test))]

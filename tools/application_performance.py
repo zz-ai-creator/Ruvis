@@ -17,6 +17,7 @@ p.add_argument("adapters", nargs="+", type=int)
 p.add_argument("--chrome")
 p.add_argument("--rounds", type=int, default=5)
 p.add_argument("--targets", action="store_true")
+p.add_argument("--early", action="store_true", help="also overlap ANGLE preparation with scene construction")
 p.add_argument("--runtime", action="store_true", help="include interval-zero and fixed-list checks")
 args = p.parse_args()
 if not __debug__:
@@ -115,13 +116,18 @@ def web():
 for i in range(args.rounds):
     run("software", 0, i)
     for adapter in args.adapters:
-        for mode in (["progressive", "gpu"] if i % 2 else ["gpu", "progressive"]):
+        modes = ["gpu", "progressive"]
+        if args.early:
+            modes.append("early")
+        for mode in (modes[::-1] if i % 2 else modes):
             run(mode, adapter, i)
         if args.runtime:
             run("immediate", adapter, i)
 for adapter in args.adapters:
     reference = run("gpu", adapter, "verify", True)
     assert reference == run("progressive", adapter, "verify", True)
+    if args.early:
+        assert reference == run("early", adapter, "verify", True)
     if args.runtime:
         assert reference == run("immediate", adapter, "verify", True)
 if args.chrome:

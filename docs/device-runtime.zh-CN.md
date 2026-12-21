@@ -113,3 +113,23 @@ python tools/gpu_compare.py $original $previous $candidate --adapters $nvidia --
 每种模式三轮实窗测试中，候选直接启动与渐进启动的首个可见帧在 NVIDIA 上分别为 406.68 和 51.64 ms，在 Intel 上为 252.72 和 71.99 ms。释放与保留设备时，第二个窗口的硬件首帧分别为 277.61 和 39.31 ms、277.18 和 123.02 ms。这些是同一版本的策略对照，不能据此认定新版渐进路径快于旧版。独立门禁仍有双卡缓存启动、Intel 首绘和稳态耗时失败。WebGL2 提交最终为 0.1 ms，前一次为 0.3 ms，两轮结果均保留。
 
 另两组正反序配对也观察到 Intel 稳态 P90 从 1.675 升至 1.693 ms，NVIDIA 从 0.482 降至 0.448 ms。四次启动门禁均失败。候选磁盘缓存初始化中位数分别为 47.02 和 259.70 ms，其中 eglInitialize 分别占 42.65 和 253.22 ms。
+
+## 在构建场景前启动设备准备
+
+Windows GLES 应用若预先知道适配器，可在构建首个场景时并行准备设备。第二个参数控制是否同时链接效果程序。场景应选择同一适配器。准备期间不要打开其他渲染器。丢弃凭据会断开交接，但无法中断驱动调用。未显式提前启动时，常规宿主仍在收到场景后开始准备。
+
+```rust,ignore
+let ticket = ruvis::desktop::AngleStartup::begin(adapter, false);
+let mut scene = build_scene();
+scene.set_angle_adapter(adapter);
+scene.prefer_angle(true);
+ticket.run_interactive("Editor", scene, activate, presented)?;
+```
+
+运行 `python tools/application_performance.py settings.exe $intel $nvidia --early --runtime --targets --rounds 4`。计时起点早于设备准备与场景构建。提前预热模式等待硬件呈现，渐进启动单独记录软件首帧与硬件就绪时间。
+
+小型二维核保留单循环逐行采样。可分离滤镜使用独立循环，逐步推进纹理坐标，避免每次采样判断核类型及维护二维行列计数。两条路径保持权重、采样顺序、有效边界和字节量化规则。
+
+以 5c060e0 为基线，每版每卡交替十轮。Intel 稳态 P90 中位数从 1.805 降至 1.659 ms，NVIDIA 从 0.426 升至 0.473 ms。首绘中位数分别从 156.89 升至 164.21 ms、159.00 升至 162.63 ms，40 次均低于 200 ms。磁盘缓存初始化分别为 46.35 和 249.76 ms，仍超过 30 ms 限制。独立 Intel 扫描中，小核表现有升有降，长循环加快。320×224 单独模糊场景的 σ=12 在两个着色器版本上都与软件相差 572 和 592 个像素，保留严格失败。
+
+Settings 四轮常规与提前启动首帧中位数在 Intel 上为 78.74 与 77.13 ms，在 NVIDIA 上为 575.59 与 666.03 ms。每次空闲三秒再交替六组，分别为 92.01 与 94.93 ms、833.64 与 830.90 ms。场景构建约 1 ms，未证实这个小场景有稳定启动收益。提前准备保持可选，优先交互可采用渐进启动。

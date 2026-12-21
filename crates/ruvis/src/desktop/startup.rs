@@ -46,6 +46,10 @@ fn plan(requests: impl Iterator<Item = (Option<u64>, bool, bool)>) -> Option<(Op
 impl Preparation {
     pub(super) fn begin<'a>(scenes: impl IntoIterator<Item = &'a Scene>) -> Option<Self> {
         let (adapter, effects) = plan(scenes.into_iter().filter_map(Scene::startup_angle))?;
+        Self::start(adapter, effects)
+    }
+
+    pub(super) fn start(adapter: Option<u64>, effects: bool) -> Option<Self> {
         let (notify, receiver) = std::sync::mpsc::channel::<EventLoopProxy<Message>>();
         ruvis_gles::prepare_window_display(adapter, effects, move |display| {
             if let Ok(proxy) = receiver.recv() {

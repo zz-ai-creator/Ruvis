@@ -122,6 +122,8 @@ pub(super) fn application(start: Instant) {
     let mode = std::env::args().nth(2).unwrap();
     let gpu = mode != "software";
     let verify = std::env::args().nth(4);
+    let adapter = Some(std::env::args().nth(3).unwrap().parse().unwrap());
+    let early = (mode == "early").then(|| desktop::AngleStartup::begin(adapter, false));
     let (mut scene, model) = settings();
     let setup = start.elapsed();
     let list = model.history.unwrap().1;
@@ -129,7 +131,7 @@ pub(super) fn application(start: Instant) {
     scene.set_render_timing(true);
     scene.prefer_angle(gpu);
     scene.set_angle_readback(gpu && verify.is_some());
-    scene.set_angle_adapter(Some(std::env::args().nth(3).unwrap().parse().unwrap()));
+    scene.set_angle_adapter(adapter);
     scene.set_progressive_start(mode == "progressive");
     scene.set_immediate_present(mode == "immediate");
     let mut clicked = false;
@@ -139,7 +141,8 @@ pub(super) fn application(start: Instant) {
     let mut finished = false;
     let mut clicks = 0;
     let mut first = true;
-    desktop::run_interactive(
+    desktop::AngleStartup::run_interactive(
+        early.unwrap_or_default(),
         "Ruvis Settings performance",
         scene,
         |s, h| {
