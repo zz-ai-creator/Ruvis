@@ -165,14 +165,32 @@ pub enum DropPhase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DragOffer {
     /// Shared transfer payload.
-    pub(crate) data: Arc<Transfer>,
+    pub(crate) data: Arc<Option<Transfer>>,
+    pub(super) extra: Option<Arc<[Transfer]>>,
+    pub(super) allowed: Option<DragEffects>,
     /// Optional drag image.
     pub(crate) preview: Option<Arc<Transfer>>,
 }
 impl DragOffer {
     /// The immutable payload shared between drag events.
+    ///
+    /// # Panics
+    /// An empty offer has no payload. Use [Self::primary] for arbitrary offers.
     pub fn data(&self) -> &Transfer {
-        &self.data
+        self.primary().expect("drag offer has no formats")
+    }
+    /// First payload, if the source supplied one.
+    pub fn primary(&self) -> Option<&Transfer> {
+        self.data.as_ref().as_ref()
+    }
+    /// Start a drag without advertising any formats.
+    pub fn empty() -> Self {
+        Self {
+            data: Arc::new(None),
+            extra: None,
+            allowed: None,
+            preview: None,
+        }
     }
     /// Optional image used for visual feedback.
     pub fn preview(&self) -> Option<&Transfer> {
@@ -188,7 +206,9 @@ impl DragOffer {
             }
         }
         Ok(Self {
-            data: Arc::new(data),
+            data: Arc::new(Some(data)),
+            extra: None,
+            allowed: None,
             preview: preview.map(Arc::new),
         })
     }
@@ -232,7 +252,10 @@ struct ContactRoute {
 }
 
 type Command = Box<dyn FnMut(Handle)>;
-type Receiver = Box<dyn FnMut(DropPhase, [i32; 2], &Transfer) -> bool>;
+type DragStart = Box<dyn FnMut(Handle, [i32; 2], &mut DragOffer, ActivationModifiers) -> bool>;
+type DragMove = Box<dyn FnMut(Handle, [i32; 2], ActivationModifiers)>;
+type DragEnd = Box<dyn FnMut(Handle, [i32; 2], Option<DragEffect>, ActivationModifiers)>;
+type Receiver = Box<dyn FnMut(DropPhase, [i32; 2], DragView<'_>) -> Option<DragEffect>>;
 struct Arena {
     id: ListenerId,
     input: TouchArena,
@@ -252,8 +275,14 @@ pub(super) struct Devices {
     sources: HashMap<Handle, (ListenerId, DragOffer)>,
     receivers: HashMap<Handle, (ListenerId, Receiver)>,
     pending: Option<(Handle, [i32; 2])>,
-    dragging: Option<(Handle, DragOffer)>,
-    target: Option<(Handle, DragOffer, [i32; 2], bool)>,
+    dragging: Option<(Handle, DragOffer, [i32; 2])>,
+    start: Option<DragStart>,
+    movement: Option<DragMove>,
+    end: Option<DragEnd>,
+    target: Option<(Handle, DragOffer, [i32; 2])>,
+    source_modifiers: ActivationModifiers,
+    modifiers: ActivationModifiers,
+    generation: u64,
     edge: Option<(Handle, [i32; 2], clock::Instant)>,
     pub(super) selection: selection::Selection,
     pub(crate) announcement: Option<(String, bool, u64)>,
@@ -599,7 +628,10 @@ impl Scene {
                     None
                 }
                 End => self.dispatch(Input::Up(x, y)),
-                Cancel => self.dispatch(Input::Cancel),
+                Cancel => {
+                    self.cancel_pointer_action();
+                    None
+                }
             }
         } else {
             None
@@ -690,7 +722,9 @@ impl Scene {
     }
     /// Arm a drag source and return a token for [`Self::unlisten`].
     pub fn listen_drag_source(&mut self, h: Handle, offer: DragOffer) -> Result<ListenerId, Error> {
-        offer.data.validate()?;
+        if let Some(value) = offer.primary() {
+            value.validate()?;
+        }
         let id = self.next_listener(h)?;
         self.remove_source(h);
         self.devices.sources.insert(h, (id, offer));
@@ -710,6 +744,17 @@ impl Scene {
         h: Handle,
         f: impl FnMut(DropPhase, [i32; 2], &Transfer) -> bool + 'static,
     ) -> Result<ListenerId, Error> {
+        let mut f = f;
+        self.listen_drop_effect(h, move |phase, p, v| {
+            f(phase, p, v.offer.primary()?).then_some(DragEffect::Copy)
+        })
+    }
+    /// Replace the receiver. During Drop return the negotiated effect to commit.
+    pub fn listen_drop_effect(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(DropPhase, [i32; 2], DragView<'_>) -> Option<DragEffect> + 'static,
+    ) -> Result<ListenerId, Error> {
         let id = self.next_listener(h)?;
         self.remove_receiver(h);
         self.devices.receivers.insert(h, (id, Box::new(f)));
@@ -721,9 +766,19 @@ impl Scene {
     }
     /// End hover in this window, retaining the source session.
     pub fn drag_leave(&mut self) {
-        if let Some((h, o, p, _)) = self.devices.target.take() {
+        if let Some((h, o, p)) = self.devices.target.take() {
             if let Some((_, f)) = self.devices.receivers.get_mut(&h) {
-                f(DropPhase::Leave, p, &o.data);
+                f(
+                    DropPhase::Leave,
+                    p,
+                    DragView {
+                        allowed: o.effective(),
+                        modifiers: self.devices.modifiers,
+                        suggested: None,
+                        offer: &o,
+                        readable: false,
+                    },
+                );
             }
             self.dirty = true;
         }
@@ -731,23 +786,32 @@ impl Scene {
     }
     /// Resolve the deepest registered target within the active scope.
     pub fn drag_over(&mut self, o: &DragOffer, p: [i32; 2]) -> bool {
-        if o.data.validate().is_err() {
-            self.drag_leave();
-            return false;
-        }
+        self.drag_over_effect(o, p).is_some()
+    }
+    /// Set current drag modifiers before a movement or release sample.
+    pub fn set_drag_modifiers(&mut self, modifiers: ActivationModifiers) {
+        self.devices.modifiers = modifiers;
+    }
+    /// Probe the deepest receiver and filter its response through source policy.
+    pub fn drag_over_effect(&mut self, o: &DragOffer, p: [i32; 2]) -> Option<DragEffect> {
         let hit = self.device_hit(p);
         let dest =
             hit.and_then(|h| self.ancestor_device(h, |a| self.devices.receivers.contains_key(&a)));
-        let same = self
-            .devices
-            .target
-            .as_ref()
-            .is_some_and(|v| Some(v.0) == dest && Arc::ptr_eq(&v.1.data, &o.data));
+        let same = self.devices.target.as_ref().is_some_and(|v| {
+            Some(v.0) == dest
+                && Arc::ptr_eq(&v.1.data, &o.data)
+                && v.1.allowed == o.allowed
+                && match (&v.1.extra, &o.extra) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    _ => false,
+                }
+        });
         if !same {
             self.drag_leave()
         }
         self.track_edge(hit, p);
-        let Some(h) = dest else { return false };
+        let h = dest?;
         let ok = (self.devices.receivers.get_mut(&h).unwrap().1)(
             if same {
                 DropPhase::Over
@@ -755,27 +819,140 @@ impl Scene {
                 DropPhase::Enter
             },
             p,
-            &o.data,
+            DragView {
+                allowed: o.effective(),
+                modifiers: self.devices.modifiers,
+                suggested: o.effective().suggest(self.devices.modifiers),
+                offer: o,
+                readable: false,
+            },
         );
-        self.devices.target = Some((h, o.clone(), p, ok));
+        self.devices.target = Some((h, o.clone(), p));
         self.dirty = true;
-        ok
+        ok.filter(|&effect| o.effective().allows(effect))
     }
     /// Recheck the release position and deliver at most one Drop.
     pub fn drop_offer(&mut self, o: &DragOffer, p: [i32; 2]) -> bool {
-        if !self.drag_over(o, p) {
+        self.drop_offer_effect(o, p).is_some()
+    }
+    /// Re-probe at release. A mismatch or rejection at Drop returns None.
+    pub fn drop_offer_effect(&mut self, o: &DragOffer, p: [i32; 2]) -> Option<DragEffect> {
+        let Some(effect) = self.drag_over_effect(o, p) else {
             self.drag_leave();
-            return false;
-        }
-        let (h, _, _, _) = self.devices.target.take().unwrap();
+            return None;
+        };
+        let (h, _, _) = self.devices.target.take()?;
         self.devices.edge = None;
-        (self.devices.receivers.get_mut(&h).unwrap().1)(DropPhase::Drop, p, &o.data)
+        (self.devices.receivers.get_mut(&h)?.1)(
+            DropPhase::Drop,
+            p,
+            DragView {
+                allowed: o.effective(),
+                modifiers: self.devices.modifiers,
+                suggested: Some(effect),
+                offer: o,
+                readable: true,
+            },
+        )
+        .filter(|&v| v == effect)
+    }
+    /// Before the first target probe, replace the session offer or return true to veto.
+    /// A veto consumes the press without a click or an end notification.
+    pub fn on_drag_start(
+        &mut self,
+        f: impl FnMut(Handle, [i32; 2], &mut DragOffer) -> bool + 'static,
+    ) {
+        let mut f = f;
+        self.on_drag_start_with_modifiers(move |h, p, o, _| f(h, p, o));
+    }
+    /// Replace the start hook. Modifiers are sampled when the drag crosses its threshold.
+    pub fn on_drag_start_with_modifiers(
+        &mut self,
+        f: impl FnMut(Handle, [i32; 2], &mut DragOffer, ActivationModifiers) -> bool + 'static,
+    ) {
+        self.devices.start = Some(Box::new(f));
+    }
+    /// Remove the start hook.
+    pub fn clear_drag_start(&mut self) {
+        self.devices.start = None;
+    }
+    /// Observe subsequent probes, including release, in source client physical pixels.
+    pub fn on_drag_move(&mut self, f: impl FnMut(Handle, [i32; 2]) + 'static) {
+        let mut f = f;
+        self.on_drag_move_with_modifiers(move |h, p, _| f(h, p));
+    }
+    /// Replace the movement hook with a modifier-aware source callback.
+    pub fn on_drag_move_with_modifiers(
+        &mut self,
+        f: impl FnMut(Handle, [i32; 2], ActivationModifiers) + 'static,
+    ) {
+        self.devices.movement = Some(Box::new(f));
+    }
+    /// Remove the movement hook.
+    pub fn clear_drag_move(&mut self) {
+        self.devices.movement = None;
+    }
+    /// Observe completion with the last source point and the receiver's Drop result.
+    /// Cancellation reports false. External offers have no local source.
+    pub fn on_drag_end(&mut self, f: impl FnMut(Handle, [i32; 2], bool) + 'static) {
+        let mut f = f;
+        self.on_drag_end_effect(move |h, p, e| f(h, p, e.is_some()));
+    }
+    /// Replace the boolean end hook with an operation-aware callback.
+    pub fn on_drag_end_effect(
+        &mut self,
+        f: impl FnMut(Handle, [i32; 2], Option<DragEffect>) + 'static,
+    ) {
+        let mut f = f;
+        self.on_drag_end_with_modifiers(move |h, p, e, _| f(h, p, e));
+    }
+    /// Replace the end hook. Cancellation uses the last sampled source modifiers.
+    pub fn on_drag_end_with_modifiers(
+        &mut self,
+        f: impl FnMut(Handle, [i32; 2], Option<DragEffect>, ActivationModifiers) + 'static,
+    ) {
+        self.devices.end = Some(Box::new(f));
+    }
+    /// Clear the shared end hook.
+    pub fn clear_drag_end_effect(&mut self) {
+        self.clear_drag_end();
+    }
+    #[cfg(feature = "window")]
+    pub(crate) fn drag_generation(&self) -> u64 {
+        self.devices.generation
+    }
+    /// Remove the end hook.
+    pub fn clear_drag_end(&mut self) {
+        self.devices.end = None;
+    }
+    pub(crate) fn move_drag_source(
+        &mut self,
+        point: Option<[i32; 2]>,
+        modifiers: ActivationModifiers,
+    ) {
+        if let Some((h, _, p)) = &mut self.devices.dragging {
+            if let Some(point) = point {
+                *p = point;
+            }
+            self.devices.source_modifiers = modifiers;
+            if let Some(f) = &mut self.devices.movement {
+                f(*h, *p, modifiers);
+            }
+        }
+    }
+    pub(crate) fn finish_drag_source(&mut self, accepted: Option<DragEffect>) {
+        if let Some((h, _, p)) = self.devices.dragging.take() {
+            self.dirty = true;
+            if let Some(f) = &mut self.devices.end {
+                f(h, p, accepted, self.devices.source_modifiers);
+            }
+        }
     }
     /// End a source session without synthesizing an activation.
     pub fn cancel_drag(&mut self) {
         self.drag_leave();
         self.devices.pending = None;
-        self.devices.dragging = None;
+        self.finish_drag_source(None);
     }
     pub(super) fn device_edge(&mut self, e: Input, now: clock::Instant) -> bool {
         match e {
@@ -804,6 +981,9 @@ impl Scene {
                 return consumed;
             }
             Input::Down(x, y) => {
+                if self.drag_offer().is_some() {
+                    self.cancel_drag();
+                }
                 let p = [x, y];
                 let hit = if self.devices.sources.is_empty()
                     && self.devices.selection.enabled.is_empty()
@@ -823,8 +1003,10 @@ impl Scene {
                 self.devices.pending = None;
                 self.devices.edge = None;
                 self.devices.selection.anchor = None;
-                if let Some((_, offer)) = self.devices.dragging.take() {
-                    self.drop_offer(&offer, [x, y]);
+                if let Some(offer) = self.drag_offer().cloned() {
+                    self.move_drag_source(Some([x, y]), self.devices.modifiers);
+                    let accepted = self.drop_offer_effect(&offer, [x, y]);
+                    self.finish_drag_source(accepted);
                     return true;
                 }
             }
@@ -835,13 +1017,25 @@ impl Scene {
     pub(super) fn devices_move(&mut self, p: [i32; 2]) -> bool {
         if let Some((h, start)) = self.devices.pending
             && (0..2).any(|i| p[i].abs_diff(start[i]) as f32 >= 4. * self.scale)
-            && let Some((_, o)) = self.devices.sources.get(&h).cloned()
+            && let Some((_, mut o)) = self.devices.sources.get(&h).cloned()
         {
             self.devices.pending = None;
             self.cancel_pointer_press();
             self.clear_text_selection();
-            self.devices.dragging = Some((h, o));
             self.dirty = true;
+            self.devices.source_modifiers = self.devices.modifiers;
+            if self
+                .devices
+                .start
+                .as_mut()
+                .is_some_and(|f| f(h, p, &mut o, self.devices.source_modifiers))
+            {
+                return true;
+            }
+            self.devices.generation = self.devices.generation.wrapping_add(1);
+            self.devices.dragging = Some((h, o, p));
+        } else {
+            self.move_drag_source(Some(p), self.devices.modifiers);
         }
         if let Some(o) = self.drag_offer().cloned() {
             self.drag_over(&o, p);
@@ -939,5 +1133,18 @@ impl Scene {
         }
         self.devices.edge = Some((h, p, now));
         true
+    }
+}
+
+// Scene teardown can bypass explicit source removal. Do not call user code
+// while unwinding a panic from an event handler.
+impl Drop for Devices {
+    fn drop(&mut self) {
+        if !std::thread::panicking()
+            && let Some((h, _, point)) = self.dragging.take()
+            && let Some(end) = &mut self.end
+        {
+            end(h, point, None, self.source_modifiers);
+        }
     }
 }

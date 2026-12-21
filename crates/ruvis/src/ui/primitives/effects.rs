@@ -220,33 +220,7 @@ pub(in crate::ui) fn apply(
                 return;
             }
             let original = layer.clone();
-            let color = rgba(ink, accent);
-            let w = layer.width() as i32;
-            let h = layer.height() as i32;
-            let dx = (x * scale).round() as i32;
-            let dy = (y * scale).round() as i32;
-            layer.data_mut().fill(0);
-            for (i, pixel) in layer
-                .data_mut()
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
-                let x = i as i32 % w - dx;
-                let y = i as i32 / w - dy;
-                if (0..w).contains(&x) && (0..h).contains(&y) {
-                    let a = (original.data()[4 * (y * w + x) as usize + 3] as u32
-                        * color[3] as u32
-                        + 127)
-                        / 255;
-                    for k in 0..3 {
-                        pixel[k] = ((a * color[k] as u32 + 127) / 255) as u8
-                    }
-                    pixel[3] = a as u8
-                }
-            }
-            gaussian(layer, sigma);
+            shadow_only(layer, &original, [x, y], r, ink, scale, accent);
             layer.draw_pixmap(
                 0,
                 0,
@@ -361,4 +335,41 @@ fn small_gaussian_quantizes_once() {
     }
     gaussian(&mut image, 0.5);
     assert_eq!(&image.data()[80..84], &[61, 128, 15, 203]);
+}
+
+pub(in crate::ui) fn shadow_only(
+    layer: &mut Pixmap,
+    original: &Pixmap,
+    [x, y]: [f32; 2],
+    r: f32,
+    ink: Ink,
+    scale: f32,
+    accent: u32,
+) {
+    let sigma = r * scale * 0.5;
+    let color = rgba(ink, accent);
+    let w = layer.width() as i32;
+    let h = layer.height() as i32;
+    let dx = ((x * scale).round() as i32).clamp(-w, w);
+    let dy = ((y * scale).round() as i32).clamp(-h, h);
+    layer.data_mut().fill(0);
+    for (i, pixel) in layer
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let x = i as i32 % w - dx;
+        let y = i as i32 / w - dy;
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            let a = (original.data()[4 * (y * w + x) as usize + 3] as u32 * color[3] as u32 + 127)
+                / 255;
+            for k in 0..3 {
+                pixel[k] = ((a * color[k] as u32 + 127) / 255) as u8
+            }
+            pixel[3] = a as u8
+        }
+    }
+    gaussian(layer, sigma);
 }

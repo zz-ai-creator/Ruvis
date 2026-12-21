@@ -244,10 +244,13 @@ impl Scene {
     }
     /// Close the top overlay and its contiguous independent ancestors.
     pub fn dismiss_chain(&mut self) -> usize {
+        self.dismiss_chain_with(PopupCloseReason::Dismiss)
+    }
+    pub(super) fn dismiss_chain_with(&mut self, reason: PopupCloseReason) -> usize {
         let mut count = 0;
         loop {
             let parent = self.popup_parent();
-            if !self.dismiss() {
+            if !self.dismiss_with(reason) {
                 break;
             }
             count += 1;
@@ -550,7 +553,7 @@ impl Scene {
         if !restore {
             p.restore = None;
         }
-        self.dismiss();
+        self.dismiss_with(PopupCloseReason::Outside);
         restore
     }
     /// Topmost overlay.
@@ -559,8 +562,11 @@ impl Scene {
     }
     /// Dismiss the overlay and recover keyboard focus.
     pub fn dismiss(&mut self) -> bool {
+        self.dismiss_with(PopupCloseReason::Dismiss)
+    }
+    pub(super) fn dismiss_with(&mut self, reason: PopupCloseReason) -> bool {
         if let Some(h) = self.active_popup() {
-            self.remove(h).is_ok()
+            self.remove_with_reason(h, reason).is_ok()
         } else {
             false
         }
@@ -584,7 +590,7 @@ impl Scene {
         }
         false
     }
-    pub(super) fn close_scope(&mut self, h: Handle) {
+    pub(super) fn close_scope(&mut self, h: Handle) -> bool {
         if self.hint.as_ref().is_some_and(|p| p.owner == h) {
             self.dismiss_hint();
         }
@@ -605,17 +611,19 @@ impl Scene {
                 })
                 .map(|p| p.root)
             {
-                self.remove(child).unwrap();
+                self.remove_with_reason(child, PopupCloseReason::OwnerRemoved)
+                    .unwrap();
             }
         }
         while let Some(p) = self.popup.iter().find(|p| p.owner == h) {
             let root = p.root;
-            self.remove(root).unwrap();
+            self.remove_with_reason(root, PopupCloseReason::OwnerRemoved)
+                .unwrap();
         }
         if let Some(i) = self.popup.iter().position(|p| p.root == h) {
             let p = self.popup.remove(i);
             if i != self.popup.len() {
-                return;
+                return true;
             }
             self.capture_control(None);
             let restore = if self.clear_on_dismiss == Some(h) && !self.popup.iter().any(|p| p.modal)
@@ -629,8 +637,10 @@ impl Scene {
                     .then_some(h)
                     .or_else(|| self.eligible(p.owner).then_some(p.owner))
             });
-            self.focus_control(focus)
+            self.focus_control(focus);
+            return true;
         }
+        false
     }
     pub(super) fn outside(&self, x: i32, y: i32) -> bool {
         let Some(p) = self.popup.last() else {
@@ -640,5 +650,61 @@ impl Scene {
             && !self.contains_pixel(p.root, x, y)
             && !(p.anchored_height.is_some() && self.hit_test(x, y) == Some(p.owner))
             && !(p.independent.is_some() && !p.modal && self.contains_pixel(p.owner, x, y))
+    }
+}
+
+/// Cause of a completed popup disposal. Hints have their own lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupCloseReason {
+    /// An unconsumed cancel command reached the topmost popup.
+    Cancel,
+    /// Explicit dismiss or dismiss_chain.
+    Dismiss,
+    /// Direct removal of the popup root.
+    Removed,
+    /// Disposal of an owner or enclosing popup.
+    OwnerRemoved,
+    /// Pointer press outside an anchored popup.
+    Outside,
+    /// Sequential focus navigation closed the overlay.
+    Tab,
+    /// Focus loss dismissed a non-viewport overlay.
+    Blur,
+}
+type CancelRequest = Box<dyn FnMut(&Scene, Handle) -> bool>;
+#[derive(Default)]
+pub(super) struct PopupEvents {
+    request: Option<CancelRequest>,
+    pub(super) closed: Option<Box<dyn FnMut(Handle, PopupCloseReason)>>,
+}
+impl Scene {
+    /// Observe the topmost popup before the default Input::Cancel dismissal.
+    /// Return true to consume the request and keep the popup open.
+    pub fn on_popup_cancel_request(&mut self, f: impl FnMut(&Scene, Handle) -> bool + 'static) {
+        self.popup_events.request = Some(Box::new(f));
+    }
+    /// Remove the cancel observer without changing the close observer.
+    pub fn clear_popup_cancel_request(&mut self) {
+        self.popup_events.request = None;
+    }
+    /// Observe each retired popup root after disposal. Dependent popups notify first.
+    /// The handle is an identity token only and is no longer live.
+    pub fn on_popup_closed(&mut self, f: impl FnMut(Handle, PopupCloseReason) + 'static) {
+        self.popup_events.closed = Some(Box::new(f));
+    }
+    /// Remove the close observer without changing cancel handling.
+    pub fn clear_popup_closed(&mut self) {
+        self.popup_events.closed = None;
+    }
+    pub(super) fn request_popup_cancel(&mut self) {
+        let Some(h) = self.active_popup() else { return };
+        if let Some(mut f) = self.popup_events.request.take() {
+            let prevent = f(self, h);
+            self.popup_events.request = Some(f);
+            if prevent {
+                return;
+            }
+        }
+        self.dismiss_with(PopupCloseReason::Cancel);
     }
 }

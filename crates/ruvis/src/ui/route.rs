@@ -112,6 +112,12 @@ impl Scene {
         {
             return false;
         }
+        if self.preview_key(target, event, code) {
+            if !event.pressed && matches!(event.key.as_str(), "Space" | " ") {
+                self.cancel_space();
+            }
+            return true;
+        }
         if event.key == "Escape" {
             if event.pressed && self.drag_offer().is_some() {
                 self.cancel_drag();
@@ -189,7 +195,7 @@ impl Scene {
                 | Gesture::Drag(..)
                 | Gesture::Drop(..)
                 | Gesture::Cancel
-        ) && self.pointer_group(target);
+        ) && self.activatable(target);
         if target != self.root()
             && (!(group || self.eligible(target)) || self.nodes[&target.1].disabled)
         {

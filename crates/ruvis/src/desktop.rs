@@ -17,6 +17,8 @@ pub use windows::{
     CloseDecision, DesktopEvent, MonitorInfo, WindowCommand, WindowSpec, WindowState, run_windows,
     run_windows_with_events,
 };
+mod picker;
+pub use picker::{FilePickRequest, FilePickResult};
 mod devices;
 mod edit;
 use crate::ui::{Change, Handle, Input, Scene, Stats};
@@ -44,6 +46,7 @@ impl From<platform_access::Event> for Message {
     }
 }
 enum Message {
+    Pick(picker::Job),
     RequestRedraw,
     Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
     Target(usize, Box<Message>),
@@ -250,9 +253,10 @@ struct Host<F, G> {
     activate: G,
     last_cursor: Option<crate::ui::Cursor>,
     cursor: Option<(i32, i32)>,
+    cursor_exact: Option<[f64; 2]>,
     modifiers: winit::keyboard::ModifiersState,
     #[cfg(feature = "clipboard")]
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<SystemClipboard>,
     ime_allowed: bool,
     title: String,
     scene: Scene,
@@ -266,11 +270,78 @@ struct Host<F, G> {
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
     window: Option<Arc<Window>>,
     wake: Wake,
+    picker_busy: std::sync::Weak<()>,
     before_render: Box<dyn FnMut(&mut Scene)>,
     callback: F,
     error: Option<String>,
 }
 impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
+    fn input_modifiers(&self) -> crate::ui::ActivationModifiers {
+        let m = self.modifiers;
+        crate::ui::ActivationModifiers {
+            shift: m.shift_key(),
+            ctrl: m.control_key(),
+            alt: m.alt_key(),
+            meta: m.super_key(),
+        }
+    }
+    fn preview_mouse(&mut self, event: &WindowEvent) -> bool {
+        use crate::ui::{Contact, PointerDevice, PointerPhase};
+        let modifiers = self.input_modifiers();
+        let (x, y) = self.cursor.unwrap_or((-1, -1));
+        let point = self.cursor_exact.unwrap_or([x as f64, y as f64]);
+        let (position, phase, button) = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
+                ([position.x, position.y], PointerPhase::Move, -1)
+            }
+            WindowEvent::MouseInput { button, state, .. } => {
+                let phase = if *state == ElementState::Pressed {
+                    PointerPhase::Start
+                } else {
+                    PointerPhase::End
+                };
+                let b = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Middle => 1,
+                    MouseButton::Right => 2,
+                    MouseButton::Back => 3,
+                    MouseButton::Forward => 4,
+                    MouseButton::Other(n) => i16::try_from(*n).unwrap_or(i16::MAX),
+                };
+                (point, phase, b)
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                use winit::event::MouseScrollDelta::*;
+                let (delta, lines) = match delta {
+                    LineDelta(x, y) => ([-f64::from(*x), -f64::from(*y)], true),
+                    PixelDelta(p) => ([-p.x, -p.y], false),
+                };
+                return self.scene.preview_wheel(point, delta, lines, modifiers);
+            }
+            _ => return false,
+        };
+        let prevent = self.scene.preview_pointer(
+            Contact {
+                id: u64::MAX,
+                position,
+                phase,
+                device: PointerDevice::Mouse,
+                pressure: None,
+                tilt: None,
+            },
+            button,
+            modifiers,
+        );
+        if prevent
+            && button == 0
+            && phase == PointerPhase::End
+            && !self.scene.desktop_mouse(PointerPhase::Cancel, x, y)
+        {
+            self.scene.cancel_pointer_action();
+        }
+        prevent
+    }
     fn route_native(&mut self, input: Input) {
         let m = self.modifiers;
         self.route_modified(
@@ -333,6 +404,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 self.wake.0.clone(),
             ));
         }
+        #[cfg(windows)]
+        {
+            ruvis_surface_win::watch_environment(window.as_ref());
+            self.scene.refresh_environment(true);
+        }
         window.set_visible(true);
         let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
         self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
@@ -393,6 +469,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         if core::mem::take(&mut self.visibility.resample) {
             self.scene.tick(started);
         }
+        #[cfg(windows)]
+        self.scene.refresh_environment(false);
         (self.before_render)(&mut self.scene);
         #[cfg(all(
             feature = "gles",
@@ -632,6 +710,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     }
                 }
             }
+            Message::Pick(job) => job.start(self.window.as_ref(), &mut self.picker_busy),
             Message::RequestRedraw => {
                 if let Some(window) = &self.window {
                     window.request_redraw()
@@ -666,10 +745,45 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         if self.window.as_ref().map(|w| w.id()) != Some(id) {
             return;
         }
+        match &event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_exact = Some([position.x, position.y])
+            }
+            WindowEvent::CursorLeft { .. } => self.cursor_exact = None,
+            _ => {}
+        }
+        let origin = match &event {
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::Touch(_)
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::Focused(_)
+            | WindowEvent::Ime(_) => self
+                .window
+                .as_ref()
+                .and_then(|w| w.inner_position().ok())
+                .map(|p| [p.x, p.y]),
+            _ => None,
+        };
+        self.scene.set_event_screen_origin(origin);
+        self.dispatch_event(e, event);
+        self.scene.set_event_screen_origin(None);
+    }
+}
+impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
+    fn dispatch_event(&mut self, e: &ActiveEventLoop, event: WindowEvent) {
         #[cfg(not(windows))]
         #[cfg(feature = "accessibility")]
         if let Some(a) = &mut self.adapter {
             a.process_event(self.window.as_ref().unwrap(), &event);
+        }
+        if self.scene.has_raw_input() && self.preview_mouse(&event) {
+            self.window.as_ref().unwrap().request_redraw();
+            return;
         }
         match event {
             WindowEvent::ThemeChanged(theme) => {
@@ -678,6 +792,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             }
             WindowEvent::Focused(false) => {
                 self.modifiers = Default::default();
+                self.scene.set_drag_modifiers(Default::default());
                 self.route(Input::Blur);
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -733,6 +848,22 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     pressure: t.force.map(|f| f.normalized().clamp(0., 1.) as f32),
                     tilt: None,
                 };
+                if self.scene.preview_pointer(
+                    sample,
+                    if phase == PointerPhase::Move { -1 } else { 0 },
+                    self.input_modifiers(),
+                ) {
+                    if matches!(phase, PointerPhase::End | PointerPhase::Cancel)
+                        && self.scene.contact(sample.id).is_some()
+                    {
+                        let _ = self.scene.dispatch_contact(Contact {
+                            phase: PointerPhase::Cancel,
+                            ..sample
+                        });
+                    }
+                    self.window.as_ref().unwrap().request_redraw();
+                    return;
+                }
                 if let Ok(Some(h)) = self.scene.dispatch_contact(sample)
                     && self.scene.editor(h).is_none()
                 {
@@ -809,6 +940,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
+                self.scene.set_drag_modifiers(self.input_modifiers());
             }
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::KeyboardInput {
@@ -937,6 +1069,7 @@ fn run_frame_loop(
         activate,
         last_cursor: None,
         cursor: None,
+        cursor_exact: None,
         modifiers: Default::default(),
         #[cfg(feature = "clipboard")]
         clipboard: None,
@@ -955,6 +1088,7 @@ fn run_frame_loop(
         surface: None,
         window: None,
         wake: Wake(events.create_proxy(), None),
+        picker_busy: Default::default(),
         before_render: Box::new(before_render),
         callback: on_present,
         error: None,

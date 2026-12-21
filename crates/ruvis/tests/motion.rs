@@ -456,3 +456,238 @@ fn windows_click_thresholds_reach_the_default_router() {
         assert_eq!(seen.get(), expected);
     }
 }
+
+#[test]
+fn raw_preview_capture_and_button_chords() {
+    use ruvis::ui::{Contact, PointerDevice::Mouse, PointerPhase::*, RawInput, RawReply};
+    let mut s = Scene::new(200, 125, 1.25).unwrap();
+    let root = s.root();
+    let a = s.append(root, fixed(50., 50.), row(0)).unwrap();
+    s.render().unwrap();
+    let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.on_raw_input(move |sc, event| {
+        assert_eq!(sc.scale_factor(), 1.25);
+        out.borrow_mut().push(event.clone());
+        RawReply {
+            prevent_default: true,
+            capture: matches!(
+                event,
+                RawInput::Pointer {
+                    buttons: 1,
+                    button: 0,
+                    ..
+                }
+            )
+            .then_some(Some(a)),
+        }
+    });
+    let c = Contact {
+        id: u64::MAX,
+        phase: Start,
+        position: [1.5, 2.5],
+        pressure: None,
+        tilt: None,
+        device: Mouse,
+    };
+    let id = c.id;
+    assert!(s.preview_pointer(c, 0, Default::default()));
+    assert!(
+        matches!(log.borrow()[0],RawInput::Pointer{hit:Some(h),buttons:1,is_primary:true,..} if h==a)
+    );
+    assert!(s.preview_pointer(
+        Contact {
+            position: [201., 2.],
+            ..c
+        },
+        2,
+        Default::default()
+    ));
+    assert!(
+        matches!(log.borrow()[2],RawInput::Pointer{hit:None,target:Some(h),buttons:3,..} if h==a)
+    );
+    s.preview_pointer(Contact { phase: End, ..c }, 0, Default::default());
+    assert_eq!(s.pointer_capture(id), Some(a));
+    s.set_pointer_capture(id, Some(root)).unwrap();
+    s.preview_pointer(Contact { phase: End, ..c }, 2, Default::default());
+    assert_eq!(s.pointer_capture(id), None);
+    assert!(s.set_pointer_capture(id, Some(a)).is_err());
+    let edges: Vec<_> = log
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            RawInput::Capture { target, gained, .. } => Some((*target, *gained)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edges, [(a, true), (a, false), (root, true), (root, false)]);
+}
+
+#[test]
+fn raw_touch_removal_blur_and_keyboard_default() {
+    use ruvis::ui::*;
+    let mut s = Scene::new(160, 100, 1.).unwrap();
+    let root = s.root();
+    let a = viewport(&mut s);
+    s.render().unwrap();
+    s.on_key(root, |_, _| panic!("legacy key should be cancelled"))
+        .unwrap();
+    let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.on_raw_input(move |_, e| {
+        out.borrow_mut().push(e.clone());
+        RawReply {
+            prevent_default: true,
+            ..Default::default()
+        }
+    });
+    assert!(s.route_physical_key(
+        &KeyInput {
+            pressed: true,
+            key: "Tab".into(),
+            ..Default::default()
+        },
+        Some("Tab")
+    ));
+    assert!(s.preview_wheel([2., 3.], [4., 5.], true, Default::default()));
+    for (id, h) in [(1, a), (2, root)] {
+        s.preview_pointer(
+            Contact {
+                id,
+                phase: PointerPhase::Start,
+                position: [5., 8.],
+                device: PointerDevice::Touch,
+                pressure: None,
+                tilt: None,
+            },
+            0,
+            Default::default(),
+        );
+        s.set_pointer_capture(id, Some(h)).unwrap();
+    }
+    assert!(matches!(
+        log.borrow()[4],
+        RawInput::Pointer {
+            is_primary: false,
+            ..
+        }
+    ));
+    s.remove(a).unwrap();
+    assert_eq!(s.pointer_capture(1), None);
+    assert_eq!(s.pointer_capture(2), Some(root));
+    s.dispatch(Input::Blur);
+    assert_eq!(s.pointer_capture(2), None);
+    assert_eq!(
+        log.borrow()
+            .iter()
+            .filter(|e| matches!(
+                e,
+                RawInput::Pointer {
+                    contact: Contact {
+                        phase: PointerPhase::Cancel,
+                        ..
+                    },
+                    ..
+                }
+            ))
+            .count(),
+        2
+    );
+    s.clear_raw_input();
+    assert!(!s.preview_wheel([0.; 2], [0.; 2], false, Default::default()));
+}
+
+#[test]
+fn settled_scroll_reschedules_and_unsubscribes() {
+    let mut s = Scene::new(160, 100, 1.).unwrap();
+    let t = Instant::now();
+    let at = |n| t + Duration::from_millis(n);
+    s.set_clock_time(Some(t));
+    let h = viewport(&mut s);
+    s.virtual_list(h, 100, 20., row).unwrap();
+    s.render().unwrap();
+    let got = Rc::new(Cell::new(None));
+    let out = got.clone();
+    let listener = s.listen_scroll_end(h, move |e| out.set(Some(e))).unwrap();
+    s.scroll_to(h, 10.).unwrap();
+    s.render().unwrap();
+    s.tick(at(90));
+    s.scroll_to(h, 20.).unwrap();
+    s.render().unwrap();
+    s.tick(at(209));
+    assert!(got.get().is_none());
+    s.tick(at(210));
+    let c = got.take().unwrap();
+    assert_eq!(c.previous, [0., 0.]);
+    assert_eq!(c.offset, [0., 20.]);
+    s.scroll_to(h, 30.).unwrap();
+    s.render().unwrap();
+    assert!(s.unlisten(listener));
+    s.tick(at(400));
+    assert!(got.get().is_none());
+}
+
+#[test]
+fn edit_preview_reports_committed_change_and_ime_cancellation() {
+    use ruvis::ui::{Edit, EditOutcome::*};
+    let mut s = Scene::new(160, 100, 1.).unwrap();
+    let h = viewport(&mut s);
+    s.text_field(h, "field", "").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = events.clone();
+    s.on_edit_preview(move |sc, target, cmd| {
+        assert_eq!(target, h);
+        if matches!(cmd, Edit::Commit(_)) {
+            assert!(sc.editor(h).unwrap().composing());
+        }
+        matches!(cmd, Edit::Commit(_) | Edit::Preedit(..) | Edit::Paste(_))
+    });
+    s.on_edit_result(move |sc, target, _, result| {
+        assert_eq!(target, h);
+        if result == Prevented {
+            assert!(!sc.editor(h).unwrap().composing());
+        }
+        out.borrow_mut().push(result);
+    });
+    s.edit(Edit::Backspace);
+    s.edit(Edit::Type("A".into()));
+    s.edit(Edit::Paste("B".into()));
+    s.edit(Edit::Preedit("文".into(), None));
+    s.edit(Edit::Commit("文".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "A");
+    s.clear_edit_preview();
+    s.edit(Edit::Commit("文".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "A文");
+    s.set_editor_read_only(h, true).unwrap();
+    s.edit(Edit::Delete);
+    s.clear_edit_result();
+    s.edit(Edit::All);
+    assert_eq!(
+        *events.borrow(),
+        [
+            Unchanged, Changed, Prevented, Unchanged, Prevented, Changed, ReadOnly
+        ]
+    );
+}
+
+#[test]
+fn pointer_cancel_preserves_popup_and_its_keyboard_focus() {
+    let mut s = Scene::new(360, 240, 1.).unwrap();
+    let owner = viewport(&mut s);
+    s.control(owner, "Owner", Role::Button).unwrap();
+    s.render().unwrap();
+    let menu = s.popup(owner, 100., 60., row(5)).unwrap();
+    let item = s.append(menu, fixed(100., 30.), row(1)).unwrap();
+    s.control(item, "Item", Role::Button).unwrap();
+    s.render().unwrap();
+    let [x, y, _, _] = s.bounds(item).unwrap().unwrap().edges();
+    s.dispatch(Input::Down(x + 1, y + 1));
+    assert_eq!(s.captured(), Some(item));
+    s.cancel_pointer_action();
+    assert_eq!(s.active_popup(), Some(menu));
+    assert_eq!(s.captured(), None);
+    assert_eq!(s.focused(), Some(item));
+    assert_eq!(s.dispatch(Input::Up(x + 1, y + 1)), None);
+}

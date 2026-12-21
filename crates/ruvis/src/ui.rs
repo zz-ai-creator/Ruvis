@@ -31,7 +31,7 @@ pub use layers::*;
 mod foundation;
 pub use foundation::*;
 mod popup;
-pub use popup::{HintOptions, OverlayOptions, OverlayPlacement};
+pub use popup::{HintOptions, OverlayOptions, OverlayPlacement, PopupCloseReason};
 #[cfg(feature = "authoring")]
 pub mod authoring;
 /// Immediate two-dimensional drawing on an owned pixel buffer.
@@ -57,6 +57,8 @@ pub use surface::{
 };
 #[cfg(all(feature = "texture-d3d11", windows))]
 pub use texture_surface::*;
+mod preview;
+pub use preview::*;
 mod callbacks;
 mod grid;
 pub use callbacks::*;
@@ -85,7 +87,14 @@ mod edit;
 mod input;
 mod selection;
 pub use devices::*;
+mod environment;
+pub use environment::*;
+mod intersection;
+pub use intersection::IntersectionGeometry;
+mod drag_effects;
+pub use drag_effects::*;
 pub use edit::{Edit, Editor};
+pub use selection::{SelectionChange, SelectionSnapshot};
 mod backend;
 mod flow;
 #[cfg(any(
@@ -117,7 +126,8 @@ mod paint;
 mod runs;
 mod text;
 pub use input::{
-    ActivationModifiers, AriaCurrent, Input, InputModality, Role, SpinValue, TabBoundary,
+    ActivationModifiers, AriaCurrent, Input, InputModality, Role, SliderRequest, SliderValue,
+    SpinValue, TabBoundary,
 };
 pub use paint::TextMetrics;
 pub use runs::TextRun;
@@ -386,8 +396,21 @@ pub struct Stats {
     /// Disjoint presentation regions, in physical pixels.
     pub regions: Vec<Rect>,
 }
+/// Untransformed geometry from a completed layout, independent of paint visibility.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutBoxes {
+    /// Logical border-box width and height.
+    pub border_size: [f32; 2],
+    /// Content x and y relative to the padding edge, then logical width and height.
+    pub content_rect: [f32; 4],
+    /// Difference of independently snapped content edges in physical pixels.
+    pub device_content_size: [u32; 2],
+}
+
 struct Node {
     grid_box: Option<Box<grid::GridBox>>,
+    pointer_excluded: bool,
+    has_layout_box: bool,
     // A full walk saw an empty clip throughout this branch. Every node in a
     // certified branch carries this bit, so invalidation can stop at a gap.
     clipped_branch: bool,
@@ -417,7 +440,8 @@ struct Node {
     z_index: i32,
     ordered_children: usize,
     decoration: Decoration,
-    typography: Option<std::rc::Rc<Typography>>,
+    typography: Option<std::rc::Rc<Shaping>>,
+    text_shadows: Option<Box<[Shadow]>>,
     text_style: TextStyle,
     runs: Vec<TextRun>,
     flow: Option<flow::Flow>,
@@ -571,6 +595,8 @@ impl Node {
     }
     fn new(visual: Visual) -> Self {
         Self {
+            pointer_excluded: false,
+            has_layout_box: false,
             clipped_branch: false,
             tracks: [None; 6],
             layer_density: 1,
@@ -600,6 +626,7 @@ impl Node {
             editor: None,
             decoration: Default::default(),
             typography: None,
+            text_shadows: None,
             text_style: Default::default(),
             runs: Vec::new(),
             flow: None,
@@ -649,8 +676,10 @@ pub struct Scene {
     ))]
     gpu_budget: gpu::GpuBudget,
     wrapped: std::collections::HashSet<NodeId>,
+    preview: preview::Preview,
     callbacks: callbacks::Callbacks,
     router: route::Router,
+    environment: environment::State,
     appearance: Appearance,
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
@@ -658,6 +687,7 @@ pub struct Scene {
     motions: motion::Motions,
     popup: Vec<popup::Popup>,
     hint: Option<popup::Popup>,
+    popup_events: popup::PopupEvents,
     hint_closed: Option<Box<dyn FnMut(Handle)>>,
     hint_escape: bool,
     clear_on_dismiss: Option<Handle>,
@@ -677,6 +707,7 @@ pub struct Scene {
     list: Vec<Draw>,
     width: u32,
     height: u32,
+    layout_scale: f32,
     scale: f32,
     render_timing: bool,
     paint_only_updates: bool,
@@ -733,6 +764,7 @@ impl Scene {
             surfaces: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             trace: Default::default(),
+            environment: Default::default(),
             appearance: Default::default(),
             input: Default::default(),
             effects: Default::default(),
@@ -740,9 +772,11 @@ impl Scene {
             motions: Default::default(),
             popup: Vec::new(),
             hint: None,
+            popup_events: Default::default(),
             hint_closed: None,
             hint_escape: false,
             clear_on_dismiss: None,
+            preview: Default::default(),
             callbacks: Default::default(),
             router: Default::default(),
             grids: Default::default(),
@@ -756,6 +790,7 @@ impl Scene {
             list: Vec::new(),
             width: 0,
             height: 0,
+            layout_scale: 1.,
             scale: 1.,
             render_timing: false,
             paint_only_updates: true,
@@ -864,6 +899,13 @@ impl Scene {
         self.record(Event::Mount(h));
         Ok(h)
     }
+    /// Immediate layout parent, including anonymous and accessibility-hidden nodes.
+    /// Returns None for the root, a stale handle or a handle from another scene.
+    pub fn node_parent(&self, h: Handle) -> Option<Handle> {
+        self.check(h).ok()?;
+        self.layout.parent(h.1).map(|id| Handle(self.id, id))
+    }
+
     /// Direct children in layout order, for a parent with application-owned order.
     /// Virtual lists and the scene root while hosting floating layers are excluded.
     pub fn child_order(&self, parent: Handle) -> Result<impl Iterator<Item = Handle> + '_, Error> {
@@ -930,6 +972,9 @@ impl Scene {
 
     /// Dispose a subtree, invalidate its previous bounds and retire every handle.
     pub fn remove(&mut self, h: Handle) -> Result<(), Error> {
+        self.remove_with_reason(h, PopupCloseReason::Removed)
+    }
+    fn remove_with_reason(&mut self, h: Handle, reason: PopupCloseReason) -> Result<(), Error> {
         self.check(h)?;
         if h.1 == self.root {
             return Err(Error::Invalid);
@@ -943,13 +988,17 @@ impl Scene {
         }
         self.wake_branch(h.1);
         self.set_z_index(h, 0)?;
-        self.close_scope(h);
+        let closed = self.close_scope(h);
         self.retire_devices(h);
         if self.effects.remove(&h).is_some() {
             self.invalidate_layers();
         }
         self.clocks.retire(h);
-        self.motions.retire(h);
+        if self.motions.observed(h) {
+            self.motions.retire(h, self.clock_now());
+        } else {
+            self.motions.retire_silent(h);
+        }
         #[cfg(all(feature = "texture-d3d11", windows))]
         self.textures.remove(&h);
         self.surfaces.remove(&h);
@@ -958,15 +1007,22 @@ impl Scene {
             self.grid_drag = None;
         }
         self.rows.remove(&h);
+        self.release_raw_owner(h);
         self.callbacks.remove(h);
         self.scrolls.remove(&h);
         for child in self.layout.children(h.1).unwrap() {
             self.remove(Handle(self.id, child))?
         }
         self.clear_route(h);
+        if self.nodes[&h.1].editor.is_some() {
+            self.retiring_field(h);
+        }
         self.forget(h);
         self.wrapped.remove(&h.1);
         let removed = self.nodes.remove(&h.1).unwrap();
+        if removed.editor.is_some() {
+            self.sync_selection(h);
+        }
         if let Some(rect) = removed.shadow_clip {
             self.damage.invalidate(rect)
         }
@@ -976,6 +1032,9 @@ impl Scene {
         self.layout.remove(h.1).unwrap();
         self.lifecycle[1] = self.lifecycle[1].wrapping_add(1);
         self.record(Event::Dispose(h));
+        if closed && let Some(f) = &mut self.popup_events.closed {
+            f(h, reason);
+        }
         if self.active_hint() == Some(h) {
             self.hint = None;
             self.list.retain(|d| self.nodes.contains_key(&d.node.1));
@@ -1044,7 +1103,7 @@ impl Scene {
                     if n.visual == v {
                         continue;
                     }
-                    if n.selected_text.is_some()
+                    if (n.selected_text.is_some() || self.devices.selection.endpoint(h))
                         && !matches!((&n.visual,&v),(Visual::Text(a,..),Visual::Text(b,..)) if a==b)
                     {
                         self.clear_text_selection();
@@ -1125,6 +1184,61 @@ impl Scene {
         }
         Ok(())
     }
+    /// Read the last layout without forcing a pass. Returns None before first
+    /// layout or under display:none. A zero-sized or clipped box remains observable.
+    /// Walks ancestors for the unscrolled pixel phase, ignoring paint transforms.
+    pub fn layout_boxes(&self, h: Handle) -> Result<Option<LayoutBoxes>, Error> {
+        self.check(h)?;
+        let l = self.layout.layout(h.1).unwrap();
+        let mut size = [l.size.width, l.size.height];
+        let mut origin = [0f64; 2];
+        let mut key = h.1;
+        loop {
+            let n = &self.nodes[&key];
+            if !n.has_layout_box {
+                return Ok(None);
+            }
+            let a = self.layout.layout(key).unwrap();
+            let overlay = self.popup.iter().chain(&self.hint).any(|p| p.root.1 == key);
+            let [x, y, w, height] = if overlay || n.grid_box.is_some() {
+                n.layout_bounds
+            } else {
+                [a.location.x, a.location.y, a.size.width, a.size.height]
+            };
+            if key == h.1 {
+                size = [w, height];
+            }
+            origin[0] += f64::from(x);
+            origin[1] += f64::from(y);
+            if overlay {
+                break;
+            }
+            let Some(parent) = self.layout.parent(key) else {
+                break;
+            };
+            key = parent;
+        }
+        let p = l.padding;
+        let b = l.border;
+        let w = (size[0] - p.left - p.right - b.left - b.right - l.scrollbar_size.width).max(0.);
+        let height =
+            (size[1] - p.top - p.bottom - b.top - b.bottom - l.scrollbar_size.height).max(0.);
+        let snap = |start: f64, inset: f32, length: f32| {
+            let x = start + f64::from(inset);
+            let scale = f64::from(self.layout_scale);
+            let edge = |v: f64| (v * scale + 0.5).floor();
+            (edge(x + f64::from(length)) - edge(x)) as u32
+        };
+        Ok(Some(LayoutBoxes {
+            border_size: size,
+            content_rect: [p.left, p.top, w, height],
+            device_content_size: [
+                snap(origin[0], b.left + p.left, w),
+                snap(origin[1], b.top + p.top, height),
+            ],
+        }))
+    }
+
     /// Last visible layout box in absolute logical coordinates [x, y, width, height].
     /// Includes scrolling and popup placement, before transforms and pixel snapping.
     pub fn layout_bounds(&self, h: Handle) -> Result<Option<[f32; 4]>, Error> {
@@ -1427,6 +1541,7 @@ impl Scene {
             n.clip_radius = ratio * l.size.width.min(l.size.height);
         }
         n.paint_shift = paint_shift;
+        n.has_layout_box = self.layout.style(key).unwrap().display != taffy::Display::None;
         n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
         // Outer outlines share the ancestor-clipped overflow and damage path
@@ -1941,6 +2056,7 @@ impl Scene {
             if let Some(t) = phase {
                 stats.reconcile_time += t.elapsed();
             }
+            self.layout_scale = self.scale;
             self.dirty = false;
         }
         Ok(())

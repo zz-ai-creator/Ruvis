@@ -760,7 +760,7 @@ struct MetricEntry {
     text: Box<str>,
     size: f32,
     weight: u16,
-    typography: Option<Rc<Typography>>,
+    typography: Option<Rc<Shaping>>,
     style: TextStyle,
     width: Option<f32>,
     result: LeafMetrics,
@@ -771,7 +771,7 @@ struct Shaped {
     size: f32,
     weight: u16,
     buffer: Rc<Buffer>,
-    typography: Option<Rc<Typography>>,
+    typography: Option<Rc<Shaping>>,
     style: TextStyle,
     width: Option<f32>,
 }
@@ -813,7 +813,7 @@ impl Fonts {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn styled_runs(
         &mut self,
-        typography: &Option<Rc<Typography>>,
+        typography: &Option<Rc<Shaping>>,
         text: &str,
         size: f32,
         weight: u16,
@@ -915,7 +915,7 @@ impl Fonts {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn leaf_metrics(
         &mut self,
-        typography: &Option<Rc<Typography>>,
+        typography: &Option<Rc<Shaping>>,
         text: &str,
         size: f32,
         weight: u16,
@@ -952,6 +952,13 @@ impl Fonts {
             )
                 .hash(&mut h);
             if let Some(t) = typography {
+                t.underline.map(f32::to_bits).hash(&mut h);
+                t.tab
+                    .map(|v| match v {
+                        TabSize::Spaces(x) => (0, x.to_bits()),
+                        TabSize::Length(x) => (1, x.to_bits()),
+                    })
+                    .hash(&mut h);
                 t.letter_spacing.to_bits().hash(&mut h);
                 t.features.hash(&mut h);
                 for (tag, value) in &t.variations {
@@ -1131,6 +1138,10 @@ impl Fonts {
                         }
                     }
                 }
+                let background = node
+                    .text_shadows
+                    .as_ref()
+                    .map(|_| std::mem::replace(&mut layer, Pixmap::new(width, height).unwrap()));
                 draw_aligned(
                     &buffer,
                     |line, y| node.text_origin(line, scale, y),
@@ -1163,6 +1174,37 @@ impl Fonts {
                         }
                     },
                 );
+                if let Some(mut dst) = background {
+                    for shadow in node.text_shadows.iter().flat_map(|v| v.iter()).rev() {
+                        let mut mask = layer.clone();
+                        primitives::effects::shadow_only(
+                            &mut mask,
+                            &layer,
+                            [shadow.x, shadow.y],
+                            shadow.blur,
+                            shadow.color,
+                            scale,
+                            accent,
+                        );
+                        dst.draw_pixmap(
+                            0,
+                            0,
+                            mask.as_ref(),
+                            &Default::default(),
+                            Matrix::identity(),
+                            None,
+                        );
+                    }
+                    dst.draw_pixmap(
+                        0,
+                        0,
+                        layer.as_ref(),
+                        &Default::default(),
+                        Matrix::identity(),
+                        None,
+                    );
+                    layer = dst;
+                }
             }
             Visual::Picture(image) => {
                 let [edges, insets] = node.image_box.as_deref().copied().unwrap_or_default();
@@ -2373,6 +2415,7 @@ impl Scene {
                 && let Visual::Text(_, _, _, ink) = &n.visual
                 && !transformed
                 && n.editor.is_none()
+                && n.text_shadows.is_none()
                 && n.selected_text.is_none()
                 && (alpha(*ink) == 255 || n.runs.is_empty())
             {

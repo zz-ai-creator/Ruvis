@@ -16,9 +16,31 @@
 | multiline | 1 | `text_area`、`Edit::Up/Down`、`place_caret_at` | 折行、选区、组合输入与历史 |
 | scene-collection | 1 | `set_paint_only_updates`、`set_collection_pruning`，默认均开启 | 纯绘制变更可跳过布局，硬裁剪持续为空时可跳过后代收集。保留句柄与布局。开启计时后可查看 `Stats::collected`、`Stats::culled_roots`。 |
 | scroll-xy | 1 | `scroll_axes`、`scroll_xy`、`wheel_xy`、`reveal` | `horizontal_range`、`scrollbars` |
+| raw-input | 1 | `on_raw_input`、`clear_raw_input`、`listen_scroll_end` | 桌面预派发输入法未接管的按键、鼠标、触点和滚轮。嵌入宿主在默认动作前调用 `preview_pointer` 或 `preview_wheel`，主键释放被拦截时调用 `cancel_pointer_action`。捕获只影响逻辑路由。鼠标 ID 为 `u64::MAX`，主、次、中键位分别为 1、2、4。通过 deadline 和 tick 驱动 120 ms 滚动静默检测。 |
+| drag-empty | 1 | `DragOffer::empty`, `DragOffer::effect_allowed`, `DragView::effect_allowed` | 空载荷不声明格式，跳过旧接收器。用 primary() 安全读取可选数据。None 表示尚未设置，实际权限与显式 ALL 相同。 |
+| drag-effects | 1 | `listen_drop_effect`, `on_drag_end_effect`, `set_drag_modifiers` | 同进程拖放使用 `with_formats`，最多 32 种有序格式、总计 16 MiB，预览除外。`DragView::types` 全程可读，`get` 仅在 Drop 可读。Ctrl 建议复制，Shift 移动，Alt 或 Ctrl+Shift 链接。无指定操作时依次选择允许的复制、移动、链接。接收者可协商其他允许的操作。Drop 必须返回释放复核选定的操作，不一致或取消时源端收到 None。旧接收者仍可读取主载荷，仅接受复制。新旧结束回调共用一个槽。离屏宿主在移动和释放前设置拖放修饰键。 |
+| drag-events | 1 | `on_drag_start`, `on_drag_move`, `on_drag_end` | 从命中叶向上取最近注册源，无角色要求，遵守隐藏、禁用和输入作用域限制。任一轴移动达到四个逻辑像素时启动，回调使用源客户区物理坐标。启动返回 true 时取消且不触发点击或结束。替换载荷仅影响本次会话。后续探测含释放前均通知移动。结束仅一次，报告 Drop 实际返回值，取消或源销毁为 false。移除接收者后仍可换目标。跨窗口无法读取窗口原点时保留最近的源坐标。 |
+| popup-events | 1 | `on_popup_cancel_request`, `on_popup_closed` | 仅未被消费的 Input::Cancel 对栈顶弹层发起请求，返回 true 可阻止关闭。每个弹层处置后仅通知一次失效的根句柄和 PopupCloseReason，依赖子层先于所属父层。主动关闭与卸载不触发请求。直接派发 Cancel 的宿主应先处理输入法组合。提示层使用独立回调。 |
+| element-behavior | 1 | `set_focusable`, `set_keyboard_activation` | 焦点资格与键盘默认激活独立。已注册的 Group 可单独获得焦点，使用 set_tab_stop 控制顺序导航。禁止按钮聚焦后仍保留指针和辅助技术激活。 |
+| node-parent | 1 | `node_parent` | 查询直接布局父级，保留匿名及无障碍隐藏节点。根节点、已失效或其他场景的句柄返回 None。 |
+| selection-events | 1 | `on_selection_change`, `editor_selection`, `text_selection` | 快照只含有向 UTF-8 字节端点及组合状态。选区变更后、编辑结果回调前通知。折叠仍保留光标，清空普通选区或卸载编辑器发送 None。注册与首次挂载不重放。 |
+| clipboard-preview | 1 | `on_clipboard_preview`, `dispatch_clipboard` | 仅粘贴成功读取后提供文本。Cancel 消费动作，Write 将复制或剪切替换为单独写入，并取消粘贴。适配器失败返回 Err 并通知 on_clipboard_error。密码框禁止复制和剪切，只读框禁止剪切和粘贴，均在读写前检查。适用于可信菜单命令及桌面快捷键。直接调用 Edit 或 Clipboard 会绕过该钩子。 |
+| activation-preview | 1 | `on_activation_preview`, `clear_activation_preview` | 确认有效释放、键盘激活或显式点击后，回调返回 true 会阻止激活记录和业务回调。此前的按压和聚焦效果保留。修饰键从回调参数读取。 |
+| edit-preview | 1 | `on_edit_preview`、`on_edit_result` | 受信宿主在 `Scene::edit` 前后接收通知。预编辑和取消不可阻止。Changed 对应受控模型协调前的已提交文字变化。不得记录密码和剪贴板载荷。阻止剪贴板访问须在按键阶段完成。 |
+| motion-events | 1 | `on_motion_event`、`clear_motion_event` | 安装时可在返回 ID 前同步通知。比较相邻样本还原跨过的迭代边界。After 表示阶段，可能重复。取消、完全替换和卸载分别报告时刻。 |
 | click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
 | activation-modifiers | 1 | `activation_modifiers`、`dispatch_with_modifiers` | 在激活回调入口复制 Shift、Ctrl、Alt、Meta。桌面鼠标释放和键盘激活使用触发时的状态，普通分派和辅助功能激活均不携带修饰键。 |
 | physical-key-listener | 1 | `on_physical_key`、`listen_physical_key` | 与逻辑键监听共用一个槽位，提供可选物理键码，保留输入法与作用域规则。 |
+| pointer-events | 1 | `set_pointer_events` | 逐节点应用计算值。排除新的指针命中，保留焦点、捕获和无障碍语义。 |
+| system-environment | 1 | `system_environment`, `on_system_environment` | Windows 窗口构建读取高对比度、系统色和指针设备。其他宿主可注入快照。未知与未启用分别表示。 |
+| text-effects | 1 | `set_tab_size`, `set_underline_offset`, `set_text_shadows` | 仅普通文字。自定义制表位调整已分行的字距。文字阴影使用文字栅格盒内的缓存图层。 |
+| slider | 1 | `set_slider`, `on_slider_request` | 宿主提供范围，处理步长、键盘、捕获及绘制。辅助技术请求不自动更改值。 |
+| file-picker | 1 | `desktop::Wake::pick_files` | 仅 Windows 桌面。受信宿主验证用户激活、将 MIME 转成扩展名并隔离路径。返回 true 仅表示入队，回调可能在工作线程执行。 |
+| drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | 各回调与旧接口共用槽位。最终源端探测与结束使用收到释放事件的窗口修饰键快照。取消保留最近源端采样。 |
+| event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | 目标内坐标不夹取，桌面输入期间可查询客户区屏幕原点。 |
+| element-blur | 1 | `blur_if_focused` | 隐藏前调用。仅当前焦点持有者返回 true，失效句柄报错。保留悬停、捕获与浮层，模态焦点限制仍然有效。 |
+| intersection-geometry | 1 | `intersection_geometry`, `IntersectionGeometry` | 布局完成后读取客户区逻辑坐标 x、y、宽、高。传入已解析的上右下左边距，百分比可先传零读取原根宽度。中间裁剪排除根。零面积 Some 包括边界相触。不检测遮罩、兄弟遮挡和圆角。 |
+| layout-boxes | 1 | `layout_boxes`, `LayoutBoxes` | 查询最近一次布局，包含离屏盒。首次布局前及 display:none 子树返回 None。内容偏移不含边框，设备尺寸按未滚动、变换前的内容两端分别吸附后相减。仅能查询已挂载节点。 |
 | clip-bounds | 1 | `clip_bounds` | 按句柄读取最近的物理绘制裁剪框，不触发布局，不计算像素遮罩或兄弟节点遮挡。 |
 | pointer-group-gestures | 1 | `set_pointer_click`、`listen_gesture` | 启用指针点击的组在第二次按下时收到 Double，右键按下时收到 Context。坐标为客户区物理像素，组不获得键盘焦点。 |
 | pointer-group-drag | 1 | `set_pointer_click` 与 `listen_gesture` | 启用指针点击的组可在不获得键盘焦点时接管 Drag，随后收到 Drop 或 Cancel。接管拖动后释放不触发点击。 |

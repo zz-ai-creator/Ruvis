@@ -21,6 +21,8 @@ pub enum Role {
     TextInput,
     /// A single-line numeric editor with application-defined stepping.
     SpinButton,
+    /// A focusable range with host-controlled value and presentation.
+    Slider,
     /// A document heading with a level from one through six.
     Heading(u8),
     /// A navigation action. The host owns the destination.
@@ -127,6 +129,35 @@ pub enum AriaCurrent {
     False,
 }
 
+/// Host-provided range semantics. Values must be finite and ordered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliderValue {
+    /// Inclusive minimum.
+    pub min: f64,
+    /// Inclusive maximum.
+    pub max: f64,
+    /// Current value.
+    pub now: f64,
+    /// True for a vertical track.
+    pub vertical: bool,
+    /// Optional localized value. Empty uses numeric semantics.
+    pub value_text: Option<String>,
+}
+/// Accessibility adjustment request. The host applies step and commits changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SliderRequest {
+    /// Increase by one application-defined step.
+    Increment,
+    /// Decrease by one application-defined step.
+    Decrement,
+    /// Set a numeric value within the advertised range.
+    SetValue(f64),
+}
+#[derive(Default)]
+struct Slider {
+    value: Option<SliderValue>,
+    request: Option<Box<dyn FnMut(SliderRequest)>>,
+}
 /// Optional numeric semantics, separate from the editable text buffer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpinValue {
@@ -196,6 +227,7 @@ pub(super) struct Interaction {
     descriptions: HashMap<Handle, String>,
     values: HashMap<Handle, String>,
     spin: HashMap<Handle, SpinValue>,
+    sliders: HashMap<Handle, Slider>,
     labels: HashMap<Handle, Handle>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
@@ -206,6 +238,8 @@ pub(super) struct Interaction {
     relations: HashMap<Handle, Handle>,
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
+    focus_override: HashMap<Handle, bool>,
+    no_keyboard_activation: std::collections::HashSet<Handle>,
     skip_tab: std::collections::HashSet<Handle>,
     pointer_click: std::collections::HashSet<Handle>,
     pub(super) controls: HashMap<Handle, (String, Role)>,
@@ -257,6 +291,11 @@ impl Scene {
             self.input.spin.entry(h).or_default();
         } else {
             self.input.spin.remove(&h);
+        }
+        if role == Role::Slider {
+            self.input.sliders.entry(h).or_default();
+        } else {
+            self.input.sliders.remove(&h);
         }
         if !matches!(role, Role::TextInput | Role::SpinButton) && self.editor(h).is_some() {
             self.nodes.get_mut(&h.1).unwrap().editor = None;
@@ -406,6 +445,79 @@ impl Scene {
     pub fn accessible_description(&self, h: Handle) -> Option<&str> {
         self.input.descriptions.get(&h).map(String::as_str)
     }
+    /// Publish range semantics for a registered slider.
+    pub fn set_slider(&mut self, h: Handle, mut value: SliderValue) -> Result<(), Error> {
+        self.check(h)?;
+        if ![value.min, value.now, value.max]
+            .into_iter()
+            .all(f64::is_finite)
+            || !(value.min..=value.max).contains(&value.now)
+        {
+            return Err(Error::Invalid);
+        }
+        value.value_text = value.value_text.filter(|v| !v.is_empty());
+        let slot = self.input.sliders.get_mut(&h).ok_or(Error::Invalid)?;
+        if slot.value.as_ref() != Some(&value) {
+            slot.value = Some(value);
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// Read slider semantics even while clipped.
+    pub fn slider(&self, h: Handle) -> Option<&SliderValue> {
+        self.input.sliders.get(&h)?.value.as_ref()
+    }
+    /// Replace the accessibility request handler.
+    pub fn on_slider_request(
+        &mut self,
+        h: Handle,
+        f: impl FnMut(SliderRequest) + 'static,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        self.input
+            .sliders
+            .get_mut(&h)
+            .ok_or(Error::Invalid)?
+            .request = Some(Box::new(f));
+        Ok(())
+    }
+    /// Stop accepting accessibility changes.
+    pub fn clear_slider_request(&mut self, h: Handle) -> Result<(), Error> {
+        self.check(h)?;
+        self.input
+            .sliders
+            .get_mut(&h)
+            .ok_or(Error::Invalid)?
+            .request = None;
+        Ok(())
+    }
+    /// Whether the slider has an adjustment handler.
+    pub fn has_slider_request(&self, h: Handle) -> bool {
+        self.input
+            .sliders
+            .get(&h)
+            .is_some_and(|s| s.request.is_some() && s.value.is_some())
+    }
+    /// Deliver a range request without changing the controlled value.
+    pub fn request_slider(&mut self, h: Handle, request: SliderRequest) -> bool {
+        if !self.has_slider_request(h)
+            || self.accessibility_hidden(h)
+            || !self.input_scope(h)
+            || self.hidden(h)
+            || self.nodes[&h.1].disabled
+        {
+            return false;
+        }
+        let slot = self.input.sliders.get_mut(&h).unwrap();
+        let v = slot.value.as_ref().unwrap();
+        if let SliderRequest::SetValue(x) = request
+            && !(v.min..=v.max).contains(&x)
+        {
+            return false;
+        }
+        (slot.request.as_mut().unwrap())(request);
+        true
+    }
     /// Replace spin button semantics without editing, parsing or clamping text.
     /// Register a single-line field, then assign Role::SpinButton before calling.
     pub fn set_spin_value(
@@ -522,6 +634,17 @@ impl Scene {
     /// Focused control.
     pub fn focused(&self) -> Option<Handle> {
         self.input.focus
+    }
+    /// Clear focus only if this live handle still owns it. Returns whether focus changed.
+    /// Cancels preedit and pending Space activation without simulating window blur.
+    /// Call before hiding or removing the node. Modal focus confinement still applies.
+    pub fn blur_if_focused(&mut self, h: Handle) -> Result<bool, Error> {
+        self.check(h)?;
+        if self.focused() != Some(h) {
+            return Ok(false);
+        }
+        self.focus_control(None);
+        Ok(true)
     }
     /// Primary pointer capture, if active.
     pub fn captured(&self) -> Option<Handle> {
@@ -739,8 +862,57 @@ impl Scene {
         }
         false
     }
-    fn activatable(&self, h: Handle) -> bool {
-        (self.eligible(h) || self.pointer_group(h)) && !self.nodes[&h.1].disabled
+    /// Override focus eligibility independently of role and activation. None restores
+    /// the role default. Combine Some(true) with set_tab_stop(false) for focus by code.
+    pub fn set_focusable(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        if let Some(v) = value {
+            self.input.focus_override.insert(h, v);
+        } else {
+            self.input.focus_override.remove(&h);
+        }
+        if self.focused() == Some(h) && !self.focus_role(h) {
+            self.focus_control(None);
+        }
+        Ok(())
+    }
+    /// Enable or suppress native keyboard activation without changing key routing,
+    /// primary clicks or accessibility invocation. Enabled by default.
+    pub fn set_keyboard_activation(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if enabled {
+            self.input.no_keyboard_activation.remove(&h);
+        } else {
+            self.input.no_keyboard_activation.insert(h);
+            if self.input.space == Some(h) {
+                self.cancel_space();
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn focus_role(&self, h: Handle) -> bool {
+        self.input.controls.get(&h).is_some_and(|(_, role)| {
+            self.input
+                .focus_override
+                .get(&h)
+                .copied()
+                .unwrap_or_else(|| role.interactive())
+        })
+    }
+    fn interactive_role(&self, h: Handle) -> bool {
+        self.input
+            .controls
+            .get(&h)
+            .is_some_and(|(_, role)| role.interactive())
+    }
+    fn keyboard_activation(&self, h: Handle) -> bool {
+        !self.input.sliders.contains_key(&h)
+            && self.interactive_role(h)
+            && !self.input.no_keyboard_activation.contains(&h)
+    }
+    pub(super) fn activatable(&self, h: Handle) -> bool {
+        (self.pointer_group(h) || (self.interactive_role(h) && self.available_control(h)))
+            && !self.nodes[&h.1].disabled
     }
     /// Exclude a control from sequential navigation without disabling focus or clicks.
     pub fn set_tab_stop(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
@@ -756,20 +928,38 @@ impl Scene {
         !self.input.skip_tab.contains(&h) && self.eligible(h)
     }
     pub(super) fn eligible(&self, h: Handle) -> bool {
+        self.focus_role(h) && self.available_control(h)
+    }
+    fn available_control(&self, h: Handle) -> bool {
         self.input_scope(h)
-            && self
-                .input
-                .controls
-                .get(&h)
-                .is_some_and(|(_, role)| role.interactive())
             && (!self.nodes[&h.1].disabled || self.focusable_disabled(h))
             && !self.hidden(h)
             && self.bounds(h).ok().flatten().is_some()
     }
+    /// Abandon native pointer defaults after a vetoed release. This does not
+    /// dismiss an overlay, cancel IME, or affect other preview pointers.
+    pub fn cancel_pointer_action(&mut self) {
+        self.input.pressed_node = None;
+        let now = self.clock_now();
+        self.device_edge(Input::Cancel, now);
+        self.route_gesture(Input::Cancel, now);
+        self.capture_control(None);
+    }
+    /// Set this node's computed pointer eligibility. Descendants remain independent.
+    /// Does not revoke capture, keyboard focus or accessibility actions.
+    pub fn set_pointer_events(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.pointer_excluded == enabled {
+            n.pointer_excluded = !enabled;
+            self.sync_native_hover();
+        }
+        Ok(())
+    }
     /// Topmost registered control under the pointer, respecting ancestor clips.
     pub fn hit_test(&self, x: i32, y: i32) -> Option<Handle> {
         let hit = self.hit_where(x, y, |h| {
-            self.eligible(h)
+            (self.focus_role(h) || self.interactive_role(h)) && self.available_control(h)
                 || self.pointer_group(h)
                 || self.blocks_group_click(h)
                 || (self.input.labels.contains_key(&h) && self.input_scope(h) && !self.hidden(h))
@@ -783,7 +973,10 @@ impl Scene {
             }
         }
         if let Some(&target) = self.input.labels.get(&hit) {
-            return (!self.nodes[&hit.1].disabled && self.eligible(target)).then_some(target);
+            return (!self.nodes[&hit.1].disabled
+                && self.interactive_role(target)
+                && self.available_control(target))
+            .then_some(target);
         }
         (!self.nodes[&hit.1].disabled || self.eligible(hit)).then_some(hit)
     }
@@ -800,6 +993,10 @@ impl Scene {
                 let [l, t, r, b] = d.clip.edges();
                 (l..r).contains(&x)
                     && (t..b).contains(&y)
+                    && self
+                        .nodes
+                        .get(&d.node.1)
+                        .is_some_and(|n| !n.pointer_excluded)
                     && accept(d.node)
                     && self.contains_pixel(d.node, x, y)
             })
@@ -896,7 +1093,10 @@ impl Scene {
         self.input.descriptions.remove(&h);
         self.input.controls.remove(&h);
         self.input.spin.remove(&h);
+        self.input.sliders.remove(&h);
         self.input.current.remove(&h);
+        self.input.focus_override.remove(&h);
+        self.input.no_keyboard_activation.remove(&h);
         self.input.skip_tab.remove(&h);
         self.input.pointer_click.remove(&h);
         self.input.vertical.remove(&h);
@@ -1019,7 +1219,7 @@ impl Scene {
     /// consumes the edge without activation.
     pub fn button_key(&mut self, event: &KeyInput) -> Option<bool> {
         let h = self.focused().filter(|h| self.eligible(*h))?;
-        if self.nodes[&h.1].disabled {
+        if self.nodes[&h.1].disabled || !self.keyboard_activation(h) {
             self.cancel_space();
             return matches!(event.key.as_str(), "Enter" | "Space" | " ").then_some(false);
         }
@@ -1096,22 +1296,29 @@ impl Scene {
         event: Input,
         modifiers: ActivationModifiers,
     ) -> Option<Handle> {
-        let result = self.dispatch(event);
-        if result.is_some() {
-            self.input.activation = modifiers;
-        }
-        result
-    }
-    /// Route one event against rendered geometry. Returns an activation exactly once.
-    pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
         #[cfg(target_arch = "wasm32")]
         let now = self.clocks.time.unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         let now = clock::now();
-        self.dispatch_at(event, now)
+        self.dispatch_edge(event, now, modifiers)
+    }
+    /// Route one event against rendered geometry. Returns an activation exactly once.
+    pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
+        self.dispatch_with_modifiers(event, Default::default())
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: clock::Instant) -> Option<Handle> {
+        self.dispatch_edge(event, now, Default::default())
+    }
+    fn dispatch_edge(
+        &mut self,
+        event: Input,
+        now: clock::Instant,
+        modifiers: ActivationModifiers,
+    ) -> Option<Handle> {
+        if matches!(event, Input::Blur) {
+            self.cancel_raw_pointers();
+        }
         self.input.activation = ActivationModifiers::default();
         self.clear_on_dismiss = None;
         if event == Input::Cancel && self.drag_offer().is_some() {
@@ -1166,6 +1373,10 @@ impl Scene {
                 && (matches!(event, Input::Up(..)) || !self.input.pointer_click.contains(&h))
         });
         if let Some(h) = action {
+            if self.veto_activation(h, event, modifiers) {
+                return None;
+            }
+            self.input.activation = modifiers;
             if self.input.backdrops.contains(&h) {
                 self.clear_on_dismiss = self.popup.last().filter(|p| p.viewport).map(|p| p.root);
             }
@@ -1185,15 +1396,15 @@ impl Scene {
         if !self.popup.is_empty() {
             match event {
                 Input::Tab(_) if self.dismiss_on_tab() => {
-                    self.dismiss_chain();
+                    self.dismiss_chain_with(PopupCloseReason::Tab);
                 }
                 Input::Cancel => {
-                    self.dismiss();
+                    self.request_popup_cancel();
                     return None;
                 }
                 Input::Blur => {
                     while self.popup.last().is_some_and(|p| !p.viewport) {
-                        self.dismiss();
+                        self.dismiss_with(PopupCloseReason::Blur);
                     }
                 }
                 Input::Down(x, y) if self.outside(x, y) => {
@@ -1229,7 +1440,7 @@ impl Scene {
                 if let Some(owner) = self.anchored_trigger(x, y) {
                     self.focus_control(Some(owner));
                 } else {
-                    self.focus_control(h.filter(|v| !self.input.pointer_click.contains(v)));
+                    self.focus_control(h.filter(|v| self.eligible(*v)));
                     self.place_caret_at(x, y, false);
                 }
                 self.capture_control(h.filter(|&v| self.activatable(v)));
@@ -1248,6 +1459,8 @@ impl Scene {
                 self.capture_control(None);
                 self.focus_control(None);
             }
+            Input::Click(h) if !self.interactive_role(h) => return None,
+            Input::Click(h) if self.activatable(h) && !self.eligible(h) => return Some(h),
             Input::Focus(h) | Input::Click(h) if self.eligible(h) => {
                 self.focus_control(Some(h));
                 if matches!(event, Input::Click(_)) {
@@ -1299,7 +1512,11 @@ impl Scene {
                     self.input.tab_exit = Some(reverse);
                 }
             }
-            Input::Activate => return self.focused().filter(|h| self.eligible(*h)),
+            Input::Activate => {
+                return self
+                    .focused()
+                    .filter(|h| self.eligible(*h) && self.keyboard_activation(*h));
+            }
             _ => {}
         }
         None

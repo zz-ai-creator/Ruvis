@@ -31,6 +31,17 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             }
         }
     }
+    #[cfg(feature = "clipboard")]
+    fn clipboard_action(&mut self, cmd: crate::ui::ClipboardCommand) -> bool {
+        if matches!(
+            self.scene.dispatch_clipboard(cmd, &mut self.clipboard),
+            Ok(false)
+        ) {
+            return false;
+        }
+        self.window.as_ref().unwrap().request_redraw();
+        true
+    }
     fn edit(&mut self, cmd: Edit) {
         if self.scene.edit(cmd) {
             self.window.as_ref().unwrap().request_redraw()
@@ -109,17 +120,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             && !self.editing()
             && let Key::Character(c) = key
             && c.eq_ignore_ascii_case("c")
+            && self.clipboard_action(crate::ui::ClipboardCommand::Copy)
         {
-            let text = self.scene.selected_text("\n");
-            if !text.is_empty() {
-                if self.clipboard.is_none() {
-                    self.clipboard = arboard::Clipboard::new().ok()
-                }
-                if let Some(cb) = &mut self.clipboard {
-                    let _ = cb.set_text(text);
-                }
-                return;
-            }
+            return;
         }
         if shortcut
             && let Key::Character(c) = key
@@ -180,29 +183,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     "z" if !shift => self.edit(Edit::Undo),
                     "z" | "y" => self.edit(Edit::Redo),
                     #[cfg(feature = "clipboard")]
-                    "c" | "x" => {
-                        let Some(selected) = editor.clipboard_text() else {
-                            return;
-                        };
-                        let selected = selected.to_string();
-                        if self.clipboard.is_none() {
-                            self.clipboard = arboard::Clipboard::new().ok();
-                        }
-                        if let Some(cb) = &mut self.clipboard {
-                            if cb.set_text(selected).is_ok() && c.eq_ignore_ascii_case("x") {
-                                self.edit(Edit::Cut)
-                            }
-                        }
-                    }
-                    #[cfg(feature = "clipboard")]
-                    "v" => {
-                        if self.clipboard.is_none() {
-                            self.clipboard = arboard::Clipboard::new().ok();
-                        }
-                        if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok())
-                        {
-                            self.edit(Edit::Paste(text))
-                        }
+                    "c" | "x" | "v" => {
+                        use crate::ui::ClipboardCommand::*;
+                        self.clipboard_action(match c.to_ascii_lowercase().as_str() {
+                            "c" => Copy,
+                            "x" => Cut,
+                            _ => Paste,
+                        });
                     }
                     _ => {}
                 }

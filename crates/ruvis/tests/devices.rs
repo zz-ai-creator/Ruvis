@@ -799,3 +799,719 @@ fn pointer_group_drag_context_and_double_press_use_physical_edges() {
     s.pointer_move(30, 10);
     assert_eq!(s.dispatch(Input::Up(30, 10)), Some(h));
 }
+
+#[test]
+fn release_rechecks_dragover_before_drop() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    let o = DragOffer::new(Transfer::Text("offer".into()), None).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.listen_drop(h, move |phase, p, _| {
+        out.borrow_mut().push(phase);
+        p[0] < 10
+    })
+    .unwrap();
+    assert!(s.drag_over(&o, [2, 2]));
+    assert!(!s.drop_offer(&o, [20, 2]));
+    assert!(!s.drag_over(&o, [20, 2]));
+    assert!(s.drop_offer(&o, [2, 2]));
+    use DropPhase::*;
+    assert_eq!(*log.borrow(), [Enter, Over, Leave, Enter, Over, Drop]);
+}
+
+#[test]
+fn activation_veto_precedes_trace_and_business_delivery() {
+    use ruvis::ui::{Event, KeyInput};
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    s.render().unwrap();
+    s.trace(100);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let out = events.clone();
+    let ctrl = ActivationModifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    s.on_activation_preview(move |scene, target, input, m| {
+        assert_eq!(target, h);
+        assert_eq!(scene.captured(), None);
+        assert!(!scene.control_state(h).unwrap().pressed);
+        assert!(
+            !scene
+                .records()
+                .any(|r| matches!(r.event, Event::Activate(_)))
+        );
+        out.borrow_mut().push((input, m));
+        true
+    });
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.dispatch(Input::Up(250, 5)), None);
+    assert!(events.borrow().is_empty());
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.dispatch_with_modifiers(Input::Up(5, 5), ctrl), None);
+    assert_eq!(s.activation_modifiers(), ActivationModifiers::default());
+    for (key, pressed, activate) in [
+        ("Enter", true, true),
+        ("Enter", false, false),
+        ("Space", true, false),
+        ("Space", false, true),
+    ] {
+        let edge = KeyInput {
+            key: key.into(),
+            pressed,
+            ctrl: true,
+            ..Default::default()
+        };
+        assert!(!s.route_physical_key(&edge, Some(key)));
+        assert_eq!(s.button_key(&edge), Some(activate));
+        if activate {
+            assert_eq!(s.dispatch_with_modifiers(Input::Activate, ctrl), None);
+        }
+    }
+    assert_eq!(s.dispatch(Input::Click(h)), None);
+    assert_eq!(
+        *events.borrow(),
+        [
+            (Input::Up(5, 5), ctrl),
+            (Input::Activate, ctrl),
+            (Input::Activate, ctrl),
+            (Input::Click(h), Default::default())
+        ]
+    );
+    s.clear_activation_preview();
+    assert_eq!(s.dispatch(Input::Click(h)), Some(h));
+    assert_eq!(
+        s.records()
+            .filter(|r| matches!(r.event, Event::Activate(_)))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn directed_selection_events_are_atomic_and_distinguish_detach() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let a = node(&mut s, 36., Visual::Text("a".into(), 16., 400, Ink::Rgb(0)));
+    let b = node(
+        &mut s,
+        72.,
+        Visual::Text("中".into(), 16., 400, Ink::Rgb(0)),
+    );
+    for leaf in [a, b] {
+        s.set_selectable(leaf, true).unwrap();
+    }
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    s.on_selection_change(move |s, c| {
+        match c {
+            SelectionChange::Editor(h, v) => assert_eq!(s.editor_selection(h), v),
+            SelectionChange::Text(v) => assert_eq!(s.text_selection(), v),
+        }
+        log.borrow_mut().push(c);
+    });
+    s.text_area(h, "field", "中😀").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    assert!(changes.borrow().is_empty());
+    s.set_editor_selection(h, 7, 3).unwrap();
+    s.set_editor_selection(h, 7, 3).unwrap();
+    assert!(s.set_editor_selection(h, 7, 4).is_err());
+    s.set_editor_selection(h, 3, 7).unwrap();
+    s.set_editor_selection(h, 7, 3).unwrap();
+    assert_eq!(changes.borrow().len(), 3);
+    s.edit(Edit::Preedit("文".into(), None));
+    s.edit(Edit::Preedit("文字".into(), None));
+    assert!(s.editor_selection(h).unwrap().composing);
+    s.dispatch(Input::Blur);
+    assert!(!s.editor_selection(h).unwrap().composing);
+    assert_eq!(changes.borrow().len(), 5);
+    s.dispatch(Input::Focus(h));
+    s.edit(Edit::Preedit("文".into(), None));
+    changes.borrow_mut().clear();
+    s.remove(h).unwrap();
+    assert_eq!(changes.borrow().len(), 1);
+    assert_eq!(
+        changes.borrow().last(),
+        Some(&SelectionChange::Editor(h, None))
+    );
+    changes.borrow_mut().clear();
+    s.select_text((b, 3), (a, 0)).unwrap();
+    assert_eq!(s.text_selection().unwrap().anchor, (b, 3));
+    s.select_text((a, 0), (b, 3)).unwrap();
+    s.select_text((a, 0), (b, 3)).unwrap();
+    assert_eq!(changes.borrow().len(), 2);
+    s.select_text((a, 0), (a, 0)).unwrap();
+    assert_eq!(s.selected_text(""), "");
+    s.remove(a).unwrap();
+    s.clear_text_selection();
+    assert_eq!(changes.borrow().len(), 4);
+    assert_eq!(changes.borrow().last(), Some(&SelectionChange::Text(None)));
+    s.clear_selection_change();
+    s.select_text((b, 0), (b, 3)).unwrap();
+    assert_eq!(changes.borrow().len(), 4);
+}
+
+#[test]
+fn pointer_selection_and_edit_result_notification_order() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    s.text_field(h, "field", "abcdef").unwrap();
+    s.render().unwrap();
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let log = order.clone();
+    s.on_selection_change(move |_, _| log.borrow_mut().push("selection"));
+    let log = order.clone();
+    s.on_edit_result(move |_, _, _, _| log.borrow_mut().push("result"));
+    s.dispatch(Input::Down(2, 10));
+    s.place_caret_at(45, 10, true);
+    s.dispatch(Input::Up(45, 10));
+    assert_eq!(*order.borrow(), ["selection", "selection"]);
+    order.borrow_mut().clear();
+    s.edit(Edit::Home(false));
+    assert_eq!(*order.borrow(), ["selection", "result"]);
+}
+
+#[test]
+fn node_parent_preserves_raw_ancestry_and_checks_ownership() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let parent = node(&mut s, 0., Visual::Empty);
+    let child = s.append(parent, Style::default(), Visual::Empty).unwrap();
+    let leaf = s.append(child, Style::default(), Visual::Empty).unwrap();
+    s.set_accessibility_hidden(parent, true).unwrap();
+    assert_eq!(s.node_parent(s.root()), None);
+    assert_eq!(s.node_parent(leaf), Some(child));
+    assert_eq!(s.node_parent(child), Some(parent));
+    assert_eq!(s.node_parent(parent), Some(s.root()));
+    let mut other = Scene::new(400, 200, 1.).unwrap();
+    let foreign = node(&mut other, 0., Visual::Empty);
+    assert_eq!(s.node_parent(foreign), None);
+    s.render().unwrap();
+    assert_eq!(s.node_parent(leaf), Some(child));
+    s.remove(child).unwrap();
+    assert_eq!(s.node_parent(child), None);
+    assert_eq!(s.node_parent(leaf), None);
+}
+
+#[test]
+fn focus_policy_does_not_imply_keyboard_or_pointer_activation() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let button = node(&mut s, 0., Visual::Empty);
+    let group = node(&mut s, 40., Visual::Empty);
+    let next = node(&mut s, 80., Visual::Empty);
+    s.control(button, "Action", Role::Button).unwrap();
+    s.control(group, "", Role::Group).unwrap();
+    s.control(next, "Next", Role::Button).unwrap();
+    s.set_focusable(button, Some(false)).unwrap();
+    s.set_keyboard_activation(button, false).unwrap();
+    s.set_focusable(group, Some(true)).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(group));
+    assert_eq!(s.dispatch(Input::Activate), None);
+    s.dispatch(Input::Down(4, 44));
+    assert_eq!(s.dispatch(Input::Up(4, 44)), None);
+    s.set_pointer_click(group, true).unwrap();
+    s.dispatch(Input::Down(4, 44));
+    assert_eq!(s.dispatch(Input::Up(4, 44)), Some(group));
+    assert_eq!(s.focused(), Some(group));
+    s.dispatch(Input::Down(4, 4));
+    assert_eq!(s.dispatch(Input::Up(4, 4)), Some(button));
+    assert_eq!(s.focused(), None);
+    s.dispatch(Input::Focus(button));
+    assert_eq!(s.focused(), None);
+    s.set_tab_stop(group, false).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(next));
+    s.dispatch(Input::Focus(group));
+    assert_eq!(s.focused(), Some(group));
+    s.set_focusable(group, None).unwrap();
+    assert_eq!(s.focused(), None);
+    s.set_focusable(button, None).unwrap();
+    s.dispatch(Input::Focus(button));
+    assert_eq!(s.focused(), Some(button));
+    for key in ["Space", "Enter"] {
+        for pressed in [true, false] {
+            assert_eq!(
+                s.button_key(&KeyInput {
+                    key: key.into(),
+                    pressed,
+                    ..Default::default()
+                }),
+                Some(false)
+            );
+        }
+    }
+    assert_eq!(s.dispatch(Input::Activate), None);
+    assert_eq!(s.dispatch(Input::Click(button)), Some(button));
+    s.set_keyboard_activation(button, true).unwrap();
+    assert_eq!(s.dispatch(Input::Activate), Some(button));
+    s.set_disabled(button, true).unwrap();
+    assert_eq!(s.dispatch(Input::Click(button)), None);
+    s.remove(button).unwrap();
+    assert!(s.set_focusable(button, None).is_err());
+    assert!(s.set_keyboard_activation(button, true).is_err());
+}
+
+#[test]
+fn drag_source_probes_and_release_follow_session_order() {
+    for accept in [false, true] {
+        let mut s = Scene::new(500, 250, 1.25).unwrap();
+        let source = node(&mut s, 0., Visual::Empty);
+        let target = node(&mut s, 50., Visual::Empty);
+        s.render().unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let offer = DragOffer::new(Transfer::Text("old".into()), None).unwrap();
+        s.listen_drag_source(source, offer).unwrap();
+        let log = events.clone();
+        s.on_drag_start(move |h, p, o| {
+            assert_eq!(h, source);
+            assert_eq!(o.data(), &Transfer::Text("old".into()));
+            *o = DragOffer::new(Transfer::Text("new".into()), None).unwrap();
+            log.borrow_mut().push(("start", p));
+            false
+        });
+        let log = events.clone();
+        s.on_drag_move(move |h, p| {
+            assert_eq!(h, source);
+            log.borrow_mut().push(("move", p));
+        });
+        let log = events.clone();
+        s.on_drag_end(move |h, p, ok| {
+            assert_eq!(h, source);
+            assert_eq!(ok, accept);
+            log.borrow_mut().push(("end", p));
+        });
+        let log = events.clone();
+        s.listen_drop(target, move |phase, p, data| {
+            assert_eq!(data, &Transfer::Text("new".into()));
+            log.borrow_mut().push((
+                match phase {
+                    DropPhase::Enter => "enter",
+                    DropPhase::Over => "over",
+                    DropPhase::Drop => "drop",
+                    DropPhase::Leave => "leave",
+                },
+                p,
+            ));
+            phase != DropPhase::Drop || accept
+        })
+        .unwrap();
+        for _ in 0..2 {
+            s.dispatch(Input::Down(10, 10));
+            s.pointer_move(14, 10);
+            assert!(events.borrow().is_empty());
+            s.pointer_move(10, 70);
+            s.pointer_move(20, 72);
+            assert_eq!(s.dispatch(Input::Up(30, 74)), None);
+            s.cancel_drag();
+            assert_eq!(
+                events.take(),
+                [
+                    ("start", [10, 70]),
+                    ("enter", [10, 70]),
+                    ("move", [20, 72]),
+                    ("over", [20, 72]),
+                    ("move", [30, 74]),
+                    ("over", [30, 74]),
+                    ("drop", [30, 74]),
+                    ("end", [30, 74])
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn drag_veto_and_all_teardown_paths_never_click() {
+    for mode in 0..10 {
+        let mut s = Scene::new(400, 200, 1.).unwrap();
+        let h = button(&mut s, 0.);
+        s.render().unwrap();
+        let offer = DragOffer::new(Transfer::Text("test".into()), None).unwrap();
+        let id = s.listen_drag_source(h, offer.clone()).unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let log = events.clone();
+        s.on_drag_end(move |owner, p, ok| log.borrow_mut().push((owner, p, ok)));
+        s.on_drag_start(move |_, _, _| mode == 0);
+        s.dispatch(Input::Down(6, 6));
+        s.pointer_move(10, 6);
+        assert_eq!(s.drag_offer().is_some(), mode != 0);
+        match mode {
+            0 => {}
+            1 => assert!(s.route_key(&KeyInput {
+                pressed: true,
+                key: "Escape".into(),
+                ..Default::default()
+            })),
+            2 => {
+                s.dispatch(Input::Blur);
+            }
+            3 => assert!(s.unlisten(id)),
+            4 => s.remove(h).unwrap(),
+            5 => s.set_drag_source(h, Some(offer)).unwrap(),
+            6 => {
+                s.dispatch(Input::Cancel);
+            }
+            7 => s.set_disabled(h, true).unwrap(),
+            8 => s = Scene::new(400, 200, 1.).unwrap(),
+            _ => {}
+        }
+        assert_eq!(s.dispatch(Input::Up(10, 6)), None);
+        s.cancel_drag();
+        if mode == 0 {
+            assert!(events.borrow().is_empty());
+        } else {
+            assert_eq!(events.take(), [(h, [10, 6], false)]);
+        }
+        s.clear_drag_start();
+        s.clear_drag_move();
+        s.clear_drag_end();
+    }
+}
+
+#[test]
+fn drag_effects_recheck_modifiers_and_protect_formats() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let dest = node(&mut s, 50., Visual::Empty);
+    s.render().unwrap();
+    let base = DragOffer::new(Transfer::Text("hello".into()), None).unwrap();
+    let html = Transfer::Custom("text/html".into(), b"<b>hello</b>"[..].into());
+    assert!(
+        base.clone()
+            .with_formats(vec![Transfer::Custom("TEXT/PLAIN".into(), vec![1].into())])
+            .is_err()
+    );
+    assert!(base.clone().with_formats(vec![html.clone(); 32]).is_err());
+    let offer = base.with_formats(vec![html.clone()]).unwrap();
+    s.listen_drag_source(h, offer.clone()).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let probe = log.clone();
+    let id = s
+        .listen_drop_effect(dest, move |phase, _, v| {
+            assert_eq!(v.types().collect::<Vec<_>>(), ["text/plain", "text/html"]);
+            if phase == DropPhase::Drop {
+                assert_eq!(v.get("TEXT/HTML"), Some(&html));
+                assert_eq!(v.get("text/plain"), Some(&Transfer::Text("hello".into())));
+            } else {
+                assert!(v.get("text/plain").is_none());
+            }
+            probe.borrow_mut().push((phase, v.suggested));
+            v.suggested
+        })
+        .unwrap();
+    let end = Rc::new(RefCell::new(Vec::new()));
+    let result = end.clone();
+    s.on_drag_end_effect(move |owner, p, e| {
+        assert_eq!(owner, h);
+        result.borrow_mut().push((p, e));
+    });
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(5, 60);
+    s.set_drag_modifiers(ActivationModifiers {
+        shift: true,
+        ..Default::default()
+    });
+    s.pointer_move(6, 60);
+    s.set_drag_modifiers(ActivationModifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    });
+    s.dispatch(Input::Up(7, 60));
+    use DragEffect::*;
+    assert_eq!(
+        log.take(),
+        [
+            (DropPhase::Enter, Some(Copy)),
+            (DropPhase::Over, Some(Move)),
+            (DropPhase::Over, Some(Link)),
+            (DropPhase::Drop, Some(Link))
+        ]
+    );
+    assert_eq!(end.take(), [([7, 60], Some(Link))]);
+    s.set_drag_source(
+        h,
+        Some(offer.clone().with_allowed(DragEffects {
+            copy: true,
+            ..DragEffects::NONE
+        })),
+    )
+    .unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(5, 60);
+    s.dispatch(Input::Up(5, 60));
+    assert_eq!(end.take(), [([5, 60], None)]);
+    assert!(
+        log.borrow()
+            .iter()
+            .all(|(p, e)| *p != DropPhase::Drop && e.is_none())
+    );
+    assert!(s.unlisten(id));
+    s.listen_drop_effect(dest, |phase, _, _| {
+        if phase == DropPhase::Drop {
+            Some(Move)
+        } else {
+            Some(Copy)
+        }
+    })
+    .unwrap();
+    assert_eq!(s.drop_offer_effect(&offer, [5, 60]), None);
+    s.listen_drop_effect(dest, |phase, _, _| {
+        assert_ne!(phase, DropPhase::Drop);
+        Some(Move)
+    })
+    .unwrap();
+    assert_eq!(
+        s.drop_offer_effect(&offer.with_allowed(DragEffects::NONE), [5, 60]),
+        None
+    );
+    s.clear_drag_end_effect();
+}
+
+#[test]
+fn empty_drag_has_no_mime_and_preserves_explicit_policy() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let dest = node(&mut s, 50., Visual::Empty);
+    s.render().unwrap();
+    let empty = DragOffer::empty();
+    assert_eq!(empty.primary(), None);
+    assert_eq!(empty.effect_allowed(), None);
+    let text = Transfer::Text(String::new());
+    let filled = empty.clone().with_formats(vec![text.clone()]).unwrap();
+    assert_eq!(filled.primary(), Some(&text));
+    s.listen_drop(dest, move |_, _, payload| {
+        assert_eq!(payload, &text);
+        true
+    })
+    .unwrap();
+    assert_eq!(s.drop_offer_effect(&empty, [5, 60]), None);
+    assert_eq!(
+        s.drop_offer_effect(&filled, [5, 60]),
+        Some(DragEffect::Copy)
+    );
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let seen = log.clone();
+    s.listen_drop_effect(dest, move |phase, _, v| {
+        assert_eq!(v.types().count(), 0);
+        assert!(v.get("text/plain").is_none());
+        assert_eq!(v.allowed, DragEffects::ALL);
+        if phase == DropPhase::Drop {
+            seen.borrow_mut().push(v.effect_allowed());
+        }
+        Some(DragEffect::Move)
+    })
+    .unwrap();
+    s.listen_drag_source(h, empty.clone()).unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.pointer_move(5, 60);
+    s.dispatch(Input::Up(5, 60));
+    assert_eq!(
+        s.drop_offer_effect(&empty.with_allowed(DragEffects::ALL), [5, 60]),
+        Some(DragEffect::Move)
+    );
+    assert_eq!(log.take(), [None, Some(DragEffects::ALL)]);
+}
+
+#[test]
+fn element_blur_preserves_window_interaction_and_new_focus() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = button(&mut s, 0.);
+    let next = button(&mut s, 60.);
+    s.render().unwrap();
+    s.pointer_move(5, 5);
+    s.dispatch(Input::Down(5, 5));
+    let hint = s
+        .anchored_hint(
+            next,
+            Visual::Empty,
+            HintOptions {
+                width: Some(60.),
+                height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hovered(), Some(h));
+    assert_eq!(s.captured(), Some(h));
+    let modality = s.last_input_modality();
+    s.trace(32);
+    assert_eq!(s.blur_if_focused(next), Ok(false));
+    assert_eq!(s.blur_if_focused(h), Ok(true));
+    assert_eq!(s.blur_if_focused(h), Ok(false));
+    assert_eq!(s.focused(), None);
+    assert_eq!(
+        s.records()
+            .filter(|r| r.event == Event::Focus(None))
+            .count(),
+        1
+    );
+    assert_eq!(s.hovered(), Some(h));
+    assert_eq!(s.captured(), Some(h));
+    assert_eq!(s.active_hint(), Some(hint));
+    assert_eq!(s.last_input_modality(), modality);
+    s.dispatch(Input::Up(5, 5));
+    s.dispatch(Input::Focus(next));
+    assert_eq!(s.blur_if_focused(h), Ok(false));
+    s.remove(h).unwrap();
+    assert_eq!(s.blur_if_focused(h), Err(Error::Stale));
+    assert_eq!(s.focused(), Some(next));
+}
+
+#[test]
+fn element_blur_cancels_preedit_and_pending_space() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    s.text_area(h, "field", "abc").unwrap();
+    let b = button(&mut s, 60.);
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    s.edit(Edit::Preedit("文".into(), None));
+    assert!(s.editor_selection(h).unwrap().composing);
+    assert_eq!(s.blur_if_focused(h), Ok(true));
+    assert!(!s.editor_selection(h).unwrap().composing);
+    let mut key = KeyInput {
+        key: "Space".into(),
+        pressed: true,
+        ..Default::default()
+    };
+    s.dispatch(Input::Focus(b));
+    assert_eq!(s.button_key(&key), Some(false));
+    assert_eq!(s.blur_if_focused(b), Ok(true));
+    s.dispatch(Input::Focus(b));
+    key.pressed = false;
+    assert_eq!(s.button_key(&key), Some(false));
+}
+
+#[test]
+fn pointer_exclusion_is_independent_of_keyboard_focus_and_capture() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let back = button(&mut s, 0.);
+    let top = button(&mut s, 0.);
+    s.render().unwrap();
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.captured(), Some(top));
+    s.set_pointer_events(top, false).unwrap();
+    assert_eq!(s.focused(), Some(top));
+    assert_eq!(s.captured(), Some(top));
+    assert_eq!(s.hovered_node(), Some(back));
+    assert_eq!(s.hit_test(5, 5), Some(back));
+    s.dispatch(Input::Up(5, 5));
+    s.dispatch(Input::Focus(back));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(top));
+    assert_eq!(s.dispatch(Input::Activate), Some(top));
+    s.set_pointer_events(top, true).unwrap();
+    assert_eq!(s.hit_test(5, 5), Some(top));
+    s.set_pointer_events(s.root(), false).unwrap();
+    assert_eq!(s.hit_test(5, 5), Some(top));
+    s.remove(top).unwrap();
+    assert_eq!(s.set_pointer_events(top, true), Err(Error::Stale));
+}
+
+#[test]
+fn environment_change_notifications() {
+    let mut s = Scene::new(300, 150, 1.).unwrap();
+    let actual = system_environment();
+    println!("{actual:?}");
+    #[cfg(all(windows, feature = "window"))]
+    assert!(actual.palette.is_some() && actual.forced_colors.is_some());
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    s.on_system_environment(move |v| log.borrow_mut().push(v));
+    let mut a = actual;
+    a.forced_colors = Some(true);
+    assert!(s.set_system_environment(a));
+    assert!(!s.set_system_environment(a));
+    let mut b = a;
+    b.pointers = None;
+    b.forced_colors = Some(false);
+    assert!(s.set_system_environment(b));
+    assert_eq!(events.take(), [a, b]);
+    s.clear_system_environment();
+    assert!(s.set_system_environment(a));
+    assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn source_modifiers_sample_release_and_retain_last_on_cancel() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = node(&mut s, 0., Visual::Empty);
+    let dest = node(&mut s, 50., Visual::Empty);
+    s.render().unwrap();
+    let source = s.listen_drag_source(h, DragOffer::empty()).unwrap();
+    let ctrl = ActivationModifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let shift = ActivationModifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let other = ActivationModifiers {
+        alt: true,
+        meta: true,
+        ..Default::default()
+    };
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.on_drag_start(|_, _, _| panic!("replaced"));
+    s.on_drag_start_with_modifiers(move |_, _, _, m| {
+        out.borrow_mut().push(("start", m, None));
+        false
+    });
+    let out = log.clone();
+    s.on_drag_move_with_modifiers(move |_, _, m| out.borrow_mut().push(("move", m, None)));
+    let out = log.clone();
+    s.on_drag_end_with_modifiers(move |_, _, e, m| out.borrow_mut().push(("end", m, e)));
+    let out = log.clone();
+    s.listen_drop_effect(dest, move |phase, _, v| {
+        if phase == DropPhase::Drop {
+            out.borrow_mut().push(("drop", v.modifiers, v.suggested));
+        }
+        v.suggested
+    })
+    .unwrap();
+    s.dispatch(Input::Down(5, 5));
+    s.set_drag_modifiers(ctrl);
+    s.pointer_move(5, 60);
+    s.set_drag_modifiers(shift);
+    s.dispatch(Input::Up(5, 60));
+    let moved = Some(DragEffect::Move);
+    assert_eq!(
+        log.take(),
+        [
+            ("start", ctrl, None),
+            ("move", shift, None),
+            ("drop", shift, moved),
+            ("end", shift, moved)
+        ]
+    );
+    for remove in [false, true] {
+        s.dispatch(Input::Down(5, 5));
+        s.set_drag_modifiers(ctrl);
+        s.pointer_move(5, 60);
+        s.set_drag_modifiers(other);
+        s.pointer_move(7, 60);
+        s.set_drag_modifiers(shift);
+        if remove {
+            assert!(s.unlisten(source));
+        } else {
+            s.cancel_drag();
+        }
+        s.dispatch(Input::Up(7, 60));
+        assert_eq!(
+            log.take(),
+            [
+                ("start", ctrl, None),
+                ("move", other, None),
+                ("end", other, None)
+            ]
+        );
+    }
+}

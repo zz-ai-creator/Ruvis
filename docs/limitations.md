@@ -66,6 +66,18 @@ Ruvue reports that an unmapped `display: inline-grid` inside a block switches co
 
 Run `tools/css-compat/tabs.py` in Ruvue with and without `--mixed`. With an explicit `span` following the checkbox inside a label, both native hosts match Chrome in all three frames. With a direct text node instead, both paths stop at Ruvue diagnostic `RV9001` before native layout. Keep the original markup for each test. Once the host can emit mixed content, verify baseline alignment, wrapping, label activation and independent checkbox focus.
 
+**Parent font metrics in atomic lines (CSS-42, open)**
+
+In Ruvue's `tools/css-compat/atomic.py`, the checked state places three empty inline boxes (block, flex, grid) of widths 48, 60 and 40 px and height 32 px in a 96 px line container. Ruvue reports row tops of 0, 36 and 72 px in Chrome and 0, 32 and 64 px with baseline-aligned wrapping flex. In the unchecked state the first width is 36 px, so the first two boxes fit exactly.
+
+Ruvis 0.2.3 limits `Scene::text_metrics` to text leaves. Canvas font measurements do not supply the parent line strut. Evaluate a font-only query using the computed font and line height from Ruvue. Include the parent's above- and below-baseline extents when resolving each inline line, including lines without text. Compare both states across fonts, line heights and scales. Assert individual baselines, wrapping and overflow separately. Keep ordinary flex wrapping unchanged.
+
+**Dynamic `display: contents` (CSS-44, open)**
+
+Ruvue reports that both hosts pass fixed Flex and Grid cases by flattening at mount. Dynamic switching remains open. In Ruvis 0.2.3, `Scene::reorder_children` requires a permutation of the same parent's children. Removing a subtree retires its handles. Reading the layout parent does not permit moving a mounted child.
+
+Evaluate a transparent layout wrapper first. If reparenting is needed, make the change atomic and keep Ruvue's logical ancestry independent of layout. In a flex container, focus an input inside a block wrapper, edit the value, select a range backwards, switch the wrapper to `contents` and back. Compare each layout with Chrome. Check stable handles, focus, value, directed selection, undo history and event ancestry without extra mount, disposal or focus events. Repeat in Grid and verify hit testing and repaint of the old bounds.
+
 ### Document root inheritance
 
 With a 16px initial font size, set html to 125%, body to 75% and a child to 6rem × 2em. The root computes to 20px and the body to 15px. Chrome reports 120 × 30px, while the affected Ruvue build reports 72 × 24px. Reverse the parent and child rule order and check that an inherited color cannot override a directly specified child color. Verify computed styles in Ruvue separately from independent root and body geometry and background propagation.
@@ -124,7 +136,17 @@ For preserved `A	B`, compare `tab-size: 2` and `8` with the same font. Compare `
 
 **Forced colors (CSS-28, open)**
 
+Ruvue reported 528 `forced-colors` diagnostics across six CSS libraries with Ruvis 0.2.3. These count diagnostic occurrences, not distinct failures. Prioritize the initial state and palette snapshot together with live updates. Never infer high contrast from a light or dark theme.
+
 The desktop theme signal does not identify forced colors. No public API exposes activation, the system color palette or changes to either. Verify inactive and active startup, switching modes while a window is open and changing the palette while active. Compare system canvas, text, button and selection colors against platform values. Ruvis should expose platform state and updates. Ruvue evaluates media queries and resolves system colors. Keep diagnostics when the platform state is unavailable.
+
+Include `ButtonText` in palette checks with forced colors both on and off. Resolve it from the platform independently of the outline style (CSS-50).
+
+**Dotted box outlines (CSS-50, partial)**
+
+Ruvue verified ordinary text and panel solid outlines with `set_outer_outline` and `set_outline_offset` on 0.2.3. Outline regions matched Chrome RGB across four paths and three frames each. Four six-library diagnostics remain for `outline: 1px dotted ButtonText`. The box API accepts width and ink only. Canvas and vector dashes do not expose a box outline style.
+
+Isolate the two gaps with a dotted outline in a literal color and a solid outline in `ButtonText`. Then retest the original declaration. Check corner spacing, offsets, ancestor clipping and damage after removal at multiple scales. Keep diagnostics for unsupported styles and unavailable system colors.
 
 **Single-line editor baseline and placeholder coverage (CSS-29, open)**
 
@@ -133,6 +155,8 @@ At 1× in a 320 × 160 viewport, use a 260 × 68 border-box input with 8 px padd
 In a separate aligned 50% blue placeholder case, both hosts match each other but differ from Chrome at 772 pixels with peak channel error 21. Solid interiors match. Opaque text matches exactly. Both translucent renders have equal red and green channels throughout the crop. Compare grayscale glyph coverage, preblending and layer opacity independently before attributing the discrepancy to a rasterizer. Retain the original comparisons in `tools/css-compat/placeholder.py` in Ruvue.
 
 **Pointer precision and hover capability (CSS-30, open)**
+
+Ruvue reported 52 input-device diagnostics in the same six-library check with Ruvis 0.2.3. Collect platform capability snapshots and change notifications before enabling media queries. Avoid fixed device assumptions per platform.
 
 `PointerDevice` identifies an event source, `Scene::contact` describes an active contact and `last_input_modality` records recent interaction. Neither these APIs nor `WindowState` provide a stable primary pointer capability snapshot or change notifications. A keyboard event or touch on a hybrid device cannot determine mouse availability.
 
@@ -170,11 +194,11 @@ Place a nonempty `div tabindex="0"` before a button. Chrome focuses the containe
 
 Track Ruvue CSS-32 here. Ruvis CSS-32 covers zero-area controls separately. Consider explicit group focus eligibility independent of role interactivity and pointer routing. Use `set_tab_stop` to include the group for `tabindex="0"` and skip it for `tabindex="-1"`. Both allow programmatic focus within the active modal scope. Neither should prevent navigation to eligible descendants. Verify forward and backward Tab, programmatic focus with and without a Tab stop, and `:focus-within` when focus moves to a child or leaves the group. Preserve group semantics without adding a click action or implicit Enter or Space activation. Check that ordinary groups remain skipped.
 
-**Independent progress track and fill (CSS-36, open, Ruvue CSS-33)**
+**Independent progress track and fill (CSS-36, partial, Ruvue CSS-33)**
 
-`Scene::set_progress` supplies the value and maximum. The native appearance draws both parts with built-in colors. Disabling it leaves no independent fill style on the control. In the 160×8 test with `appearance:none`, the track matches Chrome. At 0%, 50% and 100%, Chrome shows 0, 640 and 1280 fill pixels. Both native hosts show zero at every value.
+Ruvue's `codex/css-paint` combines Ruvis 0.2.3 range semantics from `Scene::set_progress` with ordinary layout boxes for a horizontal determinate `appearance:none` track and fill. With unmodified daisyUI `progress.css`, the 160×8 test now yields 0, 640 and 1280 fill pixels at 0%, 50% and 100%. Both hosts match Chrome across the entire RGB frame. Restoring native appearance was checked only for removal of custom painting.
 
-Run `tools/css-compat/progress.py --strict` in Ruvue. Check the resolved styles for both parts separately from value semantics, then verify fill extent, rounded clipping and dynamic updates on software and GLES. Test indeterminate motion separately.
+Run `tools/css-compat/progress.py --strict` in Ruvue. During event integration verify that hits on `$progress-value` and `$progress-track` resolve through their ancestors to the original progress element. Indeterminate motion and forced colors remain open. Verify rounded clipping and GPU rendering separately.
 
 **Asymmetric border corners (CSS-37, open)**
 
@@ -184,6 +208,12 @@ Ruvue maps ordinary text border radii through `Decoration.radii`. In `tools/css-
 
 `Visual::Text` has no independent solid box fill. The software border path uses a transparent interior. Verify a borderless text box with padding and a contrasting background against a panel of the same size. Check glyph color, corner clipping, dynamic fill changes and clearing without altering text measurement. Keep host diagnostics until supported.
 
+**Software layer backgrounds exceed their box (CSS-43, open)**
+
+Related to CSS-38. In 0.2.3, apply a solid blue `LayerStyle` background to a 200 × 40 text box and enable visible overflow on both axes. In Ruvue's `tools/css-compat/text_bound.py` capture `target/css-text-bound/required-0.png`, all 28,800 pixels in the rightmost 120 columns of the 320 × 240 viewport are blue, outside every text box.
+
+In `ui/layers.rs`, `paint_effects` samples the whole intersection of damage and `cmd.clip`. It computes UV from `cmd.bounds` but does not reject out-of-box samples. Solid fills return their color at every coordinate. Prioritize bounding the background pass independently of subtree compositing. Verify solid and gradient fills on text and panels, partial redraw, replacement and clearing. Keep escaped child content visible and neighboring pixels unchanged. GPU behavior is unverified.
+
 **Conic backgrounds and radial masks (CSS-39, partial)**
 
 Software Scene layers support `Field::Conic` backgrounds and a `Field::Radial` alpha mask via `Scene::set_layer_style`. Explicit GPU rendering rejects this layer style. Coordinates are normalized independently by axis. Angles start on positive X and increase clockwise in turns. Stops require 2–256 strictly increasing positions in [0, 1]. A single revolution does not implement arbitrary repeating periods or coincident hard stops. Canvas2D and retained Drawing brushes accept `Gradient::conic` in radians. Scene also supports a circular two-stop subtree mask via `set_radial_mask` on software and GLES.
@@ -191,6 +221,54 @@ Software Scene layers support `Field::Conic` backgrounds and a `Field::Radial` a
 In a 160 × 80 box the ray from the center to the bottom-right corner makes an angle of 26.565° with the positive X axis in physical space. Independently normalized axes give 45°. Compare this case with a square before introducing a physical-coordinate or aspect-ratio option. Keep the rectangular case diagnostic until supported.
 
 Ruvue resolves custom property registration and cascade. Test dynamic start angles, rectangular boxes, repeated sectors, hard seams and a masked progress ring at 0%, 50% and 100%. Compare software and direct GPU support separately. Keep diagnostics for unsupported combinations.
+
+**Software blur and backdrop blur (CSS-40, open)**
+
+Ruvue's `tools/css-compat/blur.py` at `167eeed` compares a 96 × 96 white box with a black left half and a 4 px blur. Both software hosts using Ruvis 0.2.3 report gray values 117 and 138 at x = 47 and 48 on the center row. Chrome reports 115 and 140. Blur differs at 3,422 pixels (MAE 5.5085), backdrop blur at 1,932 (MAE 1.2146). Removing the effect restores exact agreement. Check the three box passes and layer clipping independently before assigning a cause. GPU results remain unverified.
+
+**Persistent top-layer elements (CSS-41, open)**
+
+In 0.2.3, `Scene::anchored_overlay_with` creates a fresh root and `dismiss` removes its subtree. `restore_on_outside` controls focus restoration. It cannot disable dismissal. Ruvis needs reversible promotion of an existing subtree and independent outside-press and Escape policies. Ruvue owns source identity, cancellable opening via `beforetoggle` and delivery of `toggle`.
+
+Verify that cancelling opening leaves stacking and focus unchanged. Open two manual popovers, edit a child and click outside, then press Escape. Both must stay open. Close either independently, reopen it and check handles, text, selection, listeners, focus, hit order and accessibility. Also verify automatic dismissal separately.
+
+Ruvue reports that after Escape closes an autofocus auto child, Chrome leaves focus on the document body for an auto parent and restores the child trigger for a manual parent. Verify both with original listeners attached. In candidate `2a691cd`, hiding the focused control can redirect focus to the first sequential control. Calling `set_focusable(h, Some(false))` before hiding clears that control's focus but also changes its eligibility. `Input::Blur` affects window interactions including captures and hints.
+
+Evaluate a public element-only clear operation through `focus_control(None)` that preserves eligibility, capture and input modality. Check composition cancellation, pending Space activation, one focus notification, repeated clears and modal focus confinement. Ruvue chooses restoration policy based on the popover chain.
+
+**Resolution queries before layout (CSS-45, local candidate)**
+
+Ruvue reports exact RGB matches at 1×, 1.25×, 1.5× and 2× on both hosts using Ruvis 0.2.3. Reconstructing scale from dimensions can lose adjacent values through rounding. The local `raw-input=1` candidate exposes `Scene::scale_factor()` independently of layout and snapshot availability. Verify adjacent representable scales before and after resize, including pending damage. Precision remains limited to `f32`.
+
+Ruvue verified the candidate against Chrome in two hosts, six frames each, with zero RGB differences. At 240 × 240, scales 1.886436104774475 and 1.8864362239837646 both produced a physical width of 453 and a logical width of 240.13534545898438. The direct query distinguished the two.
+
+**Container query geometry and sizing (CSS-46, open)**
+
+Ruvis 0.2.3 exposes only the visible border box through `layout_bounds`. Candidate `d59f243` adds `Scene::layout_boxes` (`layout-boxes=1`). Ruvue's `tools/css-compat/container_boxes.py` verified that at 1.25× both fixed and offscreen boxes match Chrome at 300 × 48 logical pixels. The 320 px width includes 8 px padding and 2 px border per side. The probe also checked `display:none` and layout refresh timing. Verify reserved scrollbar space separately.
+
+Inline-size containment remains open. In the same probe an absolutely positioned `max-content` container with a 180 px wide child measures 180 × 48 in both engines by default. With `container-type:inline-size`, Chrome reports 0 × 48. Ruvis lacks that sizing mode. Implement intrinsic inline isolation in layout and verify block size still responds to wrapping. Ruvue selects the container, evaluates conditions and retains diagnostics until containment is supported.
+
+**Translucent gradient compositing (CSS-47, open)**
+
+In Ruvue's `tools/css-compat/background_stack.py`, inspect the 96 × 96 box starting at (208, 0). A transparent conic layer covers a uniform 50% red linear gradient over blue. Overflow is hidden, isolating this case from CSS-43. In both initial and restored captures, Chrome splits the pixels evenly between (128, 0, 127) and (127, 0, 127). Both software hosts produce only (128, 0, 127). Each comparison differs at 4,608 pixels with RGB MAE 0.1667. Removing the images restores exact blue.
+
+Ruvue's `tools/css-compat/background_precision.py` distinguishes 50% from 128/255. Chrome paints solids at both values and gradients at 128/255 uniformly. Only the 50% gradient splits the red channel evenly, with or without the transparent layer. Shifting the origin by one pixel preserves the counts. Explicit `#ff000080` matches Chrome in both Rust and both script hosts. Keep the original 50% test. Ruvis 0.2.3 rounds interpolated stops to eight-bit Ink before premultiplication. Trace precision from CSS parsing through rasterization before choosing a fix.
+
+Ruvue also reports a diagonal case in `tools/css-compat/linear_fields.py`. On a 96 × 64 box with a linear field from [1, 1] to [0, 0], the black-to-transparent mask differs at 17 pixels and the black-to-white background at 1,502. Peak channel error is one before and after restoration. Clearing the effect and using a horizontal mask both match. Check gradient geometry independently of alpha precision.
+
+Ruvue's `tools/css-compat/layers.py --paired` compares both software hosts with Chrome in 96 × 96 regions. In each initial and restored frame the conic gradient differs at 1,356 pixels and the radial gradient at 679, with a peak channel error of one for both. The linear mask and removal frames match exactly. Keep these controls and check field evaluation separately from color quantization.
+
+**File selection (CSS-48, open)**
+
+The six-library audit after the progress changes counted 272 `file-control` diagnostics, including 99 from daisyUI. Counts describe CSS occurrences, not distinct defects. Neither 0.2.3 nor candidates `3541092` and `2a691cd` expose a file picker. Desktop file drops and supported clipboard reads supply existing paths via `Transfer::Files`. They cannot request user selection.
+
+Evaluate an optional asynchronous host picker with an owning window and separate results for cancellation, failure and selection. Browser hosts must respect user activation and opaque file access. Test single and multiple selection, filters, cancellation with an existing selection, focus restoration and owner destruction. Ruvue owns HTML state, events and file-selector button styling. Keep unsupported diagnostics until verified.
+
+**Interactive range controls (CSS-49, open)**
+
+The same audit counted 173 `range-parts` diagnostics, including 61 from daisyUI. The versions above have no slider role. `ProgressBar` exposes read-only progress and `SpinButton` requires an editor. Reuse numeric validation, key routing and gestures where applicable. Candidate `2a691cd` also provides per-pointer capture. Prioritize a distinct slider role with range, value text, orientation and accessible value adjustment before claiming track or thumb compatibility.
+
+Verify focus, disabled state, track clicks, captured thumb drags, cancellation, arrow keys, Home/End, step rounding and clamping across horizontal, vertical and RTL cases. Compare assistive actions with keyboard and pointer results. Ruvue owns HTML value rules, part styling and input/change event timing.
 
 ## Desktop diagnostics and input boundaries
 

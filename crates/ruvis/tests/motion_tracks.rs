@@ -770,3 +770,51 @@ fn fractional_edges_and_linear_cubic_coverage() {
         s.render().unwrap();
     });
 }
+
+#[test]
+fn observed_timeline_preserves_skips_pause_and_removal_times() {
+    use MotionEventKind::*;
+    use std::{cell::RefCell, rc::Rc};
+    let (mut s, h, t) = fixture();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let out = log.clone();
+    s.on_motion_event(move |e| out.borrow_mut().push(e));
+    let timing = MotionTiming {
+        delay_ns: 10_000_000,
+        iterations: 3.5,
+        ..timing(100)
+    };
+    let a = s.play_motion(h, &[fade()], timing).unwrap();
+    assert_eq!(log.borrow()[0].phase, MotionPhase::Before);
+    at(&mut s, t, 260);
+    assert_eq!(log.borrow().last().unwrap().active_ns, 250_000_000);
+    s.pause_motion(a, true).unwrap();
+    at(&mut s, t, 560);
+    assert!(s.cancel_motion(a, MotionCancel::Restore));
+    let e = *log.borrow().last().unwrap();
+    assert_eq!(
+        (e.kind, e.id, e.elapsed, e.active_ns),
+        (Cancel, a, Duration::from_millis(260), 250_000_000)
+    );
+    let b = s.play_motion(h, &[fade()], timing).unwrap();
+    s.set_clock_time(Some(t + Duration::from_millis(590)));
+    let c = s.play_motion(h, &[fade()], timing).unwrap();
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|e| e.id == b && e.kind == Replaced && e.active_ns == 20_000_000)
+    );
+    at(&mut s, t, 1200);
+    let e = *log.borrow().last().unwrap();
+    assert_eq!(
+        (e.kind, e.id, e.phase, e.active_ns),
+        (Sample, c, MotionPhase::After, 350_000_000)
+    );
+    s.remove(h).unwrap();
+    let e = *log.borrow().last().unwrap();
+    assert_eq!(
+        (e.kind, e.id, e.elapsed),
+        (Removed, c, Duration::from_millis(610))
+    );
+    s.clear_motion_event();
+}

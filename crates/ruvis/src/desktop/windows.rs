@@ -128,7 +128,7 @@ pub use events::{CloseDecision, DesktopEvent, MonitorInfo, WindowState};
 struct Windows {
     events: events::Events,
     // Source, destination and the last destination-local physical point.
-    transfer: Option<(usize, usize, [i32; 2])>,
+    transfer: Option<(usize, usize, [i32; 2], u64)>,
     clients: Vec<Option<Client>>,
     error: Option<String>,
 }
@@ -149,7 +149,7 @@ impl Windows {
         }
     }
     fn clear_transfer(&mut self) {
-        if let Some((_, dest, _)) = self.transfer.take()
+        if let Some((_, dest, _, _)) = self.transfer.take()
             && let Some(c) = &mut self.clients[dest]
         {
             c.scene.drag_leave();
@@ -210,22 +210,48 @@ impl Windows {
                         })
                     })
             };
-            if self.transfer.map(|t| t.1) != destination.map(|v| v.0) {
+            let generation = self.clients[src].as_ref().unwrap().scene.drag_generation();
+            if self.transfer.map(|t| (t.0, t.1, t.3)) != destination.map(|v| (src, v.0, generation))
+            {
                 self.clear_transfer()
             }
             if let Some((k, point)) = destination {
+                let modifiers = self.clients[i].as_ref().unwrap().input_modifiers();
+                if i != src {
+                    let origin = |k: usize| {
+                        self.clients[k]
+                            .as_ref()?
+                            .window
+                            .as_ref()?
+                            .inner_position()
+                            .ok()
+                    };
+                    let source_point = origin(i).zip(origin(src)).map(|(from, to)| {
+                        [
+                            p[0].saturating_add(from.x).saturating_sub(to.x),
+                            p[1].saturating_add(from.y).saturating_sub(to.y),
+                        ]
+                    });
+                    self.clients[src]
+                        .as_mut()
+                        .unwrap()
+                        .scene
+                        .move_drag_source(source_point, modifiers);
+                }
                 self.clients[src].as_mut().unwrap().scene.drag_leave();
                 let c = self.clients[k].as_mut().unwrap();
+                c.scene.set_drag_modifiers(modifiers);
                 c.scene.drag_over(&offer, point);
+                c.scene.set_drag_modifiers(c.input_modifiers());
                 if let Some(w) = &c.window {
                     w.request_redraw()
                 }
-                self.transfer = Some((src, k, point));
+                self.transfer = Some((src, k, point, generation));
             }
         }
     }
     fn close(&mut self, i: usize) {
-        if self.transfer.is_some_and(|(a, b, _)| a == i || b == i) {
+        if self.transfer.is_some_and(|(a, b, _, _)| a == i || b == i) {
             self.clear_transfer()
         }
         for k in i + 1..self.clients.len() {
@@ -240,7 +266,8 @@ impl Windows {
                 return;
             }
         }
-        if let Some(c) = self.clients[i].take() {
+        if let Some(mut c) = self.clients[i].take() {
+            c.scene.cancel_drag();
             let parent = c.owner;
             let wake = c.wake.clone();
             drop(c);
@@ -346,6 +373,9 @@ impl ApplicationHandler<Message> for Windows {
         }
         let observe = matches!(msg, Message::Command(_) | Message::Resize(..));
         if self.blocked(i) {
+            if let Message::Pick(job) = msg {
+                return job.fail("owner blocked");
+            }
             match &msg {
                 Message::Input(..) => return,
                 #[cfg(feature = "accessibility")]
@@ -395,16 +425,32 @@ impl ApplicationHandler<Message> for Windows {
                 state: winit::event::ElementState::Released,
                 ..
             }
-        ) && let Some((src, dest, p)) = self.transfer.take()
+        ) && let Some((src, dest, p, generation)) = self.transfer.take()
         {
+            if self.clients[src]
+                .as_ref()
+                .is_none_or(|c| c.scene.drag_generation() != generation)
+            {
+                if let Some(dest) = self.clients[dest].as_mut() {
+                    dest.scene.drag_leave();
+                }
+                return;
+            }
+            let modifiers = self.clients[i].as_ref().unwrap().input_modifiers();
             let offer = self.clients[src]
                 .as_ref()
                 .and_then(|c| c.scene.drag_offer().cloned());
+            if let Some(c) = &mut self.clients[src] {
+                c.scene.move_drag_source(None, modifiers);
+            }
+            let mut accepted = None;
             if !self.blocked(dest)
                 && let Some(o) = offer
                 && let Some(c) = self.clients[dest].as_mut()
             {
-                c.scene.drop_offer(&o, p);
+                c.scene.set_drag_modifiers(modifiers);
+                accepted = c.scene.drop_offer_effect(&o, p);
+                c.scene.set_drag_modifiers(c.input_modifiers());
                 if let Some(w) = &c.window {
                     w.request_redraw()
                 }
@@ -412,7 +458,7 @@ impl ApplicationHandler<Message> for Windows {
                 c.scene.drag_leave()
             }
             if let Some(c) = &mut self.clients[src] {
-                c.scene.cancel_drag();
+                c.scene.finish_drag_source(accepted);
                 c.update_cursor(e);
                 if let Some(w) = &c.window {
                     w.request_redraw()
@@ -452,7 +498,7 @@ impl ApplicationHandler<Message> for Windows {
                 .is_some_and(|c| c.scene.drag_offer().is_some())
         {
             self.forward_drag(i, position);
-        } else if self.transfer.is_some_and(|(src, _, _)| {
+        } else if self.transfer.is_some_and(|(src, _, _, _)| {
             self.clients[src]
                 .as_ref()
                 .is_none_or(|c| c.scene.drag_offer().is_none())
@@ -508,6 +554,7 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
         activate: s.activate,
         last_cursor: None,
         cursor: None,
+        cursor_exact: None,
         modifiers: Default::default(),
         #[cfg(feature = "clipboard")]
         clipboard: None,
@@ -526,6 +573,7 @@ fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> C
         surface: None,
         window: None,
         wake: Wake(proxy, Some(i)),
+        picker_busy: Default::default(),
         before_render: s.before_render,
         callback: s.presented,
         error: None,
