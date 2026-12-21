@@ -49,10 +49,14 @@ def main():
                 row = {k: int(re.search(k + r"=(\d+)", err)[1])
                        for k in ("init_us", "submit_us", "first_us")}
                 row["effects_us"] = int(re.search(r"angle effects (\d+) us", err)[1])
-                for stage in ("initialize", "quad", "bind"):
+                # Batched builds report link submission and the remaining
+                # waits separately. Compare the entire batch across builds.
+                for stage in ("initialize", "submit-links", "quad", "mesh", "fill", "bind"):
                     match = re.search(rf"angle {stage} (\d+) us", err)
                     if match:
                         row[stage + "_us"] = int(match[1])
+                row["startup_links_us"] = sum(row.get(stage + "_us", 0)
+                                              for stage in ("submit-links", "quad", "mesh", "fill"))
                 row["wait_us"] = row["first_us"] - row["submit_us"]
                 row["total_us"] = row["init_us"] + row["first_us"]
                 row["finish_ms"] = timings[2][0]

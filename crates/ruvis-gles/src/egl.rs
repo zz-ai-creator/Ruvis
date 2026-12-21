@@ -253,12 +253,7 @@ pub(super) fn prepare_display(
     adapter: Option<u64>,
     effects: bool,
 ) -> Result<(PreparedDisplay, [usize; 2]), String> {
-    let mut driver = super::Driver::offscreen(adapter)?;
-    // open() already bound the surfaceless context. Only compile programs:
-    // no retained frame storage or viewport is needed for this handoff.
-    if effects {
-        driver.enable_effects()?;
-    }
+    let driver = super::Driver::create(None, adapter, effects)?;
     let counts = driver.program_counts();
     let display = driver.egl.d.clone();
     drop(driver);

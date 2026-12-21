@@ -147,13 +147,17 @@ impl Driver {
         self.egl.lease()
     }
     pub fn open(window: Arc<Window>, adapter: Option<u64>) -> Result<Self, String> {
-        Self::create(Some(window), adapter)
+        Self::create(Some(window), adapter, false)
     }
     /// Create a surfaceless ANGLE context with a retained offscreen framebuffer.
     pub fn offscreen(adapter: Option<u64>) -> Result<Self, String> {
-        Self::create(None, adapter)
+        Self::create(None, adapter, false)
     }
-    fn create(window: Option<Arc<Window>>, adapter: Option<u64>) -> Result<Self, String> {
+    fn create(
+        window: Option<Arc<Window>>,
+        adapter: Option<u64>,
+        effects: bool,
+    ) -> Result<Self, String> {
         let mut trace = StartupTrace::start();
         let (egl, g) = egl::Context::open(window, adapter)?;
         trace.mark("context");
@@ -200,12 +204,24 @@ impl Driver {
                 return Err(format!("Expected hardware D3D11, received {renderer}"));
             }
             let mut cache = program_cache::Cache::new(&g, &renderer, adapter);
-            let mut link = |v: &str, f: &str| cache.link(&g, v, f);
-            let program = link(include_str!("quad.vert"), &quad_shader(false))?;
+            // Do not serialize independent links on the first status query.
+            // ANGLE schedules backend work if parallel compilation is available.
+            let quad = cache.begin(&g, include_str!("quad.vert"), &quad_shader(false))?;
+            let fx = effects
+                .then(|| cache.begin(&g, include_str!("quad.vert"), &quad_shader(true)))
+                .transpose()?;
+            let mesh = cache.begin(&g, include_str!("mesh.vert"), include_str!("mesh.frag"))?;
+            let fill = cache.begin(&g, include_str!("fill.vert"), include_str!("fill.frag"))?;
+            trace.mark("submit-links");
+            let program = cache.finish(&g, quad)?;
             trace.mark("quad");
-            let mesh = link(include_str!("mesh.vert"), include_str!("mesh.frag"))?;
+            let effects_program = fx.map(|pending| cache.finish(&g, pending)).transpose()?;
+            if effects {
+                trace.mark("effects");
+            }
+            let mesh = cache.finish(&g, mesh)?;
             trace.mark("mesh");
-            let fill = link(include_str!("fill.vert"), include_str!("fill.frag"))?;
+            let fill = cache.finish(&g, fill)?;
             trace.mark("fill");
             g.use_program(Some(program));
             let vao = g.create_vertex_array()?;
@@ -242,7 +258,7 @@ impl Driver {
                 program,
                 paths_program: None,
                 detail_program: None,
-                effects_program: None,
+                effects_program,
                 canvas_program: None,
                 fill,
                 mesh,
@@ -884,6 +900,28 @@ mod tests {
         drop(prepare());
     }
 
+    #[test]
+    #[ignore = "Requires Windows ANGLE and RUVIS_TEST_LUID"]
+    fn failed_link_does_not_cache_or_block_other_pending_programs() {
+        let adapter = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
+        let mut driver = Driver::offscreen(Some(adapter)).unwrap();
+        let cache = &mut driver.cache;
+        let gl = &driver.gl;
+        let vert = "#version 300 es\nout vec2 v; void main(){v=vec2(1.);gl_Position=vec4(0.);}";
+        let bad = "#version 300 es\nin highp vec3 v;out highp vec4 c;void main(){c=vec4(v,1.);}";
+        let good =
+            "#version 300 es\nin highp vec2 v;out highp vec4 c;void main(){c=vec4(v,0.,1.);}";
+        let rejected = cache.begin(gl, vert, bad).unwrap();
+        let other = cache.begin(gl, vert, good).unwrap();
+        assert!(cache.finish(gl, rejected).is_err());
+        let program = cache.finish(gl, other).unwrap();
+        // SAFETY: the offscreen context remains current throughout the test.
+        unsafe { gl.delete_program(program) };
+        let links = cache.links;
+        assert!(cache.link(gl, vert, bad).is_err());
+        assert_eq!(cache.links, links + 1);
+    }
+
     // Exercise the complete-copy path on the same device as partial posts.
     #[test]
     #[ignore = "Requires a Windows desktop with ANGLE next to the test binary"]
@@ -962,9 +1000,6 @@ fn link_program(
             g.program_binary_retrievable_hint(program, true);
         }
         g.link_program(program);
-        if !g.get_program_link_status(program) {
-            return Err(g.get_program_info_log(program));
-        }
         Ok(program)
     }
 }

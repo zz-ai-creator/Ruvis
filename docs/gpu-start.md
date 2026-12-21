@@ -106,3 +106,24 @@ Five separate automatic window warmup rounds through first presentation gave Int
 Reversing starting order gave Intel totals 463.55 / 767.74 → 438.13 / 511.88 and RTX 1196.16 / 1222.17 → 1177.64 / 1487.43. Pooling the 20 raw samples per adapter per build gives Intel 458.78 / 767.74 → 434.97 / 456.74 and RTX 1196.16 / 1619.05 → 1183.78 / 1907.96. Main program link medians fell from 218.89 and 213.36 to 192.88 and 189.35 respectively. RTX main program p90 rose from 251.76 to 531.50 and needs further investigation. Median eglInitialize changed from 40.79 and 786.48 to 40.99 and 788.54. The device call itself did not accelerate.
 
 Both original gates failed. In Intel / RTX order, disk-hit initialization 44.29 / 276.50 and 43.65 / 251.36 exceeded 30. Cold draws were 200.49 / 185.23 and 192.05 / 172.40. The first Intel run exceeded 200 and its steady median 2.424 exceeded P7 p90. The repeat measured steady 1.631 / 0.513 against paired software 14.039 / 14.681. Median WebGL2 submission was 0.1 in both runs. Keep the original gates. Offscreen improvements do not establish lower window tail latency.
+
+## ANGLE and D3D11 stage diagnostics
+
+On Windows x64 run `python -B tools/d3d_start.py <ANGLE-directory> <decimal-LUID>` in fresh processes. The probe finds the hardware adapter by LUID, calls D3D11CreateDevice and imports the result via EGL_ANGLE_device_creation. It creates no window or shaders. Production delegates adapter selection and device creation to ANGLE. Upstream [Renderer11.cpp](https://github.com/google/angle/blob/main/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp) functions initializeDXGIAdapter, initializeD3DDevice and compileToExecutable inform the call graph. Exact sources for DLL 2.1.40862 marked 42b1ff22d497 were unavailable. External device timings are independent evidence only.
+
+Ten-process medians in ms for Intel UHD / RTX 3060 Laptop were DXGI factory 6.72 / 6.89, enumeration 0.13 / 0.18, device creation 34.14 / 240.06 and post-import eglInitialize 0.82 / 0.70. Two discrete device creations took 787 and 940 ms. A separate disk-hit window trace spent 1204 of 1531 ms in eglInitialize and 9.2 ms restoring worker programs. Power state was uncontrolled and the internal driver cause remains unknown.
+
+Submit source program links before reading statuses during context startup. Verify each link before persisting its binary. Background preparation includes requested effects, while ordinary contexts keep lazy effects. Drivers may overlap work without additional application threads or contexts. Verify binary hits immediately. The submit-links trace includes submission and binary restoration. Subsequent program fields cover residual waits and persistence only. Compare the entire batch and first frame across revisions.
+
+Baseline 7c6acf0. Ten automatic window startup rounds per build and ten interleaved cold starts per adapter per build using gpu_compare.py --cycles 5. Values are median / p90 in ms.
+
+| GPU | Path | Before | After |
+| --- | --- | ---: | ---: |
+| Intel | Window cold | 608 / 903 | 458 / 648 |
+| RTX | Window cold | 1401 / 1583 | 1224 / 1256 |
+| Intel | Window disk | 111 / 124 | 113 / 117 |
+| RTX | Window disk | 366 / 398 | 342 / 1119 |
+| Intel | Offscreen cold | 443 / 474 | 462 / 503 |
+| RTX | Offscreen cold | 1188 / 1736 | 1210 / 1343 |
+
+Both original gates failed. In Intel / RTX order, disk-hit initialization was 43.63 / 1066.46 and 45.31 / 306.41 ms, above 30 ms. Cold draws were 176.43 / 174.59 and 186.72 / 253.99 ms. RTX exceeded 200 ms on the second run. Intel steady 1.850 ms exceeded P7 p90 on the first run. Second-run steady 1.692 / 0.433 ms, paired software 14.433 / 14.897 ms and WebGL2 submissions 0.1 ms in both runs. Discrete cold p90 improved. Disk-hit tail latency and device creation remain open.

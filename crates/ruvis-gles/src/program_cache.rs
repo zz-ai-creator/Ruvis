@@ -52,6 +52,11 @@ fn encode(id: u64, b: &gl::ProgramBinary) -> Vec<u8> {
     v[8..16].copy_from_slice(&check.to_le_bytes());
     v
 }
+pub(super) struct Pending {
+    program: gl::NativeProgram,
+    store: Option<(u64, Option<PathBuf>)>,
+}
+
 pub(super) struct Cache {
     namespace: u64,
     dir: Option<PathBuf>,
@@ -95,6 +100,12 @@ impl Cache {
         vert: &str,
         frag: &str,
     ) -> Result<gl::NativeProgram, String> {
+        let pending = self.begin(g, vert, frag)?;
+        self.finish(g, pending)
+    }
+
+    // Only batch startup programs whose context is discarded on any error.
+    pub fn begin(&mut self, g: &gl::Context, vert: &str, frag: &str) -> Result<Pending, String> {
         let id = hash((self.namespace, vert, frag));
         let path = self
             .dir
@@ -126,7 +137,10 @@ impl Cache {
                     if g.get_program_link_status(p) {
                         self.hits += 1;
                         remember(id, binary);
-                        return Ok(p);
+                        return Ok(Pending {
+                            program: p,
+                            store: None,
+                        });
                     }
                     g.delete_program(p);
                     let _ = g.get_error();
@@ -143,6 +157,25 @@ impl Cache {
         }
         self.links += 1;
         let p = link_program(g, vert, frag, self.enabled)?;
+        Ok(Pending {
+            program: p,
+            store: Some((id, path)),
+        })
+    }
+
+    pub fn finish(&self, g: &gl::Context, pending: Pending) -> Result<gl::NativeProgram, String> {
+        let p = pending.program;
+        let Some((id, path)) = pending.store else {
+            return Ok(p);
+        };
+        // SAFETY: begin submitted this link on the same current context.
+        unsafe {
+            if !g.get_program_link_status(p) {
+                let log = g.get_program_info_log(p);
+                g.delete_program(p);
+                return Err(log);
+            }
+        }
         // SAFETY: p was linked in the current context and is still live.
         if self.enabled
             && let Some(binary) = unsafe { g.get_program_binary(p) }
