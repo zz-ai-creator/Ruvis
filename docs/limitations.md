@@ -105,9 +105,9 @@ window { display: block; }
 .target { width: 100%; height: 64px; }
 ```
 
-**Scroll propagation and boundary feedback (CSS-21, open)**
+**Scroll propagation and boundary feedback (CSS-21, native support)**
 
-Ruvis 0.2.1 applies one `ScrollChain` policy per viewport. Test `overscroll-behavior: auto contain` with a diagonal wheel event at both limits of a nested viewport. Horizontal movement should reach the parent while vertical movement remains contained. The API cannot choose policies per axis or distinguish local boundary feedback for `contain` and `none`.
+Use `set_scroll_chain_axes` for X and Y. `set_scroll_feedback` enables independent boundary accumulation. `take_scroll_boundary` drains signed logical pixels. Hosts supply visual feedback. Test diagonal motion in nested viewports.
 
 **System cursors and editor selection (CSS-22, open)**
 
@@ -156,11 +156,9 @@ Ruvue verified ordinary text and panel solid outlines with `set_outer_outline` a
 
 Isolate the two gaps with a dotted outline in a literal color and a solid outline in `ButtonText`. Then retest the original declaration. Check corner spacing, offsets, ancestor clipping and damage after removal at multiple scales. Keep diagnostics for unsupported styles and unavailable system colors.
 
-**Single-line editor baseline and placeholder coverage (CSS-29, open)**
+**Single-line editor baseline and placeholder coverage (CSS-29, native support)**
 
-At 1× in a 320 × 160 viewport, use a 260 × 68 border-box input with 8 px padding, no native appearance, border or outline, a white background and Arial 36 px at weight 700. Compare placeholder and typed `MMMM` in the physical crop [20,120) × [8,60). In the 0.2.2 captures, opaque ink spans [20,46) vertically in Chrome and [21,47) in both hosts. Comparing relative to the ink top yields identical opaque pixels. Keep absolute coordinates for acceptance. Vary odd and even heights and normal versus explicit line height to isolate line-box placement from font metric rounding. Fixed height does not use the stretched editor baseline branch.
-
-In a separate aligned 50% blue placeholder case, both hosts match each other but differ from Chrome at 772 pixels with peak channel error 21. Solid interiors match. Opaque text matches exactly. Both translucent renders have equal red and green channels throughout the crop. Compare grayscale glyph coverage, preblending and layer opacity independently before attributing the discrepancy to a rasterizer. Retain the original comparisons in `tools/css-compat/placeholder.py` in Ruvue.
+Windows layout-aware fields center a normal line before splitting extra leading. Translucent hints average DirectWrite stripes before luminance transfer and opacity. `placeholder.py` matched Chrome in 20 field crops across two hosts and five states for Arial and Tailwind. Other rasterizers require separate checks.
 
 **Pointer precision and hover capability (CSS-30, partial)**
 
@@ -170,27 +168,17 @@ Ruvue reported 52 input-device diagnostics in the same six-library check with Ru
 
 As with CSS-28, expose platform observations independently from media query evaluation. Distinguish unknown state from confirmed absence. Track primary precision and hover separately from the set of available devices for `pointer`, `hover`, `any-pointer` and `any-hover`. Verify startup before input, mixed touch and mouse use, keyboard navigation and device attachment or removal. Compare with browser queries on matching hardware and retain diagnostics where observations are unavailable.
 
-**Inherited visibility (CSS-31, open)**
+**Inherited visibility (CSS-31, native support)**
 
-A hidden box retains its layout and spacing. Exclude it from painting, pointer hits, Tab traversal and the accessibility tree. Descendants inherit visibility unless explicitly overridden. A visible descendant must remain reachable through a hidden ancestor and respect its transforms and clipping. Combining `set_opacity`, `set_accessibility_hidden` and `set_pointer_click` cannot express these rules.
+`set_visibility` keeps layout, resolves the nearest explicit value and permits visible descendants through hidden ancestors. Ancestor clipping and accessibility exclusion remain independent. Check host mapping with `validator.py --hint`.
 
-The host resolves CSS inheritance and keeps diagnostics until native support is available. Test a hidden parent with two buttons, one inheriting visibility and one explicitly visible. Toggle the parent and compare sibling positions, software and GPU output, hits, focus order and accessible nodes against the browser. Repeat with the original filter stylesheet. Track discrete transition timing separately.
+**Keyboard focus on zero-area controls (CSS-32, native support)**
 
-Ruvue reports that both hosts on Ruvis 0.2.2 match the Chrome hint color as `aria-invalid` changes in the original daisyUI `validator.css` probe. In the valid state, both still paint the hint despite `visibility:hidden`. The first difference spans [0, 107, 25, 117). Run `tools/css-compat/validator.py --hint` and verify that the hidden hint retains its layout without painting text. Keep the original visibility rule without substituting opacity or `display:none`.
+Keyboard order includes mounted zero-area controls without adding pointer area. Display suppression, disabling and modal scope still apply. Host assertions must not require a painted rectangle. Recheck `relations.py --modal-focus`.
 
-**Keyboard focus on zero-area controls (CSS-32, open)**
+**Square corners on outer shadow spread (CSS-33, native support)**
 
-Place an enabled checkbox with `width:0;height:0;appearance:none` before a button. In the browser, Tab focuses the checkbox and Space toggles it. Both native hosts skip to the button. Sequential navigation and activation use `Scene::eligible`, which requires rendered bounds. Host focus assertions also require a rendered rectangle for lookup.
-
-Separate keyboard eligibility from pointer geometry. Verify Tab, Space, Tab and Shift+Tab using the focused handle and checked state without requiring paint bounds. Check zero width and zero height separately, preserve modal scope and Tab exclusions, and exclude hidden and disabled checkboxes. An empty box must gain neither pixels nor a pointer target. Test a fully clipped, nonempty control separately from a zero-area control. After unmounting the focused control, verify that its stale handle cannot retain focus or receive activation.
-
-Ruvue also reports a fixed checkbox with `width:0;height:0;opacity:0;position:fixed` in the original modal stylesheet. Tab then Space toggles it in Chrome. In `relations.py --modal-focus`, both hosts on Ruvis 0.2.2 report 120 instead of 100 at step 4. Updating the same checkbox through a shared model gives the expected 120 → 100 → 120 sequence through `:root:has(&)` without style overrides. Keep this control separate from the keyboard test.
-
-**Square corners on outer shadow spread (CSS-33, open)**
-
-On a white 96×48 panel with zero corner radii, compare `box-shadow: 0 0 0 4px #195db1` against Chrome in a 104×56 crop. Both software hosts on 0.2.2 round the corners, differing by 32 pixels in each of three frames per host. The offset-only control (`-4px 0`, zero spread) matches in all six frames.
-
-An independent Rust scene compared with the expanded square-corner rectangle differs by 12, 32 and 56 pixels at spreads of 2, 4 and 6 px respectively, evenly distributed across the four corners. The offset-only control matches exactly. See also Ruvue CSS-29. The software path uses an expanded rectangular mask only for positive blur. With zero blur it subtracts spread from the original signed distance, rounding the exterior corners. Verify expanded geometry before coverage for square and mixed radii, including clipping and damage. Repeat the strict browser comparison with `tools/css-compat/shadows.py <cli> --browser <chrome> --spread` and check GLES independently.
+Expand the shadow silhouette before evaluating coverage. Square corners stay square. `shadows.py --spread` matched Chrome across six captures. Verify blur and offsets separately.
 
 **Button appearance inside a list (CSS-34, unassigned)**
 
@@ -208,19 +196,17 @@ Ruvue's `codex/css-paint` combines Ruvis 0.2.3 range semantics from `Scene::set_
 
 Run `tools/css-compat/progress.py --strict` in Ruvue. During event integration verify that hits on `$progress-value` and `$progress-track` resolve through their ancestors to the original progress element. Indeterminate motion and forced colors remain open. Verify rounded clipping and GPU rendering separately.
 
-**Asymmetric border corners (CSS-37, open)**
+**Asymmetric border corners (CSS-37, native support)**
 
-Ruvue maps ordinary text border radii through `Decoration.radii`. In `tools/css-compat/text_corners.py`, both hosts on Ruvis 0.2.2 agree across the frame, and text and panel corners match each other. On 120×48 boxes with a 4 px solid border, Chrome differs by 276 pixels for radii `16 0 16 16`, 92 for `0 16 0 0` and zero for four equal 16 px radii. Compare individual corners and inner and outer edge coverage on software and GLES before attributing the cause.
+Uniform-width mixed circular corners use a tessellated centerline. GPU composition caches eligible corner masks. Per-side colors, unequal widths and transformed boxes retain their existing paths. Run `text_corners.py --strict` and the bound variant.
 
-**Solid backgrounds on ordinary text (CSS-38, open)**
+**Solid backgrounds on ordinary text (CSS-38, native support)**
 
-`Visual::Text` has no independent solid box fill. The software border path uses a transparent interior. Verify a borderless text box with padding and a contrasting background against a panel of the same size. Check glyph color, corner clipping, dynamic fill changes and clearing without altering text measurement. Keep host diagnostics until supported.
+`set_text_background` sets or clears a solid text box fill without changing metrics. Host mapping is separate. The original unclipped `text_bound.py` template can still fail validation with RV9001 before painting.
 
-**Software layer backgrounds exceed their box (CSS-43, open)**
+**Software layer backgrounds exceed their box (CSS-43, native support)**
 
-Related to CSS-38. In 0.2.3, apply a solid blue `LayerStyle` background to a 200 × 40 text box and enable visible overflow on both axes. In Ruvue's `tools/css-compat/text_bound.py` capture `target/css-text-bound/required-0.png`, all 28,800 pixels in the rightmost 120 columns of the 320 × 240 viewport are blue, outside every text box.
-
-In `ui/layers.rs`, `paint_effects` samples the whole intersection of damage and `cmd.clip`. It computes UV from `cmd.bounds` but does not reject out-of-box samples. Solid fills return their color at every coordinate. Prioritize bounding the background pass independently of subtree compositing. Verify solid and gradient fills on text and panels, partial redraw, replacement and clearing. Keep escaped child content visible and neighboring pixels unchanged. GPU behavior is unverified.
+Software layer backgrounds sample the local box, independent of overflowing glyph and child bounds. Native regression checks 1×, 1.25× and 2× with mutation and removal. Host coverage depends on CSS-38.
 
 **Conic backgrounds and radial masks (CSS-39, partial)**
 
