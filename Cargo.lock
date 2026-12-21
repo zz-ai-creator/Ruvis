@@ -2321,7 +2321,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ruvis"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "ruvis-surface-win"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "raw-window-handle",
  "windows-sys 0.61.2",
