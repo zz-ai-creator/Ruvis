@@ -777,6 +777,12 @@ pub struct Scene {
     #[cfg(all(windows, feature = "gles"))]
     angle_prewarm: bool,
     #[cfg(all(windows, feature = "gles"))]
+    angle_delay: u32,
+    #[cfg(all(windows, feature = "gles"))]
+    angle_retention: std::time::Duration,
+    #[cfg(all(windows, feature = "gles"))]
+    angle_reset: bool,
+    #[cfg(all(windows, feature = "gles"))]
     progressive: bool,
     #[cfg(all(windows, feature = "gles"))]
     immediate: bool,
@@ -871,6 +877,12 @@ impl Scene {
             angle: false,
             #[cfg(all(windows, feature = "gles"))]
             angle_prewarm: true,
+            #[cfg(all(windows, feature = "gles"))]
+            angle_delay: 0,
+            #[cfg(all(windows, feature = "gles"))]
+            angle_retention: std::time::Duration::ZERO,
+            #[cfg(all(windows, feature = "gles"))]
+            angle_reset: false,
             #[cfg(all(windows, feature = "gles"))]
             progressive: false,
             #[cfg(all(windows, feature = "gles"))]

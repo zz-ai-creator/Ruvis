@@ -449,6 +449,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.presentation.invalidate();
         }
         if trim {
+            #[cfg(all(windows, feature = "gles"))]
+            {
+                self.startup.lease = None;
+            }
             self.scene.trim_window_caches();
             #[cfg(all(
                 feature = "gles",
@@ -501,7 +505,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             if waiting && !self.scene.software_start_allowed() {
                 return Ok(());
             }
-            (self.startup.lease.take(), waiting)
+            (
+                self.startup.lease.take(),
+                waiting || self.scene.defer_angle(),
+            )
         };
         #[cfg(all(
             feature = "gles",
@@ -590,6 +597,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             #[cfg(all(windows, feature = "gles"))]
             {
                 stats.provisional = provisional;
+                if self.scene.defer_angle() {
+                    self.scene.presented_angle_delay();
+                }
             }
             self.presentation.presented();
             stats
@@ -626,6 +636,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             any(windows, target_os = "linux", target_os = "macos")
         ))]
         ruvis_gles::trim_program_cache();
+        #[cfg(all(windows, feature = "gles"))]
+        {
+            self.startup.lease = None;
+        }
         self.reclaim(Instant::now(), true);
     }
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
@@ -687,6 +701,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     }
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.visibility = Default::default();
+        #[cfg(all(windows, feature = "gles"))]
+        {
+            self.startup.lease = None;
+            self.scene.request_angle_reset();
+        }
         #[cfg(feature = "accessibility")]
         {
             self.adapter = None;

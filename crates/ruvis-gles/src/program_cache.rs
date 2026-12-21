@@ -112,7 +112,11 @@ impl Cache {
                         .take((LIMIT + 1) as u64)
                         .read_to_end(&mut data)
                         .ok()?;
-                    decode(id, &data).map(Arc::new)
+                    let binary = decode(id, &data);
+                    if binary.is_none() {
+                        let _ = fs::remove_file(path.as_ref()?);
+                    }
+                    binary.map(Arc::new)
                 });
             if let Some(binary) = cached {
                 // SAFETY: validated length and identity. ES checks driver compatibility.
@@ -126,6 +130,14 @@ impl Cache {
                     }
                     g.delete_program(p);
                     let _ = g.get_error();
+                }
+                // A driver rejection must not poison later contexts, even if
+                // compilation fails or no replacement binary is available.
+                if let Ok(mut entries) = MEMORY.lock() {
+                    entries.retain(|e| e.0 != id);
+                }
+                if let Some(file) = &path {
+                    let _ = fs::remove_file(file);
                 }
             }
         }

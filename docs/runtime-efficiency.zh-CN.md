@@ -1,6 +1,6 @@
 # 运行时性能与资源效率
 
-[English](runtime-efficiency.md) · [启动性能](application-performance.zh-CN.md)
+[English](runtime-efficiency.md) · [启动性能](application-performance.zh-CN.md) · [设备生命周期](device-lifetime.zh-CN.md)
 
 ## 架构与实施计划
 

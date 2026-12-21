@@ -1,6 +1,6 @@
 # Runtime performance and resource efficiency
 
-[中文](runtime-efficiency.zh-CN.md) · [Startup](application-performance.md)
+[中文](runtime-efficiency.zh-CN.md) · [Startup](application-performance.md) · [Device lifetime](device-lifetime.md)
 
 ## Architecture and implementation plan
 

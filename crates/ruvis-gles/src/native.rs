@@ -140,6 +140,11 @@ fn storage(g: &gl::Context, tex: Texture, [w, h]: Size) {
     }
 }
 impl Driver {
+    /// Retain the display on this thread without keeping the window or context.
+    #[cfg(windows)]
+    pub fn display_lease(&self) -> DisplayLease {
+        self.egl.lease()
+    }
     pub fn open(window: Arc<Window>, adapter: Option<u64>) -> Result<Self, String> {
         Self::create(Some(window), adapter)
     }

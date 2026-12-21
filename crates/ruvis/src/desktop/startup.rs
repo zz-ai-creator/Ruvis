@@ -50,6 +50,18 @@ impl Startup {
 mod tests {
     use super::*;
     #[test]
+    fn delay_counts_only_committed_frames() {
+        let mut s = Scene::new(2, 2, 1.).unwrap();
+        s.prefer_angle(true);
+        s.set_angle_start_delay(2);
+        assert_eq!(s.startup_angle(), None);
+        assert!(s.defer_angle());
+        s.presented_angle_delay();
+        assert_eq!(s.startup_angle(), None);
+        s.presented_angle_delay();
+        assert_eq!(s.startup_angle(), Some((None, false, true)));
+    }
+    #[test]
     fn failed_worker_releases_the_foreground_open() {
         let mut s = Scene::new(2, 2, 1.).unwrap();
         let mut startup = Startup {

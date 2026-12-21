@@ -421,12 +421,88 @@ fn window_bench(start: std::time::Instant, luid: u64) {
         desktop::run(&spec.title, spec.scene, spec.presented).unwrap();
     }
 }
+#[cfg(all(windows, feature = "gles"))]
+fn lifetime(luid: u64) {
+    use ruvis::desktop::{self, CloseDecision, DesktopEvent, Wake, WindowSpec};
+    use std::time::{Duration, Instant};
+    fn child(luid: u64, retention: u64, delay: u32, index: usize, start: Instant) -> WindowSpec {
+        let (mut s, h) = native_fixture();
+        step(&mut s, h, 5);
+        s.prefer_angle(true);
+        s.set_angle_start_delay(delay);
+        s.set_angle_retention(Duration::from_millis(retention));
+        s.set_angle_adapter(Some(luid));
+        let mut spec = WindowSpec::new("Ruvis lifecycle", s);
+        let mut count = 0;
+        let mut done = false;
+        spec.presented = Box::new(move |_, st, wake| {
+            if done {
+                return;
+            }
+            assert!(st.gpu_fallback.is_none(), "{:?}", st.gpu_fallback);
+            assert_eq!(st.gpu_readback_bytes, 0);
+            if count < delay {
+                assert!(st.provisional && st.gpu_renderer.is_none());
+                println!("software {index} {}", start.elapsed().as_micros());
+                count += 1;
+                assert!(wake.request_redraw());
+                return;
+            }
+            assert!(!st.provisional && st.gpu_effect_passes > 0);
+            println!(
+                "hardware {index} {} {} {} {}",
+                start.elapsed().as_micros(),
+                st.program_hits,
+                st.program_links,
+                st.gpu_renderer.as_ref().unwrap()
+            );
+            done = true;
+            assert!(wake.close());
+        });
+        spec
+    }
+    let arg = |n| std::env::args().nth(n).unwrap().parse::<u64>().unwrap();
+    let (retention, gap, delay) = (arg(3), arg(4), arg(5) as u32);
+    let mut main = WindowSpec::new("Ruvis controller", Scene::new(100, 80, 1.).unwrap());
+    let parent = std::rc::Rc::new(std::cell::OnceCell::<Wake>::new());
+    let handle = parent.clone();
+    main.presented = Box::new(move |_, _, wake| {
+        if handle.set(wake.clone()).is_ok() {
+            let start = Instant::now();
+            assert!(wake.open_window(true, false, move || child(luid, retention, delay, 1, start)));
+        }
+    });
+    desktop::run_windows_with_events(vec![main], move |wake, event| {
+        if event == DesktopEvent::Closed {
+            match wake.window_index().unwrap() {
+                1 => {
+                    let controller = parent.get().unwrap().clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(gap));
+                        let start = Instant::now();
+                        assert!(
+                            controller
+                                .open_window(true, false, move || child(luid, 0, delay, 2, start))
+                        );
+                    });
+                }
+                2 => assert!(parent.get().unwrap().close()),
+                _ => {}
+            }
+        }
+        CloseDecision::Allow
+    })
+    .unwrap();
+}
 #[allow(dead_code)]
 fn main() {
     #[cfg(all(windows, feature = "gles"))]
     let start = std::time::Instant::now();
     #[cfg(all(windows, feature = "gles"))]
     if let Some(luid) = std::env::args().nth(1) {
+        if std::env::args().nth(2).as_deref() == Some("--lifetime") {
+            return lifetime(luid.parse().unwrap());
+        }
         if std::env::args().any(|a| a == "--window") {
             return window_bench(start, luid.parse().unwrap());
         }

@@ -146,8 +146,41 @@ impl Scene {
     }
     #[cfg(windows)]
     pub(crate) fn startup_angle(&self) -> Option<(Option<u64>, bool, bool)> {
-        self.angle
-            .then_some((self.angle_adapter, self.native_effects, self.angle_prewarm))
+        (self.angle && !self.defer_angle()).then_some((
+            self.angle_adapter,
+            self.native_effects,
+            self.angle_prewarm,
+        ))
+    }
+    /// Defer initial ANGLE startup for this many successful software presents.
+    /// Configure before launch. No additional redraw is scheduled.
+    #[cfg(windows)]
+    pub fn set_angle_start_delay(&mut self, frames: u32) {
+        self.angle_delay = frames;
+    }
+    #[cfg(windows)]
+    pub(crate) fn defer_angle(&self) -> bool {
+        #[cfg(feature = "texture-d3d11")]
+        if !self.textures.is_empty() {
+            return false;
+        }
+        self.angle && self.angle_delay != 0
+    }
+    #[cfg(windows)]
+    pub(crate) fn presented_angle_delay(&mut self) {
+        self.angle_delay = self.angle_delay.saturating_sub(1);
+    }
+    /// Keep a display between windows in run_windows. Default zero, capped at 30s.
+    #[cfg(windows)]
+    pub fn set_angle_retention(&mut self, duration: std::time::Duration) {
+        self.angle_retention = duration.min(std::time::Duration::from_secs(30));
+    }
+    /// Discard a failed or stale desktop context before the next redraw.
+    /// The host must schedule a redraw. Does not change backend preference.
+    #[cfg(windows)]
+    pub fn request_angle_reset(&mut self) {
+        self.angle_reset = true;
+        self.redraw_all();
     }
     /// Request interval-zero swaps on Windows. May tear or be clamped by EGL.
     /// Default synchronized presentation resumes on the next draw when disabled.
@@ -207,6 +240,24 @@ pub(crate) struct Slot {
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Slot {
+    #[cfg(windows)]
+    pub(crate) fn retain_display(
+        &self,
+        scene: &Scene,
+    ) -> Option<(std::time::Instant, Option<u64>, ruvis_gles::DisplayLease)> {
+        if scene.angle_retention.is_zero()
+            || scene.angle_reset
+            || !scene.angle
+            || self.adapter != scene.angle_adapter
+        {
+            return None;
+        }
+        Some((
+            std::time::Instant::now() + scene.angle_retention,
+            self.adapter,
+            self.gpu.as_ref()?.driver.display_lease(),
+        ))
+    }
     pub(crate) fn reclaim(&mut self, scene: &mut Scene) {
         #[cfg(all(windows, feature = "texture-d3d11"))]
         if !scene.textures.is_empty() {
@@ -222,6 +273,11 @@ impl Slot {
         window: &Arc<Window>,
         output: &mut Option<Stats>,
     ) -> Option<String> {
+        #[cfg(windows)]
+        if std::mem::take(&mut scene.angle_reset) {
+            *self = Self::default();
+            scene.redraw_all();
+        }
         if self.adapter != scene.angle_adapter {
             *self = Self {
                 adapter: scene.angle_adapter,
@@ -2371,7 +2427,12 @@ mod tests {
         let mut s = Scene::new(180, 90, 1.).unwrap();
         s.prefer_angle(true);
         s.set_angle_readback(true);
+        let adapter = std::env::var("RUVIS_TEST_LUID")
+            .ok()
+            .map(|id| id.parse().unwrap());
+        s.set_angle_adapter(adapter);
         let mut host = Slot {
+            adapter,
             fail_swaps: 1,
             ..Default::default()
         };
@@ -2392,6 +2453,16 @@ mod tests {
         assert!(frame.is_none());
         assert_eq!(s.render().unwrap().damage, Rect::new(0, 0, 180, 90));
         assert!(s.pixels().iter().all(|&v| v == 0x0000ff));
+        // Recover from two consecutive failed presents without toggling
+        // the application preference or requiring another user edit.
+        s.request_angle_reset();
+        assert!(host.draw(&mut s, &window, &mut frame).is_none());
+        assert!(frame.take().unwrap().gpu_renderer.is_some());
+        assert!(s.pixels().iter().all(|&v| v == 0x0000ff));
+        s.set_angle_retention(std::time::Duration::from_secs(100));
+        let (expiry, _, lease) = host.retain_display(&s).unwrap();
+        assert!(expiry <= std::time::Instant::now() + std::time::Duration::from_secs(30));
+        drop(lease);
         s.prefer_angle(false);
         assert!(host.draw(&mut s, &window, &mut frame).is_none());
         s.prefer_angle(true);
@@ -2410,6 +2481,7 @@ mod tests {
         );
         let mut second_scene = Scene::new(180, 90, 1.).unwrap();
         second_scene.prefer_angle(true);
+        second_scene.set_angle_adapter(adapter);
         let mut second_host = Slot::default();
         assert!(
             second_host
@@ -2417,6 +2489,22 @@ mod tests {
                 .is_none()
         );
         assert!(frame.take().unwrap().gpu_renderer.is_some());
+        let original = host.gpu.as_ref().unwrap().driver.renderer.clone();
+        assert_eq!(second_host.gpu.as_ref().unwrap().driver.renderer, original);
+        if adapter.is_some()
+            && let Ok(other) = std::env::var("RUVIS_OTHER_LUID")
+        {
+            s.set_angle_adapter(Some(other.parse().unwrap()));
+            assert_eq!(host.draw(&mut s, &window, &mut frame), None);
+            let switched = frame.take().unwrap().gpu_renderer.unwrap();
+            assert_ne!(switched, original);
+            assert!(s.pixels().iter().all(|&v| v == 0x0000ff));
+            s.set_angle_adapter(adapter);
+            assert!(host.draw(&mut s, &window, &mut frame).is_none());
+            assert_eq!(frame.take().unwrap().gpu_renderer.unwrap(), original);
+            assert!(s.pixels().iter().all(|&v| v == 0x0000ff));
+            std::eprintln!("recovered {original} -> {switched} -> {original}");
+        }
         drop(second_host);
         s.redraw_all();
         assert!(host.draw(&mut s, &window, &mut frame).is_none());

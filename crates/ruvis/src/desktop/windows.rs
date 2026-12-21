@@ -128,6 +128,8 @@ pub use events::{CloseDecision, DesktopEvent, MonitorInfo, WindowState};
 struct Windows {
     #[cfg(all(windows, feature = "gles"))]
     startup: startup::Startup,
+    #[cfg(all(windows, feature = "gles"))]
+    spare: Option<(Instant, Option<u64>, ruvis_gles::DisplayLease)>,
     events: events::Events,
     // Source, destination and the last destination-local physical point.
     transfer: Option<(usize, usize, [i32; 2], u64)>,
@@ -270,6 +272,10 @@ impl Windows {
         }
         if let Some(mut c) = self.clients[i].take() {
             c.scene.cancel_drag();
+            #[cfg(all(windows, feature = "gles"))]
+            if let Some(lease) = c.gpu.retain_display(&c.scene) {
+                self.spare = Some(lease);
+            }
             let parent = c.owner;
             let wake = c.wake.clone();
             drop(c);
@@ -317,6 +323,10 @@ impl ApplicationHandler<Message> for Windows {
         }
     }
     fn suspended(&mut self, e: &ActiveEventLoop) {
+        #[cfg(all(windows, feature = "gles"))]
+        {
+            self.spare = None;
+        }
         for c in self.clients.iter_mut().rev().flatten() {
             c.suspended(e)
         }
@@ -509,6 +519,25 @@ impl ApplicationHandler<Message> for Windows {
             self.forward_drag(i, position)
         }
         if let Some(c) = &mut self.clients[i] {
+            // The context constructor upgrades the display's thread-local weak
+            // reference. Release our temporary pin even when opening fails.
+            #[cfg(all(windows, feature = "gles"))]
+            let _pin = if let Some((until, adapter, _)) = &self.spare {
+                if Instant::now() >= *until {
+                    self.spare = None;
+                    None
+                } else if matches!(event, WindowEvent::RedrawRequested)
+                    && c.scene
+                        .startup_angle()
+                        .is_some_and(|(key, _, _)| key == *adapter)
+                {
+                    self.spare.take()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             c.window_event(e, id, event);
             if c.error.is_some() {
                 self.error = c.error.take()
@@ -532,6 +561,10 @@ impl ApplicationHandler<Message> for Windows {
         }
     }
     fn memory_warning(&mut self, e: &ActiveEventLoop) {
+        #[cfg(all(windows, feature = "gles"))]
+        {
+            self.spare = None;
+        }
         for client in self.clients.iter_mut().flatten() {
             client.memory_warning(e);
         }
@@ -548,6 +581,14 @@ impl ApplicationHandler<Message> for Windows {
             return;
         }
         let mut deadline = None;
+        #[cfg(all(windows, feature = "gles"))]
+        if let Some((expires, _, _)) = &self.spare {
+            if Instant::now() >= *expires {
+                self.spare = None;
+            } else {
+                deadline = Some(*expires);
+            }
+        }
         for c in self.clients.iter_mut().flatten() {
             c.about_to_wait(e);
             #[cfg(windows)]
@@ -650,6 +691,8 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
     let mut windows = Windows {
         #[cfg(all(windows, feature = "gles"))]
         startup,
+        #[cfg(all(windows, feature = "gles"))]
+        spare: None,
         events: observer,
         transfer: None,
         clients,

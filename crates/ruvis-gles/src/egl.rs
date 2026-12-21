@@ -61,7 +61,9 @@ fn check(v: Bool, what: &str) -> Result<(), String> {
 
 impl Display {
     fn acquire(adapter: Option<u64>) -> Result<Rc<Self>, String> {
+        let mut trace = super::StartupTrace::start();
         if let Some(d) = DISPLAY.with(|v| v.borrow().get(&adapter).and_then(Weak::upgrade)) {
+            trace.mark("reuse");
             return Ok(d);
         }
         let owner = OWNER.with(|slot| -> Result<_, String> {
@@ -104,6 +106,7 @@ impl Display {
                     };
                 (load("GLESv2")?, load("EGL")?)
             };
+            trace.mark("libraries");
             let get = proc!(egl,b"eglGetProcAddress",(*const u8)->Handle);
             let p = get(c"eglGetPlatformDisplayEXT".as_ptr().cast());
             if p.is_null() {
@@ -125,10 +128,32 @@ impl Display {
                 {
                     return Err("ANGLE adapter selection unavailable".into());
                 }
-                attrs.extend([0x34a0, (luid >> 32) as i32, 0x34a1, luid as i32]);
+                let (high, low) = ((luid >> 32) as i32, luid as i32);
+                attrs.extend([0x34a0, high, 0x34a1, low]);
+                // ANGLE selects D3D11 by LUID but some versions key the EGL
+                // display map by the generic device ID instead. Supply both.
+                if std::ffi::CStr::from_ptr(extensions)
+                    .to_bytes()
+                    .split(|b| *b == b' ')
+                    .any(|s| s == b"EGL_ANGLE_platform_angle_device_id")
+                {
+                    attrs.extend([0x34d6, high, 0x34d7, low]);
+                }
             }
             attrs.push(END);
             let raw = platform(0x3202, null_mut(), attrs.as_ptr());
+            if raw.is_null()
+                || DISPLAY.with(|map| {
+                    map.borrow()
+                        .values()
+                        .filter_map(Weak::upgrade)
+                        .any(|d| d.raw == raw)
+                })
+            {
+                // Never initialize or terminate a display owned by another adapter.
+                return Err("ANGLE display identity collision".into());
+            }
+            trace.mark("platform");
             check(
                 proc!(egl,b"eglInitialize",(Handle,*mut i32,*mut i32)->Bool)(
                     raw,
@@ -137,6 +162,7 @@ impl Display {
                 ),
                 "initialize ANGLE",
             )?;
+            trace.mark("initialize");
             let extensions =
                 proc!(egl,b"eglQueryString",(Handle,i32)->*const std::ffi::c_char)(raw, 0x3055);
             let post = if !extensions.is_null()
@@ -175,6 +201,7 @@ impl Display {
             if n == 0 {
                 return Err("No GLES 3 window config".into());
             }
+            trace.mark("config");
             let d = Rc::new(d);
             DISPLAY.with(|v| v.borrow_mut().insert(adapter, Rc::downgrade(&d)));
             Ok(d)
@@ -256,6 +283,12 @@ pub struct Context {
     size: [i32; 2],
 }
 impl Context {
+    #[cfg(windows)]
+    pub(super) fn lease(&self) -> DisplayLease {
+        DisplayLease {
+            _display: self.d.clone(),
+        }
+    }
     #[cfg(all(windows, feature = "texture-d3d11"))]
     pub(super) fn display(&self) -> Handle {
         self.d.raw
@@ -290,6 +323,7 @@ impl Context {
             if context.is_null() {
                 return Err("Cannot create GLES 3 context".into());
             }
+            trace.mark("create-context");
             let mut c = Self {
                 partial: false,
                 immediate: false,
@@ -301,6 +335,7 @@ impl Context {
             };
             let size = c.window.as_ref().map(|w| w.inner_size());
             c.bind(size.map_or([1, 1], |s| [s.width as i32, s.height as i32]))?;
+            trace.mark("bind");
             let gl = glow::Context::from_loader_function(|name| {
                 let name = CString::new(name).unwrap();
                 c.d.gles
