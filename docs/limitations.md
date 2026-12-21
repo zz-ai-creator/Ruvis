@@ -2,6 +2,14 @@
 
 [Documentation](README.md) · [简体中文](limitations.zh-CN.md)
 
+## Current support and historical probes
+
+Earlier measurements are reproduction data, not current failure counts. IDs belong to Ruvis. See the [integration contract](integration.md) and [correctness plan](correctness.md).
+
+- Pointer exclusion, independent focus and activation, targeted blur, scale queries and offscreen layout boxes are available. Persistent top layers and size containment remain separate.
+- Tab stops, underline offsets and text shadows cover ordinary text. Windows supplies system colors, pointer capabilities and file picking. Sliders expose semantics and requests. The host owns stepping, gestures and appearance.
+- Ruvue owns CSS parsing, form validation, tag defaults and diagnostics. Recheck the renderer with matching inputs before attributing historical differences.
+
 ## Unsupported interfaces
 
 | Area | Boundary | Available alternative |
@@ -123,18 +131,18 @@ Four release and theme frames retained a one-pixel vertical shift despite passin
 
 Ruvue reports matching geometry for two 320×40 inputs in `tools/css-compat/input_direction.py --strict`. Of 1,348 differing pixels, 624 along the top edges and 624 along the bottom edges correspond to missing inset shadows. The remaining 100 are unclassified. Reproduce with `box-shadow: 0 1px rgba(0,0,0,.02) inset, 0 -1px rgba(255,255,255,.1) inset`. Test each layer separately and together before repeating the original comparison.
 
-**Pointer targeting (CSS-26, open)**
+**Pointer targeting (CSS-26, available)**
 
 There is no independent pointer exclusion flag. `set_pointer_click` opts a group into click routing. An inert overlay can be skipped by `hit_test` yet still be returned by `hovered_node`. Verify two overlapping focusable buttons with `pointer-events: none` on the upper button. Hover, press, release and context should reach the lower button while Tab still reaches the upper button. Test an explicitly re-enabled descendant and dynamic removal of the rule. This behavior still needs an end-to-end comparison.
 
 Include generated decorations in the same test. Place an absolutely positioned decorative box above a sibling button. With pointer exclusion enabled, verify that `hit_test`, `hovered_node` and `pressed_node` all identify the button and that it activates exactly once. The decoration must remain visible without a separate accessibility node. An unregistered panel already creates no AccessKit node, but a text leaf may supply a fallback label. Use `set_accessibility_hidden` only for a purely decorative subtree. Pointer exclusion alone must not hide meaningful content from assistive technology. The host classifies generated content and resolves inherited pointer policy. Scene routing must apply that policy independently of accessibility.
 
-**Text paint and tab stops (CSS-27, open)**
+**Text paint and tab stops (CSS-27, partial)**
 
 Scene text has no public settings for `text-shadow`, `text-underline-offset` or `tab-size`. Font-derived underline placement does not expose an author offset. Compare each property separately using a blurred glyph shadow, underlined descenders and preserved tabs at two different starting advances. Check wrap positions, ink bounds and clearing. Ruvue owns whitespace processing and computed values. Ruvis owns shaping, positioning and painting.
 For preserved `A	B`, compare `tab-size: 2` and `8` with the same font. Compare `A B` and `AB` with and without `word-spacing`. Only the separator advance should change. Cross-check the inline button group case above. `Typography::letter_spacing` cannot express word spacing. In a 60 px box, compare a long unspaced English word under `overflow-wrap: normal` and `break-word`. Check actual lines and min-content width separately. `TextStyle::wrap` controls width-constrained line breaking without a separate emergency break policy.
 
-**Forced colors (CSS-28, open)**
+**Forced colors (CSS-28, partial)**
 
 Ruvue reported 528 `forced-colors` diagnostics across six CSS libraries with Ruvis 0.2.3. These count diagnostic occurrences, not distinct failures. Prioritize the initial state and palette snapshot together with live updates. Never infer high contrast from a light or dark theme.
 
@@ -154,7 +162,7 @@ At 1× in a 320 × 160 viewport, use a 260 × 68 border-box input with 8 px padd
 
 In a separate aligned 50% blue placeholder case, both hosts match each other but differ from Chrome at 772 pixels with peak channel error 21. Solid interiors match. Opaque text matches exactly. Both translucent renders have equal red and green channels throughout the crop. Compare grayscale glyph coverage, preblending and layer opacity independently before attributing the discrepancy to a rasterizer. Retain the original comparisons in `tools/css-compat/placeholder.py` in Ruvue.
 
-**Pointer precision and hover capability (CSS-30, open)**
+**Pointer precision and hover capability (CSS-30, partial)**
 
 Ruvue reported 52 input-device diagnostics in the same six-library check with Ruvis 0.2.3. Collect platform capability snapshots and change notifications before enabling media queries. Avoid fixed device assumptions per platform.
 
@@ -188,7 +196,7 @@ An independent Rust scene compared with the expanded square-corner rectangle dif
 
 After the host corrected default clipping on semantic containers, the menu shadow matches Chrome. In a 320×200 viewport, the two native outputs agree across initial, hover, press and release. Each frame differs from Chrome by 902 pixels confined to the 120×40 button at [8, 8, 128, 48). Compare a plain button inside a list with and without its label, then isolate default appearance, computed border and font metrics before assigning the difference.
 
-**Focusable containers without activation (CSS-35, open)**
+**Focusable containers without activation (CSS-35, available)**
 
 Place a nonempty `div tabindex="0"` before a button. Chrome focuses the container on the first Tab and the button on the second. The host rejects the binding. In Ruvis, `Role::Group` fails the interactive role check for sequential and programmatic focus. `set_tab_stop` only changes navigation exclusions and `set_pointer_click` only opts into pointer routing.
 
@@ -236,13 +244,13 @@ Ruvue reports that after Escape closes an autofocus auto child, Chrome leaves fo
 
 Evaluate a public element-only clear operation through `focus_control(None)` that preserves eligibility, capture and input modality. Check composition cancellation, pending Space activation, one focus notification, repeated clears and modal focus confinement. Ruvue chooses restoration policy based on the popover chain.
 
-**Resolution queries before layout (CSS-45, local candidate)**
+**Resolution queries before layout (CSS-45, available)**
 
 Ruvue reports exact RGB matches at 1×, 1.25×, 1.5× and 2× on both hosts using Ruvis 0.2.3. Reconstructing scale from dimensions can lose adjacent values through rounding. The local `raw-input=1` candidate exposes `Scene::scale_factor()` independently of layout and snapshot availability. Verify adjacent representable scales before and after resize, including pending damage. Precision remains limited to `f32`.
 
 Ruvue verified the candidate against Chrome in two hosts, six frames each, with zero RGB differences. At 240 × 240, scales 1.886436104774475 and 1.8864362239837646 both produced a physical width of 453 and a logical width of 240.13534545898438. The direct query distinguished the two.
 
-**Container query geometry and sizing (CSS-46, open)**
+**Container query geometry and sizing (CSS-46, partial)**
 
 Ruvis 0.2.3 exposes only the visible border box through `layout_bounds`. Candidate `d59f243` adds `Scene::layout_boxes` (`layout-boxes=1`). Ruvue's `tools/css-compat/container_boxes.py` verified that at 1.25× both fixed and offscreen boxes match Chrome at 300 × 48 logical pixels. The 320 px width includes 8 px padding and 2 px border per side. The probe also checked `display:none` and layout refresh timing. Verify reserved scrollbar space separately.
 
@@ -258,13 +266,13 @@ Ruvue also reports a diagonal case in `tools/css-compat/linear_fields.py`. On a 
 
 Ruvue's `tools/css-compat/layers.py --paired` compares both software hosts with Chrome in 96 × 96 regions. In each initial and restored frame the conic gradient differs at 1,356 pixels and the radial gradient at 679, with a peak channel error of one for both. The linear mask and removal frames match exactly. Keep these controls and check field evaluation separately from color quantization.
 
-**File selection (CSS-48, open)**
+**File selection (CSS-48, partial)**
 
 The six-library audit after the progress changes counted 272 `file-control` diagnostics, including 99 from daisyUI. Counts describe CSS occurrences, not distinct defects. Neither 0.2.3 nor candidates `3541092` and `2a691cd` expose a file picker. Desktop file drops and supported clipboard reads supply existing paths via `Transfer::Files`. They cannot request user selection.
 
 Evaluate an optional asynchronous host picker with an owning window and separate results for cancellation, failure and selection. Browser hosts must respect user activation and opaque file access. Test single and multiple selection, filters, cancellation with an existing selection, focus restoration and owner destruction. Ruvue owns HTML state, events and file-selector button styling. Keep unsupported diagnostics until verified.
 
-**Interactive range controls (CSS-49, open)**
+**Interactive range controls (CSS-49, partial)**
 
 The same audit counted 173 `range-parts` diagnostics, including 61 from daisyUI. The versions above have no slider role. `ProgressBar` exposes read-only progress and `SpinButton` requires an editor. Reuse numeric validation, key routing and gestures where applicable. Candidate `2a691cd` also provides per-pointer capture. Prioritize a distinct slider role with range, value text, orientation and accessible value adjustment before claiming track or thumb compatibility.
 
