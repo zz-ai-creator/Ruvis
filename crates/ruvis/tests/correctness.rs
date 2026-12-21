@@ -277,3 +277,73 @@ fn overflow_keeps_child_outside_background() {
     assert_eq!(s.pixels()[2055], 0xffffff);
     assert_eq!(s.pixels()[2065], 0x123456);
 }
+
+#[cfg(all(feature = "gles", windows))]
+#[test]
+#[ignore = "Requires ANGLE beside the executable"]
+fn angle_box_composition() {
+    let mut s = Scene::new(200, 180, 1.).unwrap();
+    let r = s.root();
+    let h = s
+        .append(
+            r,
+            Style {
+                position: Position::Absolute,
+                inset: Rect::length(8.),
+                size: Size {
+                    width: length(120.),
+                    height: length(48.),
+                },
+                border: Rect::length(4.),
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgba(0), 0.),
+        )
+        .unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            border: Some(Ink::Rgb(0x195db1)),
+            radii: [16., 0., 16., 16.],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let label = add(
+        &mut s,
+        Visual::Text("".into(), 12., 400, Ink::Rgb(0)),
+        r,
+        [10., 80., 40., 40.],
+    );
+    s.set_text_background(label, Some(Ink::Rgb(0xff0000)))
+        .unwrap();
+    let shadow = add(&mut s, panel(0xffffff), r, [100., 80., 40., 40.]);
+    s.set_decoration(
+        shadow,
+        Decoration {
+            shadow: Some(Shadow {
+                spread: 4.,
+                color: Ink::Rgb(0x195db1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for flag in [None, Some(false), Some(true)] {
+        s.set_visibility(h, flag).unwrap();
+        s.render().unwrap();
+        let cpu = s.pixels().to_vec();
+        let stats = s.render_angle().unwrap();
+        println!("{:?}", stats.gpu_renderer);
+        assert!(stats.gpu_renderer.is_some());
+        assert_eq!(
+            s.pixels()
+                .iter()
+                .zip(cpu)
+                .filter(|(a, b)| **a != *b)
+                .count(),
+            0
+        );
+    }
+}

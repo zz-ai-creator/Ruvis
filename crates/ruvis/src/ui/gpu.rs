@@ -288,6 +288,7 @@ enum Resource {
     Isolated(u64),
     Canvas(u64),
     Chevron(u32, u32),
+    BorderCorner(u32, u32, [u8; 4], usize),
 }
 #[derive(Clone, Copy)]
 struct Entry {
@@ -826,7 +827,7 @@ impl Graphics {
         }
         let translated_text = n.transformed && matches!(n.visual, Visual::Text(..));
         let translation = [n.world.tx, n.world.ty];
-        let mut panel = |ink: &Ink, radius: &f32| {
+        let mut panel = |ink: &Ink, radius: &f32| -> Result<(), Error> {
             let mut q = quad(local, clip, 0., if single { 1. } else { opacity });
             q[1] = n.paint_edges();
             if translated_text {
@@ -860,7 +861,7 @@ impl Graphics {
                 ];
                 self.driver.add(fill);
                 if n.border_colors.is_none() && n.decoration.border.is_none() {
-                    return;
+                    return Ok(());
                 }
                 q[2] = [0.; 4];
                 q[3] = [0.; 4];
@@ -876,7 +877,7 @@ impl Graphics {
                     q[7][3] = 1.;
                     self.driver.add(q);
                 }
-                return;
+                return Ok(());
             }
             if let Some(edge) = n.decoration.border
                 && (n.gradient.is_some() || edge != *ink || paint::alpha(edge) != 255)
@@ -888,10 +889,72 @@ impl Graphics {
                     q[8] = widths;
                 }
             }
-            self.driver.add(q)
+            // A mixed-radius stroke has a tessellated fringe. Cache only
+            // its small corner masks, leaving straight runs on the GPU.
+            if q[7][2] >= 1.
+                && q[8] == [0.; 4]
+                && q[5] != [q[5][0]; 4]
+                && n.gradient.is_none()
+                && paint::alpha(*ink) == 0
+                && !single
+                && q[1] == edges(local)
+                && let Some(edge) = n.decoration.border
+            {
+                let radii = paint::normalize_corners(q[1], q[5]);
+                let [l, t, r, b] = local.edges();
+                let width = q[7][2];
+                let rgba = paint::premultiplied(edge, s.accent, 1.);
+                let mut remaining = vec![clip];
+                for (i, radius) in radii.into_iter().enumerate() {
+                    if radius <= width + 1. || radius > 128. || radius.fract() != 0. {
+                        continue;
+                    }
+                    let d = radius as i32;
+                    let x = if i == 0 || i == 3 { l } else { r - d };
+                    let y = if i < 2 { t } else { b - d };
+                    let Some(corner) =
+                        Rect::new(x, y, x + d, y + d).and_then(|rect| rect.intersection(clip))
+                    else {
+                        continue;
+                    };
+                    let key = Resource::BorderCorner(radius.to_bits(), width.to_bits(), rgba, i);
+                    let e = if let Some(e) = self.atlas.lookup(&key) {
+                        *e
+                    } else {
+                        let ring = coverage::corner::Ring::new(q[1], radii, width);
+                        let mut data = Vec::with_capacity((d * d * 4) as usize);
+                        for row in y..y + d {
+                            for col in x..x + d {
+                                let a = ring
+                                    .sample(col as f32 + 0.5, row as f32 + 0.5)
+                                    .unwrap_or(0.);
+                                data.extend_from_slice(&paint::mesh_source(rgba, a));
+                            }
+                        }
+                        self.upload(key, [d, d], [0, 0], &data, stats)?
+                    };
+                    self.sprite(e, x, y, corner, opacity);
+                    let mut next = Vec::new();
+                    for part in remaining {
+                        if let Some(cut) = part.intersection(corner) {
+                            next.extend(outside(part, cut));
+                        } else {
+                            next.push(part);
+                        }
+                    }
+                    remaining = next;
+                }
+                for part in remaining {
+                    q[0] = edges(part);
+                    self.driver.add(q);
+                }
+            } else {
+                self.driver.add(q);
+            }
+            Ok(())
         };
         if n.text_border() && !n.native {
-            panel(&n.text_background.unwrap_or(Ink::Rgba(0)), &0.);
+            panel(&n.text_background.unwrap_or(Ink::Rgba(0)), &0.)?;
         }
         match &n.visual {
             // A raster-only packet must blend in its transparent tile before
@@ -1004,7 +1067,7 @@ impl Graphics {
                 return Ok(());
             }
             Visual::Empty if !n.native && n.editor.is_none() => return Ok(()),
-            Visual::Panel(ink, radius) if !n.native => panel(ink, radius),
+            Visual::Panel(ink, radius) if !n.native => panel(ink, radius)?,
             #[cfg(target_arch = "wasm32")]
             Visual::Text(_, _, _, ink)
                 if !translated_text
