@@ -456,23 +456,7 @@ impl Editor {
         ) {
             let checkpoint =
                 self.controlled && self.pending.is_none() && !matches!(cmd, Preedit(..) | Cancel);
-            if checkpoint {
-                self.pending = Some(Box::new(Checkpoint {
-                    state: self.state.clone(),
-                    typing: self.typing,
-                    undo: self.undo.clone(),
-                    redo: self.redo.clone(),
-                }));
-            }
-            self.apply_command(cmd);
-            if checkpoint
-                && self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|v| v.state.text == self.state.text)
-            {
-                self.pending = None;
-            }
+            self.mutate(checkpoint, |e| e.apply_command(cmd));
             return;
         }
         let before = (self.state.anchor, self.state.pos);
@@ -481,6 +465,25 @@ impl Editor {
         }
         if before != (self.state.anchor, self.state.pos) {
             self.typing = None;
+        }
+    }
+    fn mutate(&mut self, checkpoint: bool, op: impl FnOnce(&mut Self)) {
+        if checkpoint {
+            self.pending = Some(Box::new(Checkpoint {
+                state: self.state.clone(),
+                typing: self.typing,
+                undo: self.undo.clone(),
+                redo: self.redo.clone(),
+            }));
+        }
+        op(self);
+        if checkpoint
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|v| v.state.text == self.state.text)
+        {
+            self.pending = None;
         }
     }
     fn apply_command(&mut self, cmd: Edit) {
@@ -870,10 +873,14 @@ impl Scene {
         let Some(h) = self.focused() else {
             return false;
         };
-        let Some(editor) = self.editor(h) else {
+        if self.editor(h).is_none() {
             return false;
-        };
-        let blocked = editor.blocks(&cmd);
+        }
+        self.edit_at(h, cmd, Editor::apply);
+        true
+    }
+    fn edit_at(&mut self, h: Handle, cmd: Edit, apply: impl FnOnce(&mut Editor, Edit)) -> bool {
+        let blocked = self.editor(h).unwrap().blocks(&cmd);
         let mut prevented = false;
         if let Some(mut preview) = self.preview.before.take() {
             prevented = preview(self, h, &cmd) && !matches!(cmd, Edit::Preedit(..) | Edit::Cancel);
@@ -899,7 +906,7 @@ impl Scene {
             let compare = after.is_some() || self.tracing();
             let e = self.nodes.get_mut(&h.1).unwrap().editor.as_mut().unwrap();
             let before = compare.then(|| e.text().to_owned());
-            e.apply(cmd);
+            apply(e, cmd);
             let changed = before.is_some_and(|v| v != e.text());
             if changed && self.tracing() {
                 self.record(Event::Edited(h));
@@ -915,7 +922,33 @@ impl Scene {
             f(self, h, &cmd, outcome);
         }
         self.preview.after = after;
-        true
+        !blocked && !prevented
+    }
+    #[cfg(feature = "accessibility")]
+    pub(crate) fn set_accessible_editor_value(&mut self, h: Handle, value: &str) -> bool {
+        let Some(e) = self.editor(h) else {
+            return false;
+        };
+        if e.read_only || e.password || e.composing() {
+            return false;
+        }
+        let text = if e.is_multiline() {
+            lines(value)
+        } else {
+            clean(value)
+        };
+        if e.text() == text {
+            return true;
+        }
+        // Preserve the original selection for veto and undo. No temporary Select All.
+        self.edit_at(h, Edit::Commit(text), |e, cmd| {
+            let Edit::Commit(text) = cmd else {
+                unreachable!()
+            };
+            e.mutate(e.controlled && e.pending.is_none(), |e| {
+                e.replace(0..e.text().len(), &text, None)
+            });
+        })
     }
     /// Place the caret from a physical point, including transformed fields.
     pub fn place_caret_at(&mut self, x: i32, y: i32, extend: bool) {

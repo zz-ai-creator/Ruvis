@@ -222,6 +222,13 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         if let Some(e) = scene.editor(d.node) {
             if !e.is_password()
+                && !e.is_read_only()
+                && !e.composing()
+                && scene.control_state(d.node).is_ok_and(|s| !s.disabled)
+            {
+                n.add_action(Action::SetValue);
+            }
+            if !e.is_password()
                 && !e.composing()
                 && let Some((rid, mut run, range)) = text_run(d.node, e, d.clip.edges())
             {
@@ -396,6 +403,12 @@ pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
     else {
         return false;
     };
+    if req.action == Action::SetValue {
+        let Some(accesskit::ActionData::Value(v)) = &req.data else {
+            return false;
+        };
+        return scene.set_accessible_editor_value(h, v);
+    }
     if req.action != Action::SetTextSelection {
         return false;
     }
@@ -532,6 +545,102 @@ mod tests {
     }
     fn text(value: &str) -> Visual {
         Visual::Text(value.into(), 14., 400, crate::ui::Ink::Rgb(0))
+    }
+
+    #[test]
+    fn accessible_write_preserves_focus_and_controlled_rollback() {
+        let mut s = Scene::new(180, 96, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Title", "old").unwrap();
+        s.set_editor_controlled(h, true).unwrap();
+        s.render().unwrap();
+        let request = |v: &str| ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            action: Action::SetValue,
+            data: Some(accesskit::ActionData::Value(v.into())),
+        };
+        s.on_edit_preview(move |_, target, cmd| {
+            assert_eq!(target, h);
+            matches!(cmd,crate::ui::Edit::Commit(text) if text=="blocked")
+        });
+        s.on_edit_result(move |_, target, cmd, result| {
+            assert_eq!(target, h);
+            use crate::ui::EditOutcome;
+            let blocked = matches!(cmd,crate::ui::Edit::Commit(text) if text=="blocked");
+            assert_eq!(
+                result,
+                if blocked {
+                    EditOutcome::Prevented
+                } else {
+                    EditOutcome::Changed
+                }
+            );
+        });
+        assert!(!range_action(&mut s, &request("blocked")));
+        assert_eq!(s.editor(h).unwrap().text(), "old");
+        for _ in 0..2 {
+            assert!(range_action(&mut s, &request("新")));
+            assert_eq!(s.editor(h).unwrap().text(), "新");
+            s.reconcile_editor(h, "old").unwrap();
+            assert_eq!(s.editor(h).unwrap().text(), "old");
+        }
+        assert_eq!(s.focused(), None);
+        assert!(range_action(&mut s, &request("")));
+        assert_eq!(s.editor(h).unwrap().text(), "");
+        s.set_editor_read_only(h, true).unwrap();
+        assert!(!range_action(&mut s, &request("bad")));
+        s.set_editor_read_only(h, false).unwrap();
+        s.set_accessibility_hidden(h, true).unwrap();
+        assert!(!range_action(&mut s, &request("bad")));
+    }
+
+    #[test]
+    fn accessible_value_is_one_edit_and_rechecks_stale_requests() {
+        use crate::ui::Edit;
+        let mut s = Scene::new(180, 96, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Title", "old").unwrap();
+        s.render().unwrap();
+        let offered = |s: &Scene| {
+            tree(s, "App")
+                .nodes
+                .iter()
+                .any(|(id, n)| *id == h.access_id() && n.supports_action(Action::SetValue))
+        };
+        let mut req = ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            action: Action::SetValue,
+            data: None,
+        };
+        assert!(offered(&s));
+        assert!(!range_action(&mut s, &req));
+        req.data = Some(accesskit::ActionData::Value("α\r\n中".into()));
+        s.dispatch(Input::Focus(h));
+        assert!(range_action(&mut s, &req));
+        assert!(range_action(&mut s, &req));
+        assert_eq!(s.editor(h).unwrap().text(), "α中");
+        s.edit(Edit::Undo);
+        assert_eq!(s.editor(h).unwrap().text(), "old");
+        s.edit(Edit::Redo);
+        assert_eq!(s.editor(h).unwrap().text(), "α中");
+        s.edit(Edit::Preedit("文".into(), None));
+        assert!(!offered(&s));
+        assert!(!range_action(&mut s, &req));
+        s.edit(Edit::Cancel);
+        s.set_disabled(h, true).unwrap();
+        assert!(!offered(&s));
+        assert!(!range_action(&mut s, &req));
+        s.set_disabled(h, false).unwrap();
+        s.set_password(h, true).unwrap();
+        assert!(!offered(&s));
+        assert!(!range_action(&mut s, &req));
+        s.set_password(h, false).unwrap();
+        s.text_area(h, "Notes", "").unwrap();
+        s.render().unwrap();
+        assert!(range_action(&mut s, &req));
+        assert_eq!(s.editor(h).unwrap().text(), "α\n中");
     }
 
     #[test]

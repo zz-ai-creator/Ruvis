@@ -40,7 +40,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("drag-transfer", 1),
     ("text-selection", 1),
     ("auto-scroll", 1),
-    ("accessible-ranges", 1),
+    ("accessible-ranges", 2),
     ("vector", 2),
     ("drawing", 4),
     ("canvas2d", 6),

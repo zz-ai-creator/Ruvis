@@ -77,7 +77,7 @@
 | system-clipboard | 1 | `clipboard` 启用系统文本剪贴板 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | text-selection | 1 | 普通文字与编辑器字素范围 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | auto-scroll | 1 | 时钟驱动的边缘滚动 | [输入设备、选区与数据传递](devices.zh-CN.md) |
-| accessible-ranges | 1 | 虚拟单元格查询、主动播报和编辑器选区动作 | [输入设备、选区与数据传递](devices.zh-CN.md) |
+| accessible-ranges | 2 | 虚拟单元格查询、主动播报和编辑器选区动作。桌面 SetValue 整体替换文本，可一次撤销，保留焦点。值变化时通过 Edit::Commit 触发可取消的编辑预览及结果回调。密码、只读、禁用、隐藏及输入法组字中的编辑器拒绝写入。 | [输入设备、选区与数据传递](devices.zh-CN.md) |
 | input | 1 | `control` 注册名称和角色，`dispatch` 接收指针、焦点和键盘命令 | 焦点、捕获、激活句柄 |
 | editor | 1 | `text_field` 初始化，`Edit` 按字素簇编辑 | SetText 表示初始化，Edited 表示已提交内容变化 |
 | scroll | 1 | 垂直滚动和定高列表，初始偏移为零 | 当前范围和主动滚动事件 |

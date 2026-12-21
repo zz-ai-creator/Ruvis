@@ -77,7 +77,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | system-clipboard | 1 | Native text transfers with `clipboard`. | [Input devices, selection and data transfer](devices.md) |
 | text-selection | 1 | Plain text and editor grapheme ranges. | [Input devices, selection and data transfer](devices.md) |
 | auto-scroll | 1 | Clock-driven edge scrolling. | [Input devices, selection and data transfer](devices.md) |
-| accessible-ranges | 1 | Virtual cell queries, live announcements and editor selection actions. | [Input devices, selection and data transfer](devices.md) |
+| accessible-ranges | 2 | Virtual cell queries, live announcements and editor selection actions. Desktop SetValue replaces the full text as one undoable edit without moving focus. Changed values use the cancellable Edit::Commit preview and result hooks. Password, read-only, disabled, hidden and composing fields reject writes. | [Input devices, selection and data transfer](devices.md) |
 | input | 1 | `control` registers a label and role. `dispatch(Input)` accepts physical pointer coordinates, Tab direction, activation, focus and cancellation. | `focused`, `captured` and optional activated handle. |
 | editor | 1 | `text_field` initializes single-line text. `Edit` operates on grapheme clusters. | SetText marks initialization. Edited marks committed changes through the editing path. Preedit stays provisional. |
 | scroll | 1 | `scroll_area` or `virtual_list` with logical vertical offset, initially zero. | `scroll_range` and `Scroll(handle,offset)` for explicit moves. |
