@@ -1475,11 +1475,25 @@ impl Backend for Graphics {
         self.atlas.frame = self.atlas.frame.wrapping_add(1);
         // Resolve destination-dependent effects in client space. Replay only the
         // affected rectangle, including later siblings, without reading GPU pixels.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut direct_effects = false;
         let patch = frame
             .commands
             .iter()
             .enumerate()
-            .filter(|(_, d)| s.effect_tile(d.node) && !s.direct_fx(d.node))
+            .filter(|(_, d)| {
+                if !s.effect_tile(d.node) {
+                    return false;
+                }
+                if s.direct_fx(d.node) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        direct_effects = true;
+                    }
+                    return false;
+                }
+                true
+            })
             .map(|(i, _)| s.paint_region(frame.commands, i))
             .reduce(|a, b| a.bounding_box(b));
         if patch.is_some() {
@@ -1490,6 +1504,11 @@ impl Backend for Graphics {
             if frame.commands.iter().any(|d| s.texture_node(d.node)) {
                 return Err(Error::Surface);
             }
+        }
+        // ANGLE can link while the first frame prepares and draws its backdrop.
+        #[cfg(not(target_arch = "wasm32"))]
+        if direct_effects {
+            self.driver.queue_effects().map_err(|_| Error::Surface)?;
         }
         for &area in frame.regions {
             let root = &s.nodes[&s.root];

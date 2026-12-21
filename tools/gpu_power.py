@@ -80,6 +80,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("luid", type=int)
+    parser.add_argument("--angle", action="store_true", help="trace ANGLE eglInitialize instead of external D3D11 creation")
     parser.add_argument("--pairs", type=int, default=3)
     parser.add_argument("--idle", type=float, default=2)
     args = parser.parse_args()
@@ -103,7 +104,7 @@ def main():
             if i % 2 == 0:
                 time.sleep(args.idle)
             proc = subprocess.run([sys.executable, "-B", Path(__file__).resolve(), "--child",
-                                   args.directory.resolve(), str(args.luid)], cwd=root,
+                                   args.directory.resolve(), str(args.luid), *(["--angle"] if args.angle else [])], cwd=root,
                                   capture_output=True, text=True, timeout=30)
             if proc.returncode:
                 raise RuntimeError(proc.stderr)
@@ -115,7 +116,7 @@ def main():
     for i, (row, events) in enumerate(zip(rows, timeline(root / "power.xml"), strict=True)):
         row["etw"] = events
         row["idle_s"] = args.idle if i % 2 == 0 else 0
-        print(row["us"]["create_device"], events["irp"])
+        print(row["us"]["egl_initialize" if args.angle else "create_device"], events["irp"])
     (root / "results.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
 

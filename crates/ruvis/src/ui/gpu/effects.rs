@@ -27,8 +27,13 @@ impl Graphics {
     }
     fn apply_fx(&mut self, r: Rect, q: Instance, stats: &mut Stats) -> Result<(), Error> {
         self.save_fx(r)?;
-        self.driver.clear(r.edges(), [0.; 4]);
-        self.driver.restore(q);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.driver.restore_filter(r.edges(), q);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.driver.clear(r.edges(), [0.; 4]);
+            self.driver.restore(q);
+        }
         stats.gpu_effect_passes += 1;
         Ok(())
     }

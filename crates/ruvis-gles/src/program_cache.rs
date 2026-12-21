@@ -102,7 +102,9 @@ impl Cache {
         vert: &str,
         frag: &str,
     ) -> Result<gl::NativeProgram, String> {
+        let mut trace = StartupTrace::start();
         let pending = self.begin(g, vert, frag)?;
+        trace.mark("program-submit");
         self.finish(g, pending)
     }
 
@@ -178,6 +180,7 @@ impl Cache {
         let Some((id, path)) = pending.store else {
             return Ok(p);
         };
+        let mut trace = StartupTrace::start();
         // SAFETY: begin submitted this link on the same current context.
         unsafe {
             if !g.get_program_link_status(p) {
@@ -186,12 +189,14 @@ impl Cache {
                 return Err(log);
             }
         }
+        trace.mark("program-wait");
         // SAFETY: p was linked in the current context and is still live.
         if self.enabled
             && let Some(binary) = unsafe { g.get_program_binary(p) }
             && !binary.buffer.is_empty()
             && binary.buffer.len() <= LIMIT - 20
         {
+            trace.mark("program-export");
             if let Some(path) = path
                 && let Some(dir) = path.parent()
                 && fs::create_dir_all(dir).is_ok()
@@ -206,6 +211,7 @@ impl Cache {
                 }
             }
             remember(id, Arc::new(binary));
+            trace.mark("program-store");
         }
         Ok(p)
     }

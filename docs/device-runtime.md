@@ -78,3 +78,42 @@ Four alternating Release pairs against cb00ba0 on Windows x64. Each value is the
 | RTX 3060 Laptop |257.17→262.88|250.93→256.34|176.76→195.11|0.476→0.440|0.844→0.819|
 
 The separate original gate failed startup with Intel and NVIDIA init times of 46.177/252.170 ms and cold draws of 201.471/193.366 ms. Steady completion at 1.5895/0.4365 ms and WebGL2 submission at 0.1 ms passed. All 20 L3 stages passed, with 551 workspace tests passing and 51 ignored. Both adapter configurations passed 44 separately invoked tests each. Some tests select the default device.
+
+## Device creation and first effect draw
+
+Native GLES queues the effect program when the patch scan finds direct work.
+Backdrop draws can proceed before the first effect needs the link result.
+The effect viewport survives program changes until extent or orientation changes.
+Full overwrites by non-discarding filters use replacement blending and retain
+damage tracking. WebGL2 keeps its clear path.
+
+On RTX 3060 Laptop, rotating three builds through 36 fresh processes with
+separate caches gave the following medians in milliseconds. P90 is computed
+within each steady run before taking the median. First draw includes GPU
+completion and excludes initialization.
+
+| Build | First draw | Steady P90 | Initialization plus first draw |
+| --- | ---: | ---: | ---: |
+| a6e2aed | 183.36 | 0.632 | 633.50 |
+| 99a27c1 | 187.41 | 0.680 | 623.28 |
+| Queued links | 179.92 | 0.441 | 623.51 |
+
+Four separate paired rounds against 99a27c1 showed NVIDIA steady P90 falling
+from 0.715 to 0.526 ms but first draw rising from 179.32 to 202.03 ms.
+The two overruns took 299.91 and 224.95 ms, including link waits of 257.03
+and 184.87 ms. Intel steady P90 fell from 1.753 to 1.645 ms. All eight
+startup checks failed. The standalone gate also failed disk-cache startup
+on Intel and NVIDIA (51.96 and 305.04 ms against 30 ms) and Intel first draw
+(307.84 ms against 200 ms). Steady and browser checks passed.
+
+The ANGLE probe verifies the adapter LUID after timing. Four initializations
+after two seconds idle took 781–1438 ms with system-wide DxgKrnl D0 requests.
+Immediate recreation took 243–250 ms without those requests. Direct D3D11
+creation showed similar ranges of 767–1545 and 235–247 ms. This association
+does not identify each request's adapter or establish physical power state.
+Keep actual idle samples and fresh process samples separate.
+
+```powershell
+python tools/gpu_power.py $angleDirectory $nvidia --angle --pairs 4 --idle 2
+python tools/gpu_compare.py $original $previous $candidate --adapters $nvidia --cycles 4
+```

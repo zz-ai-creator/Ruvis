@@ -712,7 +712,17 @@ float conicAngle(vec2 v){
     if(octant)z=(z-1.)/(z+1.);
     float k=z*z;
     float sum=1./21.;
-    for(int j=19;j>=1;j-=2)sum=1./float(j)-k*sum;
+    // Fixed Horner coefficients avoid an integer loop and runtime division.
+    sum=1./19.-k*sum;
+    sum=1./17.-k*sum;
+    sum=1./15.-k*sum;
+    sum=1./13.-k*sum;
+    sum=1./11.-k*sum;
+    sum=1./9.-k*sum;
+    sum=1./7.-k*sum;
+    sum=1./5.-k*sum;
+    sum=1./3.-k*sum;
+    sum=1.-k*sum;
     float angle=z*sum+(octant?.7853981633974483:0.);
     if(a.y>a.x)angle=1.5707963267948966-angle;
     if(v.x<0.)angle=3.141592653589793-angle;

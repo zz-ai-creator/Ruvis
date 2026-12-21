@@ -62,6 +62,8 @@ pub struct Driver {
     paths_program: Option<gl::NativeProgram>,
     detail_program: Option<gl::NativeProgram>,
     effects_program: Option<gl::NativeProgram>,
+    effects_size: Option<Size>,
+    pending_effects: Option<(program_cache::Pending, StartupTrace)>,
     canvas_program: Option<gl::NativeProgram>,
     fill: gl::NativeProgram,
     mesh: gl::NativeProgram,
@@ -299,6 +301,8 @@ impl Driver {
                 paths_program: None,
                 detail_program: None,
                 effects_program,
+                effects_size: None,
+                pending_effects: None,
                 canvas_program: None,
                 fill,
                 mesh,
@@ -367,10 +371,7 @@ impl Driver {
         Ok(())
     }
     pub fn clear(&mut self, [l, t, r, b]: [i32; 4], color: [f32; 4]) {
-        self.damage = Some(match self.damage {
-            Some([x, y, r0, b0]) => [x.min(l), y.min(t), r0.max(r), b0.max(b)],
-            None => [l, t, r, b],
-        });
+        self.mark_damage([l, t, r, b]);
         self.flush();
         unsafe {
             self.gl.enable(gl::SCISSOR_TEST);
@@ -388,6 +389,12 @@ impl Driver {
             self.gl.clear(gl::COLOR_BUFFER_BIT);
             self.gl.disable(gl::SCISSOR_TEST);
         }
+    }
+    fn mark_damage(&mut self, [l, t, r, b]: [i32; 4]) {
+        self.damage = Some(match self.damage {
+            Some([x, y, r0, b0]) => [x.min(l), y.min(t), r0.max(r), b0.max(b)],
+            None => [l, t, r, b],
+        });
     }
     pub fn add(&mut self, q: Instance) {
         if q[7][0] == 0. && q[7][3] > 0. && mesh::eligible(&q) {
@@ -473,15 +480,26 @@ impl Driver {
         }
         Ok(())
     }
-    /// Compile a separate effect pipeline on demand. No general UI shader is replaced.
+    /// Submit the effect link on the current context before independent draws.
+    /// A pending GL program belongs to this context until consumed or destroyed.
+    pub fn queue_effects(&mut self) -> Result<(), String> {
+        if self.effects_program.is_none() && self.pending_effects.is_none() {
+            let trace = StartupTrace::start();
+            let pending =
+                self.cache
+                    .begin(&self.gl, include_str!("quad.vert"), quad_shader(true))?;
+            self.pending_effects = Some((pending, trace));
+        }
+        Ok(())
+    }
+    /// Validate and install the separate pipeline before the first effect draw.
     pub fn enable_effects(&mut self) -> Result<(), String> {
-        if self.effects_program.is_none() {
-            let mut trace = StartupTrace::start();
-            self.effects_program = Some(self.cache.link(
-                &self.gl,
-                include_str!("quad.vert"),
-                quad_shader(true),
-            )?);
+        self.queue_effects()?;
+        if let Some((pending, mut trace)) = self.pending_effects.take() {
+            // Submit any ordinary backdrop batch before waiting for this
+            // link. This only issues draws, it does not synchronize the GPU.
+            self.flush();
+            self.effects_program = Some(self.cache.finish(&self.gl, pending)?);
             trace.mark("effects");
         }
         Ok(())
@@ -498,6 +516,9 @@ impl Driver {
         self.flush_with(self.atlas)
     }
     fn flush_with(&mut self, tex: Texture) {
+        self.draw_batch(tex, false);
+    }
+    fn draw_batch(&mut self, tex: Texture, replace: bool) {
         if self.batch.is_empty() {
             return;
         }
@@ -524,17 +545,24 @@ impl Driver {
                 .expect("pipeline must be prepared before submission");
                 g.use_program(Some(p));
                 let [w, h] = self.size;
-                g.uniform_2_f32(
-                    g.get_uniform_location(p, "viewport").as_ref(),
-                    w as f32,
-                    if self.egl.partial { h } else { -h } as f32,
-                );
+                let viewport = [w, if self.egl.partial { h } else { -h }];
+                // Uniform state survives program switches within a context.
+                if Some(p) != self.effects_program || self.effects_size != Some(viewport) {
+                    g.uniform_2_f32(
+                        g.get_uniform_location(p, "viewport").as_ref(),
+                        w as f32,
+                        viewport[1] as f32,
+                    );
+                    if Some(p) == self.effects_program {
+                        self.effects_size = Some(viewport);
+                    }
+                }
             }
             if operation == 20. {
                 g.blend_color(0., 0., 0., self.batch[0][7][1]);
                 g.blend_func(gl::ONE_MINUS_CONSTANT_ALPHA, gl::CONSTANT_ALPHA);
             }
-            if operation == 19. {
+            if replace || operation == 19. {
                 g.blend_func(gl::ONE, gl::ZERO);
             }
             if operation == 25. {
@@ -564,6 +592,7 @@ impl Driver {
                 g.use_program(Some(self.program));
             }
             if lcd
+                || replace
                 || operation == 25.
                 || operation == 23.
                 || operation == 20.
@@ -730,6 +759,17 @@ impl Driver {
             self.depth += 1;
         }
         Ok(())
+    }
+    /// Replace the complete saved rectangle with a non-discarding filter.
+    /// This avoids clearing the destination before writing every pixel.
+    pub fn restore_filter(&mut self, bounds: [i32; 4], q: Instance) {
+        debug_assert_eq!(q[0], bounds.map(|x| x as f32));
+        debug_assert!(matches!(q[7][0], 11. | 12. | 13. | 17. | 26.));
+        self.flush();
+        self.mark_damage(bounds);
+        self.depth -= 1;
+        self.add(q);
+        self.draw_batch(self.pool[self.depth].0, true);
     }
     pub fn restore(&mut self, q: Instance) {
         self.flush();
@@ -953,6 +993,14 @@ mod tests {
     fn failed_link_does_not_cache_or_block_other_pending_programs() {
         let adapter = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
         let mut driver = Driver::offscreen(Some(adapter)).unwrap();
+        driver.queue_effects().unwrap();
+        let counts = driver.program_counts();
+        driver.queue_effects().unwrap();
+        assert!(driver.pending_effects.is_some() && driver.effects_program.is_none());
+        driver.enable_effects().unwrap();
+        driver.enable_effects().unwrap();
+        assert!(driver.pending_effects.is_none() && driver.effects_program.is_some());
+        assert_eq!(driver.program_counts(), counts);
         let cache = &mut driver.cache;
         let gl = &driver.gl;
         let vert = "#version 300 es\nout vec2 v; void main(){v=vec2(1.);gl_Position=vec4(0.);}";

@@ -60,6 +60,14 @@ def main():
                 row["wait_us"] = row["first_us"] - row["submit_us"]
                 row["total_us"] = row["init_us"] + row["first_us"]
                 row["finish_ms"] = timings[2][0]
+                row["finish_p90_ms"] = timings[2][1]
+                # The queued effects interval overlaps backdrop work. Only
+                # record the wait remaining at the link status query, never
+                # sum it into the separately measured first-frame duration.
+                before_draw = err.split("submit_us=", 1)[0]
+                waits = re.findall(r"^angle program-wait (\d+) us$", before_draw, re.M)
+                if len(waits) == 4:
+                    row["effect_link_wait_us"] = int(waits[-1])
                 samples[str(app)][adapter].append(row)
     require(len(set(renderers.values())) == len(args.adapters), "Duplicate renderer")
     medians = {app: {key: {k: statistics.median(row[k] for row in rows)
