@@ -8,7 +8,7 @@ members = ["crates/ruvis", "crates/ruvis-gles", "crates/ruvis-dwrite", "crates/r
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
-license = "MIT"
+license-file = "LICENSE"
 repository = "https://github.com/zz-ai-creator/Ruvis"
 readme = "README.md"
 

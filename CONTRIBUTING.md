@@ -38,4 +38,4 @@ Apply the [visual parity policy](docs/architecture.md#visual-parity-with-chrome)
 
 Keep the six-library integration suite and browser comparisons. For each case report whether the stylesheet imports, whether the expected styles take effect and whether the rendered result matches. Mark checks that did not run as unverified. For unresolved differences, include the reproduction, observed result and any interface needed from the other repository.
 
-The project uses the [MIT license](LICENSE). Preserve third-party notices when changing vendored code, fonts or runtime dependencies.
+The project uses the [MITNC-1.0 license](LICENSE). Preserve third-party notices when changing vendored code, fonts or runtime dependencies.

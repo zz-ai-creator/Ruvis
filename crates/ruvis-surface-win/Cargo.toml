@@ -4,7 +4,7 @@ edition.workspace = true
 version = "0.1.1"
 rust-version.workspace = true
 repository.workspace = true
-license.workspace = true
+license-file = "LICENSE"
 description = "Thread-affine child windows for Ruvis desktop surfaces"
 
 [target.'cfg(windows)'.dependencies]

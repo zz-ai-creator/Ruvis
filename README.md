@@ -118,4 +118,4 @@ This table describes the repository. The [published crate](https://crates.io/cra
 
 ## Documentation and license
 
-[Guides](docs/README.md) · [Framework integration](docs/integration.md) · [Profiling](docs/profiling.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Guides](docs/README.md) · [Framework integration](docs/integration.md) · [Profiling](docs/profiling.md) · [Contributing](CONTRIBUTING.md) · [MITNC-1.0 license](LICENSE)

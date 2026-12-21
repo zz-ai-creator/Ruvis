@@ -118,4 +118,4 @@ cargo run --locked -p ruvis --features desktop --example settings
 
 ## 文档与许可
 
-[技术文档](docs/README.zh-CN.md) · [框架接入](docs/integration.zh-CN.md) · [性能分析](docs/profiling.zh-CN.md) · [参与贡献](CONTRIBUTING.md) · [MIT 许可](LICENSE)
+[技术文档](docs/README.zh-CN.md) · [框架接入](docs/integration.zh-CN.md) · [性能分析](docs/profiling.zh-CN.md) · [参与贡献](CONTRIBUTING.md) · [MITNC-1.0 许可](LICENSE)
