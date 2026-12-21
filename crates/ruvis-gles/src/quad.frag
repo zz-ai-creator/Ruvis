@@ -738,19 +738,39 @@ vec4 effectPixel(){
         ivec2 stepDir=ivec2(box.xy);
         vec4 sum=vec4(0.);
         vec4 weights[5]=vec4[5](c0,c1,axis,radii,border);
-        // Keep row-major accumulation for small 2D kernels. Directional
-        // kernels use the same fetch and rounding with one row.
+        // Map to texture coordinates once. Clip transparent taps to the
+        // active rectangle, not the (possibly larger) scratch allocation.
         bool square=box.z==-2.;
-        int rows=square?radius:0;
-        for(int y=-rows;y<=rows;y++)for(int i=-radius;i<=radius;i++){
-            int k=abs(i);
-            ivec2 offset=square?ivec2(i,y):i*stepDir;
-            float weight;
-            if(square)weight=c0[k]*c0[abs(y)];
-            else if(box.z<0.)weight=box.w;
-            else if(radius<20)weight=weights[k/4][k%4];
-            else weight=exp(-.5*pow(float(k)/box.z,2.))*box.w;
-            sum+=floor(effectSample(p+offset,clampEdge)*255.+.5)*weight;
+        ivec2 hi=ivec2(data.zw)-1;
+        int dy=viewport.y>0.?-1:1;
+        ivec2 base=ivec2(p.x,dy<0?hi.y-p.y:p.y);
+        if(square){
+            for(int y=-radius;y<=radius;y++){
+                int v=base.y+y*dy;
+                if(!clampEdge && (v<0 || v>hi.y))continue;
+                float wy=c0[abs(y)];
+                for(int x=-radius;x<=radius;x++){
+                    int u=base.x+x;
+                    if(!clampEdge && (u<0 || u>hi.x))continue;
+                    vec4 sampleValue=texelFetch(source,clamp(ivec2(u,v),ivec2(0),hi),0);
+                    sum+=floor(sampleValue*255.+.5)*(c0[abs(x)]*wy);
+                }
+            }
+        }else{
+            int at=stepDir.x!=0?p.x:p.y;
+            int last=stepDir.x!=0?hi.x:hi.y;
+            int lo=clampEdge?-radius:max(-radius,-at);
+            int endTap=clampEdge?radius:min(radius,last-at);
+            stepDir.y*=dy;
+            for(int i=lo;i<=endTap;i++){
+                int k=abs(i);
+                float weight;
+                if(box.z<0.)weight=box.w;
+                else if(radius<20)weight=weights[k/4][k%4];
+                else weight=exp(-.5*pow(float(k)/box.z,2.))*box.w;
+                vec4 sampleValue=texelFetch(source,clamp(base+i*stepDir,ivec2(0),hi),0);
+                sum+=floor(sampleValue*255.+.5)*weight;
+            }
         }
         result=!square && box.z<0.?floor(sum+.5)/255.:meshPixel(sum/255.,!square);
     }

@@ -53,3 +53,28 @@ Local L3 passed 20 stages including 12 feature configurations. Workspace tests p
 ```powershell
 python tools/device_pairs.py $baseEffects $effects $p7 $intel $nvidia
 ```
+
+## Isolating startup and frame latency
+
+Run the following after building both Release executables. The diagnostic preserves the gpu_start exit code as a failure if any invocation fails. Each disk sample contains 40 synchronized frames after the 12 readbacks. P90 and P95 use nearest ranks. The summary gives the median of each per-run statistic. Keep individual results when judging a gate.
+
+The blur shader maps the active scratch rectangle into texture coordinates once per fragment. It preserves tap order, drops transparent samples outside the active rectangle and clamps extended samples even when a larger pooled texture is reused. A cached premultiplied inset shadow composites directly over current content. The hardware test compares translucent backgrounds with a trimmed cache at three sizes.
+
+For a known short gap, hold AngleRenderer::display_lease() across destruction of a Windows offscreen renderer and creation of the next one on the same thread and adapter. Release promptly and never pin a failed device. This pins no GL context. It cannot help a new process. The cold gate does not take a lease.
+
+Four separate D3D11 probes with default flags measured median device creation alone at 33.54 ms on Intel and 232.05 ms on NVIDIA. The first NVIDIA sample took 1412.85 ms. These probes create and import an external device and do not measure internal ANGLE calls. No device flags or power policies were changed in production.
+
+```powershell
+python tools/d3d_start.py $angleDirectory $intel
+python tools/d3d_start.py $angleDirectory $nvidia
+python tools/device_pairs.py $baseEffects $effects $p7 $intel $nvidia --trace --pairs 4
+```
+
+Four alternating Release pairs against cb00ba0 on Windows x64. Each value is the median across four runs in ms. The steady columns measure synchronized completion. All eight invocations failed the initialization gate. Both adapters passed the steady gate in every candidate run. NVIDIA cold draw increased and exceeded 200 ms once. Its steady P90 also increased from 0.632 to 0.732 ms. The measured device initialization regression remains open.
+
+| GPU | init | eglInitialize | cold draw | steady | steady P95 |
+|---|---:|---:|---:|---:|---:|
+| Intel UHD |46.51→45.45|41.84→40.98|207.31→189.41|1.757→1.624|1.999→1.748|
+| RTX 3060 Laptop |257.17→262.88|250.93→256.34|176.76→195.11|0.476→0.440|0.844→0.819|
+
+The separate original gate failed startup with Intel and NVIDIA init times of 46.177/252.170 ms and cold draws of 201.471/193.366 ms. Steady completion at 1.5895/0.4365 ms and WebGL2 submission at 0.1 ms passed. All 20 L3 stages passed, with 551 workspace tests passing and 51 ignored. Both adapter configurations passed 44 separately invoked tests each. Some tests select the default device.

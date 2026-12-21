@@ -459,3 +459,53 @@ fn transformed_mask_replay_angle() {
     assert!(st.gpu_effect_fallback_pixels > 0 && st.gpu_fallback.is_none());
     assert_eq!(s.pixels(), expected);
 }
+
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE"]
+fn offscreen_lease_and_cached_translucent_inset() {
+    let adapter = std::env::var("RUVIS_TEST_LUID")
+        .ok()
+        .map(|v| v.parse().unwrap());
+    let start = std::time::Instant::now();
+    let first = AngleRenderer::new(adapter).unwrap();
+    let cold = start.elapsed();
+    let lease = first.display_lease();
+    drop(first);
+    let start = std::time::Instant::now();
+    let mut gpu = AngleRenderer::new(adapter).unwrap();
+    eprintln!("first={cold:?} leased={:?}", start.elapsed());
+    drop(lease);
+    for (w, h) in [(95., 61.), (13., 9.), (2., 3.)] {
+        let render = |gpu: &mut AngleRenderer, ink| {
+            let mut s = Scene::new(120, 80, 1.).unwrap();
+            s.set_gpu_effects(true);
+            let root = s.root();
+            let node = add(&mut s, Visual::Panel(ink, 0.), root, [3., 4., w, h]);
+            s.set_inset_shadow_layers(
+                node,
+                &[Shadow {
+                    x: 1.,
+                    y: -1.,
+                    blur: 3.,
+                    color: Ink::Rgba(0x98552288),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            let st = gpu.render(&mut s, true).unwrap();
+            assert!(st.gpu_display_reused && st.gpu_fallback.is_none());
+            assert_eq!(st.gpu_effect_fallback_pixels, 0);
+            (s.pixels().to_vec(), st.gpu_effect_hits)
+        };
+        gpu.trim_effects().unwrap();
+        let (_, hits) = render(&mut gpu, Ink::Rgb(0x559966));
+        assert_eq!(hits, 0);
+        let (cached, hits) = render(&mut gpu, Ink::Rgba(0x2589bb99));
+        assert_eq!(hits, 1);
+        gpu.trim_effects().unwrap();
+        let (fresh, hits) = render(&mut gpu, Ink::Rgba(0x2589bb99));
+        assert_eq!(hits, 0);
+        assert!(cached == fresh);
+    }
+}

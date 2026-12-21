@@ -53,3 +53,28 @@ Ruvue a252098 实窗覆盖模态、重建和退出。11 窗均复用设备，每
 ```powershell
 python tools/device_pairs.py $baseEffects $effects $p7 $intel $nvidia
 ```
+
+## 分离启动与单帧延迟
+
+构建两版 Release 程序后执行下方诊断。任一轮 gpu_start 失败，汇总仍返回失败。每轮磁盘缓存测试在 12 帧读回后统计 40 帧同步完成时间，P90 和 P95 按最近秩计算。汇总取各轮统计量的中位数，门禁仍逐轮判定。
+
+模糊着色器每片元只换算一次有效纹理坐标。保留采样累加顺序，跳过有效矩形外的透明采样，扩展边缘时即使复用更大纹理也只取有效范围。缓存的预乘内阴影直接合成到当前内容。硬件测试覆盖三种尺寸、半透明底色和缓存清理前后的像素比较。
+
+Windows 离屏渲染器短间隔重建时，可在销毁前调用 AngleRenderer::display_lease()，同线程同适配器的新实例创建后及时释放。设备故障时不要保留租约。租约不保留 GL 上下文，无法加速新进程。冷启动门禁不使用租约。
+
+四次独立默认标志 D3D11 探针测得设备创建本身的中位数为 Intel 33.54 ms、NVIDIA 232.05 ms。NVIDIA 首次样本为 1412.85 ms。探针创建并导入外部设备，不能直接代表 ANGLE 内部调用。生产代码没有修改设备标志或电源策略。
+
+```powershell
+python tools/d3d_start.py $angleDirectory $intel
+python tools/d3d_start.py $angleDirectory $nvidia
+python tools/device_pairs.py $baseEffects $effects $p7 $intel $nvidia --trace --pairs 4
+```
+
+Windows x64 Release 对照 cb00ba0，交替四组。下表按各轮指标取中位数，单位 ms，稳态包含同步。八次调用均未通过初始化门禁。候选两卡四轮稳态均过。NVIDIA 冷首次绘制耗时上升且有一轮超过 200 ms，稳态 P90 也从 0.632 升至 0.732 ms。设备初始化回退仍未解决。
+
+| GPU | init | eglInitialize | cold draw | steady | steady P95 |
+|---|---:|---:|---:|---:|---:|
+| Intel UHD |46.51→45.45|41.84→40.98|207.31→189.41|1.757→1.624|1.999→1.748|
+| RTX 3060 Laptop |257.17→262.88|250.93→256.34|176.76→195.11|0.476→0.440|0.844→0.819|
+
+独立原门禁另测，Intel 和 NVIDIA 的初始化 46.177/252.170 ms，冷首次绘制 201.471/193.366 ms。启动失败。同步稳态 1.5895/0.4365 ms 和 WebGL2 提交 0.1 ms 均通过。L3 共 20 阶段通过，工作区 551 通过、51 忽略。两组适配器配置另跑各 44 项成功，部分测试自动选卡。

@@ -373,8 +373,6 @@ impl Graphics {
             return Ok(());
         };
         for sh in s.nodes[&h.1].inset_shadows.iter().rev() {
-            self.save_fx(r)?;
-            self.driver.clear(r.edges(), [0.; 4]);
             let mut q = pass(r, 16.);
             let [l, t, b, d] = m.edges;
             let [x, y, z] = [sh.x, sh.y, sh.spread].map(|v| v * s.scale);
@@ -387,16 +385,20 @@ impl Graphics {
             let sigma = sh.blur * s.scale * 0.5;
             let key = (q, tint, sigma, self.multiscale);
             if self.inset_key.as_ref() == Some(&key) && self.driver.reuse_box(pass(r, 18.)) {
+                // A retained tint is already premultiplied. Composite it over
+                // the content directly instead of saving and restoring that content.
                 stats.gpu_effect_hits += 1;
-            } else {
-                self.driver.add(q);
-                self.blur_fx(r, sigma, false, false, stats)?;
-                self.apply_fx(r, tint, stats)?;
-                self.driver
-                    .remember_box(r.edges())
-                    .map_err(|_| Error::Surface)?;
-                self.inset_key = Some(key);
+                continue;
             }
+            self.save_fx(r)?;
+            self.driver.clear(r.edges(), [0.; 4]);
+            self.driver.add(q);
+            self.blur_fx(r, sigma, false, false, stats)?;
+            self.apply_fx(r, tint, stats)?;
+            self.driver
+                .remember_box(r.edges())
+                .map_err(|_| Error::Surface)?;
+            self.inset_key = Some(key);
             self.driver.restore(pass(r, 10.));
         }
         Ok(())

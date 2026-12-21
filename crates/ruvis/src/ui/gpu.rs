@@ -2656,6 +2656,13 @@ impl AngleRenderer {
             scene: None,
         })
     }
+    /// Pin this Windows display across a planned gap between offscreen renderers.
+    /// Drop the lease on the same thread after opening the replacement, or
+    /// immediately on memory pressure or device loss. No GL objects are shared.
+    #[cfg(windows)]
+    pub fn display_lease(&self) -> super::DisplayLease {
+        self.gpu.driver.display_lease()
+    }
     /// Recreate the context after device loss. The next submission replays the full scene.
     pub fn recreate(&mut self, adapter: Option<u64>) -> Result<(), String> {
         *self = Self::new(adapter)?;
@@ -2750,6 +2757,9 @@ impl AngleRenderer {
             gpu.driver.read_rgb(&mut s.pixels)?;
             stats.gpu_readback_bytes = s.pixels.len() * 4
         }
+        stats.gpu_display_reused = gpu.driver.reused_display();
+        stats.program_memory_hits = gpu.driver.memory_hits();
+        [stats.program_hits, stats.program_links] = gpu.driver.program_counts();
         stats.gpu_renderer = Some(gpu.driver.renderer.clone());
         stats.gpu_batches = gpu.driver.calls;
         stats.gpu_atlas_bytes = gpu.driver.atlas_bytes();
