@@ -149,6 +149,20 @@ impl Scene {
         self.angle
             .then_some((self.angle_adapter, self.native_effects, self.angle_prewarm))
     }
+    /// Allow interactive software frames during initial ANGLE preparation.
+    /// Off by default. Hardware texture registrations always wait for ANGLE.
+    #[cfg(windows)]
+    pub fn set_progressive_start(&mut self, enabled: bool) {
+        self.progressive = enabled;
+    }
+    #[cfg(windows)]
+    pub(crate) fn software_start_allowed(&self) -> bool {
+        #[cfg(feature = "texture-d3d11")]
+        if !self.textures.is_empty() {
+            return false;
+        }
+        self.progressive
+    }
     /// Select a DXGI adapter by its current 64-bit LUID. None uses the ANGLE default.
     /// Re-query the identifier after reboot. This does not enable GPU rendering.
     #[cfg(not(target_arch = "wasm32"))]
@@ -186,6 +200,15 @@ pub(crate) struct Slot {
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Slot {
+    pub(crate) fn reclaim(&mut self, scene: &mut Scene) {
+        #[cfg(all(windows, feature = "texture-d3d11"))]
+        if !scene.textures.is_empty() {
+            return;
+        }
+        if self.gpu.take().is_some() {
+            scene.redraw_all();
+        }
+    }
     pub(crate) fn draw(
         &mut self,
         scene: &mut Scene,
@@ -260,7 +283,10 @@ impl Slot {
                         self.fail_swaps -= 1;
                         return Err("Injected swap failure".into());
                     }
+                    let swap = std::time::Instant::now();
                     gpu.driver.present()?;
+                    stats.swap_time = swap.elapsed();
+                    [stats.program_hits, stats.program_links] = gpu.driver.program_counts();
                     stats.gpu_renderer = Some(gpu.driver.renderer.clone());
                     stats.gpu_batches = gpu.driver.calls;
                     stats.gpu_atlas_bytes = gpu.driver.atlas_bytes();

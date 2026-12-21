@@ -178,6 +178,20 @@ impl FontSystem {
         fonts
     }
 
+    #[cfg(feature = "window")]
+    pub(super) fn from_seed(context: FontContext) -> Self {
+        Self {
+            context,
+            fallback: String::new(),
+            optical_sizing: false,
+            layout: Default::default(),
+            faces: Vec::new(),
+            #[cfg(windows)]
+            coverage: Default::default(),
+            #[cfg(windows)]
+            weights: Default::default(),
+        }
+    }
     fn configure_generics(&mut self) {
         use parley::GenericFamily as G;
         let collection = &mut self.context.collection;

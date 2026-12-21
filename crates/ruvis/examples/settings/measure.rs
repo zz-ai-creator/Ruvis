@@ -116,3 +116,124 @@ pub(super) fn window(start: Instant, empty: bool) {
     assert!(!w.update(Vec::new), "Closed host accepted an update");
     println!("shutdown rejected=true");
 }
+
+#[cfg(all(windows, feature = "gles"))]
+pub(super) fn application(start: Instant) {
+    let mode = std::env::args().nth(2).unwrap();
+    let gpu = mode != "software";
+    let verify = std::env::args().nth(4);
+    let (mut scene, model) = settings();
+    let setup = start.elapsed();
+    let list = model.history.unwrap().1;
+    let page = model.pages[2].0;
+    scene.set_render_timing(true);
+    scene.prefer_angle(gpu);
+    scene.set_angle_readback(gpu && verify.is_some());
+    scene.set_angle_adapter(Some(std::env::args().nth(3).unwrap().parse().unwrap()));
+    scene.set_progressive_start(mode == "progressive");
+    let mut clicked = false;
+    let mut ready = false;
+    let mut sent = 0;
+    let mut previous = 0.;
+    let mut finished = false;
+    let mut clicks = 0;
+    let mut first = true;
+    desktop::run_interactive(
+        "Ruvis Settings performance",
+        scene,
+        |s, h| {
+            clicks += 1;
+            model.activate(s, h);
+        },
+        |s, st, w| {
+            let elapsed = start.elapsed().as_micros();
+            assert!(st.gpu_fallback.is_none(), "{:?}", st.gpu_fallback);
+            assert_eq!(
+                st.gpu_readback_bytes > 0,
+                gpu && !st.provisional && verify.is_some()
+            );
+            if first {
+                println!(
+                    "first {elapsed} {} {} {} {} {} {} {}",
+                    setup.as_micros(),
+                    u8::from(st.provisional),
+                    st.font_wait.as_micros(),
+                    st.layout_time.as_micros(),
+                    st.paint_time.as_micros(),
+                    st.swap_time.as_micros(),
+                    s.pixel_bytes()
+                );
+                first = false;
+            }
+            if !clicked {
+                clicked = true;
+                assert!(w.input(Input::Click(page)));
+            }
+            if st.provisional {
+                assert!(st.gpu_renderer.is_none());
+                return;
+            }
+            if !ready {
+                assert_eq!(gpu, st.gpu_renderer.is_some());
+                println!(
+                    "ready {elapsed} {} {} {:?}",
+                    st.program_hits, st.program_links, st.gpu_renderer
+                );
+                if gpu {
+                    assert!(st.program_hits + st.program_links >= 3);
+                }
+                ready = true;
+            }
+            let Some((offset, max)) = s.scroll_range(list) else {
+                return;
+            };
+            if max <= 0. || finished || s.bounds(list).unwrap().is_none() {
+                return;
+            }
+            if sent > 0 {
+                if offset == previous {
+                    return;
+                }
+                assert!(offset > previous);
+                previous = offset;
+                println!(
+                    "sample {} {} {} {} {} {} {} {} {}",
+                    st.queued_latency.unwrap().as_micros(),
+                    st.present_time.unwrap().as_micros(),
+                    st.layout_time.as_micros(),
+                    st.paint_time.as_micros(),
+                    st.swap_time.as_micros(),
+                    st.layout_passes,
+                    st.measurements,
+                    st.gpu_atlas_bytes,
+                    st.gpu_upload_bytes
+                );
+            }
+            if sent == 120 {
+                finished = true;
+                if let Some(path) = &verify {
+                    assert!(s.pixels().windows(2).any(|w| w[0] != w[1]));
+                    std::fs::write(
+                        path,
+                        s.pixels()
+                            .iter()
+                            .flat_map(|v| v.to_le_bytes())
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap();
+                }
+                println!("end {offset} {}", s.virtual_rows(list).unwrap().1.len());
+                assert!(w.close());
+            } else {
+                let [l, t, r, b] = s.bounds(list).unwrap().unwrap().edges();
+                assert!(w.wheel(
+                    [(l + r) / 2, (t + b) / 2],
+                    [0., 32. * f64::from(s.scale_factor())]
+                ));
+                sent += 1;
+            }
+        },
+    )
+    .unwrap();
+    assert!(finished && clicks == 1 && ready);
+}

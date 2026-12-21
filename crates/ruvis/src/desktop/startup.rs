@@ -60,6 +60,9 @@ mod tests {
         s.prefer_angle(true);
         assert_eq!(s.startup_angle(), Some((None, false, true)));
         assert!(startup.waiting(&s));
+        assert!(!s.software_start_allowed());
+        s.set_progressive_start(true);
+        assert!(s.software_start_allowed());
         s.set_angle_adapter(Some(17));
         assert!(startup.waiting(&s));
         startup.ready(&s, None);

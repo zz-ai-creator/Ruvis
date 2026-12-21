@@ -869,6 +869,7 @@ fn check_child_clip(mut draw: impl FnMut(&mut Scene)) {
     assert_eq!(s.pixels()[4 * 64 + 43], 0xff0000);
     assert_eq!(s.hit_test(4, 4), None);
     assert_eq!(s.hit_test(20, 10), Some(a));
+    s.set_render_timing(true);
     s.scroll_to(h, 20.).unwrap();
     draw(&mut s);
     assert_eq!(s.pixels()[4 * 64 + 4], 0);
@@ -939,8 +940,13 @@ fn check_child_clip(mut draw: impl FnMut(&mut Scene)) {
 
 #[test]
 fn child_clip_software() {
+    let mut i = 0;
     check_child_clip(|s| {
-        s.render().unwrap();
+        let stats = s.render().unwrap();
+        if i == 1 {
+            assert_eq!(stats.layout_passes, 0);
+        }
+        i += 1;
     });
 }
 

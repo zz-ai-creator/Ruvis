@@ -59,6 +59,7 @@ enum Message {
     RequestClose,
     ResolveClose(u64, bool),
     Input(Instant, Input),
+    Wheel(Instant, [i32; 2], [f64; 2]),
     #[cfg(feature = "accessibility")]
     Access(platform_access::Event),
     Update(Box<dyn FnOnce() -> Vec<Change> + Send>),
@@ -75,6 +76,12 @@ impl Wake {
     /// Schedule a redraw so the frame callback can drain external updates.
     pub fn request_redraw(&self) -> bool {
         self.send(Message::RequestRedraw)
+    }
+    /// Queue a physical client wheel event ahead of paced background updates.
+    /// Positive deltas increase scroll offsets. Returns whether delivery was queued.
+    pub fn wheel(&self, point: [i32; 2], delta: [f64; 2]) -> bool {
+        delta.iter().all(|v| v.is_finite())
+            && self.send(Message::Wheel(Instant::now(), point, delta))
     }
     fn send(&self, m: Message) -> bool {
         self.0
@@ -443,6 +450,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         }
         if trim {
             self.scene.trim_window_caches();
+            #[cfg(all(
+                feature = "gles",
+                any(windows, target_os = "linux", target_os = "macos")
+            ))]
+            self.gpu.reclaim(&mut self.scene);
         }
     }
     fn draw(&mut self) -> Result<(), String> {
@@ -478,17 +490,18 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         #[cfg(windows)]
         self.scene.refresh_environment(false);
         #[cfg(all(windows, feature = "gles"))]
-        if self.startup.waiting(&self.scene) {
+        if self.startup.waiting(&self.scene) && !self.scene.software_start_allowed() {
             return Ok(());
         }
         (self.before_render)(&mut self.scene);
         #[cfg(all(windows, feature = "gles"))]
-        let lease = {
+        let (lease, provisional) = {
             // A callback can switch a software window to ANGLE.
-            if self.startup.waiting(&self.scene) {
+            let waiting = self.startup.waiting(&self.scene);
+            if waiting && !self.scene.software_start_allowed() {
                 return Ok(());
             }
-            self.startup.lease.take()
+            (self.startup.lease.take(), waiting)
         };
         #[cfg(all(
             feature = "gles",
@@ -504,7 +517,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             feature = "gles",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
-        let reason = self.gpu.draw(&mut self.scene, window, &mut hardware);
+        let reason = {
+            #[cfg(not(windows))]
+            let provisional = false;
+            if provisional {
+                None
+            } else {
+                self.gpu.draw(&mut self.scene, window, &mut hardware)
+            }
+        };
         #[cfg(all(windows, feature = "gles"))]
         drop(lease);
         #[cfg(all(feature = "texture-d3d11", windows))]
@@ -515,7 +536,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.presentation.invalidate();
             stats
         } else {
-            let stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
+            let mut stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
             if self.surface.is_none() {
                 let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
                 self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
@@ -524,6 +545,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             surface.resize(w, h).map_err(|e| e.to_string())?;
             let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
             window.pre_present_notify();
+            let swap = Instant::now();
             let result = if self
                 .presentation
                 .partial(buffer.age(), !stats.regions.is_empty())
@@ -564,6 +586,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 buffer.present()
             };
             result.map_err(|e| e.to_string())?;
+            stats.swap_time = swap.elapsed();
+            #[cfg(all(windows, feature = "gles"))]
+            {
+                stats.provisional = provisional;
+            }
             self.presentation.presented();
             stats
         };
@@ -593,6 +620,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     for Host<F, G>
 {
     fn memory_warning(&mut self, _: &ActiveEventLoop) {
+        #[cfg(all(
+            feature = "gles",
+            any(windows, target_os = "linux", target_os = "macos")
+        ))]
+        ruvis_gles::trim_program_cache();
         self.reclaim(Instant::now(), true);
     }
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {
@@ -701,8 +733,22 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     _ => {}
                 }
             }
+            Message::Wheel(start, [x, y], [dx, dy]) => {
+                if !self.scene.preview_wheel(
+                    [x.into(), y.into()],
+                    [dx, dy],
+                    false,
+                    self.input_modifiers(),
+                ) && self.scene.wheel_pixels(x, y, dx, dy)
+                {
+                    self.queued = Some(self.queued.map_or(start, |old| old.min(start)));
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             Message::Input(start, event) => {
-                self.queued.get_or_insert(start);
+                self.queued = Some(self.queued.map_or(start, |old| old.min(start)));
                 self.route(event);
                 if let Some(w) = &self.window {
                     w.request_redraw();

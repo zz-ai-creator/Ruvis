@@ -575,6 +575,8 @@ fn track_repainted(s: &Scene, track: Handle, stats: &ruvis::ui::Stats) -> bool {
 fn main() {
     let start = std::time::Instant::now();
     match std::env::args().nth(1).as_deref() {
+        #[cfg(all(windows, feature = "gles"))]
+        Some("--application") => return measure::application(start),
         Some("--measure") => return measure::window(start, false),
         Some("--empty") => return measure::window(start, true),
         Some("--scroll") => return measure::scroll(),

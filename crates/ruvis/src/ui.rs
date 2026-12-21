@@ -282,6 +282,16 @@ pub struct Draw {
 /// Work performed in the most recent frame.
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Time waiting for font discovery or cloning its result, within frame work.
+    pub font_wait: std::time::Duration,
+    /// Desktop time inside the successful present or swap call.
+    pub swap_time: std::time::Duration,
+    /// Software presentation while a Windows ANGLE device is being prepared.
+    pub provisional: bool,
+    /// Program binaries reused in this desktop context since creation.
+    pub program_hits: usize,
+    /// Source links in this desktop context since creation.
+    pub program_links: usize,
     /// Time inside layout computation, including text leaf callbacks. Only recorded with render timing enabled.
     pub compute_time: std::time::Duration,
     /// Time resolving float exclusions and text flow. Only recorded with render timing enabled.
@@ -760,6 +770,8 @@ pub struct Scene {
     angle: bool,
     #[cfg(all(windows, feature = "gles"))]
     angle_prewarm: bool,
+    #[cfg(all(windows, feature = "gles"))]
+    progressive: bool,
     #[cfg(all(
         feature = "gles",
         any(windows, target_os = "macos", target_os = "linux")
@@ -851,6 +863,8 @@ impl Scene {
             angle: false,
             #[cfg(all(windows, feature = "gles"))]
             angle_prewarm: true,
+            #[cfg(all(windows, feature = "gles"))]
+            progressive: false,
             #[cfg(all(
                 feature = "gles",
                 any(windows, target_os = "macos", target_os = "linux")
@@ -897,6 +911,7 @@ impl Scene {
                 n.clear_layer();
             }
         }
+        self.layout.mark_dirty(self.root).unwrap();
         self.width = w;
         self.height = h;
         self.scale = scale;
@@ -1974,7 +1989,9 @@ impl Scene {
             while pass <= 1 + (self.popup.len() + usize::from(self.hint.is_some())) {
                 let phase = self.render_timing.then(std::time::Instant::now);
                 let mut projection = self.project_boxes();
-                loop {
+                // Scroll offsets and paint transforms can require collection
+                // without invalidating any Taffy measurements.
+                while self.layout.dirty(self.root).unwrap() {
                     if phase.is_some() {
                         stats.layout_passes += 1;
                     }
@@ -2270,6 +2287,10 @@ impl Scene {
                 stats.regions = parts;
             }
             self.record(Event::Frame(area));
+        }
+        #[cfg(feature = "window")]
+        {
+            stats.font_wait = std::mem::take(&mut self.fonts.wait);
         }
         Ok(stats)
     }

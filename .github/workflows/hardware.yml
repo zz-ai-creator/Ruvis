@@ -58,19 +58,23 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           if ($env:ADAPTER -notmatch '^[0-9]+$') { throw 'Expected decimal DXGI LUID' }
-          cargo build --locked --release -p ruvis --features desktop,gles --example effect_matrix
+          cargo build --locked --release -p ruvis --features desktop,gles --example effect_matrix --example settings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/platform/stage.py "$env:CHROME" target/release/examples
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tools/gpu_start.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tools/window_start.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tools/application_performance.py target/release/examples/settings.exe "$env:ADAPTER"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hardware-${{ inputs.platform }}-${{ github.sha }}
           path: |
             renderer.log
+            target/application-perf/*/*.log
+            target/application-perf/*/results.json
             target/window-start/*/results.json
             target/window-start/*/*/*/*.log
             target/gpu-start/*/results.json

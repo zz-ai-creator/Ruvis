@@ -8,19 +8,24 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 const LIMIT: usize = 16 * 1024 * 1024;
-type Entry = (u64, Arc<Vec<u8>>);
+type Entry = (u64, Arc<gl::ProgramBinary>);
 static MEMORY: LazyLock<Mutex<Vec<Entry>>> = LazyLock::new(Default::default);
+pub(super) fn trim() {
+    if let Ok(mut entries) = MEMORY.lock() {
+        entries.clear();
+    }
+}
 fn hash(v: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
 }
-fn remember(id: u64, bytes: Arc<Vec<u8>>) {
+fn remember(id: u64, bytes: Arc<gl::ProgramBinary>) {
     if let Ok(mut entries) = MEMORY.lock() {
         entries.retain(|e| e.0 != id);
-        let mut used = entries.iter().map(|e| e.1.len()).sum::<usize>();
-        while used + bytes.len() > LIMIT && !entries.is_empty() {
-            used -= entries.remove(0).1.len();
+        let mut used = entries.iter().map(|e| e.1.buffer.len() + 20).sum::<usize>();
+        while used + bytes.buffer.len() + 20 > LIMIT && !entries.is_empty() {
+            used -= entries.remove(0).1.buffer.len() + 20;
         }
         entries.push((id, bytes));
     }
@@ -38,11 +43,11 @@ fn decode(id: u64, bytes: &[u8]) -> Option<gl::ProgramBinary> {
         buffer: bytes[20..].to_vec(),
     })
 }
-fn encode(id: u64, b: gl::ProgramBinary) -> Vec<u8> {
+fn encode(id: u64, b: &gl::ProgramBinary) -> Vec<u8> {
     let mut v = id.to_le_bytes().to_vec();
     v.extend([0; 8]);
     v.extend(b.format.to_le_bytes());
-    v.extend(b.buffer);
+    v.extend_from_slice(&b.buffer);
     let check = hash(&v[16..]);
     v[8..16].copy_from_slice(&check.to_le_bytes());
     v
@@ -107,18 +112,16 @@ impl Cache {
                         .take((LIMIT + 1) as u64)
                         .read_to_end(&mut data)
                         .ok()?;
-                    Some(Arc::new(data))
+                    decode(id, &data).map(Arc::new)
                 });
-            if let Some(bytes) = cached
-                && let Some(binary) = decode(id, &bytes)
-            {
+            if let Some(binary) = cached {
                 // SAFETY: validated length and identity. ES checks driver compatibility.
                 unsafe {
                     let p = g.create_program()?;
                     g.program_binary(p, &binary);
                     if g.get_program_link_status(p) {
                         self.hits += 1;
-                        remember(id, bytes);
+                        remember(id, binary);
                         return Ok(p);
                     }
                     g.delete_program(p);
@@ -134,21 +137,20 @@ impl Cache {
             && !binary.buffer.is_empty()
             && binary.buffer.len() <= LIMIT - 20
         {
-            let bytes = Arc::new(encode(id, binary));
             if let Some(path) = path
                 && let Some(dir) = path.parent()
                 && fs::create_dir_all(dir).is_ok()
             {
                 let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
                 if let Ok(mut f) = fs::File::create_new(&tmp) {
-                    let done = f.write_all(&bytes).is_ok();
+                    let done = f.write_all(&encode(id, &binary)).is_ok();
                     drop(f);
                     if !done || fs::rename(&tmp, &path).is_err() {
                         let _ = fs::remove_file(tmp);
                     }
                 }
             }
-            remember(id, bytes);
+            remember(id, Arc::new(binary));
         }
         Ok(p)
     }
@@ -160,7 +162,7 @@ mod tests {
     fn binary_identity_and_corruption() {
         let mut b = encode(
             2,
-            gl::ProgramBinary {
+            &gl::ProgramBinary {
                 format: 3,
                 buffer: vec![4, 5],
             },

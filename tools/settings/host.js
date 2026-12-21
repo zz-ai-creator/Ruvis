@@ -272,6 +272,7 @@ window.addEventListener("resize", resize);
 if (!options.has("test")) resize();
 if (options.has("test"))
   window.probe = {
+    startupMs: performance.now(),
     api,
     send,
     read,

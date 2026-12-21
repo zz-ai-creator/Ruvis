@@ -1,10 +1,12 @@
 """Build a relocatable demo under the Cargo target directory."""
 
 import os
+import sys
 from pathlib import Path
 import shutil
 import subprocess
 
+profile = "release" if "--release" in sys.argv else "debug"
 target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
 site = target / "settings"
 site.mkdir(exist_ok=True, parents=True)
@@ -13,6 +15,7 @@ for feature in ["ui", "webgl2"]:
         [
             "cargo",
             "build",
+            *(["--release"] if profile == "release" else []),
             "--locked",
             "-p",
             "ruvis",
@@ -26,7 +29,7 @@ for feature in ["ui", "webgl2"]:
         check=True,
     )
     shutil.copyfile(
-        target / "wasm32-unknown-unknown/debug/examples/web_settings.wasm",
+        target / f"wasm32-unknown-unknown/{profile}/examples/web_settings.wasm",
         site / (feature + ".wasm"),
     )
 for name in ["index.html", "host.js", "webgl.js", "InterVariable.ttf", "Inter-LICENSE"]:

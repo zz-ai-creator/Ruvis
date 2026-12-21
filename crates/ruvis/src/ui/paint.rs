@@ -876,6 +876,8 @@ impl Default for Fonts {
             system: None,
             #[cfg(feature = "window")]
             pending: None,
+            #[cfg(feature = "window")]
+            wait: Default::default(),
             shapes: VecDeque::new(),
             metrics: Default::default(),
             metric_order: Default::default(),
@@ -919,12 +921,43 @@ pub(super) struct MeasureWork {
     pub evictions: usize,
     pub shapes: usize,
 }
+// Only windows with overlapping warmups share the immutable discovery seed.
+// Keep a weak reference so closing a batch cannot pin installed fonts.
+#[cfg(feature = "window")]
+#[derive(Default)]
+struct Discovery {
+    task: Option<std::thread::JoinHandle<FontSystem>>,
+    seed: Option<parley::FontContext>,
+}
+#[cfg(feature = "window")]
+impl Discovery {
+    fn acquire(&mut self, last: bool) -> FontSystem {
+        if let Some(seed) = self.seed.take() {
+            if last {
+                return FontSystem::from_seed(seed);
+            }
+            self.seed = Some(seed.clone());
+            return FontSystem::from_seed(seed);
+        }
+        // new() configures platform generic families, unlike Default.
+        let fonts = match self.task.take().and_then(|job| job.join().ok()) {
+            Some(system) => system,
+            None => FontSystem::new(),
+        };
+        if !last {
+            self.seed = Some(fonts.context.clone());
+        }
+        fonts
+    }
+}
 pub(super) struct Fonts {
     pub(super) measure_work: Option<MeasureWork>,
     #[cfg(windows)]
     pub(super) lcd: lcd::Cache,
     #[cfg(feature = "window")]
-    pending: Option<std::thread::JoinHandle<FontSystem>>,
+    pending: Option<Rc<std::cell::RefCell<Discovery>>>,
+    #[cfg(feature = "window")]
+    pub(super) wait: std::time::Duration,
     shapes: VecDeque<Shaped>,
     metrics: std::collections::HashMap<u64, MetricEntry>,
     metric_order: VecDeque<u64>,
@@ -973,7 +1006,12 @@ impl Fonts {
         }
         #[cfg(feature = "window")]
         if let Some(job) = self.pending.take() {
-            self.system = job.join().ok();
+            let start = std::time::Instant::now();
+            self.system = Some(match Rc::try_unwrap(job) {
+                Ok(cell) => cell.into_inner().acquire(true),
+                Err(shared) => shared.borrow_mut().acquire(false),
+            });
+            self.wait += start.elapsed();
         }
         let system = self.system.get_or_insert_with(FontSystem::new);
         use unicode_segmentation::UnicodeSegmentation;
@@ -1513,10 +1551,21 @@ impl Scene {
                 .values()
                 .any(|n| matches!(n.visual, Visual::Text(..)) || n.editor.is_some())
         {
-            self.fonts.pending = std::thread::Builder::new()
-                .name("ruvis-fonts".into())
-                .spawn(FontSystem::new)
-                .ok();
+            std::thread_local! {
+                static ACTIVE:std::cell::RefCell<std::rc::Weak<std::cell::RefCell<Discovery>>>=const {std::cell::RefCell::new(std::rc::Weak::new())};
+            }
+            self.fonts.pending = Some(ACTIVE.with(|slot| {
+                if let Some(existing) = slot.borrow().upgrade() {
+                    return existing;
+                }
+                let task = std::thread::Builder::new()
+                    .name("ruvis-fonts".into())
+                    .spawn(FontSystem::new)
+                    .ok();
+                let pool = Rc::new(std::cell::RefCell::new(Discovery { task, seed: None }));
+                *slot.borrow_mut() = Rc::downgrade(&pool);
+                pool
+            }));
         }
     }
     #[cfg(feature = "window")]
@@ -3515,4 +3564,39 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(all(feature = "window", test))]
+#[test]
+fn overlapping_discovery_keeps_independent_layouts() {
+    let make = || {
+        let mut s = Scene::new(120, 48, 1.).unwrap();
+        s.warm_fonts();
+        assert!(s.fonts.pending.is_none());
+        s.append(
+            s.root(),
+            Default::default(),
+            Visual::Text("Hello".into(), 18., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        s.warm_fonts();
+        s
+    };
+    let mut a = make();
+    let mut b = make();
+    assert!(Rc::ptr_eq(
+        a.fonts.pending.as_ref().unwrap(),
+        b.fonts.pending.as_ref().unwrap()
+    ));
+    a.render().unwrap();
+    b.render().unwrap();
+    assert_eq!(a.pixels(), b.pixels());
+    assert!(a.pixels().iter().any(|&x| x != 0xffffff));
+    a.resize(180, 60, 1.).unwrap();
+    a.set_render_timing(true);
+    assert!(a.render().unwrap().layout_passes > 0);
+    assert_eq!(
+        a.bounds(a.root()).unwrap().unwrap().edges(),
+        [0, 0, 180, 60]
+    );
 }

@@ -86,3 +86,5 @@ Windows x64, 125% scale, 240×160 physical client, 10 processes per cell, median
 | RTX 3060 Laptop primed | 365.5 / 1153.4 | 346.5 / 374.1 |
 
 Software medians were 89.3 and 85.2 ms in the two batches. The two separate offscreen runs failed the original startup gate. Disk initialization took 43.4 / 37.9 ms on Intel and 245.2 / 272.1 ms on NVIDIA against the 30 ms target. The desktop improvement overlaps device work with window setup. It cannot guarantee those initialization times.
+
+[Settings startup and input measurements](application-performance.md)

@@ -80,6 +80,10 @@ pub struct Driver {
     pending_read: Option<(gl::NativeBuffer, gl::Fence, Size, i32)>,
 }
 
+/// Drop CPU program binaries on memory pressure. Live GL objects are unaffected.
+pub fn trim_program_cache() {
+    program_cache::trim();
+}
 struct StartupTrace(Option<std::time::Instant>);
 impl StartupTrace {
     fn start() -> Self {
