@@ -68,12 +68,15 @@ impl Scene {
     }
     /// Explicit diagnostic scan. Includes a traversal of nodes for layer sizes.
     pub fn resource_usage(&self, images: &ImageCache, frame: &Stats) -> ResourceUsage {
+        #[cfg(not(any(feature = "gles", feature = "webgl2")))]
+        let _ = frame;
         let mut usage = ResourceUsage {
             images: images.bytes(),
             software: self.render_cache_bytes(),
             pixels: self.pixel_bytes(),
             text_entries: self.text_entries(),
             lifecycle: self.lifecycle_counts(),
+            #[cfg(any(feature = "gles", feature = "webgl2"))]
             gpu: frame.gpu_resident_bytes,
             ..Default::default()
         };
