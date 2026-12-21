@@ -1,4 +1,5 @@
 //! Device-space coverage for curved edges, rings and joined strokes.
+pub(super) mod corner;
 use std::{vec, vec::Vec};
 use tiny_skia as sk;
 type Point = [f32; 2];

@@ -675,7 +675,7 @@ impl Scene {
         let cmd = commands[index];
         let n = &self.nodes[&cmd.node.1];
         let mut region = n.shadow_clip.map_or(cmd.clip, |r| r.bounding_box(cmd.clip));
-        if (n.opacity < 1. || n.radial_mask.is_some())
+        if (n.opacity < 1. || n.radial_mask.is_some() || self.effects.contains_key(&cmd.node))
             && n.visible_axes != [false; 2]
             && n.clip_radius == 0.
         {
@@ -2124,7 +2124,11 @@ impl Scene {
                     || transformed
                     || n.gradient.is_some())
             {
-                let [l, t, r, b] = clip.intersection(cmd.bounds).map_or([0; 4], |v| v.edges());
+                let [l, t, r, b] = if text_border {
+                    clip.intersection(cmd.bounds).map_or([0; 4], |v| v.edges())
+                } else {
+                    clip.edges()
+                };
                 let radii = if n.decoration.radii == [0.; 4] {
                     [radius * self.scale; 4]
                 } else {
@@ -2165,6 +2169,14 @@ impl Scene {
                     && (n.editor.is_some() || n.indicator.is_some())
                     && radii == [self.scale; 4]
                     && widths == [self.scale; 4];
+                let ring = (radii != [radii[0]; 4]
+                    && stroke >= 1.
+                    && widths == [stroke; 4]
+                    && !transformed
+                    && n.border_colors.is_none())
+                .then(|| {
+                    coverage::corner::Ring::new(local.edges().map(|v| v as f32), radii, stroke)
+                });
                 let inner = |x: f32, y: f32, d: f32| {
                     if widths == [stroke; 4] {
                         return coverage::edge(d + stroke);
@@ -2366,7 +2378,13 @@ impl Scene {
                         } else {
                             blend(dst, ink, self.accent, cover);
                         }
-                        let coverage = coverage::edge(d) - inner(p.x, p.y, d);
+                        let edge = if d.abs() < 1. || (d + stroke).abs() < 1. {
+                            ring.as_ref().and_then(|ring| ring.sample(p.x, p.y))
+                        } else {
+                            None
+                        };
+                        let coverage =
+                            edge.unwrap_or_else(|| coverage::edge(d) - inner(p.x, p.y, d));
                         if stroke > 0.
                             && coverage > 0.
                             && let Some(color) = n
@@ -2383,7 +2401,12 @@ impl Scene {
                                 })
                                 .or(n.decoration.border)
                         {
-                            if alpha(ink) == 0 && n.border_colors.is_none() && coverage < 1. {
+                            if edge.is_some() {
+                                let src =
+                                    mesh_source(premultiplied(color, self.accent, 1.), coverage);
+                                blend_premul(dst, src, 1., 255 - u32::from(src[3]));
+                            } else if alpha(ink) == 0 && n.border_colors.is_none() && coverage < 1.
+                            {
                                 blend_single(dst, premultiplied(color, self.accent, 1.), coverage);
                             } else {
                                 blend(dst, color, self.accent, coverage);

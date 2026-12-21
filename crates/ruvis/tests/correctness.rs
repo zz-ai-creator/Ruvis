@@ -204,3 +204,76 @@ fn normal_line_height_and_translucent_hint() {
         .collect();
     assert_eq!(rows, (20..46).collect::<Vec<_>>());
 }
+
+#[test]
+fn mixed_radius_stroke_rotates_with_the_corner() {
+    let mut s = Scene::new(200, 180, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                position: Position::Absolute,
+                inset: Rect::length(8.),
+                size: Size {
+                    width: length(120.),
+                    height: length(48.),
+                },
+                border: Rect::length(4.),
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgba(0), 0.),
+        )
+        .unwrap();
+    for i in 0..4 {
+        let mut radii = [0.; 4];
+        radii[i] = 16.;
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0x195db1)),
+                radii,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        // Chromium reference for the centerline stroke, including a bevel join.
+        for (x, y, expected) in [
+            (11, 0, 0xb3cae6),
+            (0, 11, 0xb3cae5),
+            (10, 1, 0x195db1),
+            (15, 0, 0x2263b4),
+        ] {
+            let (x, y) = match i {
+                0 => (8 + x, 8 + y),
+                1 => (127 - y, 8 + x),
+                2 => (127 - x, 55 - y),
+                _ => (8 + y, 55 - x),
+            };
+            assert_eq!(s.pixels()[y * 200 + x], expected);
+        }
+    }
+}
+#[test]
+fn overflow_keeps_child_outside_background() {
+    let mut s = Scene::new(100, 100, 1.).unwrap();
+    let r = s.root();
+    let h = add(&mut s, Visual::Empty, r, [10., 10., 40., 40.]);
+    s.set_overflow_visible(h, true, true).unwrap();
+    add(&mut s, panel(0x123456), h, [50., 0., 20., 20.]);
+    s.set_layer_style(
+        h,
+        Some(LayerStyle {
+            backgrounds: vec![LayerFill {
+                field: Field::Solid(Ink::Rgb(255)),
+                stops: vec![],
+            }],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[2020], 255);
+    assert_eq!(s.pixels()[2055], 0xffffff);
+    assert_eq!(s.pixels()[2065], 0x123456);
+}

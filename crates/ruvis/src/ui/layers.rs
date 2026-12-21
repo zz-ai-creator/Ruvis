@@ -161,7 +161,7 @@ impl Scene {
         style: &LayerStyle,
     ) -> Result<(), Error> {
         let cmd = commands[first];
-        let Some(rect) = area.intersection(cmd.clip) else {
+        let Some(rect) = area.intersection(self.paint_region(commands, first)) else {
             return Ok(());
         };
         let [l, t, r, b] = rect.edges();
@@ -226,7 +226,23 @@ impl Scene {
         if !style.backgrounds.is_empty() {
             let mut bg = Pixmap::new(w, h).ok_or(Error::Surface)?;
             for (i, p) in bg.pixels_mut().iter_mut().enumerate() {
-                let (u, v) = uv(i);
+                // The compositing surface may include overflowing children or ink.
+                // Only the element's own local box supplies background samples.
+                let px = l + (i % w as usize) as i32;
+                let py = t + (i / w as usize) as i32;
+                let [cl, ct, cr, cb] = cmd.clip.edges();
+                if !(cl..cr).contains(&px) || !(ct..cb).contains(&py) {
+                    continue;
+                }
+                let Some(local) = self.nodes[&cmd.node.1].local else {
+                    continue;
+                };
+                let [x0, y0, x1, y1] = local.edges();
+                let point = self.unmap_pixel(cmd.node, px, py);
+                let (u, v) = (
+                    (point.x - x0 as f32) / (x1 - x0) as f32,
+                    (point.y - y0 as f32) / (y1 - y0) as f32,
+                );
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
