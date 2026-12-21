@@ -137,6 +137,18 @@ impl Scene {
     pub fn prefer_angle(&mut self, enabled: bool) {
         self.angle = enabled
     }
+    /// Prepare ANGLE concurrently with initial Windows desktop window creation.
+    /// Enabled by default for scenes preferring ANGLE. Set before entering the
+    /// desktop loop. Disable when managing device preparation externally.
+    #[cfg(windows)]
+    pub fn set_angle_prewarm(&mut self, enabled: bool) {
+        self.angle_prewarm = enabled;
+    }
+    #[cfg(windows)]
+    pub(crate) fn startup_angle(&self) -> Option<(Option<u64>, bool, bool)> {
+        self.angle
+            .then_some((self.angle_adapter, self.native_effects, self.angle_prewarm))
+    }
     /// Select a DXGI adapter by its current 64-bit LUID. None uses the ANGLE default.
     /// Re-query the identifier after reboot. This does not enable GPU rendering.
     #[cfg(not(target_arch = "wasm32"))]

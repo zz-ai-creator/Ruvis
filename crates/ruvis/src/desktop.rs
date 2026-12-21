@@ -45,7 +45,11 @@ impl From<platform_access::Event> for Message {
         Self::Access(e)
     }
 }
+#[cfg(all(windows, feature = "gles"))]
+mod startup;
 enum Message {
+    #[cfg(all(windows, feature = "gles"))]
+    AngleReady(Option<crate::ui::PreparedDisplay>),
     Pick(picker::Job),
     RequestRedraw,
     Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
@@ -239,6 +243,8 @@ impl Visibility {
     }
 }
 struct Host<F, G> {
+    #[cfg(all(windows, feature = "gles"))]
+    startup: startup::Startup,
     visibility: Visibility,
     presentation: SoftwarePresentation,
     fixed_scale: Option<f32>,
@@ -471,7 +477,19 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         }
         #[cfg(windows)]
         self.scene.refresh_environment(false);
+        #[cfg(all(windows, feature = "gles"))]
+        if self.startup.waiting(&self.scene) {
+            return Ok(());
+        }
         (self.before_render)(&mut self.scene);
+        #[cfg(all(windows, feature = "gles"))]
+        let lease = {
+            // A callback can switch a software window to ANGLE.
+            if self.startup.waiting(&self.scene) {
+                return Ok(());
+            }
+            self.startup.lease.take()
+        };
         #[cfg(all(
             feature = "gles",
             any(windows, target_os = "macos", target_os = "linux")
@@ -487,6 +505,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         let reason = self.gpu.draw(&mut self.scene, window, &mut hardware);
+        #[cfg(all(windows, feature = "gles"))]
+        drop(lease);
         #[cfg(all(feature = "texture-d3d11", windows))]
         if !self.scene.textures.is_empty() && hardware.is_none() {
             return Err(reason.unwrap_or_else(|| "Texture surfaces require ANGLE".into()));
@@ -652,6 +672,14 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     }
     fn user_event(&mut self, e: &ActiveEventLoop, msg: Message) {
         match msg {
+            #[cfg(all(windows, feature = "gles"))]
+            Message::AngleReady(prepared) => {
+                self.startup
+                    .ready(&self.scene, prepared.map(|d| std::rc::Rc::new(d.attach())));
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
             #[cfg(feature = "accessibility")]
             Message::Access(event) => {
                 if self.window.as_ref().map(|w| w.id()) != Some(event.window_id) {
@@ -1057,6 +1085,8 @@ fn run_frame_loop(
     let events = builder.build().map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
+        #[cfg(all(windows, feature = "gles"))]
+        startup: startup::Startup::begin([&scene], events.create_proxy()),
         fixed_scale,
         decorated: true,
         transparent: false,

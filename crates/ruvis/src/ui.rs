@@ -758,6 +758,8 @@ pub struct Scene {
         any(windows, target_os = "macos", target_os = "linux")
     ))]
     angle: bool,
+    #[cfg(all(windows, feature = "gles"))]
+    angle_prewarm: bool,
     #[cfg(all(
         feature = "gles",
         any(windows, target_os = "macos", target_os = "linux")
@@ -847,6 +849,8 @@ impl Scene {
                 any(windows, target_os = "macos", target_os = "linux")
             ))]
             angle: false,
+            #[cfg(all(windows, feature = "gles"))]
+            angle_prewarm: true,
             #[cfg(all(
                 feature = "gles",
                 any(windows, target_os = "macos", target_os = "linux")

@@ -349,10 +349,87 @@ mod web {
         })
     }
 }
+#[cfg(all(windows, feature = "gles"))]
+fn window_bench(start: std::time::Instant, luid: u64) {
+    use ruvis::desktop::{self, WindowSpec};
+    let flag = |key: &str| std::env::args().any(|a| a == key);
+    let verify = flag("--verify-frame");
+    let sync = flag("--sync");
+    let software = flag("--software");
+    let multi = flag("--multi");
+    let basic = flag("--basic");
+    let missing = flag("--expect-missing-angle");
+    let make = |index: usize| {
+        let (mut scene, h) = native_fixture();
+        step(&mut scene, h, 5);
+        if basic {
+            scene = Scene::new(192, 128, 1.).unwrap();
+            let root = scene.root();
+            add(&mut scene, panel(0x1144aa), root, [0., 0., 96., 128.]);
+        }
+        let hardware = !software && index != 1;
+        scene.prefer_angle(hardware);
+        scene.set_angle_adapter(Some(luid));
+        scene.set_angle_prewarm(!sync);
+        scene.set_angle_readback(verify && hardware);
+        let mut spec = WindowSpec::new(format!("Ruvis first presentation {index}"), scene);
+        let mut first = true;
+        spec.presented = Box::new(move |scene, stats, wake| {
+            if !std::mem::take(&mut first) {
+                return;
+            }
+            let elapsed = start.elapsed().as_micros();
+            assert_eq!(stats.gpu_renderer.is_some(), hardware && !missing);
+            assert_eq!(
+                stats.gpu_fallback.is_some(),
+                missing,
+                "{:?}",
+                stats.gpu_fallback
+            );
+            if missing {
+                assert!(stats.gpu_fallback.as_ref().unwrap().contains("Cannot load"));
+            }
+            if hardware && !missing {
+                assert_eq!(stats.gpu_effect_passes > 0, !basic);
+                assert_eq!(stats.gpu_readback_bytes > 0, verify);
+                assert_eq!(stats.gpu_effect_fallback_pixels, 0);
+            }
+            if verify {
+                let [w, h] = scene.physical_size();
+                assert_eq!(scene.pixels().len(), (w * h) as usize);
+                assert!(scene.pixels().windows(2).any(|w| w[0] != w[1]));
+                let bytes: Vec<_> = scene
+                    .pixels()
+                    .iter()
+                    .flat_map(|c| c.to_le_bytes())
+                    .collect();
+                std::fs::write(format!("first-{index}.rgba"), bytes).unwrap();
+            }
+            println!(
+                "window={index} first_us={elapsed} size={:?} renderer={:?}",
+                scene.physical_size(),
+                stats.gpu_renderer
+            );
+            assert!(wake.close());
+        });
+        spec
+    };
+    if multi {
+        desktop::run_windows((0..3).map(make).collect()).unwrap();
+    } else {
+        let spec = make(0);
+        desktop::run(&spec.title, spec.scene, spec.presented).unwrap();
+    }
+}
 #[allow(dead_code)]
 fn main() {
     #[cfg(all(windows, feature = "gles"))]
+    let start = std::time::Instant::now();
+    #[cfg(all(windows, feature = "gles"))]
     if let Some(luid) = std::env::args().nth(1) {
+        if std::env::args().any(|a| a == "--window") {
+            return window_bench(start, luid.parse().unwrap());
+        }
         return bench(luid.parse().unwrap());
     }
     #[cfg(not(target_arch = "wasm32"))]

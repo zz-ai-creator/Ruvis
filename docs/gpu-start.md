@@ -67,3 +67,22 @@ Same machine and workload, four runs, milliseconds (min–max). Each cold run us
 | RTX 3060 Laptop | 1008–1847 | 186.27–256.38 | 248.93–388.07 | 1.20–1.37 | 0.42–0.60 |
 
 With empty worker caches, the old prewarm path spent another 30.64–38.91 ms (Intel) and 226.52–311.42 ms (NVIDIA) initializing on the foreground thread. Handoff took 1.62–1.73 and 1.38–1.39 ms respectively on that thread. Including preparation and the first effect, the handoff path took 456–510 and 662–702 ms. Do not count these as cold gate passes. Both GPUs met the 200 ms first-effect threshold twice in four attempts. Neither met the 30 ms disk initialization target. All four runs failed the startup gate and passed exact rendering and steady-state checks.
+
+## Windows desktop startup
+
+With the `gles` feature, call `scene.prefer_angle(true)` before entering the desktop loop. Ruvis starts one worker after creating the event loop, before opening the windows. The first initial ANGLE scene selects the adapter and whether to compile the effect program. With `scene.set_angle_prewarm(false)` on that scene the whole loop uses synchronous startup. Use this switch for A/B runs or if the application has already prepared a device. Software-only loops start no worker. Late ANGLE opt-in, additional adapters and later windows use the normal open path.
+
+The worker signals completion through the event queue. While it owns ANGLE the host defers GPU submissions without joining or polling the worker. Software siblings can present. The event thread attaches the device and wakes waiting windows. Each matching window holds its own lease until the first draw attempt or destruction. GL contexts and surfaces stay on their creating threads. A failed worker allows the regular foreground open, including the existing fallback reporting and hardware-only texture restrictions.
+
+Run `python -B tools/window_start.py <effect_matrix.exe> <intelLuid> <nvidiaLuid> --rounds 10` on an interactive Windows desktop. Keep matching ANGLE DLLs next to the example. Every sample starts a fresh process. Alternate synchronous and automatic order per pair, isolate empty application caches and reuse a primed cache per adapter. Time starts at Rust main before fixture construction and ends at the first successful presentation callback. It includes worker time on the critical path and excludes process loading and physical scanout. Diagnostic runs separately compare exact frame bytes, exercise a software sibling and two ANGLE windows, check basic shader selection and test missing DLL fallback. Keep the original offscreen startup thresholds separate.
+
+Windows x64, 125% scale, 240×160 physical client, 10 processes per cell, median / P90 in ms. Same Release binary with and without automatic preparation. Driver caches and GPU power states were uncontrolled.
+
+| Adapter and application cache | Synchronous | Automatic |
+|---|---:|---:|
+| Intel UHD empty | 528.7 / 588.1 | 492.1 / 552.7 |
+| Intel UHD primed | 134.1 / 169.3 | 90.5 / 134.1 |
+| RTX 3060 Laptop empty | 1304.0 / 1458.9 | 1142.5 / 1344.1 |
+| RTX 3060 Laptop primed | 365.5 / 1153.4 | 346.5 / 374.1 |
+
+Software medians were 89.3 and 85.2 ms in the two batches. The two separate offscreen runs failed the original startup gate. Disk initialization took 43.4 / 37.9 ms on Intel and 245.2 / 272.1 ms on NVIDIA against the 30 ms target. The desktop improvement overlaps device work with window setup. It cannot guarantee those initialization times.

@@ -10,7 +10,24 @@ pub use egl::{DisplayLease, PreparedDisplay};
 pub fn prepare_display(
     adapter: Option<u64>,
 ) -> std::thread::JoinHandle<Result<(PreparedDisplay, [usize; 2]), String>> {
-    std::thread::spawn(move || egl::prepare_display(adapter))
+    std::thread::spawn(move || egl::prepare_display(adapter, true))
+}
+
+/// Prepare the display on a private thread and notify a waiting event loop.
+/// Failure (including a worker panic) allows the ordinary foreground open.
+#[cfg(windows)]
+pub fn prepare_window_display(
+    adapter: Option<u64>,
+    effects: bool,
+    ready: impl FnOnce(Option<PreparedDisplay>) + Send + 'static,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("ruvis-angle".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(|| egl::prepare_display(adapter, effects));
+            ready(result.ok().and_then(Result::ok).map(|v| v.0));
+        })
+        .map(drop)
 }
 #[path = "mesh.rs"]
 mod mesh;

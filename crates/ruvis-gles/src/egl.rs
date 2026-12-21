@@ -224,10 +224,13 @@ impl PreparedDisplay {
 #[cfg(windows)]
 pub(super) fn prepare_display(
     adapter: Option<u64>,
+    effects: bool,
 ) -> Result<(PreparedDisplay, [usize; 2]), String> {
     let mut driver = super::Driver::offscreen(adapter)?;
     driver.begin([1, 1])?;
-    driver.enable_effects()?;
+    if effects {
+        driver.enable_effects()?;
+    }
     let counts = driver.program_counts();
     let display = driver.egl.d.clone();
     drop(driver);

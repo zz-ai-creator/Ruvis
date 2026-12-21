@@ -126,6 +126,8 @@ impl WindowSpec {
 mod events;
 pub use events::{CloseDecision, DesktopEvent, MonitorInfo, WindowState};
 struct Windows {
+    #[cfg(all(windows, feature = "gles"))]
+    startup: startup::Startup,
     events: events::Events,
     // Source, destination and the last destination-local physical point.
     transfer: Option<(usize, usize, [i32; 2], u64)>,
@@ -321,6 +323,20 @@ impl ApplicationHandler<Message> for Windows {
     }
     fn user_event(&mut self, e: &ActiveEventLoop, m: Message) {
         let (i, msg) = match m {
+            #[cfg(all(windows, feature = "gles"))]
+            Message::AngleReady(prepared) => {
+                self.startup = Default::default();
+                let lease = prepared.map(|d| std::rc::Rc::new(d.attach()));
+                for c in self.clients.iter_mut().flatten() {
+                    c.startup.ready(&c.scene, lease.clone());
+                    if c.scene.startup_angle().is_some()
+                        && let Some(w) = &c.window
+                    {
+                        w.request_redraw();
+                    }
+                }
+                return;
+            }
             Message::Target(i, m) => (i, *m),
             #[cfg(feature = "accessibility")]
             Message::Access(a) => {
@@ -344,7 +360,13 @@ impl ApplicationHandler<Message> for Windows {
             spec.owner = owned.then_some(i);
             spec.modal = modal;
             let id = self.clients.len();
-            self.clients.push(Some(make_client(id, spec, proxy)));
+            self.clients.push(Some(make_client(
+                id,
+                spec,
+                proxy,
+                #[cfg(all(windows, feature = "gles"))]
+                self.startup.clone(),
+            )));
             self.resumed(e);
             return;
         }
@@ -539,9 +561,16 @@ impl ApplicationHandler<Message> for Windows {
         e.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil))
     }
 }
-fn make_client(i: usize, mut s: WindowSpec, proxy: EventLoopProxy<Message>) -> Client {
+fn make_client(
+    i: usize,
+    mut s: WindowSpec,
+    proxy: EventLoopProxy<Message>,
+    #[cfg(all(windows, feature = "gles"))] startup: startup::Startup,
+) -> Client {
     s.scene.warm_fonts();
     Host {
+        #[cfg(all(windows, feature = "gles"))]
+        startup,
         fixed_scale: None,
         decorated: s.decorated,
         transparent: s.transparent,
@@ -603,12 +632,24 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
     let events = EventLoop::<Message>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
+    #[cfg(all(windows, feature = "gles"))]
+    let startup = startup::Startup::begin(specs.iter().map(|s| &s.scene), events.create_proxy());
     let clients = specs
         .into_iter()
         .enumerate()
-        .map(|(i, s)| Some(make_client(i, s, events.create_proxy())))
+        .map(|(i, s)| {
+            Some(make_client(
+                i,
+                s,
+                events.create_proxy(),
+                #[cfg(all(windows, feature = "gles"))]
+                startup.clone(),
+            ))
+        })
         .collect();
     let mut windows = Windows {
+        #[cfg(all(windows, feature = "gles"))]
+        startup,
         events: observer,
         transfer: None,
         clients,

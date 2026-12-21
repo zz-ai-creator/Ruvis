@@ -63,12 +63,16 @@ jobs:
           python tools/platform/stage.py "$env:CHROME" target/release/examples
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tools/gpu_start.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tools/window_start.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hardware-${{ inputs.platform }}-${{ github.sha }}
           path: |
             renderer.log
+            target/window-start/*/results.json
+            target/window-start/*/*/*/*.log
             target/gpu-start/*/results.json
             target/gpu-start/*/*/*.log
             target/gpu-start/*/*/*.err
