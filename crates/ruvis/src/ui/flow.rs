@@ -15,7 +15,9 @@ pub(super) struct Flow {
     exclusions: Vec<Exclusion>,
     pub text: String,
     runs: Vec<TextRun>,
+    inline_style: Option<std::rc::Rc<Shaping>>,
     offsets: Vec<[f32; 2]>,
+    starts: Vec<usize>,
     pub height: f32,
     pub advance: f32,
     pub first: f32,
@@ -23,10 +25,30 @@ pub(super) struct Flow {
 }
 
 impl Node {
+    pub(super) fn source_line_start(&self, index: usize) -> usize {
+        self.inline_flow
+            .as_deref()
+            .or(self.flow.as_ref())
+            .and_then(|f| f.starts.get(index))
+            .copied()
+            .unwrap_or_else(|| {
+                if index == 0 {
+                    return 0;
+                }
+                if let Visual::Text(text, ..) = &self.visual {
+                    text.match_indices('\n')
+                        .nth(index - 1)
+                        .map_or(0, |(pos, _)| pos + 1)
+                } else {
+                    0
+                }
+            })
+    }
     pub(super) fn text_origin(&self, line: usize, scale: f32, baseline: f32) -> (f32, f32) {
         let [x, y] = self
-            .flow
-            .as_ref()
+            .inline_flow
+            .as_deref()
+            .or(self.flow.as_ref())
             .and_then(|f| f.offsets.get(line))
             .copied()
             .unwrap_or_default();
@@ -54,6 +76,7 @@ impl Node {
             && width.is_none()
             && self.runs.is_empty()
             && self.flow.is_none()
+            && self.inline_flow.is_none()
             && text.len() <= 256
         {
             let mut cached = slot.label.borrow_mut();
@@ -77,11 +100,13 @@ impl Node {
         }
         let mut style = self.text_style.clone();
         style.line_height = style.line_height.map(|v| v * scale);
-        if let Some(flow) = &self.flow {
+        if let Some(flow) = self.inline_flow.as_deref().or(self.flow.as_ref()) {
             style.wrap = false;
             style.align = TextAlign::Left;
             fonts.styled_runs(
-                &self.typography,
+                flow.inline_style
+                    .as_ref()
+                    .map_or(&self.typography, |_| &flow.inline_style),
                 &flow.text,
                 *size * scale,
                 *weight,
@@ -106,7 +131,7 @@ impl Node {
 }
 // Slice by byte offsets in the source label. A float can reflow any
 // suffix, including one beginning halfway through a styled span.
-fn fragments(runs: &[TextRun], source: &str, part: &str) -> Vec<TextRun> {
+pub(super) fn fragments(runs: &[TextRun], source: &str, part: &str) -> Vec<TextRun> {
     let start = part.as_ptr() as usize - source.as_ptr() as usize;
     let end = start + part.len();
     let mut base = 0;
@@ -126,7 +151,84 @@ fn fragments(runs: &[TextRun], source: &str, part: &str) -> Vec<TextRun> {
     }
     out
 }
+pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::Rc<Shaping>> {
+    let mut s = n.typography.clone();
+    if let Some(style) = &mut s
+        && !style.spans.is_empty()
+    {
+        let offset = part.as_ptr() as usize - text.as_ptr() as usize;
+        let mut pos = 0;
+        let spans = n
+            .runs
+            .iter()
+            .zip(&style.spans)
+            .filter_map(|(r, ext)| {
+                let start = pos;
+                pos += r.text.len();
+                (pos > offset && start < offset + part.len() && pos > start).then(|| ext.clone())
+            })
+            .collect();
+        std::rc::Rc::make_mut(style).spans = spans;
+    }
+    s
+}
 impl Flow {
+    pub(super) fn inline(
+        n: &Node,
+        parts: Vec<(std::ops::Range<usize>, [f32; 2])>,
+        width: f32,
+        height: f32,
+        first: f32,
+        last: f32,
+    ) -> Self {
+        let Visual::Text(text, ..) = &n.visual else {
+            unreachable!()
+        };
+        let mut f = Self {
+            width,
+            height,
+            first,
+            last,
+            advance: width,
+            text: String::new(),
+            runs: vec![],
+            offsets: vec![],
+            starts: vec![],
+            exclusions: vec![],
+            inline_style: None,
+        };
+        let mut spans = Vec::new();
+        for (range, offset) in parts {
+            if !f.offsets.is_empty() {
+                f.text.push('\n');
+                if let Some(r) = n.runs.first() {
+                    f.runs.push(TextRun {
+                        text: "\n".into(),
+                        ..*r
+                    });
+                    spans.push(RunStyle::default());
+                }
+            }
+            f.starts.push(range.start);
+            let part = &text[range];
+            f.text.push_str(part);
+            f.runs.extend(fragments(&n.runs, text, part));
+            if let Some(style) = slice_styles(n, text, part) {
+                spans.extend(style.spans.iter().cloned());
+            }
+            f.offsets.push(offset);
+        }
+        if let Some(s) = &n.typography
+            && !s.spans.is_empty()
+        {
+            f.inline_style = Some(std::rc::Rc::new(Shaping {
+                spans,
+                ..(**s).clone()
+            }));
+        }
+        f
+    }
+
     fn interval(&self, y: f32, height: f32) -> (f32, f32, f32) {
         let mut left = 0f32;
         let mut right = self.width;
@@ -169,7 +271,7 @@ impl Flow {
                 let width = (right - left).max(1.);
                 let spans = fragments(&node.runs, text, rest);
                 let buffer = fonts.styled_runs(
-                    &node.typography,
+                    &slice_styles(node, text, rest),
                     rest,
                     *size,
                     *weight,
@@ -199,6 +301,21 @@ impl Flow {
                                 ..*r
                             });
                         }
+                    }
+                    self.starts
+                        .push(part.as_ptr() as usize - text.as_ptr() as usize);
+                    if let Some(style) = slice_styles(node, text, part)
+                        && !style.spans.is_empty()
+                    {
+                        let shape = self.inline_style.get_or_insert_with(|| {
+                            std::rc::Rc::new(Shaping {
+                                spans: Vec::new(),
+                                ..(*style).clone()
+                            })
+                        });
+                        let dest = &mut std::rc::Rc::make_mut(shape).spans;
+                        dest.resize(self.runs.len(), RunStyle::default());
+                        dest.extend(style.spans.iter().cloned());
                     }
                     self.text.push_str(part);
                     self.runs.extend(fragments(&node.runs, text, part));
@@ -280,9 +397,11 @@ impl Scene {
         (!exclusions.is_empty()).then_some(Flow {
             width,
             exclusions,
+            inline_style: None,
             text: String::new(),
             runs: Vec::new(),
             offsets: Vec::new(),
+            starts: Vec::new(),
             height: 0.,
             advance: 0.,
             first: 0.,

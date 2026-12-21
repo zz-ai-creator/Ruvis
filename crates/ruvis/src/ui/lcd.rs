@@ -185,6 +185,9 @@ pub(super) fn underline(
     cache: &mut Cache,
     system: &FontSystem,
 ) -> Vec<([i32; 4], f32)> {
+    if rule.solid {
+        return vec![(rule.bounds(origin), 1.)];
+    }
     let [_, t, _, b] = rule.bounds(origin);
     let (start, end) = (origin.0 + rule.x, origin.0 + rule.end);
     let mut gaps = Vec::new();

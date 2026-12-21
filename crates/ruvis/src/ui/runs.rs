@@ -38,6 +38,7 @@ impl Scene {
         if n.runs == runs {
             return Ok(());
         }
+        self.set_run_styles(h, Vec::new())?;
         self.invalidate_style(h);
         let n = self.nodes.get_mut(&h.1).unwrap();
         if !runs.is_empty()

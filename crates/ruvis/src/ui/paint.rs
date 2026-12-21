@@ -952,6 +952,15 @@ impl Fonts {
             )
                 .hash(&mut h);
             if let Some(t) = typography {
+                t.paragraph.is_some().hash(&mut h);
+                let p = t.paragraph.unwrap_or_default();
+                (
+                    p.word_spacing.to_bits(),
+                    p.word_break as u8,
+                    p.overflow_wrap as u8,
+                    p.line_break as u8,
+                )
+                    .hash(&mut h);
                 t.underline.map(f32::to_bits).hash(&mut h);
                 t.tab
                     .map(|v| match v {
@@ -1122,10 +1131,11 @@ impl Fonts {
                     let [r, g, b] = rgb(&Ink::Accent);
                     p.set_color_rgba8(r, g, b, 88);
                     for line in &buffer.lines {
+                        let base = node.source_line_start(line.line_i);
                         let (x, y) = node.text_origin(line.line_i, scale, line.line_top);
                         for c in &line.clusters {
-                            if c.start < range.end
-                                && c.end > range.start
+                            if c.start + base < range.end
+                                && c.end + base > range.start
                                 && let Some(rect) = sk::Rect::from_xywh(
                                     left + x + c.x,
                                     top + y,
@@ -2590,7 +2600,7 @@ impl Fonts {
         let avail = (right - pl).max(1.);
         let (size, weight) = e.font();
         let line = style.line_height.unwrap_or_else(|| {
-            self.styled(" ", size, weight, style, None)
+            self.styled_runs(&node.typography, " ", size, weight, style, None, &[], 1.)
                 .layout_runs()
                 .next()
                 .map_or(size, |run| run.line_height)
@@ -2603,12 +2613,15 @@ impl Fonts {
             line_height: Some(line),
             ellipsis: false,
         };
-        let buf = self.styled(
+        let buf = self.styled_runs(
+            &node.typography,
             &text,
             size * scale,
             weight,
             &field_style,
             e.multi.then_some(avail),
+            &[],
+            scale,
         );
         let (cursor, selection, pre) = e.geometry();
         let starts: Vec<_> = std::iter::once(0)
@@ -2717,12 +2730,15 @@ impl Fonts {
             && !e.composing()
             && let Some((hint, color)) = &e.placeholder
         {
-            let hint = self.styled(
+            let hint = self.styled_runs(
+                &node.typography,
                 hint,
                 size * scale,
                 weight,
                 &field_style,
                 e.multi.then_some(avail),
+                &[],
+                scale,
             );
             let x = if e.multi {
                 left
@@ -2791,7 +2807,17 @@ impl Fonts {
         };
         // One translucent highlight above the actual panel or ancestor surface.
         for (x, y, end) in highlights {
-            rect(layer, x, y, end - x, line, Color::rgba(0, 65, 198, 204));
+            rect(
+                layer,
+                x,
+                y,
+                end - x,
+                line,
+                e.colors
+                    .highlight
+                    .map(color)
+                    .unwrap_or(Color::rgba(0, 65, 198, 204)),
+            );
         }
         for (x, y, w, h, c) in marks {
             rect(layer, x, y, w, h, c)
@@ -2812,6 +2838,7 @@ impl Fonts {
         #[cfg(windows)]
         let lcd = if let Some((bg, radius)) = panel
             && (e.subpixel || e.is_password())
+            && e.colors.selected.is_none_or(|c| alpha(c) == 255)
             && e.layout_padding
             && (alpha(bg) == 255 || e.deferred_lcd)
             && node.gradient.is_none()
@@ -2842,7 +2869,7 @@ impl Fonts {
                     |_, y| (paint_left, y.round() + top + baseline_shift),
                     |row, glyph| {
                         if selected(starts[row] + glyph.start, starts[row] + glyph.end) {
-                            0xffffff
+                            e.colors.selected.map_or(0xffffff, |v| solid(v, accent))
                         } else {
                             ink.map_or(0x202139, |v| solid(v, accent))
                         }
@@ -2872,7 +2899,10 @@ impl Fonts {
                 &mut self.cache,
                 |row, start, end, _| {
                     if !selection.is_empty() && selected(starts[row] + start, starts[row] + end) {
-                        Color::rgb(255, 255, 255)
+                        e.colors
+                            .selected
+                            .map(color)
+                            .unwrap_or(Color::rgb(255, 255, 255))
                     } else {
                         ink.map(color).unwrap_or(Color::rgb(32, 33, 57))
                     }
@@ -2900,7 +2930,11 @@ impl Fonts {
                 cy,
                 scale.max(1.),
                 line,
-                e.ink.map(color).unwrap_or(Color::rgb(74, 53, 185)),
+                e.colors
+                    .caret
+                    .or(e.ink)
+                    .map(color)
+                    .unwrap_or(Color::rgb(74, 53, 185)),
             )
         }
     }

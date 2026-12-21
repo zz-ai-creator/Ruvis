@@ -62,6 +62,7 @@ pub(super) struct Cluster {
     pub rtl: bool,
 }
 pub(super) struct Underline {
+    pub solid: bool,
     pub ink: super::Ink,
     pub x: f32,
     pub end: f32,
@@ -425,10 +426,26 @@ impl FontSystem {
     ) -> Buffer {
         #[cfg(windows)]
         let weight = self.resolve_weight(style, weight, false);
+        let spans = typography.map_or(&[][..], |t| t.spans.as_slice());
+        let families: Vec<_> = spans.iter().map(|s| s.families.join(", ")).collect();
         #[cfg(windows)]
         let span_weights: Vec<_> = runs
             .iter()
-            .map(|r| self.resolve_weight(style, r.weight, r.italic))
+            .enumerate()
+            .map(|(i, r)| {
+                if let Some(s) = spans.get(i).filter(|s| !s.families.is_empty()) {
+                    self.resolve_weight(
+                        &TextStyle {
+                            families: s.families.clone(),
+                            ..style.clone()
+                        },
+                        r.weight,
+                        r.italic,
+                    )
+                } else {
+                    self.resolve_weight(style, r.weight, r.italic)
+                }
+            })
             .collect();
         let tab = typography
             .and_then(|v| v.tab)
@@ -486,6 +503,11 @@ impl FontSystem {
             use parley::setting::{FontFeature, FontVariation, Tag};
             let mut axes = Vec::new();
             if let Some(t) = typography {
+                let p = t.paragraph.unwrap_or_default();
+                b.push_default(StyleProperty::WordSpacing(p.word_spacing * scale));
+                b.push_default(StyleProperty::WordBreak(p.word_break));
+
+                b.push_default(StyleProperty::LineBreak(p.line_break));
                 b.push_default(StyleProperty::LetterSpacing(t.letter_spacing * scale));
                 if !t.features.is_empty() {
                     let features = t
@@ -515,7 +537,11 @@ impl FontSystem {
                 weight as f32,
             )));
             b.push_default(StyleProperty::LineHeight(height));
-            b.push_default(StyleProperty::OverflowWrap(parley::OverflowWrap::Anywhere));
+            b.push_default(StyleProperty::OverflowWrap(
+                typography
+                    .and_then(|t| t.paragraph)
+                    .map_or(parley::OverflowWrap::Anywhere, |p| p.overflow_wrap),
+            ));
             let first = ends.partition_point(|&end| end <= base);
             for (i, span) in runs.iter().enumerate().skip(first) {
                 let start = if i == 0 {
@@ -534,6 +560,12 @@ impl FontSystem {
                 let span_weight = span_weights[i];
                 #[cfg(not(windows))]
                 let span_weight = span.weight;
+                if let Some(stack) = families.get(i).filter(|v| !v.is_empty()) {
+                    b.push(
+                        StyleProperty::FontFamily(parley::FontFamily::from(stack.as_str())),
+                        start..end,
+                    );
+                }
                 b.push(StyleProperty::FontSize(span.size), start..end);
                 b.push(
                     StyleProperty::FontWeight(parley::FontWeight::new(span_weight as f32)),
@@ -645,8 +677,35 @@ impl FontSystem {
                             fragment = x;
                             previous = Some(index);
                         }
+                        if let (Some(span), Some(ext)) = (span, spans.get(index)) {
+                            let mut band = |ink, offset, thickness| {
+                                out.underlines.push(Underline {
+                                    solid: true,
+                                    ink,
+                                    x,
+                                    end: x + w,
+                                    offset,
+                                    explicit: true,
+                                    thickness,
+                                })
+                            };
+                            if let Some(bg) = ext.background {
+                                band(bg, -metrics.ascent, metrics.ascent + metrics.descent);
+                            }
+                            if ext.overline {
+                                band(span.ink, -metrics.ascent, metrics.underline_size);
+                            }
+                            if ext.strike {
+                                band(
+                                    span.ink,
+                                    -metrics.strikethrough_offset,
+                                    metrics.strikethrough_size,
+                                );
+                            }
+                        }
                         if let Some(span) = span.filter(|r| r.underline) {
                             if let Some(rule) = out.underlines.last_mut()
+                                && !rule.solid
                                 && rule.ink == span.ink
                                 && rule.end == x
                                 && rule.offset == underline.unwrap_or(metrics.underline_offset)
@@ -655,6 +714,7 @@ impl FontSystem {
                                 rule.end = x + w;
                             } else {
                                 out.underlines.push(Underline {
+                                    solid: false,
                                     ink: span.ink,
                                     x,
                                     end: x + w,

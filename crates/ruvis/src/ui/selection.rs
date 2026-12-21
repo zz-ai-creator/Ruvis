@@ -156,7 +156,8 @@ impl Scene {
         };
         let start = line.clusters.iter().map(|c| c.start).min()?;
         let end = line.clusters.iter().map(|c| c.end).max()?;
-        Some((i, start..end))
+        let base = n.source_line_start(line.line_i);
+        Some((base + i, base + start..base + end))
     }
     pub(super) fn selection_press(
         &mut self,

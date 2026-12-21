@@ -111,9 +111,38 @@ fn map_position(old: &str, new: &str, at: usize) -> usize {
         .map_or(new.len(), |(i, _)| i)
 }
 
+/// Optional overrides for the editor insertion point and active selection.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct EditorColors {
+    /// Insertion caret. None follows the field.
+    pub caret: Option<Ink>,
+    /// Highlight background.
+    pub highlight: Option<Ink>,
+    /// Selected text.
+    pub selected: Option<Ink>,
+}
+impl Scene {
+    /// Change editor colors without altering composition or undo history.
+    pub fn set_editor_colors(&mut self, h: Handle, colors: EditorColors) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if e.colors != colors {
+            e.colors = colors;
+            self.invalidate_paint(h);
+        }
+        Ok(())
+    }
+}
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
+    pub(super) colors: EditorColors,
     pub(super) ink: Option<Ink>,
     font: Option<(f32, u16)>,
     pub(super) placeholder: Option<(String, Ink)>,
@@ -993,7 +1022,8 @@ impl Scene {
         let [left, _, right, _] = e.padding(self.scale);
         let (size, weight) = e.font();
         let mask = e.is_password().then(|| e.display());
-        let buf = self.fonts.styled(
+        let buf = self.fonts.styled_runs(
+            &n.typography,
             mask.as_deref().unwrap_or_else(|| e.text()),
             size * self.scale,
             weight,
@@ -1003,6 +1033,8 @@ impl Scene {
                 ..Default::default()
             },
             None,
+            &[],
+            self.scale,
         );
         let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
         let x = x - left + e.scroll

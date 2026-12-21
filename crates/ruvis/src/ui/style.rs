@@ -32,8 +32,56 @@ pub enum TabSize {
     /// Logical pixels.
     Length(f32),
 }
+pub use parley::style::{LineBreak, OverflowWrap, WordBreak};
+/// Paragraph spacing and line break controls. TextStyle::wrap enables soft breaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ParagraphStyle {
+    /// Extra logical advance at word separators.
+    pub word_spacing: f32,
+    /// Intra-word break opportunities.
+    pub word_break: WordBreak,
+    /// Emergency wrapping of overlong words.
+    pub overflow_wrap: OverflowWrap,
+    /// Unicode line breaking strictness.
+    pub line_break: LineBreak,
+}
+/// Optional additions for each TextRun, in source order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunStyle {
+    /// Empty inherits the label font stack.
+    pub families: Vec<String>,
+    /// Inline background behind the glyphs.
+    pub background: Option<Ink>,
+    /// Draw a line through the text.
+    pub strike: bool,
+    /// Draw a line above the text.
+    pub overline: bool,
+}
+impl Scene {
+    /// Set spacing and line breaking for a label or editor.
+    pub fn set_paragraph_style(&mut self, h: Handle, value: ParagraphStyle) -> Result<(), Error> {
+        if !value.word_spacing.is_finite() {
+            return Err(Error::Invalid);
+        }
+        self.update_shaping(h, |s| s.paragraph = Some(value))
+    }
+    /// Restore legacy emergency wrapping and neutral word spacing.
+    pub fn clear_paragraph_style(&mut self, h: Handle) -> Result<(), Error> {
+        self.update_shaping(h, |s| s.paragraph = None)
+    }
+    /// Apply parallel run attributes. An empty vector clears all attributes.
+    pub fn set_run_styles(&mut self, h: Handle, values: Vec<RunStyle>) -> Result<(), Error> {
+        self.check(h)?;
+        if !values.is_empty() && self.nodes[&h.1].runs.len() != values.len() {
+            return Err(Error::Invalid);
+        }
+        self.update_shaping(h, |s| s.spans = values)
+    }
+}
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Shaping {
+    pub paragraph: Option<ParagraphStyle>,
+    pub spans: Vec<RunStyle>,
     pub typography: Typography,
     pub tab: Option<TabSize>,
     pub underline: Option<f32>,
@@ -429,7 +477,11 @@ impl Scene {
         }
         Ok(())
     }
-    fn update_shaping(&mut self, h: Handle, f: impl FnOnce(&mut Shaping)) -> Result<(), Error> {
+    pub(super) fn update_shaping(
+        &mut self,
+        h: Handle,
+        f: impl FnOnce(&mut Shaping),
+    ) -> Result<(), Error> {
         self.check(h)?;
         let mut next = self.nodes[&h.1]
             .typography

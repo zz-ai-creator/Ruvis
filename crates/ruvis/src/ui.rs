@@ -84,6 +84,7 @@ pub fn prefers_reduced_motion() -> bool {
 pub use scroll::{ListAlign, ScrollChain, ScrollKey};
 mod devices;
 mod edit;
+pub use edit::EditorColors;
 mod input;
 mod selection;
 pub use devices::*;
@@ -97,6 +98,8 @@ pub use edit::{Edit, Editor};
 pub use selection::{SelectionChange, SelectionSnapshot};
 mod backend;
 mod flow;
+mod inline;
+pub use inline::*;
 #[cfg(any(
     all(feature = "webgl2", target_arch = "wasm32"),
     all(
@@ -444,6 +447,7 @@ struct Node {
     text_shadows: Option<Box<[Shadow]>>,
     text_style: TextStyle,
     runs: Vec<TextRun>,
+    inline_flow: Option<Box<flow::Flow>>,
     flow: Option<flow::Flow>,
     shadows: Vec<Shadow>,
     shadow_clip: Option<Rect>,
@@ -632,6 +636,7 @@ impl Node {
             text_shadows: None,
             text_style: Default::default(),
             runs: Vec::new(),
+            inline_flow: None,
             flow: None,
             shadows: Vec::new(),
             shadow_clip: None,
@@ -681,6 +686,7 @@ pub struct Scene {
         )
     ))]
     gpu_budget: gpu::GpuBudget,
+    formatting: inline::Formatting,
     wrapped: std::collections::HashSet<NodeId>,
     preview: preview::Preview,
     callbacks: callbacks::Callbacks,
@@ -765,6 +771,7 @@ impl Scene {
                 )
             ))]
             gpu_budget: Default::default(),
+            formatting: Default::default(),
             wrapped: Default::default(),
             #[cfg(all(feature = "texture-d3d11", windows))]
             textures: Default::default(),
@@ -1026,6 +1033,7 @@ impl Scene {
             self.retiring_field(h);
         }
         self.forget(h);
+        self.formatting.remove(h.1);
         self.wrapped.remove(&h.1);
         let removed = self.nodes.remove(&h.1).unwrap();
         if removed.editor.is_some() {
@@ -1134,6 +1142,9 @@ impl Scene {
                     if !matches!((&n.visual, &v), (Visual::Text(a,..), Visual::Text(b,..)) if a == b)
                     {
                         n.runs.clear();
+                        if let Some(shape) = &mut n.typography {
+                            std::rc::Rc::make_mut(shape).spans.clear();
+                        }
                     }
                     let previous_fringe = n.vector_fringe();
                     n.visual = v;
@@ -1198,11 +1209,18 @@ impl Scene {
     /// Walks ancestors for the unscrolled pixel phase, ignoring paint transforms.
     pub fn layout_boxes(&self, h: Handle) -> Result<Option<LayoutBoxes>, Error> {
         self.check(h)?;
+        if self.transparent_box(h.1) {
+            return Ok(None);
+        }
         let l = self.layout.layout(h.1).unwrap();
         let mut size = [l.size.width, l.size.height];
         let mut origin = [0f64; 2];
         let mut key = h.1;
         loop {
+            if self.transparent_box(key) {
+                key = self.layout.parent(key).unwrap();
+                continue;
+            }
             let n = &self.nodes[&key];
             if !n.has_layout_box {
                 return Ok(None);
@@ -1341,7 +1359,12 @@ impl Scene {
         if self.render_timing {
             self.visited += 1;
         }
-        let mut l = *self.layout.layout(key).unwrap();
+        let transparent = self.transparent_box(key);
+        let mut l = if transparent {
+            taffy::Layout::default()
+        } else {
+            *self.layout.layout(key).unwrap()
+        };
         // Virtual slots are resolved in viewport space, independently of the
         // total scroll extent. Keep huge logical offsets out of f32 layout.
         if let Some([left, top, w, h]) = self.nodes[&key].grid_box.as_ref().map(|b| b.rect) {
@@ -1556,7 +1579,8 @@ impl Scene {
             n.clip_radius = ratio * l.size.width.min(l.size.height);
         }
         n.paint_shift = paint_shift;
-        n.has_layout_box = self.layout.style(key).unwrap().display != taffy::Display::None;
+        n.has_layout_box =
+            !transparent && self.layout.style(key).unwrap().display != taffy::Display::None;
         n.layout_bounds = [x, y, l.size.width, l.size.height];
         n.transformed = transformed;
         // Outer outlines share the ancestor-clipped overflow and damage path
@@ -1617,6 +1641,7 @@ impl Scene {
             self.list.push(d);
             self.navigation.push(d.node);
         } else if visible
+            && !transparent
             && inverse.is_some()
             && parent.is_some()
             && (l.size.width == 0. || l.size.height == 0.)
@@ -1626,7 +1651,9 @@ impl Scene {
         }
         // Reserve the same gutter for child paint and hit testing as for layout.
         let axes = self.nodes[&key].visible_axes;
-        let child_clip = if axes != [false; 2]
+        let child_clip = if transparent {
+            parent
+        } else if axes != [false; 2]
             && inverse.is_some()
             && self.nodes[&key].clip_radius == 0.
             && !self.nodes[&key].clip_children
@@ -1685,7 +1712,8 @@ impl Scene {
         // positioned child. The scene root owns independent overlay clips.
         let h = Handle(self.id, key);
         let node = &self.nodes[&key];
-        let mut clipped = self.prune_clipped
+        let mut clipped = !transparent
+            && self.prune_clipped
             && key != self.root
             && geometry_draw.is_none()
             && !transformed
@@ -1888,126 +1916,138 @@ impl Scene {
             let mut flow_passes = 0;
             while pass <= 1 + (self.popup.len() + usize::from(self.hint.is_some())) {
                 let phase = self.render_timing.then(std::time::Instant::now);
-                if phase.is_some() {
-                    stats.layout_passes += 1;
-                }
-                self.layout
-                    .compute_layout_with_measure(
-                        self.root,
-                        size.map(AvailableSpace::Definite),
-                        |input, key, _, style| {
-                            let text_start = (self.render_timing
-                                && matches!(self.nodes[&key].visual, Visual::Text(..)))
-                            .then(std::time::Instant::now);
-                            let mut output = taffy::compute_leaf_layout(
-                                input,
-                                style,
-                                |_, _| 0.,
-                                |known, available| {
-                                    let n = self.nodes.get_mut(&key).unwrap();
-                                    n.measures += 1;
-                                    stats.measurements += 1;
-                                    if let Visual::Text(text, size, weight, _) = &n.visual
-                                        && (n.typography.is_some()
-                                            || n.text_style != TextStyle::default()
-                                            || !n.runs.is_empty())
-                                    {
-                                        let width = known.width.or(match available.width {
-                                            AvailableSpace::Definite(w) => Some(w),
-                                            AvailableSpace::MinContent
-                                                if n.text_style.wrap || n.text_style.ellipsis =>
-                                            {
-                                                Some(1.)
+                let mut projection = self.project_boxes();
+                loop {
+                    if phase.is_some() {
+                        stats.layout_passes += 1;
+                    }
+                    self.layout
+                        .compute_layout_with_measure(
+                            self.root,
+                            size.map(AvailableSpace::Definite),
+                            |input, key, _, style| {
+                                let text_start = (self.render_timing
+                                    && matches!(self.nodes[&key].visual, Visual::Text(..)))
+                                .then(std::time::Instant::now);
+                                let mut output = taffy::compute_leaf_layout(
+                                    input,
+                                    style,
+                                    |_, _| 0.,
+                                    |known, available| {
+                                        let n = self.nodes.get_mut(&key).unwrap();
+                                        n.measures += 1;
+                                        stats.measurements += 1;
+                                        if let Visual::Text(text, size, weight, _) = &n.visual
+                                            && (n.typography.is_some()
+                                                || n.text_style != TextStyle::default()
+                                                || !n.runs.is_empty())
+                                        {
+                                            let width = known.width.or(match available.width {
+                                                AvailableSpace::Definite(w) => Some(w),
+                                                AvailableSpace::MinContent
+                                                    if n.text_style.wrap
+                                                        || n.text_style.ellipsis =>
+                                                {
+                                                    Some(1.)
+                                                }
+                                                _ => None,
+                                            });
+                                            if let Some(flow) = &n.flow {
+                                                return Size {
+                                                    width: known.width.unwrap_or(flow.width),
+                                                    height: known
+                                                        .height
+                                                        .unwrap_or(flow.height.ceil()),
+                                                };
                                             }
-                                            _ => None,
-                                        });
-                                        if let Some(flow) = &n.flow {
+                                            let m = self.fonts.leaf_metrics(
+                                                &n.typography,
+                                                text,
+                                                *size,
+                                                *weight,
+                                                &n.text_style,
+                                                width,
+                                                &n.runs,
+                                            );
                                             return Size {
-                                                width: known.width.unwrap_or(flow.width),
-                                                height: known.height.unwrap_or(flow.height.ceil()),
+                                                width: known.width.unwrap_or(m.size.width),
+                                                height: known.height.unwrap_or(m.size.height),
                                             };
                                         }
-                                        let m = self.fonts.leaf_metrics(
-                                            &n.typography,
-                                            text,
-                                            *size,
-                                            *weight,
-                                            &n.text_style,
-                                            width,
-                                            &n.runs,
-                                        );
-                                        return Size {
-                                            width: known.width.unwrap_or(m.size.width),
-                                            height: known.height.unwrap_or(m.size.height),
-                                        };
+                                        if let Some([w, h]) =
+                                            n.natural_surface_size().or_else(|| match &n.visual {
+                                                Visual::Picture(image) => {
+                                                    Some(image.intrinsic_size())
+                                                }
+                                                _ => None,
+                                            })
+                                        {
+                                            return Size {
+                                                width: known.width.unwrap_or_else(|| {
+                                                    known.height.map_or(w, |y| y * w / h)
+                                                }),
+                                                height: known.height.unwrap_or_else(|| {
+                                                    known.width.map_or(h, |x| x * h / w)
+                                                }),
+                                            };
+                                        }
+                                        let m = n
+                                            .intrinsic
+                                            .get_or_insert_with(|| self.fonts.measure(&n.visual));
+                                        Size {
+                                            width: known.width.unwrap_or(m.width),
+                                            height: known.height.unwrap_or(m.height),
+                                        }
+                                    },
+                                );
+                                let n = &self.nodes[&key];
+                                if let Visual::Text(text, size, weight, _) = &n.visual
+                                    && !text.is_empty()
+                                    && n.editor.is_none()
+                                {
+                                    use taffy::util::ResolveOrZero;
+                                    let padding = style
+                                        .padding
+                                        .resolve_or_zero(input.parent_size.width, |_, _| 0.);
+                                    let border = style
+                                        .border
+                                        .resolve_or_zero(input.parent_size.width, |_, _| 0.);
+                                    let inset = padding + border;
+                                    if let Some(flow) = &n.flow {
+                                        output.baselines.first = Some(inset.top + flow.first);
+                                        output.baselines.last = Some(inset.top + flow.last);
+                                        if let Some(t) = text_start {
+                                            stats.text_layout_time += t.elapsed();
+                                        }
+                                        return output;
                                     }
-                                    if let Some([w, h]) =
-                                        n.natural_surface_size().or_else(|| match &n.visual {
-                                            Visual::Picture(image) => Some(image.intrinsic_size()),
-                                            _ => None,
-                                        })
-                                    {
-                                        return Size {
-                                            width: known.width.unwrap_or_else(|| {
-                                                known.height.map_or(w, |y| y * w / h)
-                                            }),
-                                            height: known.height.unwrap_or_else(|| {
-                                                known.width.map_or(h, |x| x * h / w)
-                                            }),
-                                        };
-                                    }
-                                    let m = n
-                                        .intrinsic
-                                        .get_or_insert_with(|| self.fonts.measure(&n.visual));
-                                    Size {
-                                        width: known.width.unwrap_or(m.width),
-                                        height: known.height.unwrap_or(m.height),
-                                    }
-                                },
-                            );
-                            let n = &self.nodes[&key];
-                            if let Visual::Text(text, size, weight, _) = &n.visual
-                                && !text.is_empty()
-                                && n.editor.is_none()
-                            {
-                                use taffy::util::ResolveOrZero;
-                                let padding = style
-                                    .padding
-                                    .resolve_or_zero(input.parent_size.width, |_, _| 0.);
-                                let border = style
-                                    .border
-                                    .resolve_or_zero(input.parent_size.width, |_, _| 0.);
-                                let inset = padding + border;
-                                if let Some(flow) = &n.flow {
-                                    output.baselines.first = Some(inset.top + flow.first);
-                                    output.baselines.last = Some(inset.top + flow.last);
-                                    if let Some(t) = text_start {
-                                        stats.text_layout_time += t.elapsed();
-                                    }
-                                    return output;
+                                    let width = (n.text_style != TextStyle::default()).then_some(
+                                        (output.size.width - inset.left - inset.right).max(1.),
+                                    );
+                                    let m = self.fonts.leaf_metrics(
+                                        &n.typography,
+                                        text,
+                                        *size,
+                                        *weight,
+                                        &n.text_style,
+                                        width,
+                                        &n.runs,
+                                    );
+                                    output.baselines.first = m.first.map(|v| inset.top + v);
+                                    output.baselines.last = m.last.map(|v| inset.top + v);
                                 }
-                                let width = (n.text_style != TextStyle::default()).then_some(
-                                    (output.size.width - inset.left - inset.right).max(1.),
-                                );
-                                let m = self.fonts.leaf_metrics(
-                                    &n.typography,
-                                    text,
-                                    *size,
-                                    *weight,
-                                    &n.text_style,
-                                    width,
-                                    &n.runs,
-                                );
-                                output.baselines.first = m.first.map(|v| inset.top + v);
-                                output.baselines.last = m.last.map(|v| inset.top + v);
-                            }
-                            if let Some(t) = text_start {
-                                stats.text_layout_time += t.elapsed();
-                            }
-                            output
-                        },
-                    )
-                    .unwrap();
+                                if let Some(t) = text_start {
+                                    stats.text_layout_time += t.elapsed();
+                                }
+                                output
+                            },
+                        )
+                        .unwrap();
+                    if !self.next_projection(&mut projection) {
+                        break;
+                    }
+                }
+                self.restore_boxes(projection);
                 if let Some(t) = phase {
                     stats.compute_time += t.elapsed();
                 }

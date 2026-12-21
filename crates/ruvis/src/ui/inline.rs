@@ -1,0 +1,578 @@
+//! Temporary box projection. The ownership tree is restored before input and paint.
+use super::*;
+use std::collections::HashSet;
+use taffy::{BoxSizing, Dimension, Display, Position};
+/// Suppress descendant contributions to the intrinsic size of selected axes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SizeContainment {
+    /// Use normal intrinsic measurements.
+    #[default]
+    None,
+    /// Ignore intrinsic width in horizontal writing.
+    Inline,
+    /// Ignore both intrinsic dimensions.
+    Both,
+}
+/// Parent font strut and wrapping behavior in logical pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineStyle {
+    /// Logical font size.
+    pub size: f32,
+    /// CSS weight.
+    pub weight: u16,
+    /// Font stack, line height, wrapping and alignment.
+    pub text: TextStyle,
+}
+impl Default for InlineStyle {
+    fn default() -> Self {
+        Self {
+            size: 16.,
+            weight: 400,
+            text: TextStyle {
+                wrap: true,
+                ..Default::default()
+            },
+        }
+    }
+}
+/// One horizontal line in parent content coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineLine {
+    /// Top edge.
+    pub top: f32,
+    /// Total height including the parent strut.
+    pub height: f32,
+    /// Baseline from the top of the parent content.
+    pub baseline: f32,
+    /// Used horizontal advance.
+    pub width: f32,
+}
+#[derive(Default)]
+pub(super) struct Formatting {
+    fragments: HashSet<NodeId>,
+    contents: HashSet<NodeId>,
+    sizes: HashMap<NodeId, SizeContainment>,
+    lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
+    baselines: HashMap<NodeId, f32>,
+}
+impl Formatting {
+    pub fn remove(&mut self, k: NodeId) {
+        self.fragments.remove(&k);
+        self.contents.remove(&k);
+        self.sizes.remove(&k);
+        self.lines.remove(&k);
+        self.baselines.remove(&k);
+    }
+}
+#[derive(Default)]
+pub(super) struct Projection {
+    tree: Vec<(NodeId, Vec<NodeId>)>,
+    isolated: Vec<(NodeId, Vec<NodeId>, SizeContainment, usize)>,
+    styles: HashMap<NodeId, Style>,
+    inline: Vec<NodeId>,
+    prepared: bool,
+    stale: HashSet<NodeId>,
+}
+impl Scene {
+    fn formatting_changed(&mut self, h: Handle) {
+        self.invalidate_style(h);
+        self.layout.mark_dirty(h.1).unwrap();
+    }
+    /// Omit the wrapper box without remounting descendants. The scene root cannot be flattened.
+    pub fn set_display_contents(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if enabled
+            && (h.1 == self.root
+                || self.nodes[&h.1].editor.is_some()
+                || self.owns_grid_children(h)
+                || self.rows.contains_key(&h))
+        {
+            return Err(Error::Invalid);
+        }
+        if if enabled {
+            self.formatting.contents.insert(h.1)
+        } else {
+            self.formatting.contents.remove(&h.1)
+        } {
+            self.formatting_changed(h)
+        }
+        Ok(())
+    }
+    /// Set size containment on a box without changing its declared dimensions.
+    pub fn set_size_containment(&mut self, h: Handle, mode: SizeContainment) -> Result<(), Error> {
+        self.check(h)?;
+        if self.formatting.sizes.get(&h.1).copied().unwrap_or_default() != mode {
+            if mode == SizeContainment::None {
+                self.formatting.sizes.remove(&h.1);
+            } else {
+                self.formatting.sizes.insert(h.1, mode);
+            }
+            self.formatting_changed(h)
+        }
+        Ok(())
+    }
+    /// Enable horizontal inline formatting or restore the declared layout algorithm.
+    pub fn set_inline_context(
+        &mut self,
+        h: Handle,
+        value: Option<InlineStyle>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if value.as_ref().is_some_and(|v| {
+            !v.size.is_finite()
+                || v.size <= 0.
+                || v.size > 512.
+                || !(1..=1000).contains(&v.weight)
+                || v.text
+                    .line_height
+                    .is_some_and(|x| !x.is_finite() || x <= 0.)
+        }) {
+            return Err(Error::Invalid);
+        }
+        if self.formatting.lines.get(&h.1).map(|p| &p.0) != value.as_ref() {
+            if let Some(v) = value {
+                self.formatting.lines.insert(h.1, (v, Vec::new()));
+            } else {
+                self.formatting.lines.remove(&h.1);
+            }
+            self.formatting_changed(h)
+        }
+        Ok(())
+    }
+    /// Override an atomic child's baseline from its border top. None restores automatic alignment.
+    pub fn set_inline_baseline(&mut self, h: Handle, value: Option<f32>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some_and(|v| !v.is_finite()) {
+            return Err(Error::Invalid);
+        }
+        if self.formatting.baselines.get(&h.1).copied() != value {
+            if let Some(v) = value {
+                self.formatting.baselines.insert(h.1, v);
+            } else {
+                self.formatting.baselines.remove(&h.1);
+            }
+            self.formatting_changed(h)
+        }
+        Ok(())
+    }
+    /// Lines from the last layout.
+    pub fn inline_lines(&self, h: Handle) -> Result<&[InlineLine], Error> {
+        self.check(h)?;
+        Ok(self.formatting.lines.get(&h.1).map_or(&[], |p| &p.1))
+    }
+    /// Measure a parent line strut without creating a text node.
+    pub fn font_strut(&mut self, style: &InlineStyle) -> Result<TextMetrics, Error> {
+        if !style.size.is_finite()
+            || style.size <= 0.
+            || style.size > 512.
+            || !(1..=1000).contains(&style.weight)
+            || style
+                .text
+                .line_height
+                .is_some_and(|x| !x.is_finite() || x <= 0.)
+        {
+            return Err(Error::Invalid);
+        }
+        let b = self
+            .fonts
+            .styled(" ", style.size, style.weight, &style.text, None);
+        let line = paint::aligned_runs(&b, 1.).next().ok_or(Error::Invalid)?;
+        Ok(TextMetrics {
+            width: 0.,
+            baseline: line.line_y,
+            height: line.line_height,
+        })
+    }
+    pub(super) fn transparent_box(&self, k: NodeId) -> bool {
+        self.formatting.contents.contains(&k)
+            && self.layout.style(k).unwrap().display != Display::None
+    }
+    fn depth_of_box(&self, mut k: NodeId) -> usize {
+        let mut d = 0;
+        while let Some(p) = self.layout.parent(k) {
+            k = p;
+            d += 1;
+        }
+        d
+    }
+    pub(super) fn project_boxes(&mut self) -> Projection {
+        let mut p = Projection::default();
+        p.stale = std::mem::take(&mut self.formatting.fragments);
+        for (k, (_, lines)) in &mut self.formatting.lines {
+            if self.layout.style(*k).unwrap().display == Display::None
+                || self.formatting.contents.contains(k)
+            {
+                lines.clear();
+            }
+        }
+        let mut wrappers: Vec<_> = self
+            .formatting
+            .contents
+            .iter()
+            .copied()
+            .filter(|&k| self.transparent_box(k))
+            .collect();
+        wrappers.sort_by_key(|&k| std::cmp::Reverse(self.depth_of_box(k)));
+        for k in wrappers {
+            let Some(parent) = self.layout.parent(k) else {
+                continue;
+            };
+            let old = self.layout.children(parent).unwrap();
+            let kids = self.layout.children(k).unwrap();
+            let mut flat = old.clone();
+            let at = old.iter().position(|&c| c == k).unwrap();
+            flat.splice(at..=at, kids.iter().copied());
+            self.layout.set_children(k, &[]).unwrap();
+            self.layout.set_children(parent, &flat).unwrap();
+            p.tree.push((k, kids));
+            p.tree.push((parent, old));
+        }
+        p.inline = self
+            .formatting
+            .lines
+            .keys()
+            .copied()
+            .filter(|&k| {
+                !self.transparent_box(k) && self.layout.style(k).unwrap().display != Display::None
+            })
+            .collect();
+        p.inline.sort_by_key(|&k| self.depth_of_box(k));
+        for (&k, &mode) in &self.formatting.sizes {
+            if self.transparent_box(k) {
+                continue;
+            }
+            let kids = self.layout.children(k).unwrap();
+            if !kids.is_empty() {
+                p.isolated.push((k, kids, mode, self.depth_of_box(k)));
+            }
+        }
+        p.isolated.sort_by_key(|&(_, _, _, d)| std::cmp::Reverse(d));
+        self.detach_level(&p);
+        p
+    }
+    // Isolate siblings in one solve. Outer constraints must be known first.
+    fn detach_level(&mut self, p: &Projection) {
+        if let Some(&(_, _, _, depth)) = p.isolated.last() {
+            for &(node, _, _, d) in p.isolated.iter().rev() {
+                if d != depth {
+                    break;
+                }
+                self.layout.set_children(node, &[]).unwrap();
+            }
+        }
+    }
+    fn projected_style(&mut self, k: NodeId, p: &mut Projection, s: Style) {
+        p.styles
+            .entry(k)
+            .or_insert_with(|| self.layout.style(k).unwrap().clone());
+        self.layout.set_style(k, s).unwrap();
+    }
+    pub(super) fn next_projection(&mut self, p: &mut Projection) -> bool {
+        if let Some(&(_, _, _, depth)) = p.isolated.last() {
+            while p.isolated.last().is_some_and(|(_, _, _, d)| *d == depth) {
+                let (k, kids, mode, _) = p.isolated.pop().unwrap();
+                let l = self.layout.layout(k).unwrap();
+                let mut s = self.layout.style(k).unwrap().clone();
+                let size = if s.box_sizing == BoxSizing::BorderBox {
+                    l.size
+                } else {
+                    l.content_box_size()
+                };
+                s.size.width = Dimension::length(size.width);
+                if mode == SizeContainment::Both {
+                    s.size.height = Dimension::length(size.height);
+                }
+                self.layout.set_children(k, &kids).unwrap();
+                self.projected_style(k, p, s);
+            }
+            self.detach_level(p);
+            return true;
+        }
+        if p.inline.is_empty() {
+            return false;
+        }
+        if !p.prepared {
+            p.prepared = true;
+            for k in p.inline.clone() {
+                let mut s = self.layout.style(k).unwrap().clone();
+                s.display = Display::Flex;
+                s.flex_direction = taffy::FlexDirection::Row;
+                s.flex_wrap = taffy::FlexWrap::NoWrap;
+                s.align_items = taffy::AlignItems::START;
+                self.projected_style(k, p, s);
+                for c in self.layout.children(k).unwrap() {
+                    let mut cs = self.layout.style(c).unwrap().clone();
+                    cs.flex_shrink = 0.;
+                    cs.flex_grow = 0.;
+                    cs.align_self = Some(taffy::AlignSelf::START);
+                    self.projected_style(c, p, cs);
+                }
+            }
+        } else if let Some(&first) = p.inline.last() {
+            let depth = self.depth_of_box(first);
+            while p
+                .inline
+                .last()
+                .is_some_and(|&id| self.depth_of_box(id) == depth)
+            {
+                let k = p.inline.pop().unwrap();
+                self.format_lines(k, p);
+            }
+        }
+        true
+    }
+    pub(super) fn restore_boxes(&mut self, p: Projection) {
+        for k in p.stale {
+            let n = self.nodes.get_mut(&k).unwrap();
+            n.inline_flow = None;
+            n.clear_layer();
+            if let Some(d) = n.draw {
+                self.damage.invalidate(d.clip);
+            }
+        }
+        for (k, s) in p.styles {
+            self.layout.set_style(k, s).unwrap();
+        }
+        for (k, kids) in p.tree.into_iter().rev() {
+            self.layout.set_children(k, &kids).unwrap();
+        }
+    }
+}
+
+struct Item {
+    key: NodeId,
+    x: f32,
+    ascent: f32,
+    width: f32,
+    height: f32,
+    text: Option<std::ops::Range<usize>>,
+    line: usize,
+}
+impl Scene {
+    fn format_lines(&mut self, k: NodeId, p: &mut Projection) {
+        let spec = self.formatting.lines[&k].0.clone();
+        let strut = self.font_strut(&spec).unwrap();
+        let parent = *self.layout.layout(k).unwrap();
+        let limit = parent.content_box_width().max(0.);
+        let mut items = Vec::new();
+        let mut lines = Vec::new();
+        let mut pen = 0f32;
+        let mut up = strut.baseline;
+        let mut down = strut.height - up;
+        let mut y = 0.;
+        let finish = |lines: &mut Vec<InlineLine>,
+                      pen: &mut f32,
+                      up: &mut f32,
+                      down: &mut f32,
+                      y: &mut f32| {
+            lines.push(InlineLine {
+                top: *y,
+                width: *pen,
+                height: *up + *down,
+                baseline: *y + *up,
+            });
+            *y += *up + *down;
+            *pen = 0.;
+            *up = strut.baseline;
+            *down = strut.height - strut.baseline;
+        };
+        for c in self.layout.children(k).unwrap() {
+            let cs = self.layout.style(c).unwrap();
+            if cs.display == Display::None || cs.position == Position::Absolute {
+                continue;
+            }
+            let l = *self.layout.layout(c).unwrap();
+            let n = &self.nodes[&c];
+            let margin = l.margin;
+            if let Visual::Text(text, size, weight, _) = &n.visual
+                && cs.size.width.is_auto()
+                && cs.size.height.is_auto()
+                && n.editor.is_none()
+                && !self.formatting.baselines.contains_key(&c)
+                && l.padding.horizontal_axis_sum() + l.border.horizontal_axis_sum() == 0.
+            {
+                let mut style = n.text_style.clone();
+                style.wrap = spec.text.wrap;
+                style.align = TextAlign::Left;
+                let mut start = 0;
+                for (para, paragraph) in text.split('\n').enumerate() {
+                    if para > 0 {
+                        finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
+                    }
+                    let mut rest = paragraph;
+                    loop {
+                        let available = (limit - pen).max(0.);
+                        let runs = flow::fragments(&n.runs, text, rest);
+                        let shape = flow::slice_styles(n, text, rest);
+                        let buffer = self.fonts.styled_runs(
+                            &shape,
+                            rest,
+                            *size,
+                            *weight,
+                            &style,
+                            Some(available.max(0.01)),
+                            &runs,
+                            1.,
+                        );
+                        let mut shaped = paint::aligned_runs(&buffer, 1.).peekable();
+                        let mut consumed = 0;
+                        let partial = pen > 0.;
+                        while let Some(line) = shaped.next() {
+                            if spec.text.wrap && pen > 0. && pen + line.line_w > limit {
+                                finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
+                                break;
+                            }
+                            let end = shaped
+                                .peek()
+                                .and_then(|r| r.clusters.iter().map(|g| g.start).min())
+                                .filter(|&v| v > consumed)
+                                .unwrap_or(rest.len());
+                            let ascent = line.line_y - line.line_top;
+                            let height = line.line_height;
+                            items.push(Item {
+                                key: c,
+                                x: pen,
+                                ascent,
+                                width: line.line_w,
+                                height,
+                                text: Some(start + consumed..start + end),
+                                line: lines.len(),
+                            });
+                            pen += line.line_w;
+                            up = up.max(ascent);
+                            down = down.max(height - ascent);
+                            consumed = end;
+                            if end == rest.len() {
+                                break;
+                            }
+                            finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
+                            if partial {
+                                break;
+                            }
+                        }
+                        start += consumed;
+                        if consumed == rest.len() || consumed == 0 && !partial {
+                            break;
+                        }
+                        rest = &rest[consumed..];
+                    }
+                    start += 1;
+                }
+                continue;
+            }
+            let width = l.size.width;
+            let height = l.size.height;
+            let advance = margin.left + width + margin.right;
+            if spec.text.wrap && pen > 0. && pen + advance > limit {
+                finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
+            }
+            let ascent = self
+                .formatting
+                .baselines
+                .get(&c)
+                .copied()
+                .or_else(|| {
+                    self.formatting
+                        .lines
+                        .get(&c)?
+                        .1
+                        .last()
+                        .map(|v| v.baseline + l.content_box_y())
+                })
+                .unwrap_or(height + margin.bottom);
+            items.push(Item {
+                key: c,
+                x: pen + margin.left,
+                ascent,
+                width,
+                height,
+                text: None,
+                line: lines.len(),
+            });
+            up = up.max(ascent + margin.top);
+            down = down.max(height - ascent + margin.bottom);
+            pen += advance;
+        }
+        if items.last().is_some_and(|i| i.line == lines.len()) {
+            finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
+        }
+        for item in &mut items {
+            let free = limit - lines[item.line].width;
+            item.x += match spec.text.align {
+                TextAlign::Left => 0.,
+                TextAlign::Right => free,
+                TextAlign::Center => free * 0.5,
+            };
+        }
+        for group in items.chunk_by(|a, b| a.key == b.key) {
+            let c = group[0].key;
+            let top = |i: &Item| lines[i.line].baseline - i.ascent;
+            let left = group.iter().map(|i| i.x).fold(f32::INFINITY, f32::min);
+            let right = group.iter().map(|i| i.x + i.width).fold(left, f32::max);
+            let first = top(&group[0]);
+            let last = group.last().unwrap();
+            let bottom = top(last) + last.height;
+            let mut s = self.layout.style(c).unwrap().clone();
+            s.position = Position::Absolute;
+            let defaults: Style = Default::default();
+            s.margin = defaults.margin;
+            s.inset = taffy::Rect {
+                left: taffy::LengthPercentageAuto::length(parent.padding.left + left),
+                top: taffy::LengthPercentageAuto::length(parent.padding.top + first),
+                ..defaults.inset
+            };
+            s.inset.right = taffy::LengthPercentageAuto::auto();
+            s.inset.bottom = taffy::LengthPercentageAuto::auto();
+            s.box_sizing = BoxSizing::BorderBox;
+            s.size = Size {
+                width: Dimension::length(right - left),
+                height: Dimension::length(bottom - first),
+            };
+            if group[0].text.is_some() {
+                let n = self.nodes.get_mut(&c).unwrap();
+                let mut used = 0.;
+                let mut parts = Vec::new();
+                for i in group {
+                    parts.push((i.text.clone().unwrap(), [i.x - left, top(i) - first - used]));
+                    used += i.height;
+                }
+                let next = flow::Flow::inline(
+                    n,
+                    parts,
+                    right - left,
+                    bottom - first,
+                    group[0].ascent,
+                    top(last) - first + last.ascent,
+                );
+                if n.inline_flow.as_deref() != Some(&next) {
+                    n.inline_flow = Some(Box::new(next));
+                    n.clear_layer();
+                    if let Some(draw) = n.draw {
+                        self.damage.invalidate(draw.clip);
+                    }
+                }
+                p.stale.remove(&c);
+                self.formatting.fragments.insert(c);
+            }
+            self.projected_style(c, p, s);
+        }
+        let mut s = self.layout.style(k).unwrap().clone();
+        if s.size.height.is_auto() {
+            let extra = if s.box_sizing == BoxSizing::BorderBox {
+                parent.size.height - parent.content_box_height()
+            } else {
+                0.
+            };
+            s.size.height = Dimension::length(y + extra);
+        }
+        if s.size.width.is_auto() {
+            s.size.width = Dimension::length(if s.box_sizing == BoxSizing::BorderBox {
+                parent.size.width
+            } else {
+                limit
+            });
+        }
+        self.projected_style(k, p, s);
+        self.formatting.lines.get_mut(&k).unwrap().1 = lines;
+    }
+}

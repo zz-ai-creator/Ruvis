@@ -1,0 +1,329 @@
+#![cfg(feature = "ui")]
+use ruvis::ui::{taffy::prelude::*, *};
+fn fixed(w: f32, h: f32) -> Style {
+    Style {
+        size: Size {
+            width: length(w),
+            height: length(h),
+        },
+        flex_shrink: 0.,
+        ..Default::default()
+    }
+}
+fn label(t: &str) -> Visual {
+    Visual::Text(t.into(), 16., 400, Ink::Rgb(0))
+}
+#[test]
+fn strut_wrap_and_atomic_hit() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(480, 480, scale).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(96.),
+                        height: auto(),
+                    },
+                    align_self: Some(AlignSelf::START),
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        let spec = InlineStyle::default();
+        let metrics = s.font_strut(&spec).unwrap();
+        s.set_inline_context(h, Some(spec)).unwrap();
+        let mut keys = vec![];
+        for w in [48., 60., 40.] {
+            let c = s.append(h, fixed(w, 32.), Visual::Empty).unwrap();
+            s.control(c, "Control", Role::Button).unwrap();
+            keys.push(c);
+        }
+        s.render().unwrap();
+        let lines = s.inline_lines(h).unwrap();
+        assert_eq!(lines.len(), 3);
+        let step = 32. + metrics.height - metrics.baseline;
+        for (i, c) in keys.iter().enumerate() {
+            let y = i as f32 * step;
+            assert_eq!(s.layout_bounds(*c).unwrap().unwrap()[1], y);
+            assert_eq!(s.hit_test(5, ((y + 8.) * scale) as i32), Some(*c));
+        }
+        assert_eq!(
+            s.layout_boxes(h).unwrap().unwrap().border_size,
+            [96., 3. * step]
+        );
+        s.set_inline_baseline(keys[1], Some(12.)).unwrap();
+        s.render().unwrap();
+        assert_eq!(
+            s.inline_lines(h).unwrap()[1].baseline,
+            s.layout_bounds(keys[1]).unwrap().unwrap()[1] + 12.
+        );
+    }
+}
+#[test]
+fn mixed_wrap() {
+    let mut s = Scene::new(300, 200, 1.).unwrap();
+    let h = s
+        .append(s.root(), fixed(110., 180.), Visual::Empty)
+        .unwrap();
+    s.set_inline_context(h, Some(InlineStyle::default()))
+        .unwrap();
+    let a = s.append(h, fixed(30., 24.), Visual::Empty).unwrap();
+    s.control(a, "check", Role::Button).unwrap();
+    let text = s
+        .append(h, Style::default(), label("one two three four five six"))
+        .unwrap();
+    let b = s.append(h, fixed(20., 18.), Visual::Empty).unwrap();
+    s.control(b, "next", Role::Button).unwrap();
+    s.render().unwrap();
+    assert!(s.inline_lines(h).unwrap().len() > 1);
+    assert!(s.layout_bounds(text).unwrap().unwrap()[3] > 20.);
+    assert_eq!(s.hit_test(4, 4), Some(a));
+    s.dispatch(Input::Tab(false));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(b));
+    let [x, y, ..] = s.layout_bounds(b).unwrap().unwrap();
+    assert!(y > 0.);
+    assert_eq!(s.hit_test(x as i32 + 5, y as i32 + 5), Some(b));
+}
+#[test]
+fn contents_preserves_identity() {
+    let mut s = Scene::new(400, 120, 1.).unwrap();
+    let h = s.append(s.root(), fixed(210., 50.), Visual::Empty).unwrap();
+    let inner = s.append(h, Style::default(), Visual::Empty).unwrap();
+    let e = s
+        .append(
+            inner,
+            fixed(90., 30.),
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    let other = s.append(s.root(), fixed(40., 30.), Visual::Empty).unwrap();
+    s.text_field(e, "Text", "abcdef").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    s.set_editor_selection(e, 1, 4).unwrap();
+    for flag in [true, false, true, false] {
+        s.set_display_contents(h, flag).unwrap();
+        s.set_display_contents(inner, flag).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.node_parent(e), Some(inner));
+        assert_eq!(s.focused(), Some(e));
+        assert_eq!(s.editor(e).unwrap().selected(), "bcd");
+        assert_eq!(s.layout_boxes(h).unwrap().is_none(), flag);
+        assert_eq!(s.layout_boxes(e).unwrap().unwrap().border_size, [90., 30.]);
+        assert_eq!(
+            s.layout_bounds(other).unwrap().unwrap()[0],
+            if flag { 90. } else { 210. }
+        );
+    }
+}
+#[test]
+fn intrinsic_isolation() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                position: Position::Absolute,
+                display: Display::Block,
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let c = s.append(h, fixed(180., 48.), Visual::Empty).unwrap();
+    for (mode, expected) in [
+        (SizeContainment::None, [180., 48.]),
+        (SizeContainment::Inline, [0., 48.]),
+        (SizeContainment::Both, [0., 0.]),
+        (SizeContainment::None, [180., 48.]),
+    ] {
+        s.set_size_containment(h, mode).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_boxes(h).unwrap().unwrap().border_size, expected);
+        assert_eq!(s.layout_boxes(c).unwrap().unwrap().border_size, [180., 48.]);
+    }
+}
+#[test]
+fn spacing_breaks_and_run_paint() {
+    let mut s = Scene::new(480, 160, 1.).unwrap();
+    let h = s.append(s.root(), fixed(300., 100.), label("A B")).unwrap();
+    let before = s.text_metrics(h, None).unwrap().width;
+    s.set_paragraph_style(
+        h,
+        ParagraphStyle {
+            word_spacing: 6.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!((s.text_metrics(h, None).unwrap().width - before - 6.).abs() < 0.01);
+    let run = TextRun {
+        text: "abcdefghijklmnop".into(),
+        size: 16.,
+        weight: 400,
+        ink: Ink::Rgb(0),
+        italic: false,
+        underline: true,
+    };
+    s.set_text_runs(h, vec![run]).unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            wrap: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let one = s.text_metrics(h, Some(40.)).unwrap();
+    s.set_paragraph_style(
+        h,
+        ParagraphStyle {
+            overflow_wrap: OverflowWrap::BreakWord,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(s.text_metrics(h, Some(40.)).unwrap().height > one.height);
+    s.set_run_styles(
+        h,
+        vec![RunStyle {
+            families: vec!["monospace".into()],
+            background: Some(Ink::Rgb(0xff0000)),
+            strike: true,
+            overline: true,
+        }],
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert!(s.pixels().contains(&0xff0000));
+    s.set_run_styles(h, vec![]).unwrap();
+    s.render().unwrap();
+    assert!(!s.pixels().contains(&0xff0000));
+}
+#[test]
+fn editor_spacing_preserves_selection() {
+    let mut s = Scene::new(480, 160, 1.).unwrap();
+    let e = s
+        .append(
+            s.root(),
+            fixed(320., 40.),
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    s.text_field(e, "name", "a b").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    s.set_editor_selection(e, 3, 3).unwrap();
+    s.render().unwrap();
+    let before = s.caret_area().unwrap()[0];
+    s.set_paragraph_style(
+        e,
+        ParagraphStyle {
+            word_spacing: 12.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.caret_area().unwrap()[0] - before, 12);
+    assert_eq!(s.editor(e).unwrap().selection_offsets(), [3, 3]);
+}
+
+#[test]
+fn editor_palette_and_history() {
+    let mut s = Scene::new(420, 120, 1.).unwrap();
+    let e = s
+        .append(
+            s.root(),
+            fixed(320., 72.),
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    s.text_area(e, "Edit", "Label").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    s.set_editor_selection(e, 5, 5).unwrap();
+    assert!(s.edit(Edit::Commit(" Test".into())));
+    let colors = EditorColors {
+        caret: Some(Ink::Rgb(0x123456)),
+        highlight: Some(Ink::Rgb(0x123457)),
+        selected: Some(Ink::Rgb(0xabcdef)),
+    };
+    s.set_editor_colors(e, colors).unwrap();
+    s.render().unwrap();
+    assert!(s.pixels().contains(&0x123456));
+    s.set_editor_selection(e, 0, 5).unwrap();
+    s.set_typography(
+        e,
+        Typography {
+            letter_spacing: 2.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert!(s.pixels().contains(&0x123457));
+    assert_eq!(s.editor(e).unwrap().selected(), "Label");
+    assert!(s.edit(Edit::Undo));
+    assert_eq!(s.editor(e).unwrap().text(), "Label");
+    s.set_editor_colors(e, EditorColors::default()).unwrap();
+    s.render().unwrap();
+    assert!(!s.pixels().contains(&0x123457));
+}
+#[test]
+fn nested_containment_and_dynamic_layout() {
+    let mut s = Scene::new(480, 240, 1.25).unwrap();
+    let a = s.append(s.root(), fixed(320., 80.), Visual::Empty).unwrap();
+    let b = s
+        .append(
+            a,
+            Style {
+                display: Display::Block,
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let c = s.append(b, fixed(180., 48.), Visual::Empty).unwrap();
+    for k in [a, b] {
+        s.set_size_containment(k, SizeContainment::Inline).unwrap();
+    }
+    s.render().unwrap();
+    assert_eq!(s.layout_boxes(a).unwrap().unwrap().border_size, [320., 80.]);
+    assert_eq!(s.layout_boxes(b).unwrap().unwrap().border_size, [0., 80.]);
+    assert_eq!(s.node_parent(c), Some(b));
+    s.set_size_containment(b, SizeContainment::None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_boxes(b).unwrap().unwrap().border_size, [180., 80.]);
+}
+#[test]
+fn dynamic_line_reflow_and_clear() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let a = s.append(s.root(), fixed(96., 180.), Visual::Empty).unwrap();
+    let first = s.append(a, fixed(36., 32.), Visual::Empty).unwrap();
+    let other = s.append(a, fixed(60., 32.), Visual::Empty).unwrap();
+    let last = s.append(a, fixed(40., 32.), Visual::Empty).unwrap();
+    s.set_inline_context(a, Some(InlineStyle::default()))
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.inline_lines(a).unwrap().len(), 2);
+    assert_eq!(s.layout_bounds(other).unwrap().unwrap()[0], 36.);
+    s.apply(vec![Change::Layout(first, Box::new(fixed(48., 32.)))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.inline_lines(a).unwrap().len(), 3);
+    assert_eq!(s.layout_bounds(other).unwrap().unwrap()[0], 0.);
+    s.remove(last).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.inline_lines(a).unwrap().len(), 2);
+    s.set_inline_context(a, None).unwrap();
+    s.render().unwrap();
+    assert!(s.inline_lines(a).unwrap().is_empty());
+    assert_eq!(
+        s.layout_boxes(other).unwrap().unwrap().border_size,
+        [60., 32.]
+    );
+}
