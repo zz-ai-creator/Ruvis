@@ -70,7 +70,7 @@ With empty worker caches, the old prewarm path spent another 30.64–38.91 ms (I
 
 ## Windows desktop startup
 
-With the `gles` feature, call `scene.prefer_angle(true)` before entering the desktop loop. Ruvis starts one worker after creating the event loop, before opening the windows. The first initial ANGLE scene selects the adapter and whether to compile the effect program. With `scene.set_angle_prewarm(false)` on that scene the whole loop uses synchronous startup. Use this switch for A/B runs or if the application has already prepared a device. Software-only loops start no worker. Late ANGLE opt-in, additional adapters and later windows use the normal open path.
+With the `gles` feature, call `scene.prefer_angle(true)` before entering the desktop loop. Ruvis starts one worker before building the event loop and warming fonts. A one-shot channel delivers the event proxy to the worker. If the loop fails to build, disconnecting the channel lets the worker drop the prepared display. The first initial ANGLE scene selects the adapter and whether to compile the effect program. With `scene.set_angle_prewarm(false)` on that scene the whole loop uses synchronous startup. Use this switch for A/B runs or if the application has already prepared a device. Software-only loops start no worker. Late ANGLE opt-in, additional adapters and later windows use the normal open path.
 
 The worker signals completion through the event queue. While it owns ANGLE the host defers GPU submissions without joining or polling the worker. Software siblings can present. The event thread attaches the device and wakes waiting windows. Each matching window holds its own lease until the first draw attempt or destruction. GL contexts and surfaces stay on their creating threads. A failed worker allows the regular foreground open, including the existing fallback reporting and hardware-only texture restrictions.
 
@@ -88,3 +88,21 @@ Windows x64, 125% scale, 240×160 physical client, 10 processes per cell, median
 Software medians were 89.3 and 85.2 ms in the two batches. The two separate offscreen runs failed the original startup gate. Disk initialization took 43.4 / 37.9 ms on Intel and 245.2 / 272.1 ms on NVIDIA against the 30 ms target. The desktop improvement overlaps device work with window setup. It cannot guarantee those initialization times.
 
 [Settings startup and input measurements](application-performance.md)
+
+## Device initialization and tail latency
+
+Use identical ANGLE libraries and matching Release executable names. Clipping, shadows and inner borders are mutually exclusive. The main fragment program selects a secondary contour and shares one distance calculation. This targets compile work. Device wake remains inside the driver. Starting the worker earlier overlaps device creation with single-window font preparation and event loop construction. Synchronous, delayed and software paths remain available.
+
+```sh
+python -B tools/gpu_compare.py before/effect_matrix.exe after/effect_matrix.exe --adapters 92382 102017 --cycles 5
+```
+
+Substitute local LUIDs. Each process uses an empty program cache and retains the system driver cache. Ten processes per adapter per build report initialization plus first draw excluding scene construction. Compute the median and nearest-rank p90 of per-process sums. Run the original gate separately without tracing. Baseline b73324d, milliseconds. Other compilation activity was present and GPU power state was uncontrolled.
+
+First rotation set, Intel median eglInitialize 40.41 → 40.17 and main program compile/link 216.69 → 191.95. Total median / p90 fell from 458.78 / 515.16 to 430.71 / 447.64. RTX 3060 Laptop totals increased from 1195.83 / 1697.86 to 1274.50 / 1907.96.
+
+Five separate automatic window warmup rounds through first presentation gave Intel cold 576.72 / 592.61 → 571.14 / 676.35 and disk hit 109.28 / 127.29 → 108.03 / 132.64. RTX cold 1449.58 / 2317.51 → 835.63 / 1386.54 and disk hit 361.21 / 389.17 → 391.62 / 1050.72. With five rounds p90 is the maximum.
+
+Reversing starting order gave Intel totals 463.55 / 767.74 → 438.13 / 511.88 and RTX 1196.16 / 1222.17 → 1177.64 / 1487.43. Pooling the 20 raw samples per adapter per build gives Intel 458.78 / 767.74 → 434.97 / 456.74 and RTX 1196.16 / 1619.05 → 1183.78 / 1907.96. Main program link medians fell from 218.89 and 213.36 to 192.88 and 189.35 respectively. RTX main program p90 rose from 251.76 to 531.50 and needs further investigation. Median eglInitialize changed from 40.79 and 786.48 to 40.99 and 788.54. The device call itself did not accelerate.
+
+Both original gates failed. In Intel / RTX order, disk-hit initialization 44.29 / 276.50 and 43.65 / 251.36 exceeded 30. Cold draws were 200.49 / 185.23 and 192.05 / 172.40. The first Intel run exceeded 200 and its steady median 2.424 exceeded P7 p90. The repeat measured steady 1.631 / 0.513 against paired software 14.039 / 14.681. Median WebGL2 submission was 0.1 in both runs. Keep the original gates. Offscreen improvements do not establish lower window tail latency.

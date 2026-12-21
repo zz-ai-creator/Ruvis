@@ -873,8 +873,27 @@ void main(){
     }
     float d=mode.x==0. && mode.z==0. && all(equal(radii,vec4(0.))) ? -1. : distanceToBox(pixel);
     float coverage=clamp(.5-d,0.,1.);
+    // Clip, shadow and inner border are mutually exclusive secondary contours.
+    vec4 innerBox=vec4(box.xy+data.xy,box.zw-data.zw);
+    float secondary=0.;
+    vec4 contour=innerBox;
+    if(mode.x==6. || mode.x==2. || (mode.x!=3. && mode.x!=7. && any(greaterThan(data,vec4(0.))))){
+        vec2 local=pixel;
+        vec4 corners;
+        if(mode.x==6.){
+            contour=c1;
+            corners=axis;
+        }else if(mode.x==2.){
+            contour=box+vec4(-data.ww,data.ww);
+            local-=data.xy;
+            corners=mix(vec4(0.),max(vec4(0.),radii+data.w),greaterThan(radii,vec4(0.)));
+        }else{
+            corners=max(vec4(0.),normalizedCorners(box,radii)-max(data.xzzx,data.yyww));
+        }
+        secondary=distanceToEdges(local,contour,corners);
+    }
     if(mode.x==6.) {
-        float clip=clamp(.5-distanceToEdges(pixel,c1,axis),0.,1.);
+        float clip=clamp(.5-secondary,0.,1.);
         color=c0*(coverage*clip);
         return;
     }
@@ -891,9 +910,7 @@ void main(){
         return;
     }
     if(mode.x==2.) {
-        vec4 expanded=box+vec4(-data.ww,data.ww);
-        vec4 corners=mix(vec4(0.),max(vec4(0.),radii+data.w),greaterThan(radii,vec4(0.)));
-        float a=any(greaterThanEqual(expanded.xy,expanded.zw)) ? 0. : shadowCoverage(distanceToEdges(pixel-data.xy,expanded,corners),data.z);
+        float a=any(greaterThanEqual(contour.xy,contour.zw)) ? 0. : shadowCoverage(secondary,data.z);
         color=d<0.?vec4(0.):c0*a*opacity;
         return;
     }
@@ -944,10 +961,8 @@ void main(){
     vec4 fill=mode.w>0.?vec4(0.):mix(c0,c1,t)*coverage;
     float insideCoverage=clamp(.5-d-mode.z,0.,1.);
     if(any(greaterThan(data,vec4(0.)))) {
-        vec4 innerBox=vec4(box.xy+data.xy,box.zw-data.zw);
-        vec4 corners=max(vec4(0.),normalizedCorners(box,radii)-max(data.xzzx,data.yyww));
         insideCoverage=any(greaterThanEqual(innerBox.xy,innerBox.zw)) ? 0. :
-            clamp(.5-max(d,distanceToEdges(pixel,innerBox,corners)),0.,1.);
+            clamp(.5-max(d,secondary),0.,1.);
     }
     vec4 edge=ink*(coverage-insideCoverage);
     color=(edge+fill*(1.-edge.a))*opacity;

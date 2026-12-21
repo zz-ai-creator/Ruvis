@@ -1144,6 +1144,8 @@ fn run_frame_loop(
     on_present: impl FnMut(&Scene, &Stats, &Wake),
 ) -> Result<(), String> {
     let mut scene = scene;
+    #[cfg(all(windows, feature = "gles"))]
+    let preparation = startup::Preparation::begin([&scene]);
     scene.warm_fonts();
     let mut builder = EventLoop::<Message>::with_user_event();
     #[cfg(all(windows, test))]
@@ -1152,7 +1154,9 @@ fn run_frame_loop(
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         #[cfg(all(windows, feature = "gles"))]
-        startup: startup::Startup::begin([&scene], events.create_proxy()),
+        startup: preparation
+            .map(|p| p.attach(events.create_proxy()))
+            .unwrap_or_default(),
         fixed_scale,
         decorated: true,
         transparent: false,

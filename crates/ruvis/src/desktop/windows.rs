@@ -670,11 +670,15 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
     {
         return Err("Expected windows in owner-first order".into());
     }
+    #[cfg(all(windows, feature = "gles"))]
+    let preparation = startup::Preparation::begin(specs.iter().map(|s| &s.scene));
     let events = EventLoop::<Message>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
     #[cfg(all(windows, feature = "gles"))]
-    let startup = startup::Startup::begin(specs.iter().map(|s| &s.scene), events.create_proxy());
+    let startup = preparation
+        .map(|p| p.attach(events.create_proxy()))
+        .unwrap_or_default();
     let clients = specs
         .into_iter()
         .enumerate()

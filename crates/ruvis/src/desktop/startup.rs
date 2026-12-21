@@ -11,27 +11,37 @@ pub(super) struct Startup {
     pub(super) lease: Option<Rc<DisplayLease>>,
 }
 
-impl Startup {
-    pub(super) fn begin<'a>(
-        scenes: impl IntoIterator<Item = &'a Scene>,
-        proxy: EventLoopProxy<Message>,
-    ) -> Self {
-        let Some((adapter, effects, true)) = scenes.into_iter().find_map(Scene::startup_angle)
-        else {
-            return Self::default();
+/// The worker can start before winit and font setup. Only the completed
+/// display waits for a proxy. Dropping the sender on build failure releases it.
+pub(super) struct Preparation {
+    adapter: Option<u64>,
+    notify: std::sync::mpsc::Sender<EventLoopProxy<Message>>,
+}
+
+impl Preparation {
+    pub(super) fn begin<'a>(scenes: impl IntoIterator<Item = &'a Scene>) -> Option<Self> {
+        let (adapter, effects, true) = scenes.into_iter().find_map(Scene::startup_angle)? else {
+            return None;
         };
-        if ruvis_gles::prepare_window_display(adapter, effects, move |display| {
-            let _ = proxy.send_event(Message::AngleReady(display));
+        let (notify, receiver) = std::sync::mpsc::channel::<EventLoopProxy<Message>>();
+        ruvis_gles::prepare_window_display(adapter, effects, move |display| {
+            if let Ok(proxy) = receiver.recv() {
+                let _ = proxy.send_event(Message::AngleReady(display));
+            }
         })
-        .is_err()
-        {
-            return Self::default();
-        }
-        Self {
-            pending: Some(adapter),
+        .ok()?;
+        Some(Self { adapter, notify })
+    }
+
+    pub(super) fn attach(self, proxy: EventLoopProxy<Message>) -> Startup {
+        Startup {
+            pending: self.notify.send(proxy).ok().map(|()| self.adapter),
             lease: None,
         }
     }
+}
+
+impl Startup {
     pub(super) fn ready(&mut self, scene: &Scene, lease: Option<Rc<DisplayLease>>) {
         if let Some(adapter) = self.pending.take()
             && scene
@@ -61,6 +71,31 @@ mod tests {
         s.presented_angle_delay();
         assert_eq!(s.startup_angle(), Some((None, false, true)));
     }
+    #[test]
+    fn no_worker_for_software_disabled_or_deferred_startup() {
+        let mut scene = Scene::new(2, 2, 1.).unwrap();
+        assert!(Preparation::begin([&scene]).is_none());
+        scene.prefer_angle(true);
+        scene.set_angle_prewarm(false);
+        assert!(Preparation::begin([&scene]).is_none());
+        scene.set_angle_prewarm(true);
+        scene.set_angle_start_delay(1);
+        assert!(Preparation::begin([&scene]).is_none());
+    }
+
+    #[test]
+    fn abandoning_event_loop_creation_disconnects_worker() {
+        let (notify, receiver) = std::sync::mpsc::channel();
+        drop(Preparation {
+            adapter: None,
+            notify,
+        });
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
     #[test]
     fn failed_worker_releases_the_foreground_open() {
         let mut s = Scene::new(2, 2, 1.).unwrap();
