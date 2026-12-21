@@ -27,7 +27,7 @@ A successful build proves compilation. A virtual Metal device, CPU Vulkan or sof
 
 ## Style and text boundaries
 
-See [Native style and typography](style-typography.md). Standalone windows cycle focus. Embedding hosts opt into exit and transfer focus to the external target. Typography applies to a text node, excluding editors and independent per-span axes. The font must provide the requested feature or axis.
+See [Native style and typography](style-typography.md). Standalone windows cycle focus. Embedding hosts opt into exit and transfer focus to the external target. Labels and editors share node-level typography. Independent per-span axes remain unsupported. The font must provide the requested feature or axis.
 
 ## Tracing stylesheet warnings
 
@@ -74,17 +74,13 @@ Ruvue reports that an unmapped `display: inline-grid` inside a block switches co
 
 Run `tools/css-compat/tabs.py` in Ruvue with and without `--mixed`. With an explicit `span` following the checkbox inside a label, both native hosts match Chrome in all three frames. With a direct text node instead, both paths stop at Ruvue diagnostic `RV9001` before native layout. Keep the original markup for each test. Once the host can emit mixed content, verify baseline alignment, wrapping, label activation and independent checkbox focus.
 
-**Parent font metrics in atomic lines (CSS-42, open)**
+**Parent font metrics in atomic lines (CSS-42, native API available)**
 
-In Ruvue's `tools/css-compat/atomic.py`, the checked state places three empty inline boxes (block, flex, grid) of widths 48, 60 and 40 px and height 32 px in a 96 px line container. Ruvue reports row tops of 0, 36 and 72 px in Chrome and 0, 32 and 64 px with baseline-aligned wrapping flex. In the unchecked state the first width is 36 px, so the first two boxes fit exactly.
+Use `font_strut` for the parent baseline. Widths 36 and 60 fit within 96. Changing 36 to 48 forces a break. Hosts must supply inherited fonts and line height. [Inline layout and advanced typography](inline.md)
 
-Ruvis 0.2.3 limits `Scene::text_metrics` to text leaves. Canvas font measurements do not supply the parent line strut. Evaluate a font-only query using the computed font and line height from Ruvue. Include the parent's above- and below-baseline extents when resolving each inline line, including lines without text. Compare both states across fonts, line heights and scales. Assert individual baselines, wrapping and overflow separately. Keep ordinary flex wrapping unchanged.
+**Dynamic `display: contents` (CSS-44, native API available)**
 
-**Dynamic `display: contents` (CSS-44, open)**
-
-Ruvue reports that both hosts pass fixed Flex and Grid cases by flattening at mount. Dynamic switching remains open. In Ruvis 0.2.3, `Scene::reorder_children` requires a permutation of the same parent's children. Removing a subtree retires its handles. Reading the layout parent does not permit moving a mounted child.
-
-Evaluate a transparent layout wrapper first. If reparenting is needed, make the change atomic and keep Ruvue's logical ancestry independent of layout. In a flex container, focus an input inside a block wrapper, edit the value, select a range backwards, switch the wrapper to `contents` and back. Compare each layout with Chrome. Check stable handles, focus, value, directed selection, undo history and event ancestry without extra mount, disposal or focus events. Repeat in Grid and verify hit testing and repaint of the old bounds.
+`set_display_contents` temporarily flattens wrappers while retaining logical ancestry. Test nested toggles, focus, selection and sibling position. [Inline layout and advanced typography](inline.md)
 
 ### Document root inheritance
 
@@ -115,9 +111,10 @@ Use `set_scroll_chain_axes` for X and Y. `set_scroll_feedback` enables independe
 
 Ruvue reports passing generated-host checks for dynamic changes to a shared scroll policy, ordinary text selection, supported cursors and progress bar appearance. These checks do not cover the open cases above.
 
-**Inline text spans (CSS-23, open)**
+**Inline text spans (CSS-23, native API available)**
 
-`TextRun` carries size, weight, foreground, italic and underline. A highlighted span needs its own background across wrapped lines. Inline code and keyboard samples need independent font families within the same paragraph. Verify line breaks, fallback glyphs, selection and paint bounds together.
+`set_run_styles` adds family, background, overline and strike per TextRun. Check font availability and template mapping separately. [Inline layout and advanced typography](inline.md)
+
 
 The host can already map lists, headings, groups, descriptions, mixed checkbox states, visibility and autofocus. It must defer focus under hidden ancestors. Numbering, legend association and layout, disabled fieldset propagation, title hints and scroll event mapping remain host integration questions.
 
@@ -137,10 +134,9 @@ There is no independent pointer exclusion flag. `set_pointer_click` opts a group
 
 Include generated decorations in the same test. Place an absolutely positioned decorative box above a sibling button. With pointer exclusion enabled, verify that `hit_test`, `hovered_node` and `pressed_node` all identify the button and that it activates exactly once. The decoration must remain visible without a separate accessibility node. An unregistered panel already creates no AccessKit node, but a text leaf may supply a fallback label. Use `set_accessibility_hidden` only for a purely decorative subtree. Pointer exclusion alone must not hide meaningful content from assistive technology. The host classifies generated content and resolves inherited pointer policy. Scene routing must apply that policy independently of accessibility.
 
-**Text paint and tab stops (CSS-27, partial)**
+**Text paint and tab stops (CSS-27, native API available)**
 
-Scene text has no public settings for `text-shadow`, `text-underline-offset` or `tab-size`. Font-derived underline placement does not expose an author offset. Compare each property separately using a blurred glyph shadow, underlined descenders and preserved tabs at two different starting advances. Check wrap positions, ink bounds and clearing. Ruvue owns whitespace processing and computed values. Ruvis owns shaping, positioning and painting.
-For preserved `A	B`, compare `tab-size: 2` and `8` with the same font. Compare `A B` and `AB` with and without `word-spacing`. Only the separator advance should change. Cross-check the inline button group case above. `Typography::letter_spacing` cannot express word spacing. In a 60 px box, compare a long unspaced English word under `overflow-wrap: normal` and `break-word`. Check actual lines and min-content width separately. `TextStyle::wrap` controls width-constrained line breaking without a separate emergency break policy.
+Labels accept tab stops, underline offsets and shadows. Use `ParagraphStyle` for word spacing and break policies. Hosts own whitespace collapse and inheritance. [Inline layout and advanced typography](inline.md)
 
 **Forced colors (CSS-28, partial)**
 
@@ -236,11 +232,9 @@ Ruvue reports exact RGB matches at 1×, 1.25×, 1.5× and 2× on both hosts usin
 
 Ruvue verified the candidate against Chrome in two hosts, six frames each, with zero RGB differences. At 240 × 240, scales 1.886436104774475 and 1.8864362239837646 both produced a physical width of 453 and a logical width of 240.13534545898438. The direct query distinguished the two.
 
-**Container query geometry and sizing (CSS-46, partial)**
+**Container query geometry and sizing (CSS-46, native API available)**
 
-Ruvis 0.2.3 exposes only the visible border box through `layout_bounds`. Candidate `d59f243` adds `Scene::layout_boxes` (`layout-boxes=1`). Ruvue's `tools/css-compat/container_boxes.py` verified that at 1.25× both fixed and offscreen boxes match Chrome at 300 × 48 logical pixels. The 320 px width includes 8 px padding and 2 px border per side. The probe also checked `display:none` and layout refresh timing. Verify reserved scrollbar space separately.
-
-Inline-size containment remains open. In the same probe an absolutely positioned `max-content` container with a 180 px wide child measures 180 × 48 in both engines by default. With `container-type:inline-size`, Chrome reports 0 × 48. Ruvis lacks that sizing mode. Implement intrinsic inline isolation in layout and verify block size still responds to wrapping. Ruvue selects the container, evaluates conditions and retains diagnostics until containment is supported.
+`layout_boxes` exposes offscreen geometry. With `SizeContainment::Inline` an absolute container around a 180 × 48 child measures 0 × 48. Hosts select query containers, evaluate conditions and detect cycles. [Inline layout and advanced typography](inline.md)
 
 **Translucent gradient compositing (CSS-47, open)**
 

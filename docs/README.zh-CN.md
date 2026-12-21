@@ -14,6 +14,8 @@
 
 ## 几何与文字
 
+- [行内布局与高级文字排版](inline.zh-CN.md)
+
 - [布局、尺寸与溢出](layout.zh-CN.md)
 - [保留模式矢量绘图](vectors.zh-CN.md)
 - [绘制模式和渲染后端](path-submission.zh-CN.md)

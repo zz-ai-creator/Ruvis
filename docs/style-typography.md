@@ -26,7 +26,7 @@ scene.set_typography(label, Typography {
 })?;
 ```
 
-Use printable four-byte tags and finite values. Pass `Typography::default()` to reset. Settings apply to the entire text node, including styled runs. The caller resolves font selection separately. Fonts without a requested axis cannot synthesize it. Explicit optical size overrides automatic optical sizing. Logical spacing scales at paint time. Parley shapes measurements, line breaks, ellipsis and visible glyphs with the same settings. Metric and shape caches distinguish all settings. Changing them invalidates layout, float flow and cached glyph positions. Editors retain their own editing metrics.
+Use printable four-byte tags and finite values. Pass `Typography::default()` to reset. Settings apply to the entire text node, including styled runs. The caller resolves font selection separately. Fonts without a requested axis cannot synthesize it. Explicit optical size overrides automatic optical sizing. Logical spacing scales at paint time. Parley shapes measurements, line breaks, ellipsis and visible glyphs with the same settings. Metric and shape caches distinguish all settings. Changing them invalidates layout, float flow and cached glyph positions. Editors share shaping parameters and maintain their own caret and history. See [Inline layout and advanced typography](inline.md).
 
 A text node uses layout border widths and `Decoration.border` or `set_border_colors` for its box. Both renderers paint the border before the glyphs over a transparent interior. Use `set_button_theme` for default button paint. `set_native_appearance` covers checkbox, radio and progress indicators. An affine translation affects drawing and inverse hit testing while the logical layout box stays fixed.
 

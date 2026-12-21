@@ -14,6 +14,8 @@ Choose a guide by the part of the application you are building. Examples use the
 
 ## Geometry and text
 
+- [Inline layout and advanced typography](inline.md)
+
 - [Layout, sizing and overflow](layout.md)
 - [Retained vector graphics](vectors.md)
 - [Drawing models and renderers](path-submission.md)

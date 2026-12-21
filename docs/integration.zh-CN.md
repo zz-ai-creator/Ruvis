@@ -38,6 +38,12 @@
 | file-picker | 1 | `desktop::Wake::pick_files` | 仅 Windows 桌面。受信宿主验证用户激活、将 MIME 转成扩展名并隔离路径。返回 true 仅表示入队，回调可能在工作线程执行。 |
 | drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | 各回调与旧接口共用槽位。最终源端探测与结束使用收到释放事件的窗口修饰键快照。取消保留最近源端采样。 |
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | 目标内坐标不夹取，桌面输入期间可查询客户区屏幕原点。 |
+| inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [水平行内格式化与基线](inline.zh-CN.md) |
+| display-contents | 1 | `set_display_contents` | [透明布局包装盒](inline.zh-CN.md) |
+| size-containment | 1 | `set_size_containment` | [隔离固有尺寸](inline.zh-CN.md) |
+| paragraph-style | 1 | `set_paragraph_style, clear_paragraph_style` | [词距与换行策略](inline.zh-CN.md) |
+| run-styles | 1 | `set_run_styles` | [分段字体、背景和装饰](inline.zh-CN.md) |
+| editor-typography | 1 | `set_typography, set_editor_colors` | [编辑器排版与选区颜色](inline.zh-CN.md) |
 | text-background | 1 | `set_text_background` | 文字盒底色与字形溢出独立。 |
 | visibility | 1 | `set_visibility` | None 继承，显式 true 恢复后代可见性。 |
 | scroll-chain-axes | 1 | `set_scroll_chain_axes` | 按横纵轴配置滚轮传递和可选边缘反馈。 |
