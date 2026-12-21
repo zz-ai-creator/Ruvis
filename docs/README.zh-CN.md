@@ -26,6 +26,7 @@
 - [二维虚拟网格](grid.zh-CN.md)
 - [大规模应用的运行效率与内存](scale.zh-CN.md)
 - [增量更新与虚拟化运行时](incremental.zh-CN.md)
+- [按需行与资源预算](budgets.zh-CN.md)
 - [文字排版与字形绘制](text.zh-CN.md)
 
 ## 交互
