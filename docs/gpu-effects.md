@@ -49,3 +49,5 @@ Chrome 159.0.8154.108 used Intel ANGLE D3D11. Each entry is median / P90 in ms f
 | Intel UHD · ANGLE D3D11 | 14.250 / 18.127 | 0.171 / 0.264 | 2.496 / 2.751 |
 | NVIDIA RTX 3060 Laptop · ANGLE D3D11 | 13.871 / 14.219 | 0.109 / 0.142 | 0.461 / 0.530 |
 | WebGL2 · Intel UHD | 13.5 / 13.7 | 0.1 / 0.1 | 0.1 / 0.2 |
+
+First native use in this run, including shader initialization and validation readback, took 5.341 s on Intel and 5.181 s on NVIDIA. This can stall an interactive frame. Measure cold and warm starts separately before enabling effects in a latency-sensitive window.
