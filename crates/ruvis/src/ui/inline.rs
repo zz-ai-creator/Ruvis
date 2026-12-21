@@ -196,8 +196,10 @@ impl Scene {
         d
     }
     pub(super) fn project_boxes(&mut self) -> Projection {
-        let mut p = Projection::default();
-        p.stale = std::mem::take(&mut self.formatting.fragments);
+        let mut p = Projection {
+            stale: std::mem::take(&mut self.formatting.fragments),
+            ..Default::default()
+        };
         for (k, (_, lines)) in &mut self.formatting.lines {
             if self.layout.style(*k).unwrap().display == Display::None
                 || self.formatting.contents.contains(k)
@@ -403,7 +405,14 @@ impl Scene {
                     loop {
                         let available = (limit - pen).max(0.);
                         let runs = flow::fragments(&n.runs, text, rest);
-                        let shape = flow::slice_styles(n, text, rest);
+                        let mut shape = flow::slice_styles(n, text, rest);
+                        // A new formatting context uses normal word boundaries unless
+                        // the host explicitly enables emergency breaking.
+                        if shape.as_ref().is_none_or(|t| t.paragraph.is_none()) {
+                            let mut t = shape.as_deref().cloned().unwrap_or_default();
+                            t.paragraph = Some(ParagraphStyle::default());
+                            shape = Some(std::rc::Rc::new(t));
+                        }
                         let buffer = self.fonts.styled_runs(
                             &shape,
                             rest,
@@ -427,18 +436,28 @@ impl Scene {
                                 .and_then(|r| r.clusters.iter().map(|g| g.start).min())
                                 .filter(|&v| v > consumed)
                                 .unwrap_or(rest.len());
+                            // Hanging spaces are outside the wrapped line advance. At
+                            // the end of a leaf they still separate adjacent inline boxes.
+                            let advance = if end == rest.len() && rest.ends_with([' ', '\t']) {
+                                line.clusters
+                                    .iter()
+                                    .map(|g| g.x + g.w)
+                                    .fold(line.line_w, f32::max)
+                            } else {
+                                line.line_w
+                            };
                             let ascent = line.line_y - line.line_top;
                             let height = line.line_height;
                             items.push(Item {
                                 key: c,
                                 x: pen,
                                 ascent,
-                                width: line.line_w,
+                                width: advance,
                                 height,
                                 text: Some(start + consumed..start + end),
                                 line: lines.len(),
                             });
-                            pen += line.line_w;
+                            pen += advance;
                             up = up.max(ascent);
                             down = down.max(height - ascent);
                             consumed = end;

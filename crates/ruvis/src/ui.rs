@@ -1960,8 +1960,24 @@ impl Scene {
                                                         .unwrap_or(flow.height.ceil()),
                                                 };
                                             }
+                                            // BreakWord permits emergency wrapping at used width but
+                                            // does not reduce the intrinsic minimum to one cluster.
+                                            let mut shape = n.typography.clone();
+                                            if known.width.is_none()
+                                                && available.width == AvailableSpace::MinContent
+                                                && let Some(t) = &mut shape
+                                                && t.paragraph.is_some_and(|p| {
+                                                    p.overflow_wrap == OverflowWrap::BreakWord
+                                                })
+                                            {
+                                                std::rc::Rc::make_mut(t)
+                                                    .paragraph
+                                                    .as_mut()
+                                                    .unwrap()
+                                                    .overflow_wrap = OverflowWrap::Normal;
+                                            }
                                             let m = self.fonts.leaf_metrics(
-                                                &n.typography,
+                                                &shape,
                                                 text,
                                                 *size,
                                                 *weight,

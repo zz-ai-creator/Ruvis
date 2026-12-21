@@ -327,3 +327,116 @@ fn dynamic_line_reflow_and_clear() {
         [60., 32.]
     );
 }
+
+#[test]
+fn preserved_separator_between_controls() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let h = s.append(s.root(), fixed(320., 64.), Visual::Empty).unwrap();
+    s.set_inline_context(h, Some(InlineStyle::default()))
+        .unwrap();
+    s.append(h, fixed(40., 24.), Visual::Empty).unwrap();
+    let space = s.append(h, Style::default(), label(" ")).unwrap();
+    let right = s.append(h, fixed(40., 24.), Visual::Empty).unwrap();
+    s.render().unwrap();
+    let x = s.layout_bounds(right).unwrap().unwrap()[0];
+    assert!(x > 40.);
+    s.set_paragraph_style(
+        space,
+        ParagraphStyle {
+            word_spacing: 5.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(right).unwrap().unwrap()[0], x + 5.);
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "Requires ANGLE beside the executable"]
+fn angle_inline_runs() {
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(96.),
+                    height: length(120.),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let mut spec = InlineStyle::default();
+    spec.text.families.push("Times New Roman".into());
+    s.set_inline_context(h, Some(spec)).unwrap();
+    for (w, color) in [(48., 0xff0000), (60., 0x0000ff), (40., 0x00ff00)] {
+        s.append(
+            h,
+            Style {
+                size: Size {
+                    width: length(w),
+                    height: length(32.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(color), 0.),
+        )
+        .unwrap();
+    }
+    let label = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(150.),
+                    height: length(90.),
+                },
+                ..Default::default()
+            },
+            Visual::Text("".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    let run = TextRun {
+        text: "Marked".into(),
+        size: 18.,
+        weight: 400,
+        ink: Ink::Rgb(0),
+        italic: false,
+        underline: true,
+    };
+    s.set_text_runs(label, vec![run]).unwrap();
+    for yes in [false, true, false] {
+        s.set_run_styles(
+            label,
+            if yes {
+                vec![RunStyle {
+                    families: vec!["Arial".into()],
+                    background: Some(Ink::Rgb(0xfab300)),
+                    strike: true,
+                    overline: true,
+                }]
+            } else {
+                vec![]
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let cpu = s.pixels().to_vec();
+        assert_eq!(
+            s.inline_lines(h)
+                .unwrap()
+                .iter()
+                .map(|v| v.top)
+                .collect::<Vec<_>>(),
+            vec![0., 36., 72.]
+        );
+        let stats = s.render_angle().unwrap();
+        let count = s.pixels().iter().zip(&cpu).filter(|(a, b)| a != b).count();
+        println!("{:?} diff={count}", stats.gpu_renderer);
+        assert!(stats.gpu_renderer.is_some());
+        assert_eq!(count, 0);
+    }
+}
