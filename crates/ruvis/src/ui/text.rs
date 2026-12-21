@@ -166,6 +166,8 @@ pub(super) struct FontSystem {
     layout: LayoutContext<()>,
     pub faces: Vec<Face>,
     #[cfg(windows)]
+    coverage: HashMap<char, Option<String>>,
+    #[cfg(windows)]
     weights: HashMap<(parley::fontique::FamilyId, u16, bool), u16>,
 }
 impl FontSystem {
@@ -308,6 +310,60 @@ impl FontSystem {
     ) -> Buffer {
         self.shape_runs(None, text, size, weight, style, width, &[], 1.)
     }
+    // Only search installed faces when the platform script fallback actually
+    // produced .notdef. Resolve a batch in one pass, including negative hits.
+    #[cfg(windows)]
+    fn rescue_stack(&mut self, missing: &std::collections::BTreeSet<char>) -> Vec<String> {
+        if self.coverage.len() + missing.len() > 4096 {
+            self.coverage.clear();
+        }
+        let mut pending: Vec<_> = missing
+            .iter()
+            .copied()
+            .filter(|ch| !self.coverage.contains_key(ch))
+            .collect();
+        if !pending.is_empty() {
+            let fonts = &mut self.context.collection;
+            let mut names: Vec<_> = fonts.family_names().map(String::from).collect();
+            names.sort_unstable();
+            for name in names {
+                let Some(family) = fonts.family_by_name(&name) else {
+                    continue;
+                };
+                let Some(face) = family.fonts().first() else {
+                    continue;
+                };
+                let Some(data) = face.load(None) else {
+                    continue;
+                };
+                let Some(map) = face.charmap_index().charmap(data.as_ref()) else {
+                    continue;
+                };
+                pending.retain(|&ch| {
+                    if map.map(ch).is_some_and(|id| id != 0) {
+                        self.coverage.insert(ch, Some(name.clone()));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if pending.is_empty() {
+                    break;
+                }
+            }
+            self.coverage
+                .extend(pending.into_iter().map(|ch| (ch, None)));
+        }
+        let mut names = Vec::new();
+        for ch in missing {
+            if let Some(Some(name)) = self.coverage.get(ch)
+                && !names.contains(name)
+            {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn shape_runs(
         &mut self,
@@ -319,6 +375,53 @@ impl FontSystem {
         width: Option<f32>,
         runs: &[super::TextRun],
         scale: f32,
+    ) -> Buffer {
+        let mut missing = std::collections::BTreeSet::new();
+        let first = self.shape_stack(
+            typography,
+            text,
+            size,
+            weight,
+            style,
+            width,
+            runs,
+            scale,
+            &[],
+            &mut missing,
+        );
+        #[cfg(windows)]
+        if !missing.is_empty() {
+            let extra = self.rescue_stack(&missing);
+            if !extra.is_empty() {
+                return self.shape_stack(
+                    typography,
+                    text,
+                    size,
+                    weight,
+                    style,
+                    width,
+                    runs,
+                    scale,
+                    &extra,
+                    &mut missing,
+                );
+            }
+        }
+        first
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn shape_stack(
+        &mut self,
+        typography: Option<&super::Shaping>,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+        runs: &[super::TextRun],
+        scale: f32,
+        extra: &[String],
+        _missing: &mut std::collections::BTreeSet<char>,
     ) -> Buffer {
         #[cfg(windows)]
         let weight = self.resolve_weight(style, weight, false);
@@ -357,6 +460,10 @@ impl FontSystem {
         }
         #[cfg(windows)]
         stack.push_str(", system-ui, sans-serif, emoji");
+        for name in extra {
+            stack.push_str(", ");
+            stack.push_str(name);
+        }
         let height = style
             .line_height
             .map_or(parley::LineHeight::NORMAL, parley::LineHeight::Absolute);
@@ -570,6 +677,12 @@ impl FontSystem {
                             continue;
                         }
                         for g in cluster.glyphs() {
+                            #[cfg(windows)]
+                            if g.id == 0 && extra.is_empty() {
+                                _missing.extend(
+                                    part[range.clone()].chars().filter(|ch| !ch.is_control()),
+                                );
+                            }
                             out.glyphs.push(Glyph {
                                 ink: span.map(|r| r.ink),
                                 font_id,
@@ -1243,6 +1356,17 @@ mod tests {
                 assert_ne!(ids(&plain), ids(&regular));
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fallback_coverage_is_cached_by_scalar() {
+        let mut fonts = FontSystem::new();
+        let missing = ['A', '\u{10ffff}'].into_iter().collect();
+        let names = fonts.rescue_stack(&missing);
+        assert!(!names.is_empty());
+        assert_eq!(fonts.rescue_stack(&missing), names);
+        assert!(fonts.coverage[&'A'].is_some());
     }
 
     #[cfg(windows)]
