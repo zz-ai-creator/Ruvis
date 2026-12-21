@@ -63,7 +63,9 @@ pub struct RowStats {
 }
 #[derive(Clone, Copy)]
 enum Part {
-    Original(usize),
+    // Offset into the immutable base and cached extent. Zero means the
+    // range was split or rebased and needs recomputing at the next rebuild.
+    Original(usize, f64),
     Single(u64, f64),
 }
 #[derive(Clone, Copy)]
@@ -111,7 +113,7 @@ impl Frozen {
             } = f.index;
             let mut flat = Vec::new();
             for s in table.spans {
-                if let Part::Original(mut i) = s.part {
+                if let Part::Original(mut i, _) = s.part {
                     let end = i + s.len;
                     let j = prior.spans.partition_point(|v| v.start + v.len <= i);
                     for v in &prior.spans[j..] {
@@ -120,7 +122,7 @@ impl Frozen {
                         }
                         let len = (v.start + v.len).min(end) - i;
                         let part = match v.part {
-                            Part::Original(a) => Part::Original(a + (i - v.start)),
+                            Part::Original(a, _) => Part::Original(a + (i - v.start), 0.),
                             single => single,
                         };
                         flat.push(Span { part, len, ..*v });
@@ -140,7 +142,7 @@ impl Frozen {
         let mut singles = HashMap::new();
         for (j, s) in table.spans.iter().enumerate() {
             match s.part {
-                Part::Original(a) => runs.push((a, j)),
+                Part::Original(a, _) => runs.push((a, j)),
                 Part::Single(k, _) => {
                     singles.insert(k, s.start);
                 }
@@ -169,7 +171,7 @@ impl Table {
     fn position(&self, base: &RowIndex, k: u64) -> Option<usize> {
         let id = base.position(k);
         self.spans.iter().find_map(|s| match s.part {
-            Part::Original(a) => id
+            Part::Original(a, _) => id
                 .filter(|i| *i >= a && *i - a < s.len)
                 .map(|i| s.start + (i - a)),
             Part::Single(key, _) => (key == k).then_some(s.start),
@@ -178,7 +180,7 @@ impl Table {
     fn item(&self, base: &RowIndex, i: usize) -> (u64, f64) {
         let s = &self.spans[self.spans.partition_point(|s| s.start + s.len <= i)];
         match s.part {
-            Part::Original(a) => {
+            Part::Original(a, _) => {
                 let (key, bottom) = base.item(a + (i - s.start));
                 (key, s.top + (bottom - base.start(a)))
             }
@@ -192,15 +194,16 @@ impl Table {
             return j;
         }
         let s = self.spans[j];
-        let Part::Original(a) = s.part else {
+        let Part::Original(a, _) = s.part else {
             unreachable!()
         };
         let left = i - s.start;
         self.spans[j].len = left;
+        self.spans[j].part = Part::Original(a, 0.);
         self.spans.insert(
             j + 1,
             Span {
-                part: Part::Original(a + left),
+                part: Part::Original(a + left, 0.),
                 len: s.len - left,
                 start: i,
                 top: 0.,
@@ -216,7 +219,12 @@ impl Table {
             s.top = self.extent;
             self.count += s.len;
             self.extent += match s.part {
-                Part::Original(a) => base.start(a + s.len) - base.start(a),
+                Part::Original(a, 0.) => {
+                    let extent = base.start(a + s.len) - base.start(a);
+                    s.part = Part::Original(a, extent);
+                    extent
+                }
+                Part::Original(_, height) => height,
                 Part::Single(_, h) => h,
             };
         }
@@ -391,12 +399,12 @@ impl Scene {
                     .filter(|&i| base.start(i + 1) - base.start(i) == f64::from(height))
                 {
                     if let Some(prev) = parts.last_mut()
-                        && matches!(prev.part,Part::Original(j) if j+prev.len==i)
+                        && matches!(prev.part,Part::Original(j, _) if j+prev.len==i)
                     {
                         prev.len += 1;
                         continue;
                     }
-                    Part::Original(i)
+                    Part::Original(i, 0.)
                 } else {
                     Part::Single(key, height.into())
                 };
@@ -434,7 +442,7 @@ impl Scene {
                         vec![]
                     } else {
                         vec![Span {
-                            part: Part::Original(0),
+                            part: Part::Original(0, old.start(old.len())),
                             len: old.len(),
                             start: 0,
                             top: 0.,
