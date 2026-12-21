@@ -94,3 +94,22 @@ A separate comparison alternated P7 `2231965` and the candidate in the order P7,
 | Intel UHD | 13.644 → 14.362 | 1.730 → 1.733 | 189.47 → 253.37 |
 | RTX 3060 Laptop | 13.931 → 14.262 | 0.446 → 0.445 | 184.36 → 216.09 |
 | WebGL2 | 13.2 → 14.8 | 0.1 → 0.1 | Unmeasured |
+
+## Cold draw follow-up
+
+ANGLE traces localized the regression to compiling and linking the effects program on first use. Group masks and inset shadows share corner distances, single-tap operations share texture addressing, and RGBA quantization uses equivalent vector operations. Pixel and timing assertions are unchanged.
+
+Cells show median effects link / first draw through finish in milliseconds. The draw includes linking and excludes device initialization. Rotate three builds across three processes per adapter per build with fresh program caches. Driver caches were retained.
+
+| GPU | P7 (2231965) | P8 (6739e1d) | P8 optimized |
+| --- | ---: | ---: | ---: |
+| Intel UHD | 174.10 / 197.66 | 181.65 / 204.15 | 168.14 / 193.05 |
+| RTX 3060 Laptop | 164.37 / 185.84 | 189.92 / 212.17 | 153.25 / 174.24 |
+
+```sh
+python -B tools/gpu_compare.py p7/effect_matrix.exe p8/effect_matrix.exe optimized/effect_matrix.exe --adapters 92382 102017
+```
+
+Use matching Release executable names, identical ANGLE libraries and local adapter IDs. Run the original gpu_start.py gate separately. An earlier rotation included a 381.51 ms optimized Intel draw, so individual runs can exceed 200 ms.
+
+Both full gates failed. In Intel / NVIDIA order, cold draws took 183.42 / 173.40 and 175.63 / 192.78 ms, below 200 ms. Disk-hit initialization took 45.60 / 249.75 and 41.75 / 266.95 ms, above 30 ms as on P7. Steady medians through finish were 1.8558 / 0.7367 and 1.8165 / 0.4933 ms. Only NVIDIA on the second run met P7 p90 (1.8114 / 0.6971 ms). Median WebGL2 submission was 0.1 ms both times. All timings are host measurements.

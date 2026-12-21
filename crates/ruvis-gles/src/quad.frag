@@ -283,6 +283,16 @@ float implicitCoverage(int i,vec2 p){
         return clamp(.5+d,0.,1.);
     }
 }
+#ifdef RUVIS_EFFECTS
+// Keep the four independent UNORM channels in registers as one vector.
+vec4 meshPixel(vec4 v,bool guard){
+    v=clamp(v,0.,1.);
+    uvec4 bits=floatBitsToUint(v);
+    if(guard)bits+=3u+((bits>>3u)&1u);
+    vec4 product=mix(uintBitsToFloat(bits&~511u),floor(v*262144.)/262144.,lessThan(v,vec4(.0625)));
+    return roundEven(product*255.)/255.;
+}
+#else
 float meshChannel(float v,bool guard){
     v=clamp(v,0.,1.);
     uint b=floatBitsToUint(v);
@@ -294,15 +304,16 @@ vec4 meshPixel(vec4 v,bool guard){
     return vec4(meshChannel(v.r,guard),meshChannel(v.g,guard),meshChannel(v.b,guard),meshChannel(v.a,guard));
 }
 vec4 meshPixel(vec4 v){return meshPixel(v,true);}
+#endif
 int orderedBits(int n){return ((n&1)<<4)|((n&2)<<1)|((n&4)>>2);}
 #if defined(RUVIS_DETAIL) || defined(RUVIS_EFFECTS)
 // Effect snapshots use client coordinates even on bottom-up EGL surfaces.
 vec4 effectSample(ivec2 p,bool extendEdge) {
     ivec2 size=ivec2(data.zw);
-    bool valid=extendEdge || all(equal(p,clamp(p,ivec2(0),size-1)));
-    p=clamp(p,ivec2(0),size-1);
-    if(viewport.y>0.)p.y=size.y-1-p.y;
-    return valid ? texelFetch(source,p,0) : vec4(0.);
+    ivec2 q=clamp(p,ivec2(0),size-1);
+    bool valid=extendEdge || all(equal(p,q));
+    if(viewport.y>0.)q.y=size.y-1-q.y;
+    return texelFetch(source,q,0)*float(valid);
 }
 #endif
 #ifdef RUVIS_CANVAS
@@ -709,11 +720,6 @@ float conicAngle(vec2 v){
 }
 vec4 effectPixel(){
     vec2 center=floor(pixel)+.5;
-    if(mode.x==14. && mode.z==4.){
-        float a=clamp(.5-distanceToBox(center),0.,1.);
-        if(mode.w>0.)a*=mix(c1.x,c1.y,clamp((length(center-c0.xy)-c0.z)/(c0.w-c0.z),0.,1.));
-        return vec4(a);
-    }
     ivec2 p=ivec2(floor(center-data.xy));
     // Share the four fetches without changing the order of the reductions.
     vec4 result=vec4(0.);
@@ -726,12 +732,6 @@ vec4 effectPixel(){
         vec4 bl=effectSample(a+ivec2(0,1),e),br=effectSample(a+ivec2(1),e);
         result=mode.x==21. ? .25*(tl+tr+bl+br):mix(mix(tl,tr,f.x),mix(bl,br,f.x),f.y);
     }
-    else if(mode.x==23. || mode.x==20.)result=effectSample(p,false);
-    else if(mode.x==19.){
-        if(all(greaterThanEqual(center,box.xy)) && all(lessThan(center,box.zw)))discard;
-        result=effectSample(p,false);
-    }
-    else if(mode.x==25. || mode.x==10. || mode.x==18.)result=effectSample(p,false)*mode.y;
     else if(mode.x==11.){
         int radius=int(mode.z);
         bool clampEdge=mode.w>0.;
@@ -754,23 +754,7 @@ vec4 effectPixel(){
         }
         result=!square && box.z<0.?floor(sum+.5)/255.:meshPixel(sum/255.,!square);
     }
-    else if(mode.x==12.)result=c0*effectSample(p-ivec2(roundEven(c1.xy)),false).a;
-    else if(mode.x==13.){
-        vec4 src=effectSample(p,false);
-        if(src.a==0. && mode.z==0.)return vec4(0.);
-        vec4 s=vec4(src.rgb/max(src.a,1./255.),src.a);
-        vec4 outColor;
-        if(mode.z>0.){
-            // Match the byte-domain component LUT before truncation.
-            vec4 bytes=floor(s*255.+.5);
-            outColor=clamp(floor(bytes*vec4(c0.x,c1.y,axis.z,radii.w)+255.*border),0.,255.)/255.;
-        }else{
-            outColor=clamp(vec4(dot(s,c0),dot(s,c1),dot(s,axis),dot(s,radii))+border,0.,1.);
-        }
-        float alpha=floor(outColor.a*255.+.5);
-        result=vec4(floor(outColor.rgb*alpha+.5),alpha)/255.;
-    }
-    else if(mode.x==14. || mode.x==15.){
+    else if((mode.x==14. && mode.z!=4.) || mode.x==15.){
         vec2 uv=(center-box.xy)/(box.zw-box.xy);
         if(mode.x==14. && (any(lessThan(uv,vec2(0.)))||any(greaterThanEqual(uv,vec2(1.)))))return vec4(0.);
         vec2 v=uv-axis.xy;
@@ -792,10 +776,35 @@ vec4 effectPixel(){
         float a=floor(c.a*255.+.5);
         result=vec4(min(floor(c.rgb*255.+threshold),vec3(a)),a)/255.;
     }
-    else if(mode.x==16. || mode.x==17.) {
+    else if(mode.x==14. || mode.x==16. || mode.x==17.) {
+        // Share the corner evaluation across inset and group masks.
         float outer=clamp(.5-distanceToEdges(center,box,radii),0.,1.);
+        if(mode.x==14.){
+            if(mode.w>0.)outer*=mix(c1.x,c1.y,clamp((length(center-c0.xy)-c0.z)/(c0.w-c0.z),0.,1.));
+            return vec4(outer);
+        }
         if(mode.x==16.)return any(greaterThanEqual(box.xy,box.zw))?vec4(0.):vec4(outer);
         result=c0*outer*(1.-effectSample(p,false).a);
+    }
+    else {
+        // Single-tap operations differ in blend state, not texture addressing.
+        if(mode.x==19. && all(greaterThanEqual(center,box.xy)) && all(lessThan(center,box.zw)))discard;
+        if(mode.x==12.)p-=ivec2(roundEven(c1.xy));
+        vec4 src=effectSample(p,false);
+        if(mode.x==12.)return c0*src.a;
+        if(mode.x!=13.)return mode.x==20.?src:src*mode.y;
+        if(src.a==0. && mode.z==0.)return vec4(0.);
+        vec4 s=vec4(src.rgb/max(src.a,1./255.),src.a);
+        vec4 outColor;
+        if(mode.z>0.){
+            // Match the byte-domain component LUT before truncation.
+            vec4 bytes=floor(s*255.+.5);
+            outColor=clamp(floor(bytes*vec4(c0.x,c1.y,axis.z,radii.w)+255.*border),0.,255.)/255.;
+        }else{
+            outColor=clamp(vec4(dot(s,c0),dot(s,c1),dot(s,axis),dot(s,radii))+border,0.,1.);
+        }
+        float alpha=floor(outColor.a*255.+.5);
+        result=vec4(floor(outColor.rgb*alpha+.5),alpha)/255.;
     }
     return result;
 }

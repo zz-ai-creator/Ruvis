@@ -1,0 +1,59 @@
+"""Rotate cold ANGLE builds. Diagnostic only, always run gpu_start.py separately."""
+import argparse
+import json
+import os
+import re
+import statistics
+import time
+from pathlib import Path
+
+from gpu_start import report, require, run
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apps", type=Path, nargs="+")
+    parser.add_argument("--adapters", type=int, nargs="+", required=True)
+    args = parser.parse_args()
+    require(__debug__, "Do not disable pixel assertions")
+    apps = [p.resolve(strict=True) for p in args.apps]
+    require(len(apps) >= 2 and len(set(apps)) == len(apps), "Provide distinct builds")
+    require(len({p.name for p in apps}) == 1, "Use identical executable names")
+    require(len(set(args.adapters)) == len(args.adapters), "Duplicate adapter")
+    root = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+    root = root / "gpu-compare" / str(time.time_ns())
+    root.mkdir(parents=True)
+    print(root, flush=True)
+    samples = {str(app): {key: [] for key in args.adapters} for app in apps}
+    renderers = {}
+    for turn in range(len(apps)):
+        for app in apps[turn:] + apps[:turn]:
+            for adapter in args.adapters:
+                folder = root / f"{turn}-{apps.index(app)}-{adapter}"
+                folder.mkdir()
+                env = dict(os.environ, RUVIS_ANGLE_TRACE="1",
+                           RUVIS_PROGRAM_CACHE=str(folder / "programs"))
+                log = folder / "frames.log"
+                err = run([app, str(adapter), "--startup"], log, env)
+                renderer, timings = report(log)
+                require(renderers.setdefault(adapter, renderer) == renderer, "Adapter changed")
+                require(not re.search("swiftshader|llvmpipe|warp|software", renderer, re.I),
+                        renderer)
+                require("initial=[0, 4]" in err, "Expected four cold links")
+                # Recreation logs a second, cached link after the measured frame.
+                row = {k: int(re.search(k + r"=(\d+)", err)[1])
+                       for k in ("init_us", "submit_us", "first_us")}
+                row["effects_us"] = int(re.search(r"angle effects (\d+) us", err)[1])
+                row["finish_ms"] = timings[2][0]
+                samples[str(app)][adapter].append(row)
+    require(len(set(renderers.values())) == len(args.adapters), "Duplicate renderer")
+    medians = {app: {key: {k: statistics.median(row[k] for row in rows)
+                           for k in rows[0]} for key, rows in by_device.items()}
+               for app, by_device in samples.items()}
+    data = dict(renderers=renderers, samples=samples, medians=medians)
+    (root / "results.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print(json.dumps(medians, indent=2))
+
+
+if __name__ == "__main__":
+    main()
