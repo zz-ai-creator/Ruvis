@@ -97,9 +97,23 @@ fn bench(luid: u64) {
             now.elapsed().as_micros()
         );
     }
+    let lease = std::env::args().any(|v| v == "--prepare-device").then(|| {
+        let start = std::time::Instant::now();
+        let (prepared, counts) = AngleRenderer::prepare_device(Some(luid))
+            .join()
+            .unwrap()
+            .unwrap();
+        let lease = prepared.attach();
+        eprintln!(
+            "device={counts:?} prepare_us={}",
+            start.elapsed().as_micros()
+        );
+        lease
+    });
     let start = std::time::Instant::now();
     let mut gpu = AngleRenderer::new(Some(luid)).unwrap();
     eprintln!("init_us={}", start.elapsed().as_micros());
+    drop(lease);
     if std::env::args().any(|v| v == "--startup") {
         let (mut scene, b) = native_fixture();
         step(&mut scene, b, 0);

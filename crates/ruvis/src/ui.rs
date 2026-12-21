@@ -123,6 +123,8 @@ pub use gpu::WebGlRenderer;
     any(windows, target_os = "linux", target_os = "macos")
 ))]
 pub use gpu::{AngleRenderer, Readback};
+#[cfg(all(windows, feature = "gles"))]
+pub use ruvis_gles::{DisplayLease, PreparedDisplay};
 #[cfg(windows)]
 mod lcd;
 mod paint;

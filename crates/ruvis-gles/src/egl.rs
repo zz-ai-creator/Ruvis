@@ -1,4 +1,4 @@
-//! All handles stay on the owning event thread. Libraries outlive their function pointers.
+//! Contexts and surfaces stay on the owning thread. Libraries outlive their function pointers.
 #[cfg(unix)]
 use libloading::Library;
 #[cfg(windows)]
@@ -32,15 +32,15 @@ struct Display {
     config: Handle,
     egl: Library,
     gles: Library,
-    _owner: Rc<EventThread>,
+    _owner: Arc<EventThread>,
 }
 
 // EGL displays may be shared across threads by ANGLE. Keep their lifetimes
 // on a single event thread, including surfaceless captures and adapter changes.
-type EventThread = std::sync::MutexGuard<'static, ()>;
-static EVENT_THREAD: Mutex<()> = Mutex::new(());
+struct EventThread;
+static EVENT_THREAD: Mutex<std::sync::Weak<EventThread>> = Mutex::new(std::sync::Weak::new());
 thread_local! {
-    static OWNER: RefCell<Weak<EventThread>>=const {RefCell::new(Weak::new())};
+    static OWNER: RefCell<std::sync::Weak<EventThread>>=const {RefCell::new(std::sync::Weak::new())};
     static DISPLAY: RefCell<std::collections::BTreeMap<Option<u64>,Weak<Display>>> = const { RefCell::new(std::collections::BTreeMap::new()) };
 }
 
@@ -68,15 +68,14 @@ impl Display {
             if let Some(existing) = slot.borrow().upgrade() {
                 return Ok(existing);
             }
-            let guard = match EVENT_THREAD.try_lock() {
-                Ok(g) => g,
-                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    return Err("ANGLE is active on another event thread".into());
-                }
-            };
-            let owner = Rc::new(guard);
-            *slot.borrow_mut() = Rc::downgrade(&owner);
+            // Keep the reservation alive across a context-free worker handoff.
+            let mut active = EVENT_THREAD.lock().unwrap_or_else(|e| e.into_inner());
+            if active.upgrade().is_some() {
+                return Err("ANGLE is active on another event thread".into());
+            }
+            let owner = Arc::new(EventThread);
+            *active = Arc::downgrade(&owner);
+            *slot.borrow_mut() = active.clone();
             Ok(owner)
         })?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -194,6 +193,55 @@ impl Drop for Display {
         }
     }
 }
+/// A Windows ANGLE display with no contexts or surfaces, ready for one handoff.
+#[cfg(windows)]
+pub struct PreparedDisplay(Option<u64>, Display);
+
+// SAFETY: only prepare_display constructs this after destroying the sole
+// context and releasing the worker EGL thread state. EGLDisplay and EGLConfig
+// are display-wide handles. The global reservation travels with the libraries.
+// No EGLSurface, EGLContext, Rc, GL function table or window crosses threads.
+#[cfg(windows)]
+unsafe impl Send for PreparedDisplay {}
+
+/// Keep alive on the event thread until the first matching renderer opens.
+#[cfg(windows)]
+pub struct DisplayLease {
+    _display: Rc<Display>,
+}
+
+#[cfg(windows)]
+impl PreparedDisplay {
+    /// Attach on the destination event thread before creating its first context.
+    pub fn attach(self) -> DisplayLease {
+        let d = Rc::new(self.1);
+        OWNER.with(|slot| *slot.borrow_mut() = Arc::downgrade(&d._owner));
+        DISPLAY.with(|v| v.borrow_mut().insert(self.0, Rc::downgrade(&d)));
+        DisplayLease { _display: d }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn prepare_display(
+    adapter: Option<u64>,
+) -> Result<(PreparedDisplay, [usize; 2]), String> {
+    let mut driver = super::Driver::offscreen(adapter)?;
+    driver.begin([1, 1])?;
+    driver.enable_effects()?;
+    let counts = driver.program_counts();
+    let display = driver.egl.d.clone();
+    drop(driver);
+    let d = Rc::try_unwrap(display).map_err(|_| "ANGLE display still in use")?;
+    // SAFETY: the private worker has destroyed its only context and surface.
+    unsafe {
+        check(
+            proc!(d.egl,b"eglReleaseThread",()->Bool)(),
+            "release preparation thread",
+        )?;
+    }
+    Ok((PreparedDisplay(adapter, d), counts))
+}
+
 pub struct Context {
     pub partial: bool,
     d: Rc<Display>,
@@ -224,7 +272,9 @@ impl Context {
         window: Option<Arc<Window>>,
         adapter: Option<u64>,
     ) -> Result<(Self, glow::Context), String> {
+        let mut trace = super::StartupTrace::start();
         let d = Display::acquire(adapter)?;
+        trace.mark("display");
         unsafe {
             let context = proc!(d.egl,b"eglCreateContext",(Handle,Handle,Handle,*const i32)->Handle)(
                 d.raw,

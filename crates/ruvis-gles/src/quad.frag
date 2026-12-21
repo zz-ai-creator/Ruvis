@@ -29,9 +29,11 @@ float distanceToEdges(vec2 p,vec4 edges,vec4 corners) {
         vec4 gaps=vec4(p-edges.xy,edges.zw-p);
         float d=-min(min(gaps.x,gaps.y),min(gaps.z,gaps.w));
         vec4 u=c-gaps.xzzx, v=c-gaps.yyww;
-        for(int i=0;i<4;i++) {
-            if(u[i]>0. && v[i]>0.) d=max(d,length(vec2(u[i],v[i]))-c[i]);
-        }
+        // Evaluate the four corner candidates together. Dynamic array indexing
+        // inside this helper expands at every call site in the D3D compiler.
+        vec4 r=sqrt(u*u+v*v)-c;
+        r=mix(vec4(d),r,greaterThan(min(u,v),vec4(0.)));
+        d=max(d,max(max(r.x,r.y),max(r.z,r.w)));
         return d;
     }
     vec2 halfSize = (edges.zw-edges.xy)*.5;
@@ -628,10 +630,10 @@ void main(){
 // Effect snapshots use client coordinates even on bottom-up EGL surfaces.
 vec4 effectSample(ivec2 p,bool extendEdge) {
     ivec2 size=ivec2(data.zw);
-    if(!extendEdge && (any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,size))))return vec4(0.);
+    bool valid=extendEdge || all(equal(p,clamp(p,ivec2(0),size-1)));
     p=clamp(p,ivec2(0),size-1);
     if(viewport.y>0.)p.y=size.y-1-p.y;
-    return texelFetch(source,p,0);
+    return valid ? texelFetch(source,p,0) : vec4(0.);
 }
 // Range reduction confines the alternating atan series to |z| <= tan(pi/8).
 // Native two-argument atan precision varies between GLES implementations.
@@ -652,46 +654,47 @@ float conicAngle(vec2 v){
 vec4 effectPixel(){
     vec2 center=floor(pixel)+.5;
     ivec2 p=ivec2(floor(center-data.xy));
-    if(mode.x==21.) {
-        ivec2 v=p*2;
-        bool e=mode.w>0.;
-        return .25*(effectSample(v,e)+effectSample(v+ivec2(1,0),e)
-            +effectSample(v+ivec2(0,1),e)+effectSample(v+ivec2(1),e));
-    }
-    if(mode.x==22.) {
+    // Share the four fetches without changing the order of the reductions.
+    vec4 result=vec4(0.);
+    if(mode.x==21. || mode.x==22.) {
         vec2 v=(vec2(p)+.5)*.5-.5;
-        ivec2 a=ivec2(floor(v));
+        ivec2 a=mode.x==21.?p*2:ivec2(floor(v));
         vec2 f=fract(v);
         bool e=mode.w>0.;
-        return mix(mix(effectSample(a,e),effectSample(a+ivec2(1,0),e),f.x),
-                   mix(effectSample(a+ivec2(0,1),e),effectSample(a+ivec2(1),e),f.x),f.y);
+        vec4 tl=effectSample(a,e),tr=effectSample(a+ivec2(1,0),e);
+        vec4 bl=effectSample(a+ivec2(0,1),e),br=effectSample(a+ivec2(1),e);
+        result=mode.x==21. ? .25*(tl+tr+bl+br):mix(mix(tl,tr,f.x),mix(bl,br,f.x),f.y);
     }
-    if(mode.x==20.)return effectSample(p,false);
-    if(mode.x==19.){
+    else if(mode.x==20.)result=effectSample(p,false);
+    else if(mode.x==19.){
         if(all(greaterThanEqual(center,box.xy)) && all(lessThan(center,box.zw)))discard;
-        return effectSample(p,false);
+        result=effectSample(p,false);
     }
-    if(mode.x==10. || mode.x==18.)return effectSample(p,false)*mode.y;
-    if(mode.x==11.){
+    else if(mode.x==10. || mode.x==18.)result=effectSample(p,false)*mode.y;
+    else if(mode.x==11.){
         int radius=int(mode.z);
         bool clampEdge=mode.w>0.;
         ivec2 stepDir=ivec2(box.xy);
         vec4 sum=vec4(0.);
         vec4 weights[5]=vec4[5](c0,c1,axis,radii,border);
-        if(box.z==-2.){
-            for(int y=-radius;y<=radius;y++)for(int x=-radius;x<=radius;x++)
-                sum+=floor(effectSample(p+ivec2(x,y),clampEdge)*255.+.5)*(c0[abs(x)]*c0[abs(y)]);
-            return meshPixel(sum/255.,false);
-        }
-        for(int i=-radius;i<=radius;i++){
+        // Keep row-major accumulation for small 2D kernels. Directional
+        // kernels use the same fetch and rounding with one row.
+        bool square=box.z==-2.;
+        int rows=square?radius:0;
+        for(int y=-rows;y<=rows;y++)for(int i=-radius;i<=radius;i++){
             int k=abs(i);
-            float weight=box.z<0.?box.w:(radius<20?weights[k/4][k%4]:exp(-.5*pow(float(k)/box.z,2.))*box.w);
-            sum+=floor(effectSample(p+i*stepDir,clampEdge)*255.+.5)*weight;
+            ivec2 offset=square?ivec2(i,y):i*stepDir;
+            float weight;
+            if(square)weight=c0[k]*c0[abs(y)];
+            else if(box.z<0.)weight=box.w;
+            else if(radius<20)weight=weights[k/4][k%4];
+            else weight=exp(-.5*pow(float(k)/box.z,2.))*box.w;
+            sum+=floor(effectSample(p+offset,clampEdge)*255.+.5)*weight;
         }
-        return box.z<0.?floor(sum+.5)/255.:meshPixel(sum/255.);
+        result=!square && box.z<0.?floor(sum+.5)/255.:meshPixel(sum/255.,!square);
     }
-    if(mode.x==12.)return c0*effectSample(p-ivec2(roundEven(c1.xy)),false).a;
-    if(mode.x==13.){
+    else if(mode.x==12.)result=c0*effectSample(p-ivec2(roundEven(c1.xy)),false).a;
+    else if(mode.x==13.){
         vec4 src=effectSample(p,false);
         if(src.a==0. && mode.z==0.)return vec4(0.);
         vec4 s=vec4(src.rgb/max(src.a,1./255.),src.a);
@@ -699,9 +702,9 @@ vec4 effectPixel(){
         vec4 outColor=clamp(vec4(dot(s,c0),dot(s,c1),dot(s,axis),dot(s,radii))+border,0.,1.);
         if(mode.z>0.)outColor=floor(outColor*255.)/255.;
         float alpha=floor(outColor.a*255.+.5);
-        return vec4(floor(outColor.rgb*alpha+.5),alpha)/255.;
+        result=vec4(floor(outColor.rgb*alpha+.5),alpha)/255.;
     }
-    if(mode.x==14. || mode.x==15.){
+    else if(mode.x==14. || mode.x==15.){
         vec2 uv=(center-box.xy)/(box.zw-box.xy);
         if(mode.x==14. && (any(lessThan(uv,vec2(0.)))||any(greaterThanEqual(uv,vec2(1.)))))return vec4(0.);
         vec2 v=uv-axis.xy;
@@ -721,17 +724,14 @@ vec4 effectPixel(){
         int order=orderedBits(cell.x)|(orderedBits(cell.y)<<1);
         float threshold=floor((float(order)+.5)*255./64.+.5)/255.;
         float a=floor(c.a*255.+.5);
-        return vec4(min(floor(c.rgb*255.+threshold),vec3(a)),a)/255.;
+        result=vec4(min(floor(c.rgb*255.+threshold),vec3(a)),a)/255.;
     }
-    if(mode.x==16.) {
-        float a=any(greaterThanEqual(box.xy,box.zw))?0.:clamp(.5-distanceToEdges(center,box,radii),0.,1.);
-        return vec4(a);
-    }
-    if(mode.x==17.){
+    else if(mode.x==16. || mode.x==17.) {
         float outer=clamp(.5-distanceToEdges(center,box,radii),0.,1.);
-        return c0*outer*(1.-effectSample(p,false).a);
+        if(mode.x==16.)return any(greaterThanEqual(box.xy,box.zw))?vec4(0.):vec4(outer);
+        result=c0*outer*(1.-effectSample(p,false).a);
     }
-    return vec4(0.);
+    return result;
 }
 void main(){color=effectPixel();}
 #else

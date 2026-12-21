@@ -48,3 +48,22 @@ Initialization includes EGL, surface-independent resources and basic programs. F
 Steady results use each cold process after initialization, strict verification of 12 frames and 40 timed frames without host pixel uploads or readbacks. Browser finish measures host API return only. No display latency or GPU timestamp claim. The inset hit reduces passes from 11 to 8. The scratch pool held 254,016 bytes and released all bytes on trim. Empty cache, disk reuse, independent worker and single-file repair produced 0/4, 4/0, 4/0 and 3/1 hits/source links. Repair time depends on which file was truncated.
 
 For sigma 36 the first run measured 4.750 → 0.906 ms on Intel and 0.382 → 0.259 ms on NVIDIA (median of ten frames per setting). Maximum RGB error was 11 levels on both. Keep this path opt-in. The strict default paths matched software. The browser test forced context loss and recovery with WEBGL_lose_context. The desktop test recreated the context and injected a swap failure in a separate window test. Physical device removal was not performed.
+
+## Windows device handoff
+
+Start `AngleRenderer::prepare_device(adapter)` before any ANGLE renderer. The worker reserves ANGLE exclusively, loads or compiles four programs and releases its context and EGL thread state. Only a context-free display and its libraries travel to the event thread. Poll the returned task with `is_finished()` while doing unrelated CPU work. Join once, call `prepared.attach()` on the event thread and keep the returned lease until the first matching window or offscreen renderer opens. Then drop the lease. Dropping an unused preparation releases the reservation. If startup must wait for the worker, include the wait in latency.
+
+The existing prewarm API still releases the device. The new path avoids reopening the adapter after prewarm. It does not remove the initial device cost. The shader evaluates asymmetric corners in parallel, shares the downsample and upsample fetches and uses the same row-major accumulation loop for 2D and directional filters. The disk key includes the shader source.
+
+Set `RUVIS_ANGLE_TRACE=1` for diagnostic microsecond timings. Context includes display acquisition. Quad, mesh, fill and effects include binary lookup or compilation and persistence. Disable tracing for comparisons. The extra device case uses the repaired disk cache. Its inclusive metric sums preparation, foreground initialization and first effect, excluding fixture construction. It never substitutes for the cold or disk gate.
+
+### Follow-up measurements
+
+Same machine and workload, four runs, milliseconds (min–max). Each cold run used a new application cache. The last two also started a separate empty cache for device handoff. OS caches and adapter power state were uncontrolled.
+
+| Device | Cold init | First effect | Disk init | Foreground init after disk preparation | Steady frame through finish |
+|---|---:|---:|---:|---:|---:|
+| Intel UHD | 252–324 | 186.88–242.72 | 38.17–48.58 | 1.47–2.15 | 1.42–1.80 |
+| RTX 3060 Laptop | 1008–1847 | 186.27–256.38 | 248.93–388.07 | 1.20–1.37 | 0.42–0.60 |
+
+With empty worker caches, the old prewarm path spent another 30.64–38.91 ms (Intel) and 226.52–311.42 ms (NVIDIA) initializing on the foreground thread. Handoff took 1.62–1.73 and 1.38–1.39 ms respectively on that thread. Including preparation and the first effect, the handoff path took 456–510 and 662–702 ms. Do not count these as cold gate passes. Both GPUs met the 200 ms first-effect threshold twice in four attempts. Neither met the 30 ms disk initialization target. All four runs failed the startup gate and passed exact rendering and steady-state checks.

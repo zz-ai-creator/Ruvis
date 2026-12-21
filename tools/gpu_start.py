@@ -28,23 +28,31 @@ def desktop(app, luid, root):
     cache = folder / "programs"
     env = dict(os.environ, RUVIS_PROGRAM_CACHE=str(cache))
     rows = {}
-    for name in ("cold", "disk", "prewarm", "repair"):
+    for name in ("cold", "disk", "prewarm", "repair", "device", "device-cold"):
         env["RUVIS_PROGRAM_CACHE"] = str(folder/"worker" if name=="prewarm" else cache)
+        if name == "device-cold":
+            env["RUVIS_PROGRAM_CACHE"] = str(folder / "device-worker")
         if name == "repair":
             # Damage one private fixture file. Never touch the user's cache.
             victim = next(cache.glob("ruvis-*.bin"))
             victim.write_bytes(b"truncated")
         args = [app, str(luid), "--startup"]
+        if name.startswith("device"):
+            args.append("--prepare-device")
         if name == "prewarm":
             args.append("--prewarm")
         log = folder / (name + ".log")
         err = run(args, log, env)
         if name=="prewarm":
             require("warm=[0, 4]" in err, err)
+        if name == "device":
+            require("device=[4, 0]" in err, err)
+        if name == "device-cold":
+            require("device=[0, 4]" in err, err)
         renderer, timings = report(log)
         hits, links = map(int, re.search(r"initial=\[(\d+), (\d+)\]", err).groups())
         require((hits, links) == {"cold": (0,4), "disk": (4,0), "prewarm": (4,0),
-                                 "repair": (3,1)}[name], err)
+                                 "repair": (3,1), "device": (4,0), "device-cold": (4,0)}[name], err)
         row = {k:int(v) for k,v in re.findall(r"(\w+_us|scratch|approx_peak)=(\d+)", err)}
         if name=="prewarm":
             row["worker_us"]=int(re.search(r"warm=.* us=(\d+)",err).group(1))
@@ -52,6 +60,8 @@ def desktop(app, luid, root):
                    blur_us=[float(t) for t in re.findall(r"median_us=([0-9.]+)", err)])
         require(row["scratch"] <= 128000000 and len(row["blur_us"]) == 2, err)
         require(row["scratch"] > 0 and "programs=[4, 0]" in err, err)
+        if name.startswith("device"):
+            row["inclusive_us"] = row["prepare_us"] + row["init_us"] + row["first_us"]
         rows[name] = row
     return rows
 

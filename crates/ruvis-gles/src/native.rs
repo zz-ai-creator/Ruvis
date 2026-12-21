@@ -3,6 +3,15 @@
 #![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[path = "egl.rs"]
 mod egl;
+#[cfg(windows)]
+pub use egl::{DisplayLease, PreparedDisplay};
+#[cfg(windows)]
+/// Prepare an exclusive ANGLE display without transferring a GL context.
+pub fn prepare_display(
+    adapter: Option<u64>,
+) -> std::thread::JoinHandle<Result<(PreparedDisplay, [usize; 2]), String>> {
+    std::thread::spawn(move || egl::prepare_display(adapter))
+}
 #[path = "mesh.rs"]
 mod mesh;
 #[path = "program_cache.rs"]
@@ -54,6 +63,22 @@ pub struct Driver {
     pending_read: Option<(gl::NativeBuffer, gl::Fence, Size, i32)>,
 }
 
+struct StartupTrace(Option<std::time::Instant>);
+impl StartupTrace {
+    fn start() -> Self {
+        Self(
+            std::env::var_os("RUVIS_ANGLE_TRACE")
+                .is_some()
+                .then(std::time::Instant::now),
+        )
+    }
+    fn mark(&mut self, label: &str) {
+        if let Some(time) = &mut self.0 {
+            eprintln!("angle {label} {} us", time.elapsed().as_micros());
+            *time = std::time::Instant::now();
+        }
+    }
+}
 fn quad_shader(effects: bool) -> String {
     let texture = if cfg!(all(windows, feature = "texture-d3d11")) {
         "#define RUVIS_TEXTURE\n"
@@ -101,7 +126,9 @@ impl Driver {
         Self::create(None, adapter)
     }
     fn create(window: Option<Arc<Window>>, adapter: Option<u64>) -> Result<Self, String> {
+        let mut trace = StartupTrace::start();
         let (egl, g) = egl::Context::open(window, adapter)?;
+        trace.mark("context");
         // SAFETY: the new ES 3 context is current. Context destruction releases
         // all its GL objects, including partially initialized shader resources.
         unsafe {
@@ -147,8 +174,11 @@ impl Driver {
             let mut cache = program_cache::Cache::new(&g, &renderer, adapter);
             let mut link = |v: &str, f: &str| cache.link(&g, v, f);
             let program = link(include_str!("quad.vert"), &quad_shader(false))?;
+            trace.mark("quad");
             let mesh = link(include_str!("mesh.vert"), include_str!("mesh.frag"))?;
+            trace.mark("mesh");
             let fill = link(include_str!("fill.vert"), include_str!("fill.frag"))?;
+            trace.mark("fill");
             g.use_program(Some(program));
             let vao = g.create_vertex_array()?;
             g.bind_vertex_array(Some(vao));
@@ -334,11 +364,13 @@ impl Driver {
     /// Compile a separate effect pipeline on demand. No general UI shader is replaced.
     pub fn enable_effects(&mut self) -> Result<(), String> {
         if self.effects_program.is_none() {
+            let mut trace = StartupTrace::start();
             self.effects_program = Some(self.cache.link(
                 &self.gl,
                 include_str!("quad.vert"),
                 &quad_shader(true),
             )?);
+            trace.mark("effects");
         }
         Ok(())
     }
@@ -706,6 +738,26 @@ impl Driver {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requires Windows ANGLE and RUVIS_TEST_LUID"]
+    fn prepared_display_ownership() {
+        let adapter = Some(std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap());
+        let prepare = || prepare_display(adapter).join().unwrap().unwrap().0;
+        let prepared = prepare();
+        assert!(Driver::offscreen(adapter).is_err());
+        // Abandoning a completed request releases its reservation.
+        drop(prepared);
+        let lease = prepare().attach();
+        let mut driver = Driver::offscreen(adapter).unwrap();
+        drop(lease);
+        assert!(prepare_display(adapter).join().unwrap().is_err());
+        driver.begin([2, 2]).unwrap();
+        driver.enable_effects().unwrap();
+        assert_eq!(driver.program_counts(), [4, 0]);
+        drop(driver);
+        drop(prepare());
+    }
 
     // Exercise the complete-copy path on the same device as partial posts.
     #[test]

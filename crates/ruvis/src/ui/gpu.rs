@@ -2485,6 +2485,15 @@ impl AngleRenderer {
         self.gpu.inset_key = None;
         Ok(())
     }
+    /// Prepare the Windows device and program cache before any ANGLE window.
+    /// Poll the task, join when ready and call `attach()` on the event thread.
+    /// Keep the lease until the first renderer opens with the same adapter.
+    #[cfg(windows)]
+    pub fn prepare_device(
+        adapter: Option<u64>,
+    ) -> std::thread::JoinHandle<Result<(super::PreparedDisplay, [usize; 2]), String>> {
+        ruvis_gles::prepare_display(adapter)
+    }
     /// Spawn before any ANGLE windows open. Poll is_finished before joining.
     /// The worker drops its own context before handing back the binary cache counts.
     pub fn prewarm(adapter: Option<u64>) -> std::thread::JoinHandle<Result<[usize; 2], String>> {
