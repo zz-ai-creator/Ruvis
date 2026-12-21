@@ -1570,8 +1570,9 @@ impl Scene {
             }));
         }
     }
-    #[cfg(feature = "window")]
-    pub(crate) fn trim_window_caches(&mut self) {
+    /// Discard derived scene rasters, text metrics and glyph caches on memory pressure.
+    /// Registered fonts, live images and GPU device resources are unaffected.
+    pub fn trim_window_caches(&mut self) {
         // Only derived data owned by this scene. Other windows may still
         // need shared image sources, font registrations and device objects.
         self.software.discard();

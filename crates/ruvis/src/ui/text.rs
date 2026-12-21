@@ -857,7 +857,14 @@ impl GlyphCache {
         rgba: [u8; 4],
     ) -> Option<(super::Pixmap, [f32; 2])> {
         if self.image_cache.len() >= 256 {
-            self.image_cache.clear();
+            // Keep hot strikes across a capacity rollover, bounded even for long lines.
+            let hot: std::collections::HashSet<_> = line
+                .glyphs
+                .iter()
+                .take(128)
+                .map(|g| g.physical((origin[0], 0.)).cache_key)
+                .collect();
+            self.image_cache.retain(|key, _| hot.contains(key));
         }
         let mut glyphs = Vec::new();
         let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);

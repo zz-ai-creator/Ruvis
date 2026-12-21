@@ -163,9 +163,17 @@ impl ImageCache {
     pub fn bytes(&self) -> usize {
         self.used
     }
+    /// Resize the pixel budget immediately, retaining the most recently used images.
+    /// Zero also drops weak SVG entries. Live image handles remain valid.
+    pub fn set_budget(&mut self, bytes: usize) {
+        self.budget = bytes;
+        while self.used > bytes || (bytes == 0 && !self.entries.is_empty()) {
+            self.used -= self.entries.pop_front().unwrap().2;
+        }
+    }
     /// Return a shared image. Keys identify immutable resource versions.
     pub fn load(&mut self, key: &str, data: &[u8]) -> Result<Image, Error> {
-        if let Some(i) = self.entries.iter().position(|e| e.0 == key) {
+        if let Some(i) = self.entries.iter().rposition(|e| e.0 == key) {
             let entry = self.entries.remove(i).unwrap();
             let existing = match &entry.1 {
                 CachedImage::Bitmap(img) => Some(img.clone()),

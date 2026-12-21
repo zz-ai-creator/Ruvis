@@ -28,7 +28,7 @@ impl Node {
     pub(super) fn source_line_start(&self, index: usize) -> usize {
         self.inline_flow
             .as_deref()
-            .or(self.flow.as_ref())
+            .or(self.flow.as_deref())
             .and_then(|f| f.starts.get(index))
             .copied()
             .unwrap_or_else(|| {
@@ -48,7 +48,7 @@ impl Node {
         let [x, y] = self
             .inline_flow
             .as_deref()
-            .or(self.flow.as_ref())
+            .or(self.flow.as_deref())
             .and_then(|f| f.offsets.get(line))
             .copied()
             .unwrap_or_default();
@@ -100,7 +100,7 @@ impl Node {
         }
         let mut style = self.text_style.clone();
         style.line_height = style.line_height.map(|v| v * scale);
-        if let Some(flow) = self.inline_flow.as_deref().or(self.flow.as_ref()) {
+        if let Some(flow) = self.inline_flow.as_deref().or(self.flow.as_deref()) {
             style.wrap = false;
             style.align = TextAlign::Left;
             fonts.styled_runs(
@@ -426,7 +426,7 @@ impl Scene {
                 flow.shape(n, &mut self.fonts);
             }
             self.invalidate_style(Handle(self.id, key));
-            self.nodes.get_mut(&key).unwrap().flow = next;
+            self.nodes.get_mut(&key).unwrap().flow = next.map(Box::new);
             self.layout.mark_dirty(key).unwrap();
             changed = true;
         }

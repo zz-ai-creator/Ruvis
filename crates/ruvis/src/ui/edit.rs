@@ -708,7 +708,7 @@ impl Scene {
     fn mount_editor(&mut self, h: Handle, label: &str, editor: Editor) -> Result<(), Error> {
         self.control(h, label, Role::TextInput)?;
         self.wake_branch(h.1);
-        self.nodes.get_mut(&h.1).unwrap().editor = Some(editor);
+        self.nodes.get_mut(&h.1).unwrap().editor = Some(Box::new(editor));
         self.record(Event::SetText(h));
         self.refresh_field(h);
         Ok(())
@@ -859,7 +859,7 @@ impl Scene {
     /// Read the state of a mounted editor.
     pub fn editor(&self, h: Handle) -> Option<&Editor> {
         self.check(h).ok()?;
-        self.nodes[&h.1].editor.as_ref()
+        self.nodes[&h.1].editor.as_deref()
     }
     pub(super) fn refresh_field(&mut self, h: Handle) {
         if let Some(n) = self.nodes.get_mut(&h.1) {

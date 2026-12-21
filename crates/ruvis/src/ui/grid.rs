@@ -296,6 +296,7 @@ pub(super) struct Grid {
     selection: Option<GridRange>,
     keyboard: Option<(GridRange, GridRange)>,
     scroll: [f64; 2],
+    synced_view: Option<[f64; 2]>,
 }
 #[derive(Clone, Copy)]
 pub(super) enum Drag {
@@ -681,6 +682,7 @@ impl Scene {
                 selection: None,
                 keyboard: None,
                 scroll: [0.; 2],
+                synced_view: None,
             },
         );
         Ok(())
@@ -717,9 +719,14 @@ impl Scene {
         view: [f64; 2],
         scroll: [f64; 2],
     ) -> Result<bool, Error> {
+        let current = &self.grids[&h];
+        if current.synced_view == Some(view) && current.scroll == scroll {
+            return Ok(false);
+        }
         let mut g = self.grids.remove(&h).unwrap();
         g.scroll = scroll;
         let result = g.sync(self, h, view);
+        g.synced_view = result.as_ref().ok().map(|_| view);
         self.grids.insert(h, g);
         result
     }
@@ -733,6 +740,10 @@ impl Scene {
         if (0..2).any(|i| frozen[i] > g.config.axes[i].count) {
             return Err(Error::Invalid);
         }
+        if g.config.frozen == frozen {
+            return Ok(());
+        }
+        g.synced_view = None;
         g.config.frozen = frozen;
         self.invalidate_style(h);
         Ok(())
@@ -746,6 +757,10 @@ impl Scene {
         size: f64,
     ) -> Result<(), Error> {
         let g = self.grids.get_mut(&h).ok_or(Error::Invalid)?;
+        if g.config.axes.get(axis).and_then(|a| a.size(index)) == Some(size) {
+            return Ok(());
+        }
+        g.synced_view = None;
         g.config
             .axes
             .get_mut(axis)
