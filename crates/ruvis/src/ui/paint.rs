@@ -2714,8 +2714,8 @@ impl Fonts {
         } else {
             (buf, left, e.ink)
         };
-        // A stretched flex item centers its intrinsic line box after layout.
-        // Definite-height fields center the font box directly.
+        // Normal line-height and stretched fields center the line box first.
+        // Split odd leading toward the line bottom before snapping the baseline.
         let baseline_shift = if e.multi {
             0.
         } else {
@@ -2725,7 +2725,9 @@ impl Fonts {
                 .map_or(0., |(metrics, run)| {
                     let ascent = (metrics.max_ascent / scale).round();
                     let descent = (metrics.max_descent / scale).round();
-                    let baseline = if e.stretched && style.line_height.is_some() {
+                    let baseline = if (e.stretched && style.line_height.is_some())
+                        || (e.layout_padding && style.line_height.is_none())
+                    {
                         let height = line / scale;
                         (((pt + bottom) / scale - height) * 0.5 + 0.5).floor()
                             + ((height - ascent - descent) * 0.5).floor()
@@ -2791,7 +2793,7 @@ impl Fonts {
             && (alpha(bg) == 255 || e.deferred_lcd)
             && node.gradient.is_none()
             && !node.transformed
-            && ink.is_none_or(|v| alpha(v) == 255)
+            && (ink.is_none_or(|v| alpha(v) == 255) || text.is_empty())
             && let Some(clip) = Rect::new(
                 // Clip at snapped padding edges, independent of glyph phase.
                 (pl - e.phase[0] * scale).round() as i32,
@@ -2811,6 +2813,7 @@ impl Fonts {
                 && lcd::Layer::shape(
                     self,
                     &buf,
+                    ink.is_some_and(|v| alpha(v) < 255),
                     scale,
                     accent,
                     |_, y| (paint_left, y.round() + top + baseline_shift),
@@ -2822,7 +2825,8 @@ impl Fonts {
                         }
                     },
                 )
-                .is_some_and(|glyphs| {
+                .is_some_and(|mut glyphs| {
+                    glyphs.opacity = ink.map_or(255, alpha);
                     if e.deferred_lcd {
                         node.lcd_layer = Some(glyphs);
                         e.lcd_clip = Some(clip);

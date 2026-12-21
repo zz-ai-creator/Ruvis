@@ -157,3 +157,50 @@ fn wheel_policy_and_boundary_feedback() {
     s.wheel_xy(10, 10, 5., 35.);
     assert_eq!(s.scroll_range(a).unwrap().0, 15.);
 }
+
+#[cfg(windows)]
+#[test]
+fn normal_line_height_and_translucent_hint() {
+    let mut s = Scene::new(320, 160, 1.).unwrap();
+    let r = s.root();
+    let h = s
+        .append(
+            r,
+            Style {
+                size: Size {
+                    width: length(260.),
+                    height: length(68.),
+                },
+                padding: Rect::length(8.),
+                ..Default::default()
+            },
+            panel(0xffffff),
+        )
+        .unwrap();
+    s.text_field(h, "Field", "").unwrap();
+    s.set_editor_layout_padding(h, true).unwrap();
+    s.set_editor_font(h, 36., 700).unwrap();
+    s.set_editor_subpixel(h, true).unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            families: vec!["Arial".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_editor_placeholder(h, Some("MMMM".into()), Ink::Rgba(0x0000ff80))
+        .unwrap();
+    s.render().unwrap();
+    // Arial Bold, browser reference for the first diagonal and top row.
+    let sample = |x: usize, y: usize| s.pixels()[y * 320 + x];
+    assert_eq!(sample(20, 25), 0xfdfdff);
+    assert_eq!(sample(20, 27), 0xddddff);
+    let rows: Vec<_> = s
+        .pixels()
+        .chunks_exact(320)
+        .enumerate()
+        .filter_map(|(i, row)| row[20..120].iter().any(|&v| v != 0xffffff).then_some(i))
+        .collect();
+    assert_eq!(rows, (20..46).collect::<Vec<_>>());
+}

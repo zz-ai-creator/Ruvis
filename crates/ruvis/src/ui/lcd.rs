@@ -98,7 +98,7 @@ impl Cache {
 pub(super) struct Layer {
     pub width: Option<f32>,
     pub offset: [f32; 2],
-    opacity: u8,
+    pub(super) opacity: u8,
     samples: Vec<(i32, i32, [u8; 3])>,
     colors: Vec<(usize, u32)>,
     rules: Vec<([i32; 4], [u8; 4])>,
@@ -288,6 +288,7 @@ impl Layer {
         Self::shape(
             fonts,
             &buffer,
+            false,
             scale,
             accent,
             |row, y| {
@@ -311,6 +312,7 @@ impl Layer {
     pub fn shape(
         fonts: &mut paint::Fonts,
         buffer: &text::Buffer,
+        grayscale: bool,
         scale: f32,
         accent: u32,
         origin: impl Fn(usize, f32) -> (f32, f32),
@@ -351,7 +353,16 @@ impl Layer {
                     }
                     let x = g.x + (index % g.mask.width) as i32;
                     let y = g.y + (index / g.mask.width) as i32;
-                    samples.push((x, y, coverage.rgb(p, size)));
+                    // Transparent text uses one A8 sample. Average the raw
+                    // stripe mask before luminance transfer and opacity.
+                    let rgb = if grayscale {
+                        let [_, r, g, b] = color.to_be_bytes();
+                        let mean = (usize::from(p[0]) + usize::from(p[1]) + usize::from(p[2])) / 3;
+                        [text::mask_transfer([r, g, b])[mean]; 3]
+                    } else {
+                        coverage.rgb(p, size)
+                    };
+                    samples.push((x, y, rgb));
                     if samples.len() > 1_048_576 {
                         return None;
                     }
@@ -421,7 +432,7 @@ impl Layer {
                 + (x as i32 - origin[0]) as usize;
             if overlay.pixels()[i].alpha() != 255 {
                 let dst = &mut pixels[y * stride + x];
-                *dst = mix(*dst, color, rgb, 255);
+                *dst = mix(*dst, color, rgb, self.opacity);
             }
         });
     }
@@ -437,7 +448,7 @@ impl Layer {
             let over =
                 |c: u8, shift: u32| u32::from(c) + (((background >> shift) & 255) * a + 127) / 255;
             let dst = (over(px[0], 16) << 16) | (over(px[1], 8) << 8) | over(px[2], 0);
-            let [_, r, g, b] = mix(dst, color, rgb, 255).to_be_bytes();
+            let [_, r, g, b] = mix(dst, color, rgb, self.opacity).to_be_bytes();
             px.copy_from_slice(&[r, g, b, 255]);
         });
     }
