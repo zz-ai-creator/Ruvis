@@ -66,7 +66,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tools/window_start.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B tools/application_performance.py target/release/examples/settings.exe "$env:ADAPTER"
+          python -B tools/application_performance.py target/release/examples/settings.exe "$env:ADAPTER" --runtime
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -74,7 +74,7 @@ jobs:
           path: |
             renderer.log
             target/application-perf/*/*.log
-            target/application-perf/*/results.json
+            target/application-perf/*/*.json
             target/window-start/*/results.json
             target/window-start/*/*/*/*.log
             target/gpu-start/*/results.json

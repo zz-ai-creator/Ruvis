@@ -1,6 +1,6 @@
 use super::*;
 use taffy::{
-    Position,
+    Position, TraversePartialTree,
     style_helpers::{length, percent},
 };
 /// Keyboard movement within a vertical viewport.
@@ -86,6 +86,35 @@ enum RowTarget {
     Index(usize),
     Key(u64),
 }
+fn row_style(i: usize, height: f64) -> Style {
+    let mut style = Style {
+        position: Position::Absolute,
+        size: Size {
+            width: percent(1.),
+            height: length(height as f32),
+        },
+        ..Default::default()
+    };
+    style.inset.top = length((i as f64 * height) as f32);
+    style.inset.left = length(0.);
+    style
+}
+
+fn simple_label(n: &Node) -> bool {
+    matches!(n.visual, Visual::Text(..))
+        && !n.native
+        && n.editor.is_none()
+        && n.text_style == TextStyle::default()
+        && n.typography.is_none()
+        && n.runs.is_empty()
+        && n.text_insets == [0.; 3]
+        && n.selected_text.is_none()
+        && n.text_shadows.is_none()
+        && n.flow.is_none()
+        && n.inline_flow.is_none()
+        && n.surface_base.is_none()
+}
+
 struct List {
     count: usize,
     height: f64,
@@ -636,24 +665,82 @@ impl Scene {
                     self.remove(list.slots.pop().unwrap())?;
                     changed = true;
                 }
+                // Retain only rasters belonging to the new logical range.
+                // Slot handles, input state and callback order never rotate.
+                let mut changes = Vec::new();
+                let mut fixed = true;
                 for i in 0..n {
                     if i == list.slots.len() {
-                        let mut style = Style {
-                            position: Position::Absolute,
-                            size: Size {
-                                width: percent(1.),
-                                height: length(list.height as f32),
-                            },
-                            ..Default::default()
-                        };
-                        style.inset.top = length((i as f64 * list.height) as f32);
-                        style.inset.left = length(0.);
+                        let style = row_style(i, list.height);
                         list.slots
                             .push(self.append(h, style, (list.row)(first + i))?);
                         changed = true;
                     } else if first != list.first {
-                        self.apply(vec![Change::Visual(list.slots[i], (list.row)(first + i))])?;
+                        let slot = list.slots[i];
+                        let next = (list.row)(first + i);
+                        fixed &= simple_label(&self.nodes[&slot.1])
+                            && matches!(next, Visual::Text(..))
+                            && self.layout.style(slot.1).unwrap() == &row_style(i, list.height)
+                            && self.layout.child_count(slot.1) == 0;
+                        changes.push(Change::Visual(slot, next));
                         changed = true;
+                    }
+                }
+                if !changes.is_empty() {
+                    struct Raster {
+                        slot: Handle,
+                        pixels: Option<Pixmap>,
+                        #[cfg(windows)]
+                        lcd: Option<lcd::Layer>,
+                    }
+                    let mut carry = Vec::new();
+                    if fixed && first.abs_diff(list.first) < n {
+                        for (j, change) in changes.iter().enumerate() {
+                            let Change::Visual(slot, next) = change else {
+                                unreachable!()
+                            };
+                            let Some(old) = (first + j)
+                                .checked_sub(list.first)
+                                .and_then(|k| list.slots.get(k))
+                            else {
+                                continue;
+                            };
+                            let src = self.nodes.get_mut(&old.1).unwrap();
+                            if src.visual != *next || !simple_label(src) {
+                                continue;
+                            }
+                            #[cfg(not(windows))]
+                            if src.layer.is_none() {
+                                continue;
+                            }
+                            #[cfg(windows)]
+                            if src.layer.is_none() && src.lcd_layer.is_none() {
+                                continue;
+                            }
+                            carry.push(Raster {
+                                slot: *slot,
+                                pixels: if src.layer_density == 1 {
+                                    src.layer.take()
+                                } else {
+                                    None
+                                },
+                                #[cfg(windows)]
+                                lcd: src.lcd_layer.take(),
+                            });
+                        }
+                    }
+                    self.apply_changes(changes, fixed)?;
+                    for raster in carry {
+                        let node = self.nodes.get_mut(&raster.slot.1).unwrap();
+                        // Both paint paths revalidate extent and subpixel phase.
+                        if let Some(p) = raster.pixels {
+                            node.layer_density = 1;
+                            node.layer = Some(p);
+                        }
+                        #[cfg(windows)]
+                        if raster.lcd.is_some() {
+                            node.lcd_layer = raster.lcd;
+                        }
                     }
                 }
                 list.first = first;

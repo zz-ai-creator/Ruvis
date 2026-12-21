@@ -1,6 +1,6 @@
 # 应用启动与交互性能
 
-[English](application-performance.md) · [设备启动门禁](gpu-start.zh-CN.md)
+[English](application-performance.md) · [设备启动门禁](gpu-start.zh-CN.md) · [运行时性能](runtime-efficiency.zh-CN.md)
 
 ## 架构与实施顺序
 

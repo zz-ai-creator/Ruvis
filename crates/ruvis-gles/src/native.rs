@@ -51,6 +51,7 @@ type Size = [i32; 2];
 /// An event-thread renderer. Call begin before drawing each window, and
 /// finish presenting that window before switching to another context.
 pub struct Driver {
+    timers: std::collections::VecDeque<gl::NativeQuery>,
     cache: program_cache::Cache,
     gl: gl::Context,
     egl: egl::Context,
@@ -225,6 +226,7 @@ impl Driver {
             g.blend_func(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
             g.disable(gl::DITHER);
             Ok(Self {
+                timers: Default::default(),
                 egl,
                 gl: g,
                 cache,
@@ -736,7 +738,62 @@ impl Driver {
         }
         Ok(())
     }
+    /// Start an optional non-blocking device timer on the current context.
+    /// Pair an active query with end_timer before changing contexts.
+    pub fn start_timer(&mut self) -> (bool, Option<u32>) {
+        if !self
+            .gl
+            .supported_extensions()
+            .contains("GL_EXT_disjoint_timer_query")
+        {
+            return (false, None);
+        }
+        let mut sample = None;
+        // SAFETY: ES3 query entry points on the context made current by begin.
+        unsafe {
+            let g = &self.gl;
+            if g.get_parameter_i32(0x8FBB) != 0 {
+                // GPU_DISJOINT_EXT
+                for q in self.timers.drain(..) {
+                    g.delete_query(q);
+                }
+            }
+            while let Some(&q) = self.timers.front() {
+                if g.get_query_parameter_u32(q, gl::QUERY_RESULT_AVAILABLE) == 0 {
+                    break;
+                }
+                let ns = g.get_query_parameter_u32(q, gl::QUERY_RESULT);
+                if ns != u32::MAX {
+                    sample = Some(ns);
+                }
+                g.delete_query(q);
+                self.timers.pop_front();
+            }
+            if self.timers.len() < 4
+                && let Ok(q) = g.create_query()
+            {
+                g.begin_query(gl::TIME_ELAPSED, q);
+                self.timers.push_back(q);
+                return (true, sample);
+            }
+        }
+        (false, sample)
+    }
+    /// Finish the active timer without reading it back on this frame.
+    pub fn end_timer(&self) {
+        // SAFETY: paired with start_timer on the same current context.
+        unsafe { self.gl.end_query(gl::TIME_ELAPSED) }
+    }
+    /// Request interval zero or restore interval one on the current surface.
+    /// EGL may clamp the request.
+    pub fn set_immediate(&mut self, enabled: bool) -> Result<(), String> {
+        self.egl.interval(enabled)
+    }
     pub fn present(&mut self) -> Result<(), String> {
+        self.present_timed().map(|_| ())
+    }
+    /// Return wall time inside EGL separately from the framebuffer blit.
+    pub fn present_timed(&mut self) -> Result<std::time::Duration, String> {
         self.flush();
         let [w, h] = self.size;
         // SAFETY: both targets use the same extent and the default surface
@@ -752,7 +809,9 @@ impl Driver {
                 return Err(format!("GLES error {err:#x}"));
             }
         }
-        self.egl.swap(self.damage)
+        let now = std::time::Instant::now();
+        self.egl.swap(self.damage)?;
+        Ok(now.elapsed())
     }
 }
 

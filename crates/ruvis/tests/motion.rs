@@ -691,3 +691,75 @@ fn pointer_cancel_preserves_popup_and_its_keyboard_focus() {
     assert_eq!(s.focused(), Some(item));
     assert_eq!(s.dispatch(Input::Up(x + 1, y + 1)), None);
 }
+
+#[test]
+fn fixed_labels_rebind_without_measurement_or_stale_pixels() {
+    for scale in [1., 1.25, 2.] {
+        let make = || {
+            let mut s = Scene::new(420, 300, scale).unwrap();
+            s.set_render_timing(true);
+            let h = viewport(&mut s);
+            s.virtual_list(h, 1_000_000, 20., |i| {
+                Visual::Text(format!("Row {i}"), 14., 400, Ink::Rgb(0))
+            })
+            .unwrap();
+            s.render().unwrap();
+            (s, h)
+        };
+        let (mut s, h) = make();
+        let slots = s.virtual_rows(h).unwrap().1.to_vec();
+        for offset in [20., 40., 21., 0., 16000000., 15999980.] {
+            s.scroll_to(h, offset).unwrap();
+            let stats = s.render().unwrap();
+            assert_eq!((stats.layout_passes, stats.measurements), (0, 0));
+            if offset == 20. {
+                assert!(stats.rasterized <= 1, "{}", stats.rasterized);
+            }
+            assert_eq!(s.virtual_rows(h).unwrap().1, slots);
+            let (mut other, v) = make();
+            other.scroll_to(v, offset).unwrap();
+            other.render().unwrap();
+            assert!(s.pixels() == other.pixels());
+        }
+        s.apply(vec![Change::Layout(slots[0], Box::new(fixed(90., 20.)))])
+            .unwrap();
+        s.render().unwrap();
+        s.scroll_to(h, 100.).unwrap();
+        assert!(s.render().unwrap().layout_passes > 0);
+    }
+}
+
+#[test]
+#[ignore = "Long-running release validation of the fixed-row pool"]
+fn fixed_label_soak() {
+    let mut s = Scene::new(420, 300, 1.25).unwrap();
+    let h = viewport(&mut s);
+    s.set_render_timing(true);
+    s.virtual_list(h, 1_000_000, 20., |i| {
+        Visual::Text(format!("Record {i}"), 14., 400, Ink::Rgb(0))
+    })
+    .unwrap();
+    s.render().unwrap();
+    let baseline = s.pixels().to_vec();
+    let slots = s.virtual_rows(h).unwrap().1.to_vec();
+    let mut peak = 0;
+    for cycle in 0..100 {
+        for i in (1..=100).chain((0..100).rev()) {
+            s.scroll_to(h, 20. * f64::from(i)).unwrap();
+            let stats = s.render().unwrap();
+            assert_eq!((stats.layout_passes, stats.measurements), (0, 0));
+            assert!(stats.rasterized <= 2);
+            assert_eq!(s.virtual_rows(h).unwrap().1, slots);
+            peak = peak.max(s.pixel_bytes());
+        }
+        assert!(s.pixels() == baseline);
+        if cycle % 20 == 0 {
+            println!(
+                "cycle {cycle} bytes {} peak {peak} caches {:?}",
+                s.pixel_bytes(),
+                s.text_cache_entries()
+            );
+        }
+    }
+    println!("final bytes {} peak {peak}", s.pixel_bytes());
+}

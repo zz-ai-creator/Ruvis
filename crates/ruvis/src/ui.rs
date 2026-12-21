@@ -282,6 +282,12 @@ pub struct Draw {
 /// Work performed in the most recent frame.
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Queue to draw entry, excluding frame work.
+    pub queue_time: Option<std::time::Duration>,
+    /// Host time inside EGL swap or partial post, included in swap_time.
+    pub egl_time: std::time::Duration,
+    /// Latest available previous device sample in nanoseconds, when enabled.
+    pub device_ns: Option<u32>,
     /// Time waiting for font discovery or cloning its result, within frame work.
     pub font_wait: std::time::Duration,
     /// Desktop time inside the successful present or swap call.
@@ -772,6 +778,8 @@ pub struct Scene {
     angle_prewarm: bool,
     #[cfg(all(windows, feature = "gles"))]
     progressive: bool,
+    #[cfg(all(windows, feature = "gles"))]
+    immediate: bool,
     #[cfg(all(
         feature = "gles",
         any(windows, target_os = "macos", target_os = "linux")
@@ -865,6 +873,8 @@ impl Scene {
             angle_prewarm: true,
             #[cfg(all(windows, feature = "gles"))]
             progressive: false,
+            #[cfg(all(windows, feature = "gles"))]
+            immediate: false,
             #[cfg(all(
                 feature = "gles",
                 any(windows, target_os = "macos", target_os = "linux")
@@ -1109,6 +1119,10 @@ impl Scene {
     }
     /// Validate the complete batch before applying any writes. Later writes win.
     pub fn apply(&mut self, changes: Vec<Change>) -> Result<(), Error> {
+        self.apply_changes(changes, false)
+    }
+
+    fn apply_changes(&mut self, changes: Vec<Change>, fixed_row: bool) -> Result<(), Error> {
         for op in &changes {
             match op {
                 Change::Visual(h, v) => {
@@ -1181,7 +1195,10 @@ impl Scene {
                     {
                         n.flow = None;
                         n.intrinsic = None;
-                        self.layout.mark_dirty(h.1).unwrap();
+                        // Absolute generated rows have no baseline contribution.
+                        if !fixed_row {
+                            self.layout.mark_dirty(h.1).unwrap();
+                        }
                         self.dirty = true;
                     }
                     if !matches!((&n.visual, &v), (Visual::Text(a,..), Visual::Text(b,..)) if a == b)

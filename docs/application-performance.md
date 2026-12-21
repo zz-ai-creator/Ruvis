@@ -1,6 +1,6 @@
 # Application startup and interaction performance
 
-[简体中文](application-performance.zh-CN.md) · [Device gates](gpu-start.md)
+[简体中文](application-performance.zh-CN.md) · [Device gates](gpu-start.md) · [Runtime efficiency](runtime-efficiency.md)
 
 ## Architecture and implementation order
 

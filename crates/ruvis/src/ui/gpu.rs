@@ -149,6 +149,13 @@ impl Scene {
         self.angle
             .then_some((self.angle_adapter, self.native_effects, self.angle_prewarm))
     }
+    /// Request interval-zero swaps on Windows. May tear or be clamped by EGL.
+    /// Default synchronized presentation resumes on the next draw when disabled.
+    #[cfg(windows)]
+    pub fn set_immediate_present(&mut self, enabled: bool) {
+        self.immediate = enabled;
+    }
+
     /// Allow interactive software frames during initial ANGLE preparation.
     /// Off by default. Hardware texture registrations always wait for ANGLE.
     #[cfg(windows)]
@@ -265,7 +272,14 @@ impl Slot {
                 .and_then(|_| {
                     #[cfg(all(feature = "texture-d3d11", windows))]
                     scene.sync_textures(&mut gpu.driver)?;
-                    let mut stats = scene
+                    #[cfg(windows)]
+                    gpu.driver.set_immediate(scene.immediate)?;
+                    let (timing, previous) = if scene.render_timing {
+                        gpu.driver.start_timer()
+                    } else {
+                        (false, None)
+                    };
+                    let result = scene
                         .render_to(|s, parts, stats| {
                             unsupported = s.list.iter().any(|d| s.unsupported_transform(d));
                             if unsupported {
@@ -273,7 +287,17 @@ impl Slot {
                             }
                             s.dispatch_frame(gpu, parts, stats)
                         })
-                        .map_err(|_| "Unsupported scene or GPU resource limit".to_string())?;
+                        .map_err(|_| "Unsupported scene or GPU resource limit".to_string());
+                    if timing {
+                        // Include the final queued instance batch. The blit and
+                        // compositor wait remain outside the device sample.
+                        if result.is_ok() {
+                            gpu.driver.flush();
+                        }
+                        gpu.driver.end_timer();
+                    }
+                    let mut stats = result?;
+                    stats.device_ns = previous;
                     if scene.readback {
                         gpu.driver.read_rgb(&mut scene.pixels)?;
                         stats.gpu_readback_bytes = scene.pixels.len() * 4;
@@ -284,7 +308,7 @@ impl Slot {
                         return Err("Injected swap failure".into());
                     }
                     let swap = std::time::Instant::now();
-                    gpu.driver.present()?;
+                    stats.egl_time = gpu.driver.present_timed()?;
                     stats.swap_time = swap.elapsed();
                     [stats.program_hits, stats.program_links] = gpu.driver.program_counts();
                     stats.gpu_renderer = Some(gpu.driver.renderer.clone());
@@ -352,6 +376,7 @@ struct Atlas {
     budget: GpuBudget,
     mirrors: Mirrors,
     frame: u64,
+    idle_frames: u8,
     programs: std::collections::VecDeque<(Resource, Arc<Vec<u8>>)>,
     side: i32,
     slots: HashMap<Resource, Entry>,
@@ -360,8 +385,18 @@ struct Atlas {
     row: i32,
 }
 impl Atlas {
+    // Count actual submissions only. Keep active shelves intact and never
+    // retire storage while the current batch can still reference it.
+    fn retire_idle(&mut self) -> bool {
+        if self.side <= 512 {
+            return false;
+        }
+        self.idle_frames += 1;
+        self.idle_frames > 120
+    }
     fn lookup(&mut self, key: &Resource) -> Option<&Entry> {
         let entry = self.slots.get_mut(key)?;
+        self.idle_frames = 0;
         entry.used = self.frame;
         Some(entry)
     }
@@ -601,6 +636,7 @@ impl Graphics {
             size,
             offset,
         };
+        self.atlas.idle_frames = 0;
         self.atlas.slots.insert(key, entry);
         stats.gpu_uploads += 1;
         stats.gpu_upload_bytes += data.len();
@@ -1356,7 +1392,7 @@ impl Backend for Graphics {
     fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
         self.driver.scratch_limit(s.gpu_budget.isolation_bytes);
         self.multiscale = s.multiscale;
-        if self.atlas.budget != s.gpu_budget {
+        if self.atlas.budget != s.gpu_budget || self.atlas.retire_idle() {
             self.atlas = Atlas {
                 budget: s.gpu_budget,
                 ..Default::default()
@@ -2636,4 +2672,34 @@ fn atlas_eviction_preserves_live_entries_and_invalidates_program_aliases() {
     assert!(a.program_key(3, &[2]) == Resource::Canvas(3));
     assert!(a.evict([4, 1]).is_none());
     assert!(a.program_key(3, &[1]) == Resource::Canvas(1));
+}
+
+#[test]
+fn idle_atlas_keeps_small_shelves_and_respects_recent_use() {
+    let mut atlas = Atlas {
+        side: 1024,
+        ..Default::default()
+    };
+    let key = Resource::Canvas(9);
+    atlas.slots.insert(
+        key,
+        Entry {
+            used: 0,
+            pos: [0; 2],
+            size: [1; 2],
+            offset: [0; 2],
+        },
+    );
+    for _ in 0..120 {
+        assert!(!atlas.retire_idle());
+    }
+    assert!(atlas.lookup(&key).is_some());
+    for _ in 0..120 {
+        assert!(!atlas.retire_idle());
+    }
+    assert!(atlas.retire_idle());
+    atlas.side = 512;
+    for _ in 0..300 {
+        assert!(!atlas.retire_idle());
+    }
 }

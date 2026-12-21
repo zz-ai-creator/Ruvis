@@ -23,6 +23,14 @@ impl Backend for Software {
         scene: &mut Scene,
         stats: &mut Stats,
     ) -> Result<(), Error> {
+        // Retire a large backdrop after two seconds of active 60 Hz
+        // rendering without a snapshot. Idle scenes do not schedule work.
+        if self.scratch.capacity() >= 256 * 1024 {
+            self.scratch_idle = self.scratch_idle.saturating_add(1);
+            if self.scratch_idle >= 120 {
+                self.scratch = Vec::new();
+            }
+        }
         if let Some(slide) = scene.damage.motion.take()
             && frame.regions == [slide.viewport]
             && scene.try_slide(frame.commands, &slide, stats, self)?
@@ -89,6 +97,7 @@ pub(super) struct Software {
     layers: VecDeque<(Key, Box<[u32]>)>,
     used: usize,
     scratch: Vec<u32>,
+    scratch_idle: u8,
     limit: usize,
 }
 impl Default for Software {
@@ -97,6 +106,7 @@ impl Default for Software {
             layers: VecDeque::new(),
             used: 0,
             scratch: Vec::new(),
+            scratch_idle: 0,
             limit: 4 * 1024 * 1024,
         }
     }
@@ -119,6 +129,7 @@ impl Software {
         }
     }
     pub fn snapshot(&mut self, count: usize, stats: &mut Stats) -> Vec<u32> {
+        self.scratch_idle = 0;
         if self.scratch.capacity() >= count {
             stats.backdrop_hits += 1;
             std::mem::take(&mut self.scratch)
@@ -164,6 +175,37 @@ impl Software {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backdrop_capacity_retires_after_idle_frames() {
+        let mut scene = Scene::new(4, 4, 1.).unwrap();
+        let mut backend = Software::default();
+        let mut stats = scene.render().unwrap();
+        backend.recycle(Vec::with_capacity(262144));
+        for _ in 0..119 {
+            backend
+                .submit(
+                    Frame {
+                        commands: &[],
+                        regions: &[],
+                    },
+                    &mut scene,
+                    &mut stats,
+                )
+                .unwrap();
+        }
+        assert!(backend.bytes() >= 1048576);
+        backend
+            .submit(
+                Frame {
+                    commands: &[],
+                    regions: &[],
+                },
+                &mut scene,
+                &mut stats,
+            )
+            .unwrap();
+        assert_eq!(backend.bytes(), 0);
+    }
     #[test]
     fn failed_backend_preserves_commands_and_can_retry() {
         struct Reject;

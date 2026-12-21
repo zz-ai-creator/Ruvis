@@ -227,7 +227,8 @@ pub(super) fn prepare_display(
     effects: bool,
 ) -> Result<(PreparedDisplay, [usize; 2]), String> {
     let mut driver = super::Driver::offscreen(adapter)?;
-    driver.begin([1, 1])?;
+    // open() already bound the surfaceless context. Only compile programs:
+    // no retained frame storage or viewport is needed for this handoff.
     if effects {
         driver.enable_effects()?;
     }
@@ -247,6 +248,7 @@ pub(super) fn prepare_display(
 
 pub struct Context {
     pub partial: bool,
+    immediate: bool,
     d: Rc<Display>,
     pub window: Option<Arc<Window>>,
     context: Handle,
@@ -290,6 +292,7 @@ impl Context {
             }
             let mut c = Self {
                 partial: false,
+                immediate: false,
                 d,
                 window,
                 context,
@@ -333,6 +336,7 @@ impl Context {
                 && (self.size != size || self.surface.is_null())
             {
                 self.release();
+                self.immediate = false;
                 let native = match window.window_handle().map_err(|e| e.to_string())?.as_raw() {
                     #[cfg(windows)]
                     RawWindowHandle::Win32(h) => h.hwnd.get() as Handle,
@@ -386,6 +390,26 @@ impl Context {
                 "make current",
             )
         }
+    }
+    pub fn interval(&mut self, immediate: bool) -> Result<(), String> {
+        if self.immediate == immediate {
+            return Ok(());
+        }
+        if self.window.is_none() {
+            return Err("No presentation surface".into());
+        }
+        // SAFETY: bind made this window surface current on this thread.
+        unsafe {
+            check(
+                proc!(self.d.egl,b"eglSwapInterval",(Handle,i32)->Bool)(
+                    self.d.raw,
+                    i32::from(!immediate),
+                ),
+                "set swap interval",
+            )?;
+        }
+        self.immediate = immediate;
+        Ok(())
     }
     pub fn swap(&self, damage: Option<[i32; 4]>) -> Result<(), String> {
         let Some(window) = &self.window else {

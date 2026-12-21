@@ -17,6 +17,7 @@ p.add_argument("adapters", nargs="+", type=int)
 p.add_argument("--chrome")
 p.add_argument("--rounds", type=int, default=5)
 p.add_argument("--targets", action="store_true")
+p.add_argument("--runtime", action="store_true", help="include interval-zero and fixed-list checks")
 args = p.parse_args()
 if not __debug__:
     raise RuntimeError("Run without Python -O")
@@ -53,6 +54,9 @@ def run(mode, adapter, i, verify=False):
     assert first.startswith("first ") and ready.startswith("ready ")
     assert end.startswith("end 3840 ") and 0 < int(end.split()[2]) < 100
     assert all(s.startswith("sample ") for s in samples) and len(samples) == 120
+    if args.runtime:
+        assert all(len(s.split()) == 15 and s.split()[6:8] == ["0", "0"] for s in samples)
+        assert all(int(s.split()[13]) <= 1 for s in samples)
     if mode != "software":
         renderer = ready.split(" ",4)[4]
         assert "ANGLE" in renderer and not re.search("swiftshader|llvmpipe|warp|software|Microsoft Basic", renderer, re.I)
@@ -113,10 +117,31 @@ for i in range(args.rounds):
     for adapter in args.adapters:
         for mode in (["progressive", "gpu"] if i % 2 else ["gpu", "progressive"]):
             run(mode, adapter, i)
+        if args.runtime:
+            run("immediate", adapter, i)
 for adapter in args.adapters:
-    assert run("gpu", adapter, "verify", True) == run("progressive", adapter, "verify", True)
+    reference = run("gpu", adapter, "verify", True)
+    assert reference == run("progressive", adapter, "verify", True)
+    if args.runtime:
+        assert reference == run("immediate", adapter, "verify", True)
 if args.chrome:
     web()
+if args.runtime:
+    stages = {}
+    for key in rows:
+        if key.startswith("web"):
+            continue
+        samples = []
+        for i in range(args.rounds):
+            lines = (out / f"{key}-{i}.log").read_text().splitlines()
+            samples.extend([list(map(int, s.split()[1:])) for s in lines if s.startswith("sample ")][20:])
+        data = {}
+        for label, index in [("queue_us", 9), ("egl_us", 10), ("device_ns", 11), ("rasterized", 12),
+                             ("resident_bytes", 13), ("upload_bytes", 8), ("paint_us", 3)]:
+            values = [s[index] for s in samples if s[index] >= 0]
+            data[label] = dict(median=statistics.median(values), peak=max(values), count=len(values)) if values else None
+        stages[key] = data
+    (out / "stages.json").write_text(json.dumps(stages, indent=2))
 summary = {k: list(map(statistics.median, zip(*v))) for k, v in rows.items()}
 (out / "results.json").write_text(json.dumps(dict(ms=summary, rounds=rows, adapters=renderers, provisional=provisional), indent=2))
 print(summary)

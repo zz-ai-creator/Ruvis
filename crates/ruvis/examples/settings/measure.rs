@@ -131,6 +131,7 @@ pub(super) fn application(start: Instant) {
     scene.set_angle_readback(gpu && verify.is_some());
     scene.set_angle_adapter(Some(std::env::args().nth(3).unwrap().parse().unwrap()));
     scene.set_progressive_start(mode == "progressive");
+    scene.set_immediate_present(mode == "immediate");
     let mut clicked = false;
     let mut ready = false;
     let mut sent = 0;
@@ -197,7 +198,7 @@ pub(super) fn application(start: Instant) {
                 assert!(offset > previous);
                 previous = offset;
                 println!(
-                    "sample {} {} {} {} {} {} {} {} {}",
+                    "sample {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                     st.queued_latency.unwrap().as_micros(),
                     st.present_time.unwrap().as_micros(),
                     st.layout_time.as_micros(),
@@ -206,7 +207,12 @@ pub(super) fn application(start: Instant) {
                     st.layout_passes,
                     st.measurements,
                     st.gpu_atlas_bytes,
-                    st.gpu_upload_bytes
+                    st.gpu_upload_bytes,
+                    st.queue_time.unwrap().as_micros(),
+                    st.egl_time.as_micros(),
+                    st.device_ns.map_or(-1, i64::from),
+                    st.rasterized,
+                    st.gpu_resident_bytes
                 );
             }
             if sent == 120 {

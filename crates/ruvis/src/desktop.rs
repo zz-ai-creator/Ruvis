@@ -603,6 +603,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         }
         let end = Instant::now();
         self.gate.presented(end);
+        stats.queue_time = self.queued.map(|t| started.saturating_duration_since(t));
         stats.present_time = Some(end - started);
         stats.queued_latency = self.queued.take().map(|t| end.saturating_duration_since(t));
         #[cfg(feature = "accessibility")]

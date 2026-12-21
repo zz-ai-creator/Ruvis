@@ -2453,6 +2453,19 @@ impl Scene {
                 };
                 for y in t..b {
                     let (a, z) = if let Some((a, z)) = band {
+                        // Between the corner bands a borderless convex box
+                        // covers the full clipped scanline, including both ends.
+                        let [x0, y0, x1, y1] = local.edges();
+                        if stroke == 0.
+                            && l >= x0
+                            && r <= x1
+                            && (y - y0).min(y1 - y - 1) as f32 >= radii[0]
+                        {
+                            let row = y as usize * stride;
+                            self.pixels[row + l as usize..row + r as usize]
+                                .fill(solid(ink, accent));
+                            continue;
+                        }
                         let px = a as f32 + 0.5;
                         let py = y as f32 + 0.5;
                         let d = distance(local, radii, px, py);
@@ -2744,20 +2757,31 @@ impl Scene {
                 let start = j.abs_diff(y) as usize * w as usize + left.abs_diff(x) as usize;
                 let offset = j as usize * stride;
                 let dst = &mut self.pixels[offset + left as usize..offset + right as usize];
-                for (to, p) in dst.iter_mut().zip(&layer[start..]) {
-                    if p.alpha() == 0 {
+                // A premultiplied transparent texel is all zeros. Skip entire
+                // transparent spans before entering the scalar blend loop.
+                let len = dst.len().min(layer.len() - start);
+                for (index, block) in dst[..len].chunks_mut(32).enumerate() {
+                    let pos = start + index * 32;
+                    if block.len() == 32 && pixmap.data()[pos * 4..pos * 4 + 128] == [0u8; 128] {
                         continue;
                     }
-                    if p.alpha() == 255 {
-                        *to = (u32::from(p.red()) << 16)
-                            | (u32::from(p.green()) << 8)
-                            | u32::from(p.blue());
-                        continue;
+                    for (to, p) in block.iter_mut().zip(&layer[pos..]) {
+                        if p.alpha() == 0 {
+                            continue;
+                        }
+                        if p.alpha() == 255 {
+                            *to = (u32::from(p.red()) << 16)
+                                | (u32::from(p.green()) << 8)
+                                | u32::from(p.blue());
+                            continue;
+                        }
+                        let a = 255 - u32::from(p.alpha());
+                        let mix = |c: u8, shift: u32| {
+                            u32::from(c) + (((*to >> shift) & 255) * a + 127) / 255
+                        };
+                        *to =
+                            (mix(p.red(), 16) << 16) | (mix(p.green(), 8) << 8) | mix(p.blue(), 0);
                     }
-                    let a = 255 - u32::from(p.alpha());
-                    let mix =
-                        |c: u8, shift: u32| u32::from(c) + (((*to >> shift) & 255) * a + 127) / 255;
-                    *to = (mix(p.red(), 16) << 16) | (mix(p.green(), 8) << 8) | mix(p.blue(), 0);
                 }
             }
             #[cfg(windows)]
