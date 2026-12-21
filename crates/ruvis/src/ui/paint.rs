@@ -2066,12 +2066,17 @@ impl Scene {
                                 );
                                 continue;
                             }
-                            let d = distance(
-                                local,
-                                radii,
+                            let spread = sh.spread * self.scale;
+                            let [a, b, c, e] = local.edges().map(|v| v as f32);
+                            if a - spread >= c + spread || b - spread >= e + spread {
+                                continue;
+                            }
+                            let d = distance_edges(
+                                [a - spread, b - spread, c + spread, e + spread],
+                                radii.map(|v| if v == 0. { 0. } else { (v + spread).max(0.) }),
                                 px - sh.x * self.scale,
                                 py - sh.y * self.scale,
-                            ) - sh.spread * self.scale;
+                            );
                             let a = profile.as_ref().map_or_else(
                                 || shadow_coverage(d, sh.blur * self.scale),
                                 |p| p.coverage(d),
@@ -2104,12 +2109,13 @@ impl Scene {
             let text_border = n.text_border();
             let panel = match n.visual {
                 Visual::Panel(ink, radius) => Some((ink, radius)),
-                _ if text_border => Some((Ink::Rgba(0), 0.)),
+                _ if text_border => Some((n.text_background.unwrap_or(Ink::Rgba(0)), 0.)),
                 _ => None,
             };
             if let Some((ink, radius)) = panel
                 && !n.native
                 && (radius > 0.
+                    || text_border
                     || single
                     || n.editor.is_some()
                     || n.border_colors.is_some()
@@ -2118,7 +2124,7 @@ impl Scene {
                     || transformed
                     || n.gradient.is_some())
             {
-                let [l, t, r, b] = clip.edges();
+                let [l, t, r, b] = clip.intersection(cmd.bounds).map_or([0; 4], |v| v.edges());
                 let radii = if n.decoration.radii == [0.; 4] {
                     [radius * self.scale; 4]
                 } else {

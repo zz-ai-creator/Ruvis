@@ -706,7 +706,9 @@ void main(){
         return;
     }
     if(mode.x==2.) {
-        float a=shadowCoverage(distanceToBox(pixel-data.xy)-data.w,data.z);
+        vec4 expanded=box+vec4(-data.ww,data.ww);
+        vec4 corners=mix(vec4(0.),max(vec4(0.),radii+data.w),greaterThan(radii,vec4(0.)));
+        float a=any(greaterThanEqual(expanded.xy,expanded.zw)) ? 0. : shadowCoverage(distanceToEdges(pixel-data.xy,expanded,corners),data.z);
         color=d<0.?vec4(0.):c0*a*opacity;
         return;
     }

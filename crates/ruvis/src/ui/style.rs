@@ -7,7 +7,9 @@ pub(super) const FOCUS_EXTENT: f32 = FOCUS_WIDTH + 1.;
 impl Node {
     pub(super) fn text_border(&self) -> bool {
         matches!(self.visual, Visual::Text(..))
-            && (self.border_colors.is_some() || self.decoration.border.is_some())
+            && (self.text_background.is_some()
+                || self.border_colors.is_some()
+                || self.decoration.border.is_some())
     }
 }
 
@@ -244,12 +246,39 @@ impl Shadow {
     }
 }
 impl Scene {
+    /// Override inherited visibility without changing layout. Visible children can opt back in.
+    pub fn set_visibility(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].visibility != value {
+            self.nodes.get_mut(&h.1).unwrap().visibility = value;
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
+    /// Fill the text border box behind the glyphs without affecting text metrics.
+    pub fn set_text_background(&mut self, h: Handle, ink: Option<Ink>) -> Result<(), Error> {
+        self.check(h)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if ink.is_some() && !matches!(n.visual, Visual::Text(..)) {
+            return Err(Error::Invalid);
+        }
+        if n.text_background != ink {
+            n.text_background = ink;
+            self.invalidate_paint(h);
+        }
+        Ok(())
+    }
     pub(super) fn hidden(&self, h: Handle) -> bool {
         if self.check(h).is_err() {
             return true;
         }
         let mut id = Some(h.1);
+        let mut visibility = None;
         while let Some(k) = id {
+            visibility = visibility.or(self.nodes[&k].visibility);
+            if visibility == Some(false) {
+                return true;
+            }
             if self.layout.style(k).unwrap().display == taffy::Display::None {
                 return true;
             }

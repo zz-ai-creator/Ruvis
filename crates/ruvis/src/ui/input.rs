@@ -390,7 +390,7 @@ impl Scene {
     }
     /// True for invalid handles and nodes hidden by their own or an ancestor's flag.
     pub fn accessibility_hidden(&self, h: Handle) -> bool {
-        if self.check(h).is_err() {
+        if self.hidden(h) {
             return true;
         }
         let mut id = Some(h.1);
@@ -934,7 +934,7 @@ impl Scene {
         self.input_scope(h)
             && (!self.nodes[&h.1].disabled || self.focusable_disabled(h))
             && !self.hidden(h)
-            && self.bounds(h).ok().flatten().is_some()
+            && (self.bounds(h).ok().flatten().is_some() || self.navigation.contains(&h))
     }
     /// Abandon native pointer defaults after a vetoed release. This does not
     /// dismiss an overlay, cancel IME, or affect other preview pointers.
@@ -1026,13 +1026,20 @@ impl Scene {
     pub fn focus_first_descendant(&mut self, root: Handle) -> Result<Option<Handle>, Error> {
         self.check(root)?;
         self.resolve_layout(&mut Stats::default())?;
-        let Some(index) = self.list.iter().position(|d| d.node == root) else {
-            return Ok(None);
-        };
-        let end = self.nodes[&root.1].end;
-        let first = self.list[index + 1..end]
+        let first = self
+            .navigation
             .iter()
-            .map(|d| d.node)
+            .copied()
+            .filter(|&h| {
+                let mut parent = self.layout.parent(h.1);
+                while let Some(k) = parent {
+                    if k == root.1 {
+                        return true;
+                    }
+                    parent = self.layout.parent(k);
+                }
+                false
+            })
             .find(|&h| self.sequential(h) && !self.nodes[&h.1].disabled);
         if let Some(h) = first {
             self.focus_preserving_modality(h)?;
@@ -1113,14 +1120,14 @@ impl Scene {
         }
         if self.focused() == Some(h) {
             let next = self
-                .list
+                .navigation
                 .iter()
+                .copied()
                 .cycle()
-                .take(self.list.len() * 2)
-                .skip_while(|d| d.node != h)
-                .take(self.list.len())
-                .find(|d| self.sequential(d.node))
-                .map(|d| d.node);
+                .take(self.navigation.len() * 2)
+                .skip_while(|&d| d != h)
+                .take(self.navigation.len())
+                .find(|&d| self.sequential(d));
             self.focus_control(next);
         }
     }
@@ -1135,10 +1142,10 @@ impl Scene {
             || (self.popup.iter().any(|p| p.modal) && self.focused().is_none())
         {
             let first = self
-                .list
+                .navigation
                 .iter()
-                .find(|d| self.sequential(d.node))
-                .map(|d| d.node);
+                .copied()
+                .find(|&d| self.sequential(d));
             self.focus_control(first);
         }
     }
@@ -1469,11 +1476,11 @@ impl Scene {
             }
             Input::Tab(reverse) => {
                 self.capture_control(None);
-                let n = self.list.len();
+                let n = self.navigation.len();
                 let current = self
-                    .list
+                    .navigation
                     .iter()
-                    .position(|d| Some(d.node) == self.focused());
+                    .position(|&h| Some(h) == self.focused());
                 let start = current.unwrap_or(if reverse { 0 } else { n.saturating_sub(1) });
                 self.input.tab_exit = None;
                 let policy = if self.popup.iter().any(|p| p.modal) {
@@ -1498,7 +1505,7 @@ impl Scene {
                         } else {
                             (start + offset) % n
                         };
-                        self.list[i].node
+                        self.navigation[i]
                     })
                     .find(|&h| self.sequential(h));
                 if let Some(target) = target {

@@ -891,7 +891,7 @@ impl Graphics {
             self.driver.add(q)
         };
         if n.text_border() && !n.native {
-            panel(&Ink::Rgba(0), &0.);
+            panel(&n.text_background.unwrap_or(Ink::Rgba(0)), &0.);
         }
         match &n.visual {
             // A raster-only packet must blend in its transparent tile before

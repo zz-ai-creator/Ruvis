@@ -461,6 +461,9 @@ struct Node {
     visible_axes: [bool; 2],
     selected_text: Option<std::ops::Range<usize>>,
     text_insets: [f32; 3],
+    text_background: Option<Ink>,
+    visibility: Option<bool>,
+    visible: bool,
     border_colors: Option<[Ink; 4]>,
     invalid: bool,
     editor: Option<Editor>,
@@ -646,6 +649,9 @@ impl Node {
             visible_axes: [false; 2],
             selected_text: None,
             text_insets: [0.; 3],
+            text_background: None,
+            visibility: None,
+            visible: true,
             border_colors: None,
             invalid: false,
             grid_box: None,
@@ -705,6 +711,7 @@ pub struct Scene {
     layout: TaffyTree<()>,
     nodes: HashMap<NodeId, Node>,
     list: Vec<Draw>,
+    navigation: Vec<Handle>,
     width: u32,
     height: u32,
     layout_scale: f32,
@@ -788,6 +795,7 @@ impl Scene {
             layout,
             nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
             list: Vec::new(),
+            navigation: Vec::new(),
             width: 0,
             height: 0,
             layout_scale: 1.,
@@ -1037,6 +1045,7 @@ impl Scene {
         }
         if self.active_hint() == Some(h) {
             self.hint = None;
+            self.navigation.retain(|h| self.nodes.contains_key(&h.1));
             self.list.retain(|d| self.nodes.contains_key(&d.node.1));
             if let Some(closed) = &mut self.hint_closed {
                 closed(h);
@@ -1432,8 +1441,14 @@ impl Scene {
                     clip,
                 })
             });
+        let visible = self.nodes[&key]
+            .visibility
+            .unwrap_or_else(|| p.is_none_or(|a| a.visible));
+        let geometry_draw = draw;
+        let draw = draw.filter(|_| visible);
         let focused = self.focused() == Some(Handle(self.id, key));
         let n = self.nodes.get_mut(&key).unwrap();
+        n.visible = visible;
         if let Some(e) = &mut n.editor {
             let pad = l.padding;
             let border = l.border;
@@ -1600,6 +1615,14 @@ impl Scene {
         }
         if let Some(d) = draw {
             self.list.push(d);
+            self.navigation.push(d.node);
+        } else if visible
+            && inverse.is_some()
+            && parent.is_some()
+            && (l.size.width == 0. || l.size.height == 0.)
+            && self.layout.style(key).unwrap().display != taffy::Display::None
+        {
+            self.navigation.push(Handle(self.id, key));
         }
         // Reserve the same gutter for child paint and hit testing as for layout.
         let axes = self.nodes[&key].visible_axes;
@@ -1635,7 +1658,7 @@ impl Scene {
                 Rect::new(x.0, y.0, x.1, y.1)?.intersection(parent)
             })
         } else {
-            draw.and_then(|d| {
+            geometry_draw.and_then(|d| {
                 let gutter = l.scrollbar_size;
                 if gutter.width == 0.
                     && gutter.height == 0.
@@ -2009,6 +2032,7 @@ impl Scene {
                 let phase = self.render_timing.then(std::time::Instant::now);
                 let motion = self.damage.motion.take();
                 self.list.clear();
+                self.navigation.clear();
                 self.collect(
                     self.root,
                     0.,
@@ -2038,6 +2062,7 @@ impl Scene {
             {
                 let h = self.popup[i].root;
                 self.remove(h)?;
+                self.navigation.retain(|h| self.nodes.contains_key(&h.1));
                 self.list.retain(|d| self.nodes.contains_key(&d.node.1));
             }
             if self

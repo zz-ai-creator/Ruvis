@@ -227,6 +227,9 @@ impl Scene {
             let mut bg = Pixmap::new(w, h).ok_or(Error::Surface)?;
             for (i, p) in bg.pixels_mut().iter_mut().enumerate() {
                 let (u, v) = uv(i);
+                if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                    continue;
+                }
                 for fill in &style.backgrounds {
                     let ink = fill.sample(u, v, self.accent);
                     let [_, a, b, c] = paint::solid(ink, self.accent).to_be_bytes();
