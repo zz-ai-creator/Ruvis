@@ -3476,8 +3476,7 @@ impl Scene {
                     key.is_some()
                 };
             #[cfg(windows)]
-            if pass.is_none()
-                && let Visual::Text(_, _, _, ink) = &n.visual
+            if let Visual::Text(_, _, _, ink) = &n.visual
                 && (!transformed || translated)
                 && !n.has_editor()
                 && n.text_shadows.is_none()
@@ -3486,9 +3485,10 @@ impl Scene {
             {
                 let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
                 let width = n.label_width(self.scale);
-                // LCD masks require an opaque destination. A fractional
-                // opacity group composites its text against a later backdrop.
-                let grayscale = n.gray_foreground
+                // Keep glyph phase on both mattes. Channel-specific LCD masks
+                // cannot be reconstructed as a single alpha for a later backdrop.
+                let grayscale = pass.is_some()
+                    || n.gray_foreground
                     || !translated
                         && groups.iter().any(|g| {
                             g.backdrop

@@ -2452,3 +2452,37 @@ fn opaque_round_fill_overlaps_shadow_under_transparent_border() {
     assert!(channel(18) > 0 && channel(18) < channel(19));
     assert_eq!(channel(24), 255);
 }
+
+#[cfg(windows)]
+#[test]
+fn filtered_text_keeps_fractional_glyph_phase_on_both_mattes() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(144 * scale, 64 * scale, scale as f32).unwrap();
+        let root = s.root();
+        s.apply(vec![Change::Visual(root, panel(0xffffff))])
+            .unwrap();
+        let group = s
+            .append(root, at(8., 8., 120., 44.), Visual::Empty)
+            .unwrap();
+        s.append(
+            group,
+            at(5.375, 4., 100., 32.),
+            Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        s.set_compositing_hint(group, true).unwrap();
+        s.render().unwrap();
+        let before = s.pixels().to_vec();
+        assert!(before.iter().any(|p| p & 255 < 128));
+        s.set_layer_style(
+            group,
+            Some(LayerStyle {
+                filters: vec![Effect::GaussianBlur(0.)],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert!(before == s.pixels());
+    }
+}
