@@ -149,3 +149,37 @@ fn contained_svg_snaps_edges_and_composites_adjacent_fills_independently() {
         }
     }
 }
+
+#[cfg(feature = "svg")]
+#[test]
+fn transformed_svg_uses_snapped_viewport_before_translation() {
+    use ruvis::ui::Matrix;
+    let image = Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>"#).unwrap();
+    for scale in [1., 1.25, 2.] {
+        let render = |origin: f32, tx: f32| {
+            let mut scene = Scene::new(80, 80, scale).unwrap();
+            let mut style = Style {
+                position: Position::Absolute,
+                size: Size {
+                    width: length(18.),
+                    height: length(18.),
+                },
+                ..Default::default()
+            };
+            style.inset.left = length(origin);
+            style.inset.top = length(origin);
+            let h = scene
+                .append(scene.root(), style, Visual::Picture(image.clone()))
+                .unwrap();
+            scene.set_matrix(h, Matrix::from_translate(tx, 0.)).unwrap();
+            scene.render().unwrap();
+            assert_eq!(scene.layout_bounds(h).unwrap().unwrap()[0], origin);
+            scene.pixels().to_vec()
+        };
+        for tx in [0., 2., 2.5] {
+            assert_eq!(render(8., tx), render(8.125, tx));
+            assert_eq!(render(9., tx), render(8.625, tx));
+        }
+        assert_ne!(render(8., 2.), render(8., 2.5));
+    }
+}
