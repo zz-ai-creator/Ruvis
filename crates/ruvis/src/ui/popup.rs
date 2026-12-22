@@ -61,6 +61,7 @@ pub(super) struct Popup {
     pub viewport: bool,
     side: bool,
     anchored_height: Option<f32>,
+    pub(super) manual: bool,
     dismiss_tab: bool,
     independent: Option<OverlayOptions>,
     point: Option<[f32; 2]>,
@@ -191,6 +192,19 @@ impl Scene {
         p.dismiss_tab = dismiss;
         Ok(())
     }
+    /// Let the host own dismissal of a modeless independent overlay.
+    /// Outside presses, Escape, Tab and blur retain the subtree. Explicit
+    /// dismissal and owner removal still apply. The Tab preference is retained.
+    pub fn set_overlay_manual(&mut self, h: Handle, manual: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let p = self
+            .popup
+            .iter_mut()
+            .find(|p| p.root == h && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        p.manual = manual;
+        Ok(())
+    }
     /// Position an independent overlay or hint at a logical client point.
     /// None restores owner geometry. Ownership and focus are unchanged.
     pub fn set_overlay_point(&mut self, h: Handle, point: Option<[f32; 2]>) -> Result<(), Error> {
@@ -282,7 +296,7 @@ impl Scene {
     pub(super) fn dismiss_on_tab(&self) -> bool {
         self.popup
             .last()
-            .is_some_and(|p| p.independent.is_some() && p.dismiss_tab)
+            .is_some_and(|p| p.independent.is_some() && !p.manual && p.dismiss_tab)
     }
     pub(super) fn independent_popup(&self) -> bool {
         self.popup.last().is_some_and(|p| p.independent.is_some())
@@ -364,6 +378,7 @@ impl Scene {
             side: false,
             point: None,
             anchored_height: None,
+            manual: false,
             dismiss_tab: true,
             independent: None,
         });
@@ -394,6 +409,7 @@ impl Scene {
             restore: Some(self.focused().unwrap_or(owner)),
             point: None,
             anchored_height: None,
+            manual: false,
             dismiss_tab: true,
             independent: None,
         });
@@ -460,6 +476,7 @@ impl Scene {
             side: false,
             point: None,
             anchored_height: None,
+            manual: false,
             dismiss_tab: true,
             independent: Some(OverlayOptions {
                 width: options.width,
@@ -685,7 +702,8 @@ impl Scene {
         let Some(p) = self.popup.last() else {
             return false;
         };
-        !p.viewport
+        !p.manual
+            && !p.viewport
             && !self.contains_pixel(p.root, x, y)
             && !(p.anchored_height.is_some() && self.hit_test(x, y) == Some(p.owner))
             && !(p.independent.is_some() && !p.modal && self.contains_pixel(p.owner, x, y))

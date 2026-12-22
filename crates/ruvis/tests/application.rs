@@ -2851,3 +2851,60 @@ fn modeless_overlay_can_keep_tab_navigation_without_changing_dismissal() {
         Err(Error::Stale)
     );
 }
+
+#[test]
+fn manual_overlay_preserves_subtree_and_outside_activation() {
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let button = |s: &mut Scene, parent, x, name: &str| {
+        let h = s.append(parent, at(x, 0., 50., 24.), panel()).unwrap();
+        s.control(h, name, Role::Button).unwrap();
+        h
+    };
+
+    let root = s.root();
+    let owner = button(&mut s, root, 0., "Open");
+    let after = button(&mut s, root, 100., "After");
+    s.set_tab_boundary(TabBoundary::Exit);
+    s.render().unwrap();
+    s.dispatch(Input::Focus(owner));
+    let layer = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(180.),
+                height: Some(32.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let first = button(&mut s, layer, 0., "First");
+    let last = button(&mut s, layer, 60., "Last");
+    s.render().unwrap();
+    s.dispatch(Input::Focus(first));
+    assert!(s.set_overlay_manual(owner, true).is_err());
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.active_popup(), Some(layer));
+    assert_eq!(s.dispatch(Input::Up(5, 5)), Some(owner));
+    assert_eq!(s.active_popup(), Some(layer));
+    s.set_overlay_manual(layer, true).unwrap();
+    s.dispatch(Input::Focus(first));
+    for _ in 0..2 {
+        s.dispatch_escape();
+        assert_eq!(s.focused(), Some(first));
+    }
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(last));
+    s.dispatch(Input::Down(105, 5));
+    assert_eq!(s.dispatch(Input::Up(105, 5)), Some(after));
+    s.dispatch_escape();
+    assert_eq!(s.focused(), Some(after));
+    s.dispatch(Input::Blur);
+    assert_eq!(s.active_popup(), Some(layer));
+    s.dispatch(Input::Focus(first));
+    assert_eq!(s.focused(), Some(first));
+    s.set_overlay_manual(layer, false).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.active_popup(), None);
+}

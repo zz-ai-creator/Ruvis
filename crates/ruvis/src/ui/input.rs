@@ -1514,11 +1514,13 @@ impl Scene {
                     self.dismiss_chain_with(PopupCloseReason::Tab);
                 }
                 Input::Cancel => {
-                    self.request_popup_cancel();
+                    if !self.popup.last()?.manual {
+                        self.request_popup_cancel();
+                    }
                     return None;
                 }
                 Input::Blur => {
-                    while self.popup.last().is_some_and(|p| !p.viewport) {
+                    while self.popup.last().is_some_and(|p| !p.viewport && !p.manual) {
                         self.dismiss_with(PopupCloseReason::Blur);
                     }
                 }
