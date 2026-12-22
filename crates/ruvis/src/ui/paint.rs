@@ -1852,22 +1852,39 @@ impl Scene {
                 let mut opaque = backings[&stream[first]].leading;
                 let mut split_seen = false;
                 let mut prior_text = false;
+                let mut foreground = None;
                 for key in stream {
                     let chunk = &backings[key];
                     split_seen |= chunk.vector.is_some();
+                    let rect = self.nodes[key].draw.map(|d| d.bounds);
+                    let area = rect.map_or(0, |r| {
+                        let [x, y, right, bottom] = r.edges();
+                        u64::from(right.abs_diff(x)) * u64::from(bottom.abs_diff(y))
+                    });
+                    // A split foreground retains its largest opaque rectangle.
+                    // Equal areas keep the earlier backing. Only glyph boxes
+                    // covered by the new winner can use subpixel coverage.
+                    let replaces = chunk.leading && foreground.is_some_and(|old| area > old);
                     if chunk.leading {
                         opaque = false;
-                    } else {
-                        if chunk.overlap && split_seen {
-                            opaque = true;
-                        }
-                        if opaque {
-                            for label in &chunk.labels {
+                    } else if chunk.overlap && split_seen {
+                        opaque = true;
+                        foreground = Some(0);
+                    }
+                    if opaque || replaces {
+                        for label in &chunk.labels {
+                            if opaque
+                                || self.nodes[&label.1].draw.is_some_and(|d| {
+                                    rect.and_then(|r| r.intersection(d.bounds)) == Some(d.bounds)
+                                })
+                            {
                                 next.remove(label);
                             }
                         }
                     }
+                    foreground = foreground.map(|old| area.max(old));
                     if chunk.vector.is_some() {
+                        foreground = None;
                         // A trailing viewport ends a backed text run. A leading
                         // viewport leaves transparent foreground until an
                         // overlapping paint separates it from earlier text.

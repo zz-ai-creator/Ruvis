@@ -2176,3 +2176,60 @@ fn leading_vector_separates_labels_from_opaque_backings() {
     s.render().unwrap();
     assert_eq!(lcd(&s), [false; 3]);
 }
+
+#[cfg(all(windows, feature = "svg"))]
+#[test]
+fn split_foreground_prefers_larger_opaque_backing() {
+    for height in [32., 40., 56.] {
+        let mut s = Scene::new(360, 60, 1.).unwrap();
+        let root = s.root();
+        s.set_compositing_hint(root, true).unwrap();
+        let mut panels = Vec::new();
+        for i in 0..3 {
+            let row = s
+                .append(
+                    root,
+                    at(i as f32 * 120., 0., 120., if i == 2 { height } else { 40. }),
+                    panel(0xffffff),
+                )
+                .unwrap();
+            s.set_positioned_paint(row, true).unwrap();
+            panels.push(row);
+        }
+        let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#).unwrap();
+        for index in [0, 2] {
+            s.append(
+                panels[index],
+                at(0., 0., 10., 10.),
+                Visual::Picture(image.clone()),
+            )
+            .unwrap();
+        }
+        for &row in &panels {
+            s.append(
+                row,
+                at(15., 0., 100., 32.),
+                Visual::Text("Label".into(), 16., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        }
+        let lcd = |s: &Scene| {
+            [0, 1, 2].map(|i: usize| {
+                s.pixels()
+                    .chunks_exact(360)
+                    .flat_map(|row| &row[120 * i + 15..120 * i + 115])
+                    .any(|&px| px & 255 != (px >> 16) & 255)
+            })
+        };
+        let overlay = s
+            .append(
+                panels[1],
+                at(0., 0., 120., 40.),
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        s.set_positioned_paint(overlay, true).unwrap();
+        s.render().unwrap();
+        assert_eq!(lcd(&s), [false, true, height > 40.]);
+    }
+}
