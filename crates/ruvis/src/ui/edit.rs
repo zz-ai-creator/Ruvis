@@ -3,44 +3,6 @@ use std::ops::Range;
 use std::sync::Arc as Shared;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Text editing commands. Movement is by extended grapheme cluster.
-#[derive(Clone, Debug)]
-pub enum Edit {
-    /// Insert ordinary keyboard text, grouping consecutive edits for undo.
-    Type(String),
-    /// Insert text or commit the current composition as one independent step.
-    Commit(String),
-    /// Insert clipboard text as an independent undo step.
-    Paste(String),
-    /// Remove the selection after a successful clipboard copy.
-    Cut,
-    /// Temporary composition and optional UTF-8 cursor range.
-    Preedit(String, Option<(usize, usize)>),
-    /// Discard the composition without modifying the backing text.
-    Cancel,
-    /// Delete backward.
-    Backspace,
-    /// Delete forward.
-    Delete,
-    /// Move to previous cluster, optionally extending the selection.
-    Left(bool),
-    /// Move to next cluster, optionally extending the selection.
-    Right(bool),
-    /// Move to the start, optionally extending the selection.
-    Home(bool),
-    /// Move to the end, optionally extending the selection.
-    End(bool),
-    /// Select all committed text.
-    All,
-    /// Move up a visual row.
-    Up(bool),
-    /// Move down a visual row.
-    Down(bool),
-    /// Undo one committed edit.
-    Undo,
-    /// Restore an undone edit.
-    Redo,
-}
 #[derive(Default, Clone)]
 struct State {
     text: Shared<String>,
@@ -141,6 +103,7 @@ impl Scene {
 }
 // LF positions either side of an edit gap. Suffix distances are measured
 // backwards from EOF, so typing without crossing a line never shifts the tail.
+#[cfg(feature = "large-editor")]
 #[derive(Default)]
 pub(super) struct RowIndex {
     pub(super) wraps: paint::WrapIndex,
@@ -149,6 +112,7 @@ pub(super) struct RowIndex {
     before: Vec<usize>,
     after: Vec<usize>,
 }
+#[cfg(feature = "large-editor")]
 impl RowIndex {
     fn patch(&mut self, len: usize, r: Range<usize>, v: &str) {
         self.wraps.invalidate(r.start, v);
@@ -208,6 +172,7 @@ impl RowIndex {
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
+    #[cfg(feature = "large-editor")]
     pub(super) window: Option<Box<RowIndex>>,
     pub(super) painted: Range<usize>,
     pub(super) colors: EditorColors,
@@ -273,7 +238,10 @@ fn masked_len(text: &str) -> usize {
 }
 
 impl Editor {
-    pub(super) fn view(&mut self, count: usize) -> (Shared<String>, Range<usize>) {
+    pub(super) fn view(
+        &mut self,
+        #[cfg(feature = "large-editor")] count: usize,
+    ) -> (Shared<String>, Range<usize>) {
         if self.password {
             let text = self.display();
             let end = text.len();
@@ -285,9 +253,12 @@ impl Editor {
         } else {
             self.position()..self.position()
         };
+        #[cfg(feature = "large-editor")]
         let range = self.window.as_mut().map_or(0..text.len(), |rows| {
             rows.around(text, focus.clone(), count)
         });
+        #[cfg(not(feature = "large-editor"))]
+        let range = 0..text.len();
         if let Some((v, _)) = &self.composition {
             let mut result = String::from(&text[range.start..focus.start]);
             result.push_str(v);
@@ -560,6 +531,7 @@ impl Editor {
         self.typing = next;
         self.redo.clear();
         let pos = range.start + v.len();
+        #[cfg(feature = "large-editor")]
         if let Some(rows) = &mut self.window {
             rows.patch(self.state.text.len(), range.clone(), v);
         }
@@ -659,6 +631,7 @@ impl Editor {
         if !matches!(cmd, Edit::Cancel | Edit::All) {
             self.stops.clear()
         }
+        #[cfg(feature = "large-editor")]
         if matches!(cmd, Undo | Redo) && self.window.is_some() {
             self.window = Some(Default::default());
         }
@@ -778,6 +751,7 @@ impl Editor {
             return false;
         }
         self.stops.clear();
+        #[cfg(feature = "large-editor")]
         if self.window.is_some() {
             self.window = Some(Default::default());
         }
@@ -1026,6 +1000,7 @@ impl Scene {
     }
     /// Opt a multiline field into viewport-only line geometry. The committed
     /// string and selection keep global UTF-8 offsets. Disabling restores full layout.
+    #[cfg(feature = "large-editor")]
     pub fn set_editor_window(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         let e = self

@@ -88,7 +88,7 @@ impl Scene {
         if enabled
             && (h.1 == self.root
                 || self.top_layers.contains(&h)
-                || self.nodes[&h.1].editor.is_some()
+                || self.nodes[&h.1].has_editor()
                 || self.owns_grid_children(h)
                 || self.rows.contains_key(&h))
         {
@@ -561,7 +561,7 @@ impl Scene {
             if let Visual::Text(text, size, weight, _) = &n.visual
                 && cs.size.width.is_auto()
                 && cs.size.height.is_auto()
-                && n.editor.is_none()
+                && !n.has_editor()
                 && !self.formatting.baselines.contains_key(&c)
                 && l.padding.horizontal_axis_sum() + l.border.horizontal_axis_sum() == 0.
             {

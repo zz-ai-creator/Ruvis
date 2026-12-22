@@ -103,7 +103,7 @@ fn row_style(i: usize, height: f64) -> Style {
 fn simple_label(n: &Node) -> bool {
     matches!(n.visual, Visual::Text(..))
         && !n.native
-        && n.editor.is_none()
+        && !n.has_editor()
         && n.text_style == TextStyle::default()
         && n.typography.is_none()
         && n.runs.is_empty()

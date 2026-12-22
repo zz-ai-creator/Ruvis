@@ -442,6 +442,7 @@ impl Layer {
     }
     /// Selection and composition marks are already in the destination.
     /// Opaque foreground pixels (caret and resize grip) stay above the glyphs.
+    #[cfg(feature = "text-input")]
     pub fn paint_over_field(
         &self,
         pixels: &mut [u32],
@@ -459,6 +460,7 @@ impl Layer {
             }
         });
     }
+    #[cfg(feature = "text-input")]
     pub fn paint_field(&self, layer: &mut Pixmap, clip: Rect, background: u32) {
         let stride = layer.width() as usize;
         let pixels = layer.data_mut();

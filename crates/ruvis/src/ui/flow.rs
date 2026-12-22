@@ -450,7 +450,7 @@ impl Scene {
         let mut changed = false;
         for key in self.wrapped.clone() {
             let n = &self.nodes[&key];
-            let mut next = if matches!(n.visual, Visual::Text(..)) && n.editor.is_none() {
+            let mut next = if matches!(n.visual, Visual::Text(..)) && !n.has_editor() {
                 self.exclusions(key)
             } else {
                 None

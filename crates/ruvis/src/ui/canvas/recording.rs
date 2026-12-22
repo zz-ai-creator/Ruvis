@@ -55,7 +55,7 @@ impl Canvas2D {
         let new = &self.pixels;
         if !scene.dirty
             && !n.native
-            && n.editor.is_none()
+            && !n.has_editor()
             && !n.transformed
             && n.surface_base.is_none()
             && n.image_box.as_deref().copied().unwrap_or_default() == [[0.; 4]; 2]
@@ -156,10 +156,10 @@ impl Canvas2D {
                         }
                         let first = old.count;
                         let n = scene.nodes.get_mut(&node.1).unwrap();
-                        if let Some(layer) = n.layer.as_mut()
+                        if !n.has_editor()
+                            && let Some(layer) = n.layer.as_mut()
                             && [layer.width(), layer.height()] == next.size
                             && n.layer_density == 1
-                            && n.editor.is_none()
                         {
                             super::program::replay(&r.ops[first..], layer);
                         } else {

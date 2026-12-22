@@ -387,7 +387,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.scene.interaction_flags(),
         );
         let action = self.scene.dispatch_with_modifiers(input, modifiers);
-        if let Some(h) = action.filter(|h| self.scene.editor(*h).is_none()) {
+        if let Some(h) = action.filter(|h| !self.scene.has_editor(*h)) {
             (self.activate)(&mut self.scene, h)
         }
         self.sync_ime();
@@ -978,6 +978,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     self.window.as_ref().unwrap().request_redraw();
                 }
                 self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
+                #[cfg(feature = "text-input")]
                 if self.scene.captured().is_some() && self.editing() {
                     self.scene.place_caret_at(
                         position.x.floor() as i32,
@@ -1021,7 +1022,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     return;
                 }
                 if let Ok(Some(h)) = self.scene.dispatch_contact(sample)
-                    && self.scene.editor(h).is_none()
+                    && !self.scene.has_editor(h)
                 {
                     (self.activate)(&mut self.scene, h)
                 }
@@ -1098,6 +1099,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 self.modifiers = m.state();
                 self.scene.set_drag_modifiers(self.input_modifiers());
             }
+            #[cfg(feature = "text-input")]
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::KeyboardInput {
                 event,

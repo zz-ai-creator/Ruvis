@@ -42,6 +42,7 @@ pub(super) struct Router {
     clicks: Option<DoubleClickSettings>,
     pub(super) extent: u8,
     third: Option<(Handle, Instant, i32, i32)>,
+    #[cfg(feature = "text-input")]
     resizing: Option<resize::Drag>,
     listeners: HashMap<Handle, (ListenerId, Listener)>,
     keys: HashMap<Handle, (ListenerId, KeyListener)>,
@@ -110,9 +111,7 @@ impl Scene {
     /// Route a logical key with an optional physical code, preserving IME ownership.
     pub fn route_physical_key(&mut self, event: &KeyInput, code: Option<&str>) -> bool {
         let target = self.focused().unwrap_or(self.root());
-        if (target != self.root() && !self.eligible(target))
-            || self.editor(target).is_some_and(|e| e.composing())
-        {
+        if (target != self.root() && !self.eligible(target)) || self.editor_composing(target) {
             return false;
         }
         if self.preview_key(target, event, code) {
@@ -241,6 +240,7 @@ impl Scene {
         true
     }
     pub(super) fn clear_route(&mut self, h: Handle) {
+        #[cfg(feature = "text-input")]
         if self.router.resizing.is_some_and(|drag| drag.node == h) {
             self.router.resizing = None;
         }
@@ -260,6 +260,7 @@ impl Scene {
         }
     }
     pub(super) fn motion(&mut self, x: i32, y: i32) -> bool {
+        #[cfg(feature = "text-input")]
         if let Some(drag) = self.router.resizing {
             self.drag_resize(drag, x, y);
             return true;
@@ -320,7 +321,11 @@ impl Scene {
             Input::Down(x, y) => {
                 self.router.extent = 1;
                 let third = self.router.third.take();
-                self.router.resizing = self.start_resize(x, y);
+                #[cfg(feature = "text-input")]
+                {
+                    self.router.resizing = self.start_resize(x, y);
+                }
+                #[cfg(feature = "text-input")]
                 if self.router.resizing.is_some() {
                     self.router.last = None;
                     self.router.press = None;
@@ -371,7 +376,7 @@ impl Scene {
                             && y.abs_diff(b) <= settings.radius[1]
                     }) {
                         self.router.last = None;
-                        if !self.gesture(h, Gesture::Double(x, y)) && self.editor(h).is_some() {
+                        if !self.gesture(h, Gesture::Double(x, y)) && self.has_editor(h) {
                             self.router.extent = 2;
                             self.router.third = Some((h, now, x, y));
                         }
@@ -381,6 +386,7 @@ impl Scene {
                 }
             }
             Input::Up(x, y) => {
+                #[cfg(feature = "text-input")]
                 if let Some(drag) = self.router.resizing.take() {
                     self.drag_resize(drag, x, y);
                     return true;
@@ -397,7 +403,10 @@ impl Scene {
                 }
             }
             Input::Cancel | Input::Blur | Input::Tab(_) => {
-                self.router.resizing = None;
+                #[cfg(feature = "text-input")]
+                {
+                    self.router.resizing = None;
+                }
                 self.router.bar = None;
                 self.router.third = None;
                 self.router.last = None;

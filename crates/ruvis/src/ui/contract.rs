@@ -78,6 +78,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("typography", 1),
     ("composite-roles", 1),
     ("multiline", 1),
+    #[cfg(feature = "text-input")]
     ("editor-resize", 1),
     ("password", 1),
     ("text-runs", 1),
@@ -111,6 +112,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("drag-effects", 1),
     ("drag-empty", 1),
     ("selection-events", 1),
+    #[cfg(feature = "text-input")]
     ("edit-preview", 1),
     ("motion-events", 1),
     ("click-settings", 1),
@@ -131,6 +133,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("size-containment", 1),
     ("paragraph-style", 1),
     ("run-styles", 1),
+    #[cfg(feature = "text-input")]
     ("editor-typography", 1),
     ("text-background", 1),
     ("event-coordinates", 1),
@@ -161,7 +164,14 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("paint", 1),
     ("batch", 1),
     ("input", 1),
+    #[cfg(feature = "text-input")]
     ("editor", 1),
+    #[cfg(feature = "text-input")]
+    ("text-input", 1),
+    #[cfg(feature = "text-input")]
+    ("editor-selectable", 1),
+    #[cfg(feature = "large-editor")]
+    ("editor-window", 1),
     ("field-state", 1),
     ("scroll", 1),
     ("popup", 1),
@@ -307,6 +317,7 @@ impl Scene {
             event,
         });
     }
+    #[cfg(feature = "text-input")]
     pub(super) fn tracing(&self) -> bool {
         #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
         if self.live_active() {
@@ -344,11 +355,17 @@ impl Scene {
                     description: self.accessible_description(draw.node).map(str::to_owned),
                     value: self.accessible_value(draw.node).map(str::to_owned),
                     spin_value: self.spin_value(draw.node).cloned(),
+                    #[cfg(feature = "text-input")]
                     placeholder: self
                         .editor(draw.node)
                         .and_then(Editor::placeholder)
                         .map(str::to_owned),
+                    #[cfg(feature = "text-input")]
                     read_only: self.editor(draw.node).is_some_and(Editor::is_read_only),
+                    #[cfg(not(feature = "text-input"))]
+                    placeholder: None,
+                    #[cfg(not(feature = "text-input"))]
+                    read_only: false,
                     invalid: self.is_invalid(draw.node),
                     scroll: self.scroll_range(draw.node),
                 })

@@ -350,7 +350,7 @@ impl Scene {
         }
         let old = n.frame().map(Image::intrinsic_size);
         if let Some(frame) = frame {
-            if n.editor.is_some() || n.native {
+            if n.has_editor() || n.native {
                 return Err(Error::Invalid);
             }
             self.surfaces.remove(&h);
@@ -415,7 +415,7 @@ impl Scene {
             }
             let n = &self.nodes[&draw.node.1];
             if n.opacity == 0.
-                || (!native && matches!(n.visual, Visual::Empty) && n.editor.is_none() && !n.native)
+                || (!native && matches!(n.visual, Visual::Empty) && !n.has_editor() && !n.native)
             {
                 continue;
             }

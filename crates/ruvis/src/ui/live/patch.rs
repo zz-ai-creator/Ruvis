@@ -29,7 +29,7 @@ impl Scene {
     fn current(&self, h: Handle, key: &Field) -> Option<Field> {
         let (v, s) = self.properties(h).ok()?;
         let n = &self.nodes[&h.1];
-        if n.editor.is_some()
+        if n.has_editor()
             || n.surface_base.is_some()
             || n.picture_style.is_some()
             || self.motions.inspect_busy(h)

@@ -114,7 +114,7 @@ impl Scene {
     ) -> Result<(), Error> {
         self.check(h)?;
         if let Some(t) = surface {
-            if h.1 == self.root || self.nodes[&h.1].editor.is_some() || self.nodes[&h.1].native {
+            if h.1 == self.root || self.nodes[&h.1].has_editor() || self.nodes[&h.1].native {
                 return Err(Error::Invalid);
             }
             self.set_surface_bitmap(h, None)?;

@@ -7,6 +7,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     root.set_label(title);
     let mut nodes: Vec<(accesskit::NodeId, Node)> = Vec::new();
     let mut indices = std::collections::HashMap::<_, usize>::new();
+    #[cfg(feature = "text-input")]
     let mut runs = Vec::new();
     for d in scene.display_list() {
         if d.node == scene.root() || !scene.in_scope(d.node) || scene.accessibility_hidden(d.node) {
@@ -57,9 +58,11 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Tooltip => accesskit::Role::Tooltip,
             Role::Alert => accesskit::Role::Alert,
             Role::Image => accesskit::Role::Image,
+            #[cfg(feature = "text-input")]
             Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_multiline()) => {
                 accesskit::Role::MultilineTextInput
             }
+            #[cfg(feature = "text-input")]
             Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_password()) => {
                 accesskit::Role::PasswordInput
             }
@@ -220,6 +223,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 n.add_action(a)
             }
         }
+        #[cfg(feature = "text-input")]
         if let Some(e) = scene.editor(d.node) {
             if !e.is_password()
                 && !e.is_read_only()
@@ -275,6 +279,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         push(n);
     }
+    #[cfg(feature = "text-input")]
     nodes.extend(runs);
     if let Some((message, urgent, sequence)) = scene.announcement()
         && !message.is_empty()
@@ -302,10 +307,13 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             .access_id(),
     }
 }
+#[cfg(feature = "text-input")]
 fn run_id(h: crate::ui::Handle) -> accesskit::NodeId {
     accesskit::NodeId(h.access_id().0 ^ (1u64 << 63))
 }
+#[cfg(feature = "text-input")]
 type AccessibleRuns = (Vec<(accesskit::NodeId, Node)>, accesskit::TextSelection);
+#[cfg(feature = "text-input")]
 fn text_runs(
     scene: &Scene,
     h: crate::ui::Handle,
@@ -386,6 +394,7 @@ fn text_runs(
     Some((rows, accesskit::TextSelection { anchor, focus }))
 }
 pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
+    #[cfg(feature = "text-input")]
     use unicode_segmentation::UnicodeSegmentation;
     if req.target_tree != TreeId::ROOT {
         return false;
@@ -435,50 +444,57 @@ pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
         };
         return scene.scroll_xy(h, x + dx as f64, y + dy as f64).is_ok();
     }
-    let Some(e) = scene
-        .editor(h)
-        .filter(|e| !e.is_password() && !e.composing())
-    else {
-        return false;
-    };
-    if req.action == Action::SetValue {
-        let Some(accesskit::ActionData::Value(v)) = &req.data else {
+    #[cfg(not(feature = "text-input"))]
+    {
+        false
+    }
+    #[cfg(feature = "text-input")]
+    {
+        let Some(e) = scene
+            .editor(h)
+            .filter(|e| !e.is_password() && !e.composing())
+        else {
             return false;
         };
-        return scene.set_accessible_editor_value(h, v);
-    }
-    if req.action != Action::SetTextSelection {
-        return false;
-    }
-    let Some(accesskit::ActionData::SetTextSelection(s)) = &req.data else {
-        return false;
-    };
-    let byte = |pos: accesskit::TextPosition| {
-        let row = if pos.node == run_id(h) {
-            0
-        } else {
-            1 + e.extra_rows.iter().position(|id| *id == pos.node.0)?
+        if req.action == Action::SetValue {
+            let Some(accesskit::ActionData::Value(v)) = &req.data else {
+                return false;
+            };
+            return scene.set_accessible_editor_value(h, v);
+        }
+        if req.action != Action::SetTextSelection {
+            return false;
+        }
+        let Some(accesskit::ActionData::SetTextSelection(s)) = &req.data else {
+            return false;
         };
-        let start = if row == 0 {
-            0
-        } else {
-            *e.row_offsets.get(row)?
+        let byte = |pos: accesskit::TextPosition| {
+            let row = if pos.node == run_id(h) {
+                0
+            } else {
+                1 + e.extra_rows.iter().position(|id| *id == pos.node.0)?
+            };
+            let start = if row == 0 {
+                0
+            } else {
+                *e.row_offsets.get(row)?
+            };
+            let end = e
+                .row_offsets
+                .get(row + 1)
+                .copied()
+                .unwrap_or(e.text().len());
+            e.text()[start..end]
+                .grapheme_indices(true)
+                .map(|v| start + v.0)
+                .chain([end])
+                .nth(pos.character_index)
         };
-        let end = e
-            .row_offsets
-            .get(row + 1)
-            .copied()
-            .unwrap_or(e.text().len());
-        e.text()[start..end]
-            .grapheme_indices(true)
-            .map(|v| start + v.0)
-            .chain([end])
-            .nth(pos.character_index)
-    };
-    let (Some(a), Some(b)) = (byte(s.anchor), byte(s.focus)) else {
-        return false;
-    };
-    scene.set_editor_selection(h, a, b).is_ok()
+        let (Some(a), Some(b)) = (byte(s.anchor), byte(s.focus)) else {
+            return false;
+        };
+        scene.set_editor_selection(h, a, b).is_ok()
+    }
 }
 pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
     if req.target_tree != TreeId::ROOT {
@@ -597,6 +613,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "text-input")]
     fn accessible_write_preserves_focus_and_controlled_rollback() {
         let mut s = Scene::new(180, 96, 1.).unwrap();
         let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
@@ -645,6 +662,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "text-input")]
     fn accessible_value_is_one_edit_and_rechecks_stale_requests() {
         use crate::ui::Edit;
         let mut s = Scene::new(180, 96, 1.).unwrap();
@@ -693,6 +711,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "large-editor")]
     fn windowed_editor_offscreen_anchor_round_trip() {
         let mut s = Scene::new(220, 160, 1.).unwrap();
         let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
@@ -719,6 +738,7 @@ mod tests {
         assert_eq!(s.editor(h).unwrap().selection_offsets(), [0, text.len()]);
     }
     #[test]
+    #[cfg(feature = "text-input")]
     fn multiline_ranges_use_row_local_graphemes() {
         let mut s = Scene::new(220, 160, 1.).unwrap();
         let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
@@ -766,6 +786,7 @@ mod tests {
         assert!(!range_action(&mut s, &request));
     }
     #[test]
+    #[cfg(feature = "text-input")]
     fn accessible_graphemes_actions_live_and_privacy() {
         let mut s = Scene::new(180, 96, 1.).unwrap();
         let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
@@ -1133,6 +1154,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "text-input")]
     fn spin_button_preserves_editor_and_exposes_optional_range() {
         use crate::ui::{Edit, KeyInput};
         let mut s = Scene::new(180, 64, 1.).unwrap();
@@ -1384,6 +1406,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "text-input")]
     fn alert_is_a_single_assertive_message_without_actions() {
         let mut s = Scene::new(180, 64, 1.).unwrap();
         let alert = s.append(s.root(), box_style(), Visual::Empty).unwrap();
@@ -1617,6 +1640,7 @@ mod tests {
         assert!(input(&s, request(Action::Click)).is_none());
     }
     #[test]
+    #[cfg(feature = "text-input")]
     fn password_accessibility_has_protected_role_without_value() {
         let mut s = Scene::new(200, 32, 1.).unwrap();
         let h = s
@@ -1642,6 +1666,7 @@ mod tests {
         assert!(n.value().is_none());
     }
     #[test]
+    #[cfg(feature = "text-input")]
     fn text_input_accessibility_and_ime_share_client_pixels() {
         for scale in [1., 1.25, 2.] {
             let mut s = Scene::new(800, 600, scale).unwrap();
@@ -1847,6 +1872,7 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(feature = "text-input")]
     fn hierarchy_focus_actions_and_native_roles() {
         let mut s = Scene::new(380, 200, 1.).unwrap();
         let fixed = |w| Style {

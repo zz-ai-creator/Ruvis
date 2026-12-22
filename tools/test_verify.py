@@ -30,7 +30,7 @@ class Planner(unittest.TestCase):
 
     def test_profiles_and_suites(self):
         full = v.plan(3,set())
-        self.assertEqual(len(v.matrix.PROFILES), 12)
+        self.assertEqual(len(v.matrix.PROFILES), 14)
         self.assertEqual([value for key,value in full.items() if key.startswith("profile-")],
                          list(v.matrix.PROFILES))
         self.assertEqual(len(full.values()), len(set(full.values())))

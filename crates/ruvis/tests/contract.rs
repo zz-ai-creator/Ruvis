@@ -1,6 +1,6 @@
 #![cfg(feature = "ui-core")]
 use ruvis::ui::{
-    CAPABILITIES, CONTRACT_VERSION, Change, Edit, Error, Event, Ink, Input, Role, Scene, Visual,
+    CAPABILITIES, CONTRACT_VERSION, Change, Error, Event, Ink, Input, Role, Scene, Visual,
     taffy::prelude::*,
 };
 fn tile(color: u32) -> Visual {
@@ -89,20 +89,24 @@ fn ordered_input_activation_and_writes() {
     for (i, (r, event)) in records.iter().zip(expected).enumerate() {
         assert_eq!((r.sequence, r.event), (i as u64 + 1, event));
     }
-    s.trace(2);
-    s.text_field(h, "Title", "sample").unwrap();
-    s.edit(Edit::Preedit("draft".into(), None));
-    assert_eq!(s.records().last().unwrap().event, Event::SetText(h));
-    s.edit(Edit::Commit("!".into()));
-    let log = s.drain_records().collect::<Vec<_>>();
-    assert_eq!(log.len(), 2);
-    assert_eq!(log[0].sequence, 2);
-    assert_eq!(log[1].event, Event::Edited(h));
-    s.render().unwrap();
-    assert_eq!(
-        s.snapshot().unwrap().views[1].value.as_deref(),
-        Some("sample!")
-    );
+    #[cfg(feature = "text-input")]
+    {
+        use ruvis::ui::Edit;
+        s.trace(2);
+        s.text_field(h, "Title", "sample").unwrap();
+        s.edit(Edit::Preedit("draft".into(), None));
+        assert_eq!(s.records().last().unwrap().event, Event::SetText(h));
+        s.edit(Edit::Commit("!".into()));
+        let log = s.drain_records().collect::<Vec<_>>();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].sequence, 2);
+        assert_eq!(log[1].event, Event::Edited(h));
+        s.render().unwrap();
+        assert_eq!(
+            s.snapshot().unwrap().views[1].value.as_deref(),
+            Some("sample!")
+        );
+    }
 }
 #[test]
 fn delayed_batch_after_slot_reuse_is_atomic() {
@@ -122,4 +126,36 @@ fn delayed_batch_after_slot_reuse_is_atomic() {
         s.properties(new).unwrap().0,
         Visual::Panel(Ink::Rgb(2), _)
     ));
+}
+
+#[test]
+fn editor_capabilities_follow_build_features() {
+    for (name, enabled) in [
+        ("editor", cfg!(feature = "text-input")),
+        ("editor-window", cfg!(feature = "large-editor")),
+        ("edit-preview", cfg!(feature = "text-input")),
+        ("text-selection", true),
+    ] {
+        assert_eq!(CAPABILITIES.contains(&(name, 1)), enabled, "{name}");
+    }
+    let mut scene = Scene::new(160, 80, 1.).unwrap();
+    let h = scene
+        .append(
+            scene.root(),
+            Style::default(),
+            Visual::Text("Label".into(), 14., 400, Ink::Accent),
+        )
+        .unwrap();
+    scene.set_selectable(h, true).unwrap();
+    #[cfg(feature = "text-input")]
+    {
+        let a = scene
+            .append(scene.root(), Style::default(), Visual::Empty)
+            .unwrap();
+        scene.text_area(a, "Notes", "a\nb").unwrap();
+        #[cfg(feature = "large-editor")]
+        scene.set_editor_window(a, true).unwrap();
+        assert_eq!(scene.editor(a).unwrap().text(), "a\nb");
+    }
+    scene.render().unwrap();
 }

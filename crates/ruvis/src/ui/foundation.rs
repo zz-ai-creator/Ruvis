@@ -264,6 +264,7 @@ impl TouchArena {
     }
 }
 
+#[cfg(feature = "text-input")]
 impl Scene {
     /// Device-space grapheme advance boxes indexed by UTF-8 start, after painting.
     /// Passwords, provisional text and hidden nodes are excluded.

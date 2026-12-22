@@ -678,6 +678,7 @@ fn holding_below_field_extends_selection() {
     assert_eq!(s.editor(h).unwrap().selected().len(), n);
 }
 
+#[cfg(feature = "large-editor")]
 fn page(text: &str, window: bool, scale: f32) -> (Scene, ruvis::ui::Handle) {
     let mut s = Scene::new(440, 260, scale).unwrap();
     let h = s
@@ -699,6 +700,7 @@ fn page(text: &str, window: bool, scale: f32) -> (Scene, ruvis::ui::Handle) {
     (s, h)
 }
 #[test]
+#[cfg(feature = "large-editor")]
 fn viewport_matches_full_at_global_offsets() {
     let line = "中文👩‍💻e\u{301} abc\n";
     let text = line.repeat(101);
@@ -756,6 +758,7 @@ fn viewport_matches_full_at_global_offsets() {
 }
 
 #[test]
+#[cfg(feature = "large-editor")]
 fn long_wrapped_paragraph_matches_full() {
     for line in [
         "abc def ghi abc ",
@@ -779,6 +782,7 @@ fn long_wrapped_paragraph_matches_full() {
 }
 
 #[test]
+#[cfg(feature = "large-editor")]
 fn caret_damage_inside_a_stable_row() {
     let (mut s, h) = page("one two\nthree four", true, 1.25);
     s.set_editor_selection(h, 1, 1).unwrap();
@@ -794,6 +798,7 @@ fn caret_damage_inside_a_stable_row() {
 
 #[test]
 #[ignore = "Release large editor latency and geometry"]
+#[cfg(feature = "large-editor")]
 fn window_stress() {
     for (name, text) in [
         ("100k", "0123456789\n".repeat(100_000)),

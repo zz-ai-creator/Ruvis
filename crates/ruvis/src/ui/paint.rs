@@ -403,7 +403,7 @@ pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
         && n.decoration.border.is_some_and(|c| alpha(c) > 0);
     n.border_colors.is_none()
         && n.gradient.is_none()
-        && n.editor.is_none()
+        && !n.has_editor()
         && n.shadows().is_empty()
         && (alpha(ink) > 0) != border
 }
@@ -1250,7 +1250,7 @@ impl Fonts {
         if u64::from(width) * u64::from(height) > 32_000_000 {
             return Err(Error::Surface);
         }
-        let v = if node.editor.is_some() && matches!(node.visual, Visual::Panel(..)) {
+        let v = if node.has_editor() && matches!(node.visual, Visual::Panel(..)) {
             &Visual::Empty
         } else {
             &node.visual
@@ -1558,7 +1558,7 @@ impl Scene {
             && self
                 .nodes
                 .values()
-                .any(|n| matches!(n.visual, Visual::Text(..)) || n.editor.is_some())
+                .any(|n| matches!(n.visual, Visual::Text(..)) || n.has_editor())
         {
             std::thread_local! {
                 static ACTIVE:std::cell::RefCell<std::rc::Weak<std::cell::RefCell<Discovery>>>=const {std::cell::RefCell::new(std::rc::Weak::new())};
@@ -1598,6 +1598,7 @@ impl Scene {
         }
     }
     fn clear_text_entries(&mut self) {
+        #[cfg(feature = "large-editor")]
         for n in self.nodes.values_mut() {
             if let Some(rows) = n.editor.as_mut().and_then(|e| e.window.as_mut()) {
                 rows.wraps = WrapIndex::default();
@@ -1620,6 +1621,7 @@ impl Scene {
         (self.fonts.shapes.len(), count)
     }
     #[cfg(windows)]
+    #[cfg(feature = "text-input")]
     fn can_defer_editor_lcd(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];
         if !n
@@ -1653,12 +1655,13 @@ impl Scene {
         cmd: Draw,
         local: Rect,
         transformed: bool,
-        focused: Option<Handle>,
+        _focused: Option<Handle>,
         stats: &mut Stats,
         _software: bool,
     ) -> Result<u32, Error> {
         #[cfg(windows)]
-        if self.nodes[&cmd.node.1].editor.is_some() {
+        #[cfg(feature = "text-input")]
+        if self.nodes[&cmd.node.1].has_editor() {
             let defer = _software && self.can_defer_editor_lcd(cmd.node);
             let n = self.nodes.get_mut(&cmd.node.1).unwrap();
             let e = n.editor.as_mut().unwrap();
@@ -1684,7 +1687,7 @@ impl Scene {
         let h = bottom.abs_diff(y);
         // Rasterize enlarged labels and paths at their effective device density.
         let density = if transformed
-            && n.editor.is_none()
+            && !n.has_editor()
             && matches!(n.visual, Visual::Text(..) | Visual::Vector(_))
         {
             let factor = n
@@ -1710,7 +1713,7 @@ impl Scene {
         // A fractional translation can change outward-rounded dimensions
         // by one pixel. Unwrapped text is independent of the clip extent.
         let text = n.text_style == TextStyle::default()
-            && n.editor.is_none()
+            && !n.has_editor()
             && matches!(n.visual, Visual::Text(..));
         if n.layer.as_ref().is_none_or(|p| {
             if text {
@@ -1744,12 +1747,13 @@ impl Scene {
                     self.accent,
                 )?)
             };
-            if n.editor.is_some() {
+            #[cfg(feature = "text-input")]
+            if n.has_editor() {
                 let border = self.layout.layout(cmd.node.1).unwrap().border;
                 self.fonts.field(
                     n,
                     self.scale,
-                    focused == Some(cmd.node),
+                    _focused == Some(cmd.node),
                     self.accent,
                     border,
                     None,
@@ -1812,7 +1816,7 @@ impl Scene {
                     && self.nodes[&self.root].radial_mask.is_none()
                     && !self.nodes[&self.root].transformed
                     && self.nodes[&self.root].decoration == Decoration::default()
-                    && self.nodes[&self.root].editor.is_none()
+                    && !self.nodes[&self.root].has_editor()
                     && self.nodes[&self.root]
                         .draw
                         .is_some_and(|d| d.clip.intersection(area) == Some(area)) =>
@@ -2105,7 +2109,7 @@ impl Scene {
                         opacity: f32| {
                 let cached = if matches!(node.visual, Visual::Panel(_, 0.))
                     && !transformed
-                    && node.editor.is_none()
+                    && !node.has_editor()
                     && node.border_colors.is_none()
                     && node.shadows().is_empty()
                     && node.decoration == Decoration::default()
@@ -2246,7 +2250,7 @@ impl Scene {
                 && matches!(node.visual, Visual::Panel(_, 0.))
                 && node.decoration == Decoration::default()
                 && node.border_colors.is_none()
-                && node.editor.is_none()
+                && !node.has_editor()
                 && node.gradient.is_none();
             let fringe = if aa_rect {
                 coverage::Quad::new(node.world, [ll + phase, tt, rr + phase, bb], footprint)
@@ -2341,7 +2345,7 @@ impl Scene {
                 continue;
             };
             let n = node;
-            if !n.native && matches!(n.visual, Visual::Empty) && n.editor.is_none() {
+            if !n.native && matches!(n.visual, Visual::Empty) && !n.has_editor() {
                 clear = pristine;
                 continue;
             }
@@ -2356,7 +2360,7 @@ impl Scene {
                 && (radius > 0.
                     || text_border
                     || single
-                    || n.editor.is_some()
+                    || n.has_editor()
                     || n.border_colors.is_some()
                     || n.decoration != Decoration::default()
                     || alpha(ink) != 255
@@ -2405,7 +2409,7 @@ impl Scene {
                     radii
                 };
                 let bevel = !transformed
-                    && (n.editor.is_some() || n.indicator.is_some())
+                    && (n.has_editor() || n.indicator.is_some())
                     && radii == [self.scale; 4]
                     && widths == [self.scale; 4];
                 let ring = (radii != [radii[0]; 4]
@@ -2666,14 +2670,14 @@ impl Scene {
                         }
                     }
                 }
-                if n.editor.is_none() && !text_border {
+                if !n.has_editor() && !text_border {
                     stats.painted += 1;
                     continue;
                 }
             }
             if let Visual::Panel(ink, 0.) = n.visual
                 && !n.native
-                && n.editor.is_none()
+                && !n.has_editor()
             {
                 let rgb = solid(ink, self.accent);
                 clear = pristine && rgb == base.unwrap_or(background);
@@ -2690,13 +2694,13 @@ impl Scene {
             #[cfg(windows)]
             let [x, y, _, _] = local.edges();
             let text_start = (self.render_timing
-                && (n.editor.is_some() || matches!(n.visual, Visual::Text(..))))
+                && (n.has_editor() || matches!(n.visual, Visual::Text(..))))
             .then(std::time::Instant::now);
             #[cfg(windows)]
             if pass.is_none()
                 && let Visual::Text(_, _, _, ink) = &n.visual
                 && !transformed
-                && n.editor.is_none()
+                && !n.has_editor()
                 && n.text_shadows.is_none()
                 && n.selected_text.is_none()
                 && (alpha(*ink) == 255 || n.runs.is_empty())
@@ -2742,7 +2746,7 @@ impl Scene {
                 // A layer's inherited clip can cover the entire window even
                 // when its raster box misses the damage. Editors and text
                 // borders may already have painted underneath this layer.
-                clear = pristine && panel.is_none() && self.nodes[&cmd.node.1].editor.is_none();
+                clear = pristine && panel.is_none() && !self.nodes[&cmd.node.1].has_editor();
                 continue;
             };
             let density = self.prepare_layer(cmd, local, transformed, focused, stats, true)?;
@@ -2812,7 +2816,7 @@ impl Scene {
                     }
                 }
             }
-            #[cfg(windows)]
+            #[cfg(all(windows, feature = "text-input"))]
             {
                 let n = &self.nodes[&cmd.node.1];
                 if let Some(bounds) = n.editor.as_ref().and_then(|e| e.lcd_clip)
@@ -2836,7 +2840,9 @@ impl Scene {
 
 // Only restart shaping after a measured wrap at a context-independent
 // boundary. Leave contextual scripts and bidi paragraphs together.
+#[cfg(feature = "large-editor")]
 type WrapKey = (Option<Rc<Shaping>>, TextStyle, f32, u16, f32, f32);
+#[cfg(feature = "large-editor")]
 #[derive(Default)]
 pub(super) struct WrapIndex {
     key: Option<WrapKey>,
@@ -2845,6 +2851,7 @@ pub(super) struct WrapIndex {
     points: Vec<(usize, usize)>,
     scanned: usize,
 }
+#[cfg(feature = "large-editor")]
 impl WrapIndex {
     fn independent(s: &str) -> bool {
         s.chars().all(|c| c.is_ascii() || matches!(c,'\u{3400}'..='\u{9fff}'|'\u{3000}'..='\u{303f}'|'\u{1f300}'..='\u{1faff}'|'\u{200d}'|'\u{fe0f}'|'\u{300}'..='\u{36f}'))
@@ -2930,8 +2937,10 @@ impl WrapIndex {
     }
 }
 /// Physical glyph (or solid rectangle), local clip and straight RGBA.
+#[cfg(feature = "text-input")]
 pub(super) type FieldSink<'a> = dyn FnMut(Option<super::text::PhysicalGlyph>, [i32; 4], Color) + 'a;
 impl Fonts {
+    #[cfg(feature = "text-input")]
     pub(super) fn field(
         &mut self,
         node: &mut Node,
@@ -2965,6 +2974,7 @@ impl Fonts {
                 .next()
                 .map_or(size, |run| run.line_height)
         }) * scale;
+        #[cfg(feature = "large-editor")]
         let overscan = (((bottom - pt) / line).ceil() as usize)
             .saturating_add(3)
             .min(1 << 20);
@@ -2975,7 +2985,11 @@ impl Fonts {
             line_height: Some(line),
             ellipsis: false,
         };
+        #[cfg(feature = "large-editor")]
         let (source, mut view) = e.view(overscan);
+        #[cfg(not(feature = "large-editor"))]
+        let (source, view) = e.view();
+        #[cfg(feature = "large-editor")]
         if view.len() > 4096 && !e.composing() {
             let caret = e.position();
             if let Some(rows) = &mut e.window
@@ -3019,9 +3033,12 @@ impl Fonts {
         let empty = source.is_empty();
         // Rebase the baseline and the scroll translation separately. Rounding
         // after dropping a fractional row origin changes the strike position.
+        #[cfg(feature = "large-editor")]
         let phase = e.window.as_ref().map_or(0., |rows| {
             (rows.first as f64 * f64::from(line)).fract() as f32
         });
+        #[cfg(not(feature = "large-editor"))]
+        let phase = 0.0_f32;
         e.painted_line_height = line;
         let mut shape = |t: &str| {
             self.styled_runs(
@@ -3035,6 +3052,7 @@ impl Fonts {
                 scale,
             )
         };
+        #[cfg(feature = "large-editor")]
         let buf = if e.window.is_some() && text.contains('\n') {
             // Hard paragraphs have independent shaping context. Share the
             // bounded short-run cache, rebuilding only placement for hits.
@@ -3053,10 +3071,13 @@ impl Fonts {
         } else {
             shape(text)
         };
+        #[cfg(not(feature = "large-editor"))]
+        let buf = shape(text);
         let (cursor, selection, pre) = e.geometry();
         let starts: Vec<_> = std::iter::once(base_offset)
             .chain(text.match_indices('\n').map(|(i, _)| base_offset + i + 1))
             .collect();
+        #[cfg(feature = "large-editor")]
         if e.window.is_some() && view.start != e.painted.start {
             if let Some((_, _, y)) = e.stops.iter().find(|v| v.0 == view.start) {
                 e.scroll = (e.scroll - y).max(0.);

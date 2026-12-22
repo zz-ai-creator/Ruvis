@@ -22,7 +22,7 @@ GROUPS = {
 PROFILES = {
     "layout": {"ui-core", "desktop"},
     "input": {p for p in matrix.PROFILES if p.startswith("clipboard")} | {"window", "accessibility", "desktop"},
-    "text": {"ui-core", "accessibility", "desktop"},
+    "text": {"text-input", "large-editor", "ui-core", "accessibility", "desktop"},
     "drawing": {"ui-core", "svg", "png", "jpeg", "webp", "desktop"},
     "backend": set(matrix.PROFILES),
 }

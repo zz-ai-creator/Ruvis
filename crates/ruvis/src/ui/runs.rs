@@ -25,7 +25,7 @@ impl Scene {
         self.check(h)?;
         let n = &self.nodes[&h.1];
         if !matches!(n.visual, Visual::Text(..))
-            || n.editor.is_some()
+            || n.has_editor()
             || runs.iter().any(|r| {
                 !r.size.is_finite()
                     || r.size <= 0.

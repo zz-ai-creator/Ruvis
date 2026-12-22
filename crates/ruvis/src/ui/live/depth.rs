@@ -213,10 +213,7 @@ impl Scene {
         self.live
             .as_ref()
             .is_some_and(|l| l.active && l.depth.allowed)
-            && !self
-                .nodes
-                .values()
-                .any(|n| n.editor.as_ref().is_some_and(|e| e.is_password()))
+            && !self.nodes.values().any(|n| n.editor_password())
             && u64::from(self.width) * u64::from(self.height) <= 16_777_216
     }
     #[cfg(any(feature = "gles", feature = "webgl2"))]
@@ -416,14 +413,17 @@ mod tests {
         s.remove(h).unwrap();
         assert_eq!(s.inspect_locate(&json!({})), json!([]));
         assert!(s.set_inspector_source(h, None).is_err());
-        let field = s
-            .append(s.root(), Default::default(), Visual::Panel(Ink::Rgb(0), 0.))
-            .unwrap();
-        s.text_field(field, "user", "private").unwrap();
-        s.set_inspector_capture(true).unwrap();
-        assert!(s.inspect_arm(&json!({})).1);
-        s.set_password(field, true).unwrap();
-        assert!(s.capture_frame(None, 1).is_none());
-        assert_eq!(s.inspect_arm(&json!({})).0["error"], "captureDenied");
+        #[cfg(feature = "text-input")]
+        {
+            let field = s
+                .append(s.root(), Default::default(), Visual::Panel(Ink::Rgb(0), 0.))
+                .unwrap();
+            s.text_field(field, "user", "private").unwrap();
+            s.set_inspector_capture(true).unwrap();
+            assert!(s.inspect_arm(&json!({})).1);
+            s.set_password(field, true).unwrap();
+            assert!(s.capture_frame(None, 1).is_none());
+            assert_eq!(s.inspect_arm(&json!({})).0["error"], "captureDenied");
+        }
     }
 }

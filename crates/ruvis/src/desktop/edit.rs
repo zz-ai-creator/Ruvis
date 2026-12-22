@@ -1,13 +1,24 @@
 use super::*;
+#[cfg(feature = "text-input")]
 use crate::ui::Edit;
-use winit::event::{Ime, KeyEvent};
+#[cfg(feature = "text-input")]
+use winit::event::Ime;
+use winit::event::KeyEvent;
 impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
+    #[cfg(not(feature = "text-input"))]
+    pub(super) fn editing(&self) -> bool {
+        false
+    }
+    #[cfg(not(feature = "text-input"))]
+    pub(super) fn sync_ime(&mut self) {}
+    #[cfg(feature = "text-input")]
     pub(super) fn editing(&self) -> bool {
         self.scene
             .focused()
             .and_then(|h| self.scene.editor(h))
             .is_some()
     }
+    #[cfg(feature = "text-input")]
     pub(super) fn sync_ime(&mut self) {
         let editor = self.scene.focused().and_then(|h| self.scene.editor(h));
         let enabled = editor.is_some_and(|e| !e.is_read_only());
@@ -48,11 +59,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         self.window.as_ref().unwrap().request_redraw();
         true
     }
+    #[cfg(feature = "text-input")]
     fn edit(&mut self, cmd: Edit) {
         if self.scene.edit(cmd) {
             self.window.as_ref().unwrap().request_redraw()
         }
     }
+    #[cfg(feature = "text-input")]
     pub(super) fn ime(&mut self, event: Ime) {
         match event {
             Ime::Enabled => {}
@@ -64,6 +77,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
     pub(super) fn key(&mut self, event: KeyEvent) {
         let key = &event.logical_key;
         let pressed = event.state == ElementState::Pressed;
+        #[cfg(feature = "text-input")]
         if self
             .scene
             .focused()
@@ -178,49 +192,55 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     _ => {}
                 }
             }
+            #[cfg(feature = "text-input")]
             return;
         }
-        let editor = self.scene.editor(self.scene.focused().unwrap()).unwrap();
-        if shortcut {
-            if let Key::Character(c) = key {
-                match c.to_ascii_lowercase().as_str() {
-                    "a" => self.edit(Edit::All),
-                    "x" | "v" if editor.is_read_only() => {}
-                    "z" if !shift => self.edit(Edit::Undo),
-                    "z" | "y" => self.edit(Edit::Redo),
-                    #[cfg(feature = "clipboard")]
-                    "c" | "x" | "v" => {
-                        use crate::ui::ClipboardCommand::*;
-                        self.clipboard_action(match c.to_ascii_lowercase().as_str() {
-                            "c" => Copy,
-                            "x" => Cut,
-                            _ => Paste,
-                        });
+        #[cfg(feature = "text-input")]
+        {
+            let editor = self.scene.editor(self.scene.focused().unwrap()).unwrap();
+            if shortcut {
+                if let Key::Character(c) = key {
+                    match c.to_ascii_lowercase().as_str() {
+                        "a" => self.edit(Edit::All),
+                        "x" | "v" if editor.is_read_only() => {}
+                        "z" if !shift => self.edit(Edit::Undo),
+                        "z" | "y" => self.edit(Edit::Redo),
+                        #[cfg(feature = "clipboard")]
+                        "c" | "x" | "v" => {
+                            use crate::ui::ClipboardCommand::*;
+                            self.clipboard_action(match c.to_ascii_lowercase().as_str() {
+                                "c" => Copy,
+                                "x" => Cut,
+                                _ => Paste,
+                            });
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
+                return;
             }
-            return;
-        }
-        match key {
-            Key::Named(NamedKey::Tab) => self.route(Input::Tab(shift)),
-            Key::Named(NamedKey::Escape) => self.route(Input::Cancel),
-            Key::Named(NamedKey::ArrowUp) if editor.is_multiline() => self.edit(Edit::Up(shift)),
-            Key::Named(NamedKey::ArrowDown) if editor.is_multiline() => {
-                self.edit(Edit::Down(shift))
-            }
-            Key::Named(NamedKey::Enter) if editor.is_multiline() => {
-                self.edit(Edit::Type("\n".into()))
-            }
-            Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left(shift)),
-            Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right(shift)),
-            Key::Named(NamedKey::Home) => self.edit(Edit::Home(shift)),
-            Key::Named(NamedKey::End) => self.edit(Edit::End(shift)),
-            Key::Named(NamedKey::Backspace) => self.edit(Edit::Backspace),
-            Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
-            _ => {
-                if let Some(text) = event.text {
-                    self.edit(Edit::Type(text.to_string()))
+            match key {
+                Key::Named(NamedKey::Tab) => self.route(Input::Tab(shift)),
+                Key::Named(NamedKey::Escape) => self.route(Input::Cancel),
+                Key::Named(NamedKey::ArrowUp) if editor.is_multiline() => {
+                    self.edit(Edit::Up(shift))
+                }
+                Key::Named(NamedKey::ArrowDown) if editor.is_multiline() => {
+                    self.edit(Edit::Down(shift))
+                }
+                Key::Named(NamedKey::Enter) if editor.is_multiline() => {
+                    self.edit(Edit::Type("\n".into()))
+                }
+                Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left(shift)),
+                Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right(shift)),
+                Key::Named(NamedKey::Home) => self.edit(Edit::Home(shift)),
+                Key::Named(NamedKey::End) => self.edit(Edit::End(shift)),
+                Key::Named(NamedKey::Backspace) => self.edit(Edit::Backspace),
+                Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
+                _ => {
+                    if let Some(text) = event.text {
+                        self.edit(Edit::Type(text.to_string()))
+                    }
                 }
             }
         }

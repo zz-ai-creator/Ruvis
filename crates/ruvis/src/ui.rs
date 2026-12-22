@@ -46,6 +46,7 @@ pub mod drawing;
 pub mod media;
 pub use canvas::Canvas2D;
 mod primitives;
+#[cfg(feature = "text-input")]
 mod resize;
 /// Bitmap decoding and vector canvas primitives.
 pub mod resources;
@@ -55,6 +56,7 @@ pub use vector::Vector;
 pub(crate) mod surface;
 #[cfg(all(feature = "texture-d3d11", windows))]
 mod texture_surface;
+#[cfg(feature = "text-input")]
 pub use resize::ResizeMode;
 pub use surface::{
     Surface, SurfaceBitmap, SurfaceDiagnostics, SurfaceLayout, SurfaceMapping, SurfaceTarget,
@@ -89,8 +91,12 @@ pub fn prefers_reduced_motion() -> bool {
     }
 }
 pub use scroll::{ListAlign, ScrollChain, ScrollKey};
+mod command;
 mod devices;
+pub use command::Edit;
+#[cfg(feature = "text-input")]
 mod edit;
+#[cfg(feature = "text-input")]
 pub use edit::EditorColors;
 mod input;
 mod selection;
@@ -101,7 +107,8 @@ mod intersection;
 pub use intersection::IntersectionGeometry;
 mod drag_effects;
 pub use drag_effects::*;
-pub use edit::{Edit, Editor};
+#[cfg(feature = "text-input")]
+pub use edit::Editor;
 pub use selection::{SelectionChange, SelectionSnapshot};
 mod backend;
 mod flow;
@@ -516,6 +523,7 @@ struct Node {
     visible: bool,
     border_colors: Option<[Ink; 4]>,
     invalid: bool,
+    #[cfg(feature = "text-input")]
     editor: Option<Box<Editor>>,
     visual: Visual,
     intrinsic: Option<Size<f32>>,
@@ -532,10 +540,42 @@ struct Node {
     measures: usize,
 }
 impl Node {
+    fn editor_password(&self) -> bool {
+        #[cfg(feature = "text-input")]
+        {
+            self.editor.as_ref().is_some_and(|e| e.is_password())
+        }
+        #[cfg(not(feature = "text-input"))]
+        {
+            false
+        }
+    }
+    fn editor_accent(&self) -> bool {
+        #[cfg(feature = "text-input")]
+        {
+            self.editor.as_ref().is_some_and(|e| {
+                e.ink == Some(Ink::Accent) || matches!(e.placeholder, Some((_, Ink::Accent)))
+            })
+        }
+        #[cfg(not(feature = "text-input"))]
+        {
+            false
+        }
+    }
+    fn has_editor(&self) -> bool {
+        #[cfg(feature = "text-input")]
+        {
+            self.editor.is_some()
+        }
+        #[cfg(not(feature = "text-input"))]
+        {
+            false
+        }
+    }
     // The top-left fill convention includes centers on the leading edge
     // of the expanded AA mesh. Keep overflow separate from hit testing.
     fn vector_fringe(&self) -> Option<Rect> {
-        if self.transformed || self.native || self.editor.is_some() || self.clip_radius > 0. {
+        if self.transformed || self.native || self.has_editor() || self.clip_radius > 0. {
             return None;
         }
         let Visual::Vector(v) = &self.visual else {
@@ -676,6 +716,7 @@ impl Node {
             end: 0,
             z_index: 0,
             ordered_children: 0,
+            #[cfg(feature = "text-input")]
             editor: None,
             decoration: Default::default(),
             typography: None,
@@ -1119,14 +1160,14 @@ impl Scene {
             self.remove(Handle(self.id, child))?
         }
         self.clear_route(h);
-        if self.nodes[&h.1].editor.is_some() {
+        if self.nodes[&h.1].has_editor() {
             self.retiring_field(h);
         }
         self.forget(h);
         self.formatting.remove(h.1);
         self.wrapped.remove(&h.1);
         let removed = self.nodes.remove(&h.1).unwrap();
-        if removed.editor.is_some() {
+        if removed.has_editor() {
             self.sync_selection(h);
         }
         if let Some(rect) = removed.shadow_clip {
@@ -1180,6 +1221,7 @@ impl Scene {
         for op in changes {
             match op {
                 Change::Layout(h, mut style) => {
+                    #[cfg(feature = "text-input")]
                     if let Some(editor) = &self.nodes[&h.1].editor {
                         editor.user_size.apply(&mut style);
                     }
@@ -1281,10 +1323,7 @@ impl Scene {
                             }) || n.visual.accent()
                                 || n.runs.iter().any(|r| r.ink == Ink::Accent)
                                 || n.image_background == Some(Ink::Accent)
-                                || n.editor.as_ref().is_some_and(|e| {
-                                    e.ink == Some(Ink::Accent)
-                                        || matches!(e.placeholder, Some((_, Ink::Accent)))
-                                })
+                                || n.editor_accent()
                                 || n.inset_shadows.iter().any(|s| s.color == Ink::Accent)
                                 || matches!(n.inset_outline, Some((_, Ink::Accent)))
                                 || matches!(n.outer_outline, Some((_, Ink::Accent)))
@@ -1546,7 +1585,7 @@ impl Scene {
                 // Keep hit geometry unchanged and respect the ancestor clip.
                 #[cfg(windows)]
                 let clip = if !transformed
-                    && self.nodes[&key].editor.is_none()
+                    && !self.nodes[&key].has_editor()
                     && matches!(self.nodes[&key].visual, Visual::Text(_, _, _, ink) if paint::alpha(ink) == 255)
                 {
                     let [left, top, right, bottom] = bounds.edges();
@@ -1578,6 +1617,7 @@ impl Scene {
         let focused = self.focused() == Some(Handle(self.id, key));
         let n = self.nodes.get_mut(&key).unwrap();
         n.visible = visible;
+        #[cfg(feature = "text-input")]
         if let Some(e) = &mut n.editor {
             let pad = l.padding;
             let border = l.border;
@@ -1730,7 +1770,7 @@ impl Scene {
             if focused
                 || !n.inset_shadows.is_empty()
                 || n.inset_outline.is_some()
-                || n.editor.is_some()
+                || n.has_editor()
                 || n.indicator.is_some()
                 || n.native
                 || !matches!(n.visual, Visual::Empty)
@@ -1833,7 +1873,7 @@ impl Scene {
                     && style.overflow.y == taffy::Overflow::Visible
                     && !style.contain.contains_scrollable_overflow()
             })
-            && node.editor.is_none()
+            && !node.has_editor()
             && node.outer_outline.is_none()
             && node.shadows().is_empty()
             && node.surface_base.is_none()
@@ -2157,7 +2197,7 @@ impl Scene {
                                 let n = &self.nodes[&key];
                                 if let Visual::Text(text, size, weight, _) = &n.visual
                                     && !text.is_empty()
-                                    && n.editor.is_none()
+                                    && !n.has_editor()
                                 {
                                     use taffy::util::ResolveOrZero;
                                     let padding = style
@@ -2375,5 +2415,22 @@ impl Scene {
             self.width as f32 / self.scale,
             self.height as f32 / self.scale,
         ]
+    }
+}
+
+impl Scene {
+    pub(crate) fn has_editor(&self, h: Handle) -> bool {
+        h.0 == self.id && self.nodes.get(&h.1).is_some_and(Node::has_editor)
+    }
+    fn editor_composing(&self, h: Handle) -> bool {
+        #[cfg(feature = "text-input")]
+        {
+            self.editor(h).is_some_and(Editor::composing)
+        }
+        #[cfg(not(feature = "text-input"))]
+        {
+            let _ = h;
+            false
+        }
     }
 }

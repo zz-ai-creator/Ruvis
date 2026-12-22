@@ -764,6 +764,7 @@ impl Scene {
             }
             n.flow = None;
             n.text_style = value;
+            #[cfg(feature = "text-input")]
             if let Some(e) = &mut n.editor {
                 e.stops.clear();
             }

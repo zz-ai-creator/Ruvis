@@ -76,7 +76,7 @@ impl Scene {
             && n.gradient.is_none()
             && n.decoration.border.is_none()
             && n.border_colors.is_none()
-            && n.editor.is_none()
+            && !n.has_editor()
             && !n.native
             && n.indicator.is_none()
             && n.inset_outline.is_none()
@@ -100,7 +100,7 @@ impl Scene {
                 let [l, t, r, b] = r.edges();
                 r.abs_diff(l).max(b.abs_diff(t)) < self.gpu_budget.atlas_side as u32
             })
-            && n.editor.is_none()
+            && !n.has_editor()
             && n.opacity == 1.
             && !n.native
             && n.inset_outline.is_none()
@@ -122,7 +122,7 @@ impl Scene {
                 && n.shadows().is_empty()
                 && n.outer_outline.is_none()
                 && n.inset_shadows.is_empty()
-                && n.editor.is_none()
+                && !n.has_editor()
                 && n.clip_radius == 0.
                 && n.opacity == 1.)
             && !(self.texture_node(d.node)
@@ -1157,7 +1157,7 @@ impl Graphics {
             // A raster-only packet must blend in its transparent tile before
             // presentation. Blending each edge against the scene rounds twice.
             Visual::Vector(v)
-                if n.editor.is_none()
+                if !n.has_editor()
                     && !matches!(v.0.as_ref(), primitives::Geometry::Mixed(parts)
                     if parts.iter().all(|part| matches!(part, primitives::Segment::Layer(..)))) =>
             {
@@ -1263,12 +1263,12 @@ impl Graphics {
                 stats.painted += 1;
                 return Ok(());
             }
-            Visual::Empty if !n.native && n.editor.is_none() => return Ok(()),
+            Visual::Empty if !n.native && !n.has_editor() => return Ok(()),
             Visual::Panel(ink, radius) if !n.native => panel(ink, radius)?,
             #[cfg(target_arch = "wasm32")]
             Visual::Text(_, _, _, ink)
                 if !translated_text
-                    && n.editor.is_none()
+                    && !n.has_editor()
                     && n.selected_text.is_none()
                     && n.text_shadows.is_none() =>
             {
@@ -1291,7 +1291,7 @@ impl Graphics {
             #[cfg(windows)]
             Visual::Text(_, _, _, ink)
                 if !translated_text
-                    && n.editor.is_none()
+                    && !n.has_editor()
                     && n.selected_text.is_none()
                     && n.text_shadows.is_none() =>
             {
@@ -1439,7 +1439,7 @@ impl Graphics {
         }
         if translated_text
             || n.native
-            || n.editor.is_some()
+            || n.has_editor()
             || n.text_shadows.is_some()
             || n.selected_text.is_some()
             || (!cfg!(windows) && matches!(n.visual, Visual::Text(..)))
@@ -1602,7 +1602,7 @@ impl Backend for Graphics {
                 && root.clip_radius == 0.
                 && root.radial_mask.is_none()
                 && root.decoration == Decoration::default()
-                && root.editor.is_none()
+                && !root.has_editor()
                 && root
                     .draw
                     .is_some_and(|d| d.clip.intersection(area) == Some(area))
@@ -1774,7 +1774,7 @@ impl Backend for Graphics {
                     && n.shadows().is_empty()
                     && n.decoration == Decoration::default()
                     && matches!(n.visual, Visual::Panel(_, 0.))
-                    && n.editor.is_none();
+                    && !n.has_editor();
 
                 let single = !direct
                     && !s.texture_node(cmd.node)

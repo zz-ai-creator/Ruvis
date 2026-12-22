@@ -5,6 +5,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {
     "ui-core": set(),
+    "text-input": set(),
+    "large-editor": set(),
     "window": {"winit"},
     "svg": {"resvg"},
     "png": {"png"},

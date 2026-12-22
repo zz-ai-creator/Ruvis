@@ -26,7 +26,7 @@ impl Scene {
     pub fn set_selectable(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         if enabled {
-            if !matches!(self.nodes[&h.1].visual, Visual::Text(..)) || self.editor(h).is_some() {
+            if !matches!(self.nodes[&h.1].visual, Visual::Text(..)) || self.has_editor(h) {
                 return Err(Error::Invalid);
             }
             self.devices.selection.enabled.insert(h);
@@ -67,7 +67,7 @@ impl Scene {
             return None;
         }
         let n = self.nodes.get(&h.1)?;
-        if n.disabled || n.editor.is_some() {
+        if n.disabled || n.has_editor() {
             return None;
         }
         if let Visual::Text(s, ..) = &n.visual {
@@ -243,6 +243,7 @@ impl Selection {
 }
 impl Scene {
     /// Read a field selection, including when unfocused.
+    #[cfg(feature = "text-input")]
     pub fn editor_selection(&self, h: Handle) -> Option<SelectionSnapshot> {
         let e = self.editor(h)?;
         let [a, b] = e.selection_offsets();
@@ -259,6 +260,9 @@ impl Scene {
     /// Replace the observer without replaying existing or newly mounted fields.
     /// Editing changes are visible before the edit result callback.
     pub fn on_selection_change(&mut self, f: impl FnMut(&Scene, SelectionChange) + 'static) {
+        #[cfg(not(feature = "text-input"))]
+        let editors = Default::default();
+        #[cfg(feature = "text-input")]
         let editors = self
             .nodes
             .keys()
@@ -287,6 +291,9 @@ impl Scene {
         let Some(mut o) = self.devices.selection.observer.take() else {
             return;
         };
+        #[cfg(not(feature = "text-input"))]
+        let next = None;
+        #[cfg(feature = "text-input")]
         let next = self.editor_selection(h);
         let old = match next {
             Some(s) => o.editors.insert(h, s),

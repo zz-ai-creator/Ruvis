@@ -86,7 +86,7 @@ impl Scene {
                 || n.clip_radius != 0.
                 || n.native
                 || n.opacity != 1.
-                || n.editor.is_some()
+                || n.has_editor()
                 || n.indicator.is_some()
                 || n.inset_outline.is_some()
                 || !n.inset_shadows.is_empty()

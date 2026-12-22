@@ -173,6 +173,7 @@ fn listen(listener: TcpListener, key: String, wake: Wake, closed: Arc<AtomicBool
 }
 
 impl Scene {
+    #[cfg(any(feature = "text-input", test))]
     pub(super) fn live_active(&self) -> bool {
         self.live.as_ref().is_some_and(|l| l.active)
     }

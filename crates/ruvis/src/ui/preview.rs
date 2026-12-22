@@ -76,7 +76,9 @@ pub(super) struct Preview {
     activation: Option<ActivationHook>,
     clipboard: Option<ClipboardHook>,
     clipboard_error: Option<ClipboardErrorHook>,
+    #[cfg(feature = "text-input")]
     pub(super) before: Option<Before>,
+    #[cfg(feature = "text-input")]
     pub(super) after: Option<After>,
     active: HashMap<u64, ActivePointer>,
 }
@@ -345,8 +347,11 @@ pub enum EditOutcome {
     /// Committed text differs from the previous value.
     Changed,
 }
+#[cfg(feature = "text-input")]
 type Before = Box<dyn FnMut(&Scene, Handle, &Edit) -> bool>;
+#[cfg(feature = "text-input")]
 type After = Box<dyn FnMut(&Scene, Handle, &Edit, EditOutcome)>;
+#[cfg(feature = "text-input")]
 impl Scene {
     /// Install a trusted host observer. True vetoes commands except preedit and cancellation.
     /// Treat edit payloads as sensitive, including paste and password input.
@@ -419,6 +424,7 @@ impl Scene {
     ) -> Result<bool, String> {
         use ClipboardCommand::*;
         let h = self.focused().unwrap_or(self.root());
+        #[cfg(feature = "text-input")]
         let selection = if let Some(e) = self.editor(h) {
             if e.composing()
                 || (cmd != Copy && e.is_read_only())
@@ -430,6 +436,16 @@ impl Scene {
                 .filter(|_| cmd != Paste)
                 .map(str::to_owned)
         } else if cmd == Copy {
+            let text = self.selected_text("\n");
+            if text.is_empty() {
+                return Ok(false);
+            }
+            Some(text)
+        } else {
+            return Ok(false);
+        };
+        #[cfg(not(feature = "text-input"))]
+        let selection = if cmd == Copy {
             let text = self.selected_text("\n");
             if text.is_empty() {
                 return Ok(false);
@@ -464,9 +480,13 @@ impl Scene {
                 ClipboardReply::Default => {}
             }
             if let Some(text) = data {
+                #[cfg(feature = "text-input")]
                 self.edit(Edit::Paste(text));
+                #[cfg(not(feature = "text-input"))]
+                let _ = text;
             } else if let Some(text) = selection {
                 cb.write(Transfer::Text(text))?;
+                #[cfg(feature = "text-input")]
                 if cmd == Cut {
                     self.edit(Edit::Cut);
                 }

@@ -1046,15 +1046,18 @@ impl Scene {
             self.selection_motion(p);
         } else if let Some(h) = self.grid_select_owner() {
             self.track_edge(Some(h), p);
-        } else if let Some(h) = self.captured().filter(|&h| {
-            self.focused() == Some(h) && self.editor(h).is_some_and(Editor::is_selectable)
-        }) {
-            let axis = usize::from(self.editor(h).unwrap().is_multiline());
-            let prev = self.devices.edge.filter(|v| v.0 == h);
-            self.devices.edge = self
-                .edge_speed(h, p)
-                .filter(|v| v[axis] != 0.)
-                .map(|_| (h, p, prev.map_or_else(|| self.clock_now(), |v| v.2)));
+        } else {
+            #[cfg(feature = "text-input")]
+            if let Some(h) = self.captured().filter(|&h| {
+                self.focused() == Some(h) && self.editor(h).is_some_and(Editor::is_selectable)
+            }) {
+                let axis = usize::from(self.editor(h).unwrap().is_multiline());
+                let prev = self.devices.edge.filter(|v| v.0 == h);
+                self.devices.edge = self
+                    .edge_speed(h, p)
+                    .filter(|v| v[axis] != 0.)
+                    .map(|_| (h, p, prev.map_or_else(|| self.clock_now(), |v| v.2)));
+            }
         }
         false
     }
@@ -1133,6 +1136,7 @@ impl Scene {
         if self.edge_deadline().is_none_or(|v| now < v) {
             return false;
         }
+        #[cfg(feature = "text-input")]
         if let Some(e) = self.editor(h)
             && self.drag_offer().is_none()
         {

@@ -282,13 +282,18 @@ impl Scene {
             return Err(Error::Invalid);
         }
         if role == Role::SpinButton {
-            if !self
-                .editor(h)
-                .is_some_and(|e| !e.is_multiline() && !e.is_password())
+            #[cfg(not(feature = "text-input"))]
+            return Err(Error::Invalid);
+            #[cfg(feature = "text-input")]
             {
-                return Err(Error::Invalid);
+                if !self
+                    .editor(h)
+                    .is_some_and(|e| !e.is_multiline() && !e.is_password())
+                {
+                    return Err(Error::Invalid);
+                }
+                self.input.spin.entry(h).or_default();
             }
-            self.input.spin.entry(h).or_default();
         } else {
             self.input.spin.remove(&h);
         }
@@ -297,7 +302,8 @@ impl Scene {
         } else {
             self.input.sliders.remove(&h);
         }
-        if !matches!(role, Role::TextInput | Role::SpinButton) && self.editor(h).is_some() {
+        #[cfg(feature = "text-input")]
+        if !matches!(role, Role::TextInput | Role::SpinButton) && self.has_editor(h) {
             self.nodes.get_mut(&h.1).unwrap().editor = None;
             self.refresh_field(h);
         }
@@ -406,7 +412,7 @@ impl Scene {
     /// Editors use their own values. Protected fields discard overrides.
     pub fn set_accessible_value(&mut self, h: Handle, value: Option<String>) -> Result<(), Error> {
         self.check(h)?;
-        if let Some(value) = value.filter(|_| !self.editor(h).is_some_and(Editor::is_password)) {
+        if let Some(value) = value.filter(|_| !self.nodes[&h.1].editor_password()) {
             self.input.values.insert(h, value);
         } else {
             self.input.values.remove(&h);
@@ -556,6 +562,7 @@ impl Scene {
     }
     /// Read the semantic value. Protected editors expose no value.
     pub fn accessible_value(&self, h: Handle) -> Option<&str> {
+        #[cfg(feature = "text-input")]
         if let Some(e) = self.editor(h) {
             return (!e.is_password()).then(|| {
                 self.spin_value(h)
@@ -581,7 +588,7 @@ impl Scene {
         let Visual::Text(text, ..) = &node.visual else {
             return None;
         };
-        if text.trim().is_empty() || node.editor.is_some() || self.layout.child_count(h.1) != 0 {
+        if text.trim().is_empty() || node.has_editor() || self.layout.child_count(h.1) != 0 {
             return None;
         }
         // A structural wrapper must not obscure an owning control farther up.
@@ -1070,11 +1077,13 @@ impl Scene {
     }
     pub(super) fn focus_control(&mut self, h: Option<Handle>) {
         if self.input.focus != h {
+            #[cfg(feature = "text-input")]
             self.edit(Edit::Cancel);
             self.invalidate_control(self.input.focus);
             self.input.space = None;
             self.input.focus = h;
             self.record(Event::Focus(h));
+            #[cfg(feature = "text-input")]
             if let Some(h) = h.filter(|h| self.editor(*h).is_some()) {
                 self.refresh_field(h);
             }
@@ -1452,7 +1461,9 @@ impl Scene {
                     self.focus_control(Some(owner));
                 } else {
                     self.focus_control(h.filter(|v| self.eligible(*v)));
+                    #[cfg(feature = "text-input")]
                     self.place_caret_at(x, y, false);
+                    #[cfg(feature = "text-input")]
                     if self.router.extent > 1
                         && let Some(target) = h
                         && self.focused() == h
@@ -1470,6 +1481,7 @@ impl Scene {
             Input::Cancel => {
                 self.cancel_space();
                 self.capture_control(None);
+                #[cfg(feature = "text-input")]
                 self.edit(Edit::Cancel);
             }
             Input::Blur => {
@@ -1519,8 +1531,10 @@ impl Scene {
                     })
                     .find(|&h| self.sequential(h));
                 if let Some(target) = target {
+                    #[cfg(feature = "text-input")]
                     let entering = self.focused() != Some(target);
                     self.focus_control(Some(target));
+                    #[cfg(feature = "text-input")]
                     if entering && self.editor(target).is_some_and(|e| !e.is_multiline()) {
                         self.edit(Edit::All);
                     }

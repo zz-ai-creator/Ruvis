@@ -55,6 +55,7 @@ run-typography = 1
 inline-direction = 1
 inline-bidi = 1
 run-paragraphs = 1
+text-input = 1
 editor-window = 1
 editor-selectable = 1
 editor-typography = 1
@@ -89,7 +90,9 @@ texture = []
 texture-d3d11 = ["texture", "gles", "ruvis-gles/texture-d3d11"]
 webgl2 = ["ui", "dep:ruvis-gles"]
 gles = ["desktop", "dep:ruvis-gles"]
-ui = ["ui-core", "svg", "png", "jpeg", "webp"]
+text-input = ["ui-core"]
+large-editor = ["text-input"]
+ui = ["text-input", "svg", "png", "jpeg", "webp"]
 ui-core = ["dep:unicode-bidi", "dep:ruvis-dwrite", "dep:tiny-skia", "dep:taffy", "dep:parley", "dep:fontique", "dep:swash", "dep:read-fonts", "dep:unicode-segmentation"]
 svg = ["ui-core", "dep:resvg"]
 png = ["ui-core", "tiny-skia/png-format"]
@@ -240,4 +243,4 @@ required-features = ["inspector-live"]
 
 [[example]]
 name = "editor_matrix"
-required-features = ["ui"]
+required-features = ["ui", "large-editor"]
