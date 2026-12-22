@@ -2524,3 +2524,30 @@ fn polygon_clips_subtree_and_hits_without_replacing_focus() {
     assert_eq!(s.hit_test(15, 40), Some(child));
     assert_eq!(s.focused(), Some(child));
 }
+
+#[cfg(windows)]
+#[test]
+fn hinted_scroll_text_needs_real_overflow_and_an_opaque_backing() {
+    for opaque in [false, true] {
+        let mut s = Scene::new(120, 40, 1.).unwrap();
+        let visual = if opaque {
+            panel(0xffffff)
+        } else {
+            Visual::Panel(Ink::Rgba(0), 0.)
+        };
+        let h = s.append(s.root(), at(0., 0., 120., 40.), visual).unwrap();
+        s.append(
+            h,
+            at(0., 0., 100., 32.),
+            Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        s.set_compositing_hint(h, true).unwrap();
+        for extent in [40., 100., 40.] {
+            s.scroll_area(h, extent).unwrap();
+            s.render().unwrap();
+            let lcd = s.pixels().iter().any(|&px| px & 255 != (px >> 16) & 255);
+            assert_eq!(lcd, opaque && extent > 40.);
+        }
+    }
+}

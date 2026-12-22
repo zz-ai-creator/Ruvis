@@ -1803,6 +1803,23 @@ impl Scene {
                 let mut backing = None;
                 while let Some(id) = key {
                     if self.compositing_hints.contains(&Handle(self.id, id)) {
+                        // A scrolling hint can supply its own opaque text backing.
+                        // A configured but empty scroll range cannot split the layer.
+                        let owner = Handle(self.id, id);
+                        let panel = &self.nodes[&id];
+                        if id != cmd.node.1
+                            && (self.scroll_range(owner).is_some_and(|(_, max)| max > 0.)
+                                || self
+                                    .horizontal_range(owner)
+                                    .is_some_and(|(_, max)| max > 0.))
+                            && matches!(panel.visual, Visual::Panel(ink, _) if alpha(ink) == 255)
+                            && panel.opacity == 1.
+                            && panel.gradient.is_none()
+                            && panel.radial_mask.is_none()
+                            && !self.effects.contains_key(&owner)
+                        {
+                            break;
+                        }
                         if text {
                             next.insert(cmd.node);
                         }
