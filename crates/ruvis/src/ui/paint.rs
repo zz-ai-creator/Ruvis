@@ -2767,7 +2767,7 @@ impl Scene {
                     );
                 // Avoid double coverage at the silhouette by ending the fill
                 // on the centerline of the opaque stroke.
-                let concentric = !button
+                let uniform_ring = !button
                     && !bevel
                     && !single
                     && !transformed
@@ -2775,11 +2775,35 @@ impl Scene {
                     && widths == [stroke; 4]
                     && radii == [radii[0]; 4]
                     && radii[0] >= stroke
-                    && n.gradient.is_none()
+                    && n.gradient.is_none();
+                let concentric = uniform_ring
                     && n.border_colors.map_or_else(
                         || n.decoration.border.is_some_and(|c| alpha(c) == 255),
                         |cs| cs.iter().all(|c| alpha(*c) == 255),
                     );
+                // At a uniform rim at least one pixel wide, the outer AA
+                // band cannot overlap the inner edge. Mask the combined
+                // border and fill once to avoid darkening the silhouette.
+                let rim_pixel = if uniform_ring && alpha(ink) > 0 {
+                    let border = match n.border_colors {
+                        Some(cs) => cs.iter().all(|c| *c == cs[0]).then_some(cs[0]),
+                        None => n.decoration.border,
+                    };
+                    border.filter(|c| (1..255).contains(&alpha(*c))).map(|c| {
+                        let fill = premultiplied(ink, accent, 1.);
+                        let rim = premultiplied(c, accent, 1.);
+                        std::array::from_fn(|i| {
+                            (u32::from(rim[i])
+                                + (u32::from(fill[i]) * (255 - u32::from(rim[3])) + 127) / 255)
+                                .min(255) as u8
+                        })
+                    })
+                } else {
+                    None
+                };
+                let padding_arc = rim_pixel
+                    .filter(|_| radii[0] > stroke && radii[0].fract() == 0. && stroke.fract() == 0.)
+                    .map(|_| coverage::PaddingArc::new(radii[0] - stroke));
                 // Composite concentric inset rings before the border.
                 let rings = concentric
                     && !n.inset_shadows.is_empty()
@@ -2962,6 +2986,10 @@ impl Scene {
                             continue;
                         }
                         if cover > 0. && cover < 1. {
+                            if let Some(pixel) = rim_pixel {
+                                blend_single(dst, pixel, cover);
+                                continue;
+                            }
                             let color = premultiplied(ink, self.accent, 1.);
                             if stroke == 0. && radii != [radii[0]; 4] {
                                 let src = mesh_source(color, cover);
@@ -3004,8 +3032,18 @@ impl Scene {
                         } else {
                             None
                         };
-                        let coverage =
-                            edge.unwrap_or_else(|| coverage::edge(d) - inner(p.x, p.y, d));
+                        let coverage = edge.unwrap_or_else(|| {
+                            if let Some(arc) = &padding_arc
+                                && (d + stroke).abs() < 1.
+                            {
+                                let x = radii[0] - (p.x - ll).min(rr - p.x);
+                                let y = (p.y - tt).min(bb - p.y);
+                                if x > 0. && y < radii[0] && y >= stroke {
+                                    return 1. - arc.sample(x, y - stroke);
+                                }
+                            }
+                            coverage::edge(d) - inner(p.x, p.y, d)
+                        });
                         if stroke > 0.
                             && coverage > 0.
                             && let Some(color) = n

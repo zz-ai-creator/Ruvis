@@ -82,7 +82,65 @@ fn quadratic_spans(a: Point, b: Point, c: Point, mut emit: impl FnMut(&[Point], 
     }
 }
 
-#[cfg(test)]
+/// Quarter arc of a rounded padding clip. Walk the inner edge in
+/// scanline order, integrating its chords over the pixel footprint.
+pub(super) struct PaddingArc(Vec<Point>);
+impl PaddingArc {
+    pub(super) fn new(r: f32) -> Self {
+        let mut count = 1;
+        let mut error = r * std::f32::consts::SQRT_2 * (std::f32::consts::SQRT_2 - 1.)
+            / (4. * (std::f32::consts::SQRT_2 + 1.));
+        while error > 0.25 && count < 32 {
+            count *= 2;
+            error *= 0.25;
+        }
+        let step = std::f32::consts::FRAC_PI_2 / count as f32;
+        let mut points = vec![[0., 0.]];
+        for i in 0..count {
+            let a = i as f32 * step;
+            let point = |v: f32| [r * v.sin(), r * (1. - v.cos())];
+            let start = point(a);
+            let len = r * (step / 2.).tan();
+            let control = [start[0] + len * a.cos(), start[1] + len * a.sin()];
+            analytic_quad(start, control, point(a + step), |p| points.push(p));
+        }
+        Self(points)
+    }
+    pub(super) fn sample(&self, x: f32, y: f32) -> f32 {
+        let top = y - 0.5;
+        let first = self.0.partition_point(|p| p[1] <= top).saturating_sub(1);
+        let mut area = 0.;
+        for pair in self.0[first..].windows(2) {
+            let [a, b] = pair[0];
+            let [c, d] = pair[1];
+            if b >= top + 1. {
+                break;
+            }
+            let lo = b.max(top);
+            let hi = d.min(top + 1.);
+            if hi <= lo {
+                continue;
+            }
+            let width = |v: f32| a + (c - a) * (v - b) / (d - b) - x + 0.5;
+            let (l, h) = (width(lo), width(hi));
+            let integral = |z: f32| {
+                if z > 1. {
+                    z - 0.5
+                } else {
+                    0.5 * z.max(0.).powi(2)
+                }
+            };
+            let mean = if h <= l {
+                l.clamp(0., 1.)
+            } else {
+                (integral(h) - integral(l)) / (h - l)
+            };
+            area += (hi - lo) * mean;
+        }
+        area.clamp(0., 1.)
+    }
+}
+
 fn analytic_quad(a: Point, b: Point, c: Point, mut emit: impl FnMut(Point)) {
     quadratic_spans(a, b, c, |span, rev| {
         for i in 1..span.len() {

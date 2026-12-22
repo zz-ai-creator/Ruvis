@@ -737,3 +737,74 @@ fn hidden_subtree_accepts_registered_appearance_without_exposing_semantics() {
         );
     }
 }
+
+#[test]
+fn translucent_rim_masks_the_combined_fill_once() {
+    for height in [20, 26, 32] {
+        let mut scene = Scene::new(96, 40, 1.).unwrap();
+        for (x, fill, rim) in [(0., 128, 128), (48., 192, 0)] {
+            let mut style = at(x, 0., 40., height as f32);
+            style.border = Rect::length(1.);
+            let h = scene
+                .append(
+                    scene.root(),
+                    style,
+                    Visual::Panel(Ink::Rgba(fill), height as f32 / 2.),
+                )
+                .unwrap();
+            scene
+                .set_decoration(
+                    h,
+                    Decoration {
+                        border: Some(Ink::Rgba(rim)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        scene.render().unwrap();
+        // Two half-alpha black paints combine to alpha 192 along the rim.
+        let row = &scene.pixels()[..96];
+        assert_eq!(row[..40], row[48..88]);
+        assert_ne!(row[20], scene.pixels()[10 * 96 + 20]);
+    }
+}
+
+#[test]
+fn translucent_border_integrates_the_inner_padding_arc() {
+    // Chrome reference, blue channel one pixel below the top border.
+    for (height, expected) in [
+        (20, [217u8, 203, 188, 171]),
+        (26, [219, 213, 204, 184]),
+        (32, [221, 214, 209, 199]),
+    ] {
+        let mut scene = Scene::new(96, 40, 1.).unwrap();
+        let mut style = at(0., 0., 40., height as f32);
+        style.border = Rect::length(1.);
+        let h = scene
+            .append(
+                scene.root(),
+                style,
+                Visual::Panel(Ink::Rgba(0x0f6cbd80), height as f32 / 2.),
+            )
+            .unwrap();
+        scene
+            .set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgba(0x61616180)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.render().unwrap();
+        for (i, blue) in expected.into_iter().enumerate() {
+            let x = height / 2 - 1 - i;
+            for y in [1, height - 2] {
+                for col in [x, 39 - x] {
+                    assert!((scene.pixels()[96 * y + col] as u8).abs_diff(blue) <= 2);
+                }
+            }
+        }
+    }
+}
