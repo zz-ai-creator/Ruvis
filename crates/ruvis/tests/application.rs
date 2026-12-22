@@ -2179,6 +2179,39 @@ fn hint_hover_is_independent_of_click_focus_and_lifetime() {
     assert_eq!(s.hit_test(120, 80), Some(under));
     assert_eq!(s.dispatch(Input::Up(120, 80)), Some(under));
     assert_eq!(s.focused(), Some(under));
+    s.on_raw_input(move |_, raw| {
+        if let RawInput::Pointer {
+            contact,
+            hit,
+            target,
+            ..
+        } = raw
+        {
+            let expected = if contact.phase == PointerPhase::Move {
+                leaf
+            } else {
+                under
+            };
+            assert_eq!(*hit, Some(expected));
+            assert_eq!(*target, Some(expected));
+        }
+        RawReply::default()
+    });
+    for phase in [PointerPhase::Move, PointerPhase::Start, PointerPhase::End] {
+        assert!(!s.preview_pointer(
+            Contact {
+                id: 1,
+                device: PointerDevice::Mouse,
+                phase,
+                position: [120., 80.],
+                pressure: None,
+                tilt: None
+            },
+            0,
+            Default::default()
+        ));
+    }
+    s.clear_raw_input();
     assert!(
         s.anchored_hint(owner, panel(), HintOptions { gap: -1., ..opts })
             .is_err()

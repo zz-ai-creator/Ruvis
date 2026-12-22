@@ -306,7 +306,17 @@ impl Scene {
         {
             let _ = self.set_pointer_capture(id, None);
         }
-        let hit = self.raw_hit(contact.position);
+        // Hover may enter a hint, while actions and wheel routing pass through it.
+        let hit = if contact.phase == PointerPhase::Move
+            && self.hint.is_some()
+            && self.pointer_capture(id).is_none()
+            && buttons == 0
+        {
+            let [x, y] = contact.position.map(|v| v.floor() as i32);
+            self.hit_where(x, y, |h| self.in_scope(h) && !self.hidden(h))
+        } else {
+            self.raw_hit(contact.position)
+        };
         let target = self.pointer_capture(id).or(hit);
         let reply = self.emit_raw(RawInput::Pointer {
             target,
