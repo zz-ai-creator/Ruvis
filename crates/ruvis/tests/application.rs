@@ -3153,3 +3153,65 @@ fn initial_hint_resolves_pending_anchor_before_first_frame() {
     assert_eq!(s.active_hint(), None);
     assert_eq!(s.focused(), None);
 }
+
+#[test]
+fn nested_backdrop_can_clear_without_leaking_modal_focus() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    let button = |s: &mut Scene, parent, x, name: &str| {
+        let h = s.append(parent, at(x, 10., 60., 25.), panel()).unwrap();
+        s.control(h, name, Role::Button).unwrap();
+        h
+    };
+    let root = s.root();
+    let trigger = button(&mut s, root, 200., "Open");
+    s.render().unwrap();
+    s.dispatch(Input::Focus(trigger));
+    let outer = s.modal_layer(trigger, Visual::Empty).unwrap();
+    let more = button(&mut s, outer, 10., "More");
+    let last = button(&mut s, outer, 80., "Last");
+    s.render().unwrap();
+    assert!(s.set_modal_backdrop_within(more, true).is_err());
+    for reverse in [false, true] {
+        s.dispatch(Input::Focus(more));
+        let inner = s.modal_layer(more, Visual::Empty).unwrap();
+        let bg = s.append(inner, at(0., 0., 320., 240.), panel()).unwrap();
+        s.control(bg, "", Role::Group).unwrap();
+        s.set_pointer_click(bg, true).unwrap();
+        s.set_modal_backdrop_within(bg, true).unwrap();
+        let back = button(&mut s, inner, 10., "Back");
+        s.render().unwrap();
+        assert_eq!(s.focused(), Some(back));
+        s.trace(64);
+        s.dispatch(Input::Down(150, 100));
+        assert_eq!(s.dispatch(Input::Up(150, 100)), Some(bg));
+        s.remove(inner).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.active_popup(), Some(outer));
+        assert_ne!(s.hit_test(215, 18), Some(trigger));
+        s.dispatch(Input::Focus(trigger));
+        s.render().unwrap();
+        assert_eq!(s.focused(), None);
+        assert!(
+            !s.records()
+                .any(|r| matches!(r.event, Event::Focus(Some(_))))
+        );
+        let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+        let log = requests.clone();
+        s.on_popup_cancel_request(move |scene, target| {
+            assert_eq!(target, outer);
+            assert_eq!(scene.focused(), None);
+            log.set(log.get() + 1);
+            true
+        });
+        s.dispatch_escape();
+        s.clear_popup_cancel_request();
+        s.render().unwrap();
+        assert_eq!(requests.get(), 1);
+        assert_eq!(s.active_popup(), Some(outer));
+        assert_eq!(s.focused(), None);
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(if reverse { last } else { more }));
+    }
+    s.dispatch_escape();
+    assert_eq!(s.focused(), Some(trigger));
+}

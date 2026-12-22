@@ -733,11 +733,17 @@ impl Scene {
             {
                 return true;
             }
-            let restore = if self.clear_on_dismiss == Some(h) && !self.popup.iter().any(|p| p.modal)
-            {
-                None
-            } else {
-                p.restore
+            let restore = match self.clear_on_dismiss {
+                Some((root, within)) if root == h => {
+                    let outer = self.popup.iter().rev().find(|p| p.modal).map(|p| p.root);
+                    if within || outer.is_none() {
+                        self.input.unfocused_modal = outer;
+                        None
+                    } else {
+                        p.restore
+                    }
+                }
+                _ => p.restore,
             };
             let focus = restore.and_then(|h| {
                 self.eligible(h)

@@ -828,7 +828,7 @@ pub struct Scene {
     popup_events: popup::PopupEvents,
     hint_closed: Option<Box<dyn FnMut(Handle)>>,
     hint_escape: bool,
-    clear_on_dismiss: Option<Handle>,
+    clear_on_dismiss: Option<(Handle, bool)>,
     #[cfg(all(feature = "texture-d3d11", windows))]
     pub(crate) textures: HashMap<Handle, TextureSurface>,
     pub(crate) surfaces: HashMap<Handle, Surface>,

@@ -233,7 +233,8 @@ pub(super) struct Interaction {
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
     aria_modal: HashMap<Handle, bool>,
-    backdrops: std::collections::HashSet<Handle>,
+    backdrops: HashMap<Handle, bool>,
+    pub(super) unfocused_modal: Option<Handle>,
     aria_pressed: HashMap<Handle, bool>,
     current: HashMap<Handle, AriaCurrent>,
     relations: HashMap<Handle, Handle>,
@@ -731,12 +732,21 @@ impl Scene {
     /// Mark a pointer group as a backdrop. A completed click clears return focus
     /// when the outermost modal layer is dismissed before the next input.
     pub fn set_modal_backdrop(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.configure_backdrop(h, enabled, false)
+    }
+    /// Like set_modal_backdrop, but a backdrop click also clears focus when
+    /// another modal remains. Its input scope stays active until dismissed.
+    /// Passing false removes either backdrop policy.
+    pub fn set_modal_backdrop_within(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.configure_backdrop(h, enabled, true)
+    }
+    fn configure_backdrop(&mut self, h: Handle, enabled: bool, within: bool) -> Result<(), Error> {
         self.check(h)?;
         if enabled {
             if !matches!(self.input.controls.get(&h), Some((_, Role::Group))) {
                 return Err(Error::Invalid);
             }
-            self.input.backdrops.insert(h);
+            self.input.backdrops.insert(h, within);
         } else {
             self.input.backdrops.remove(&h);
         }
@@ -1049,7 +1059,7 @@ impl Scene {
                 || self.blocks_group_click(h)
                 || (self.input.labels.contains_key(&h) && self.input_scope(h) && !self.hidden(h))
         })?;
-        if self.input.backdrops.contains(&hit) {
+        if self.input.backdrops.contains_key(&hit) {
             let mut top = self
                 .hit_where(x, y, |h| self.input_scope(h) && !self.hidden(h))?
                 .1;
@@ -1159,6 +1169,9 @@ impl Scene {
             self.edit(Edit::Cancel);
             self.invalidate_control(self.input.focus);
             self.input.space = None;
+            if h.is_some() {
+                self.input.unfocused_modal = None;
+            }
             self.input.focus = h;
             self.record(Event::Focus(h));
             #[cfg(feature = "text-input")]
@@ -1202,6 +1215,9 @@ impl Scene {
         self.input.aria_pressed.remove(&h);
         self.input.aria_modal.remove(&h);
         self.input.backdrops.remove(&h);
+        if self.input.unfocused_modal == Some(h) {
+            self.input.unfocused_modal = None;
+        }
         self.input.busy.remove(&h);
         self.input.expanded.remove(&h);
         self.input.relations.retain(|k, v| *k != h && *v != h);
@@ -1232,7 +1248,13 @@ impl Scene {
             self.capture_control(None)
         }
         if self.focused().is_some_and(|h| !self.eligible(h))
-            || (self.popup.iter().any(|p| p.modal) && self.focused().is_none())
+            || (self.focused().is_none()
+                && self
+                    .popup
+                    .iter()
+                    .rev()
+                    .find(|p| p.modal)
+                    .is_some_and(|p| self.input.unfocused_modal != Some(p.root)))
         {
             let first = self
                 .navigation
@@ -1492,8 +1514,12 @@ impl Scene {
                 return None;
             }
             self.input.activation = modifiers;
-            if self.input.backdrops.contains(&h) {
-                self.clear_on_dismiss = self.popup.last().filter(|p| p.viewport).map(|p| p.root);
+            if let Some(&within) = self.input.backdrops.get(&h) {
+                self.clear_on_dismiss = self
+                    .popup
+                    .last()
+                    .filter(|p| p.viewport)
+                    .map(|p| (p.root, within));
             }
             self.record(Event::Activate(h));
         }
