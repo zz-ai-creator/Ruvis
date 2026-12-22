@@ -1628,7 +1628,9 @@ impl Scene {
         // even when the outline ink itself has zero alpha.
         let start = self.focused().and_then(|h| {
             let e = self.editor(h)?;
-            if e.is_read_only() || !e.selected().is_empty() {
+            // Read-only fields still have a composited caret when their
+            // selection is collapsed. Painting the caret ink is independent.
+            if !e.selected().is_empty() {
                 return None;
             }
             let clip = self.nodes[&h.1].draw?.clip;
@@ -1706,9 +1708,31 @@ impl Scene {
                     .and_then(|d| d.bounds.intersection(d.clip))
                     .unwrap_or(clip);
                 let opaque = backing.is_some_and(|p| {
-                    matches!(p.visual,Visual::Panel(c,_) if alpha(c)==255)
-                        && p.opacity == 1.
-                        && p.gradient.is_none()
+                    let Visual::Panel(c, radius) = p.visual else {
+                        return false;
+                    };
+                    if alpha(c) != 255 || p.opacity != 1. || p.gradient.is_some() {
+                        return false;
+                    }
+                    // A scrolling multiline text chunk can touch every edge
+                    // of its viewport, including transparent rounded corners.
+                    if !e.multi {
+                        return true;
+                    }
+                    let bounds = p.draw.unwrap().bounds;
+                    let radii = if p.decoration.radii == [0.; 4] {
+                        [radius; 4]
+                    } else {
+                        p.decoration.radii
+                    };
+                    let radii = normalize_corners(
+                        bounds.edges().map(|v| v as f32),
+                        radii.map(|v| v * self.scale),
+                    );
+                    let [l, t, r, b] = clip.edges();
+                    [(l, t), (r, t), (l, b), (r, b)]
+                        .into_iter()
+                        .all(|(x, y)| distance(bounds, radii, x as f32, y as f32) <= 0.)
                 });
                 for g in groups.iter_mut().rev() {
                     let merged = g.bounds.bounding_box(guest);

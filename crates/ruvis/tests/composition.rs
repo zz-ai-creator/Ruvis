@@ -1775,7 +1775,11 @@ fn transparent_editor_recovers_lcd_after_caret_overlay() {
     assert_eq!(right(&s), gray);
     s.set_editor_read_only(h, true).unwrap();
     s.render().unwrap();
+    assert_eq!(right(&s), gray);
+    s.set_editor_selection(h, 0, 9).unwrap();
+    s.render().unwrap();
     assert_eq!(right(&s), before);
+    s.set_editor_selection(h, 0, 0).unwrap();
     s.set_editor_read_only(h, false).unwrap();
     s.render().unwrap();
     assert_eq!(right(&s), gray);
@@ -1839,4 +1843,65 @@ fn caret_groups_preserve_first_opaque_backing_at_low_density() {
             );
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn readonly_multiline_caret_and_rounded_scrollport() {
+    let mut s = Scene::new(340, 72, 1.).unwrap();
+    let root = s
+        .append(s.root(), at(0., 0., 340., 72.), panel(0xffffff))
+        .unwrap();
+    let mut fields = vec![];
+    for x in [4., 174.] {
+        let owner = s
+            .append(root, at(x, 4., 160., 56.), panel(0xffffff))
+            .unwrap();
+        let h = s
+            .append(
+                owner,
+                at(1., 1., 158., 52.),
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        s.text_area(h, "Field", "Read only").unwrap();
+        s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
+        s.set_editor_layout_padding(h, true).unwrap();
+        s.set_editor_subpixel(h, true).unwrap();
+        s.set_focus_ring(h, false).unwrap();
+        fields.push((owner, h));
+    }
+    let (owner, h) = fields[0];
+    s.set_editor_read_only(h, true).unwrap();
+    s.set_outer_outline(owner, Some((2., Ink::Rgba(0))))
+        .unwrap();
+    let lcd = |s: &Scene| {
+        s.pixels()
+            .chunks_exact(340)
+            .any(|row| row[175..333].iter().any(|p| p & 255 != (p >> 8) & 255))
+    };
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(h));
+    assert!(s.editor(h).unwrap().selected().is_empty());
+    s.render().unwrap();
+    assert!(lcd(&s));
+    s.set_decoration(
+        fields[1].0,
+        Decoration {
+            radii: [4.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert!(!lcd(&s));
+    assert!(
+        s.pixels()
+            .chunks_exact(340)
+            .any(|row| row[175..333].iter().any(|p| p & 255 < 128))
+    );
+    s.set_editor_selection(h, 0, 9).unwrap();
+    s.render().unwrap();
+    assert!(lcd(&s));
 }
