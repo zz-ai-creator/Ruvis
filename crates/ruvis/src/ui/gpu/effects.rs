@@ -1,6 +1,11 @@
 //! Use the current framebuffer as a working surface. Each pass samples a
 //! distinct saved texture. Restore the destination behind the filtered source.
 use super::*;
+enum Space {
+    Normalized,
+    PhysicalAngles,
+    DeviceStops,
+}
 
 fn pass(rect: Rect, op: f32) -> Instance {
     let mut q = quad(rect, rect, op, 1.);
@@ -115,7 +120,7 @@ impl Graphics {
         local: Rect,
         fill: &PreciseFill,
         mask: Option<MaskComposite>,
-        physical: bool,
+        space: Space,
         stats: &mut Stats,
     ) {
         let mut q = quad(local, r, if mask.is_some() { 14. } else { 15. }, 1.);
@@ -127,7 +132,11 @@ impl Graphics {
                 start: [a, b],
                 end: [c, d],
             } => {
-                q[7][2] = 1.;
+                q[7][2] = if matches!(space, Space::DeviceStops) {
+                    5.
+                } else {
+                    1.
+                };
                 q[4] = [a, b, c - a, d - b];
             }
             Field::Radial {
@@ -145,7 +154,7 @@ impl Graphics {
                 q[4] = [a, b, turns, 0.];
             }
         }
-        q[8] = if physical {
+        q[8] = if !matches!(space, Space::Normalized) {
             [x - l, y - t, 0., 0.]
         } else {
             [1., 1., 0., 0.]
@@ -209,7 +218,7 @@ impl Graphics {
                     local,
                     &fill,
                     mask.then_some(MaskComposite::Intersect),
-                    false,
+                    Space::Normalized,
                     stats,
                 );
             }
@@ -225,13 +234,20 @@ impl Graphics {
                     local,
                     fill,
                     mask.then_some(MaskComposite::Intersect),
-                    true,
+                    Space::PhysicalAngles,
                     stats,
                 )
             }
         }
         if !mask && let Some(fill) = s.relative.get(&h) {
-            self.fill_fx(r, local, &fill.resolve(local, s.scale), None, true, stats);
+            self.fill_fx(
+                r,
+                local,
+                &fill.resolve(local, s.scale),
+                None,
+                Space::DeviceStops,
+                stats,
+            );
         }
     }
     pub(super) fn begin_fx(
@@ -351,7 +367,14 @@ impl Graphics {
             self.driver.clear(r.edges(), [0.; 4]);
             for (i, (op, fill)) in stack.iter().enumerate() {
                 let op = if i == 0 { MaskComposite::Add } else { *op };
-                self.fill_fx(r, s.nodes[&h.1].local.unwrap(), fill, Some(op), true, stats);
+                self.fill_fx(
+                    r,
+                    s.nodes[&h.1].local.unwrap(),
+                    fill,
+                    Some(op),
+                    Space::PhysicalAngles,
+                    stats,
+                );
             }
             self.driver.restore(pass(r, 23.));
             stats.gpu_effect_passes += 1;

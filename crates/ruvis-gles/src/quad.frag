@@ -792,15 +792,24 @@ vec4 effectPixel(){
         if(mode.x==14. && (any(lessThan(uv,vec2(0.)))||any(greaterThanEqual(uv,vec2(1.)))))return vec4(0.);
         vec2 v=uv-axis.xy;
         float t=0.;
+        if(mode.z==5.)t=dot(center-box.xy-axis.xy*data.xy,sign(axis.zw));
         if(mode.z==1.)t=dot(v,axis.zw)/dot(axis.zw,axis.zw);
         if(mode.z==2.)t=length(v/axis.zw);
         if(mode.z==3.){
             v*=data.xy;
             t=fract(conicAngle(v)/6.28318530718-axis.z);
         }
-        if(mode.w>0.)t=radii.z+mod(t-radii.z,radii.w-radii.z);
-        if(t<border.x || t>=border.y)discard;
-        float f=radii.x==radii.y?step(radii.x,t):clamp((t-radii.x)/(radii.y-radii.x),0.,1.);
+        // Match the CPU's nearest cycle origin for short hard-stop intervals.
+        float origin=0.,base=0.;
+        if(mode.w>0.){
+            float period=radii.w-radii.z;
+            origin=radii.z+round((t-radii.z)/period)*period;
+            base=t<origin?radii.w:radii.z;
+        }
+        vec2 domain=origin+(border.xy-base);
+        if(t<domain.x || t>=domain.y)discard;
+        vec2 span=origin+(radii.xy-base);
+        float f=span.x==span.y?step(span.x,t):clamp((t-span.x)/(span.y-span.x),0.,1.);
         vec4 c=mix(c0,c1,f);
         if(mode.x==14.)return vec4(c.a);
         ivec2 cell=ivec2(center);

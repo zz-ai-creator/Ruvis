@@ -249,14 +249,15 @@ impl Scene {
         let local = self.nodes[&cmd.node.1].local.unwrap_or(cmd.bounds);
         let [x0, y0, x1, y1] = local.edges();
         let size = [(x1 - x0) as f32, (y1 - y0) as f32];
-        let uv = |i: usize| {
+        let point_at = |i: usize| {
             let px = l + (i % w as usize) as i32;
             let py = t + (i / w as usize) as i32;
             let point = self.unmap_pixel(cmd.node, px, py);
-            (
-                (point.x - x0 as f32) / size[0],
-                (point.y - y0 as f32) / size[1],
-            )
+            [point.x - x0 as f32, point.y - y0 as f32]
+        };
+        let uv = |i| {
+            let [x, y] = point_at(i);
+            (x / size[0], y / size[1])
         };
         let relative = self
             .relative
@@ -276,7 +277,8 @@ impl Scene {
                 if !(cl..cr).contains(&px) || !(ct..cb).contains(&py) {
                     continue;
                 }
-                let (u, v) = uv(i);
+                let [x, y] = point_at(i);
+                let (u, v) = (x / size[0], y / size[1]);
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
@@ -298,12 +300,20 @@ impl Scene {
                 }
                 if relative.is_some() || precise.is_some_and(|v| !v.backgrounds.is_empty()) {
                     let mut c = [p.red(), p.green(), p.blue(), p.alpha()].map(|x| x as f32 / 255.);
-                    for fill in precise
-                        .into_iter()
-                        .flat_map(|v| &v.backgrounds)
-                        .chain(&relative)
-                    {
+                    for fill in precise.into_iter().flat_map(|v| &v.backgrounds) {
                         let f = fill.sample(u, v, size);
+                        c = std::array::from_fn(|k| f[k] + c[k] * (1. - f[3]));
+                    }
+                    if let Some(fill) = &relative {
+                        let Field::Linear { start, end } = fill.field else {
+                            unreachable!()
+                        };
+                        let t = if start[0] != end[0] {
+                            (x - start[0] * size[0]) * (end[0] - start[0]).signum()
+                        } else {
+                            (y - start[1] * size[1]) * (end[1] - start[1]).signum()
+                        };
+                        let f = fill.sample_at(t);
                         c = std::array::from_fn(|k| f[k] + c[k] * (1. - f[3]));
                     }
                     let a = (255. * c[3]).round() as u8;
@@ -484,7 +494,7 @@ impl RelativeFill {
         let mut prev = f32::NEG_INFINITY;
         let mut stops = Vec::with_capacity(self.stops.len());
         for &([px, fraction], color) in &self.stops {
-            let offset = f64::from(fraction) + f64::from(px) * f64::from(scale) / length;
+            let offset = f64::from(fraction) * length + f64::from(px) * f64::from(scale);
             prev =
                 prev.max(offset.clamp(-f64::from(f32::MAX) / 2., f64::from(f32::MAX) / 2.) as f32);
             stops.push((prev, color));
@@ -553,17 +563,27 @@ impl PreciseFill {
             .valid()
     }
     fn sample(&self, u: f32, v: f32, size: [f32; 2]) -> [f32; 4] {
-        let mut t = self.field.parameter(u, v, size);
+        self.sample_at(self.field.parameter(u, v, size))
+    }
+    fn sample_at(&self, t: f32) -> [f32; 4] {
         let (a, b) = (self.stops[0].0, self.stops.last().unwrap().0);
-        if self.repeat {
-            t = a + (t - a).rem_euclid(b - a)
-        }
+        // Evaluate offsets from the nearest cycle boundary. This keeps
+        // short hard-stop intervals near either end in device precision.
+        let (origin, base) = if self.repeat {
+            let period = b - a;
+            let boundary = a + ((t - a) / period).round() * period;
+            (boundary, if t < boundary { b } else { a })
+        } else {
+            (0., 0.)
+        };
+        let position = |v: f32| origin + (v - base);
         let i = self
             .stops
-            .partition_point(|s| s.0 <= t)
+            .partition_point(|s| position(s.0) <= t)
             .clamp(1, self.stops.len() - 1);
         let (l, c) = self.stops[i - 1];
         let (r, d) = self.stops[i];
+        let (l, r) = (position(l), position(r));
         let f = if r == l {
             if t < l { 0. } else { 1. }
         } else {

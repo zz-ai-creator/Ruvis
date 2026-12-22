@@ -575,6 +575,27 @@ fn relative_ticks(mut render: impl FnMut(&mut Scene)) {
                 );
             }
         }
+        // The fifth and fifteenth boundaries fall exactly on pixel centers.
+        let mut fractional = fill.clone();
+        for (offset, _) in &mut fractional.stops[1..] {
+            offset[1] = 0.05;
+        }
+        s.set_relative_background(h, Some(fractional)).unwrap();
+        for n in [222_u32, 182] {
+            s.resize(n, n, 1.).unwrap();
+            render(&mut s);
+            for (i, &pixel) in s.pixels().iter().enumerate() {
+                let n = n as usize;
+                let t = if vertical { n - 1 - i / n } else { i % n };
+                // Exact rational comparison for a one-pixel stripe in [end-1,end).
+                let phase = (20 * t + 10) % n;
+                assert_eq!(
+                    pixel,
+                    if phase >= n - 20 { 0xff0000 } else { 0xffffff },
+                    "{n} vertical={vertical} at {t}"
+                );
+            }
+        }
         s.set_relative_background(h, None).unwrap();
         render(&mut s);
         assert!(s.pixels().iter().all(|&v| v == 0xffffff));
