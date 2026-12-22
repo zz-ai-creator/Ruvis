@@ -17,6 +17,7 @@ impl Scene {
     pub(super) fn direct_fx(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];
         self.native_effects
+            && !self.polygons.contains_key(&h)
             && self.effect_tile(h)
             && n.local.is_some()
             && !n.transformed

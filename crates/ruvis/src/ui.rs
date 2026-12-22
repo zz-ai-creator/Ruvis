@@ -1,5 +1,6 @@
 use crate::Rect;
 mod composition;
+mod polygon;
 pub use composition::*;
 use tiny_skia::Transform;
 mod style;
@@ -813,6 +814,7 @@ pub struct Scene {
     live: Option<Box<live::Live>>,
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
+    polygons: HashMap<Handle, Vec<[f32; 2]>>,
     mask_stacks: HashMap<Handle, Vec<(MaskComposite, PreciseFill)>>,
     precise: HashMap<Handle, PreciseLayers>,
     relative: HashMap<Handle, RelativeFill>,
@@ -928,6 +930,7 @@ impl Scene {
             appearance: Default::default(),
             input: Default::default(),
             effects: Default::default(),
+            polygons: Default::default(),
             mask_stacks: Default::default(),
             precise: Default::default(),
             relative: Default::default(),
@@ -1178,6 +1181,7 @@ impl Scene {
         self.set_z_index(h, 0)?;
         let closed = self.close_scope(h);
         self.retire_devices(h);
+        self.polygons.remove(&h);
         self.mask_stacks.remove(&h);
         self.precise.remove(&h);
         self.relative.remove(&h);
@@ -2448,6 +2452,7 @@ impl Scene {
             || !self.effects.is_empty()
             || !self.precise.is_empty()
             || !self.relative.is_empty()
+            || !self.polygons.is_empty()
             || !self.mask_stacks.is_empty())
             && self.damage.pending().is_some()
         {

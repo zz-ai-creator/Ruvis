@@ -2486,3 +2486,41 @@ fn filtered_text_keeps_fractional_glyph_phase_on_both_mattes() {
         assert!(before == s.pixels());
     }
 }
+
+#[test]
+fn polygon_clips_subtree_and_hits_without_replacing_focus() {
+    let mut s = Scene::new(80, 80, 1.).unwrap();
+    let h = s
+        .append(s.root(), at(10., 10., 40., 40.), Visual::Empty)
+        .unwrap();
+    let child = s.append(h, at(0., 0., 40., 40.), panel(0)).unwrap();
+    s.control(child, "child", Role::Button).unwrap();
+    s.set_clip_polygon(h, Some(vec![[0., 1.], [1., 1.], [0., 0.]]))
+        .unwrap();
+    assert!(
+        s.set_clip_polygon(h, Some(vec![[0., 0.], [1., 1.], [1., 0.], [0., 1.]]))
+            .is_err()
+    );
+    s.render().unwrap();
+    assert_eq!(s.hit_test(15, 40), Some(child));
+    assert_ne!(s.hit_test(40, 15), Some(child));
+    assert_eq!(s.pixels()[15 * 80 + 40], 0xffffff);
+    assert_eq!(s.pixels()[40 * 80 + 15], 0);
+    assert!((127..=128).contains(&(s.pixels()[20 * 80 + 20] & 255)));
+    s.set_transform(
+        h,
+        Affine {
+            degrees: 180.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(40, 15), Some(child));
+    assert_eq!(s.pixels()[15 * 80 + 40], 0);
+    s.dispatch(Input::Focus(child));
+    s.set_clip_polygon(h, None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(15, 40), Some(child));
+    assert_eq!(s.focused(), Some(child));
+}

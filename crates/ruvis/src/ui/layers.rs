@@ -139,7 +139,7 @@ impl Scene {
                 .get(&h)
                 .is_some_and(|s| s.mask.is_some() || !s.backgrounds.is_empty())
     }
-    fn effect_extent(&self, h: Handle) -> Option<Rect> {
+    pub(super) fn effect_extent(&self, h: Handle) -> Option<Rect> {
         if !self.native_effects {
             return None;
         }
@@ -148,7 +148,7 @@ impl Scene {
             .position(|d| d.node == h)
             .map(|i| self.paint_region(&self.list, i))
     }
-    fn invalidate_effect(&mut self, h: Handle, old: Option<Rect>, had_viewport: bool) {
+    pub(super) fn invalidate_effect(&mut self, h: Handle, old: Option<Rect>, had_viewport: bool) {
         if self.nodes[&h.1].transformed && had_viewport != self.has_field_viewport(h) {
             self.invalidate_style(h);
         }
@@ -235,7 +235,10 @@ impl Scene {
             let [_, red, green, blue] = self.pixels[offset(i)].to_be_bytes();
             *p = [red, green, blue, 255];
         }
-        let original = (opacity < 1. || style.backdrop_blur > 0.).then(|| back.clone());
+
+        let original =
+            (self.polygons.contains_key(&cmd.node) || opacity < 1. || style.backdrop_blur > 0.)
+                .then(|| back.clone());
         let mut src = Pixmap::new(w, h).ok_or(Error::Surface)?;
         // The host framebuffer is RGB. Two matte renders recover the premultiplied
         // channels and transmittance without assuming that any color is transparent.
@@ -267,10 +270,14 @@ impl Scene {
         let local = self.nodes[&cmd.node.1].local.unwrap_or(cmd.bounds);
         let [x0, y0, x1, y1] = local.edges();
         let size = [(x1 - x0) as f32, (y1 - y0) as f32];
+        let polygon = self.polygons.get(&cmd.node);
+        let node = &self.nodes[&cmd.node.1];
         let point_at = |i: usize| {
             let px = l + (i % w as usize) as i32;
             let py = t + (i / w as usize) as i32;
-            let point = self.unmap_pixel(cmd.node, px, py);
+            let mut point = sk::Point::from_xy(px as f32 + 0.5, py as f32 + 0.5);
+            node.inverse.map_point(&mut point);
+            point.x -= node.shift_phase();
             [point.x - x0 as f32, point.y - y0 as f32]
         };
         let uv = |i| {
@@ -429,6 +436,12 @@ impl Scene {
         for (i, p) in back.pixels().iter().enumerate() {
             let mut color = u32::from_be_bytes([0, p.red(), p.green(), p.blue()]);
             if let Some(bg) = &original {
+                let opacity = if let Some(poly) = polygon {
+                    let (u, v) = uv(i);
+                    opacity * polygon::coverage(poly, [u, v], size, node.inverse)
+                } else {
+                    opacity
+                };
                 let base = bg.pixels()[i];
                 let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * opacity).round() as u8;
                 color = u32::from_be_bytes([
@@ -662,6 +675,7 @@ impl Scene {
     pub(super) fn has_fields(&self, h: Handle) -> bool {
         self.relative.contains_key(&h)
             || self.precise.contains_key(&h)
+            || self.polygons.contains_key(&h)
             || self.mask_stacks.contains_key(&h)
     }
     /// Set up to 16 alpha fields, bottom first. The first operator is ignored.

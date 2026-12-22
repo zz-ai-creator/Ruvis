@@ -60,6 +60,7 @@ impl Scene {
             || !n.visible
             || !self.has_field_viewport(h)
             || self.relative.contains_key(&h)
+            || self.polygons.contains_key(&h)
             || self.mask_stacks.contains_key(&h)
             || n.gradient.is_some()
             || n.radial_mask.is_some()

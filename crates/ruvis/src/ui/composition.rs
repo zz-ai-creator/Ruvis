@@ -289,6 +289,16 @@ impl Scene {
             let Some(n) = self.nodes.get(&k) else {
                 return false;
             };
+            if !self.polygons.is_empty()
+                && let Some(poly) = self.polygons.get(&Handle(self.id, k))
+            {
+                let Some(local) = n.local else { return false };
+                let [l, t, r, b] = local.edges().map(|v| v as f32);
+                let p = self.unmap_pixel(Handle(self.id, k), x, y);
+                if !polygon::contains(poly, [(p.x - l) / (r - l), (p.y - t) / (b - t)]) {
+                    return false;
+                }
+            }
             if k != h.1 && !n.clip_children && n.visible_axes != [false; 2] && n.clip_radius == 0. {
                 // The target clip already includes every constrained ancestor axis.
                 id = self
