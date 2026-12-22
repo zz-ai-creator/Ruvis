@@ -1635,6 +1635,80 @@ impl Scene {
         let count = count + self.fonts.lcd.len();
         (self.fonts.shapes.len(), count)
     }
+    // A separately animated transform can move across later positioned
+    // siblings. A clipped ancestor bounds that motion. Ordinary in-flow
+    // text in the originating group remains on its original backing.
+    #[cfg(windows)]
+    pub(super) fn refresh_positioned_text(&mut self) {
+        use std::collections::HashSet;
+        let mut sources = HashSet::new();
+        for h in self.motions.active_transforms() {
+            let Some(n) = self.nodes.get(&h.1) else {
+                continue;
+            };
+            if n.draw.is_none() {
+                continue;
+            }
+            let mut id = Some(h.1);
+            while let Some(k) = id {
+                let node = &self.nodes[&k];
+                if k != h.1 && node.visible_axes == [false; 2] {
+                    break;
+                }
+                if node.positioned_paint {
+                    sources.insert(k);
+                }
+                id = self.layout.parent(k);
+            }
+        }
+        if sources.is_empty() && self.foreground_text.is_empty() {
+            return;
+        }
+        let mut next = HashSet::new();
+        if !sources.is_empty() {
+            let mut active = HashMap::new();
+            for cmd in &self.list {
+                let key = cmd.node.1;
+                if sources.contains(&key)
+                    && let Some(parent) = self.layout.parent(key)
+                {
+                    active.entry(parent).or_insert(key);
+                }
+                if active.is_empty() || !matches!(self.nodes[&key].visual, Visual::Text(..)) {
+                    continue;
+                }
+                let mut k = key;
+                while let Some(parent) = self.layout.parent(k) {
+                    let n = &self.nodes[&k];
+                    if matches!(n.visual,Visual::Panel(ink,0.) if alpha(ink)==255)
+                        && n.opacity == 1.
+                        && n.gradient.is_none()
+                        && n.decoration.radii == [0.; 4]
+                        && n.draw
+                            .is_some_and(|d| d.bounds.intersection(cmd.bounds) == Some(cmd.bounds))
+                    {
+                        break;
+                    }
+                    if n.positioned_paint && active.get(&parent).is_some_and(|first| *first != k) {
+                        next.insert(cmd.node);
+                        break;
+                    }
+                    k = parent;
+                }
+            }
+        }
+        for h in self.foreground_text.symmetric_difference(&next) {
+            if let Some(n) = self.nodes.get_mut(&h.1) {
+                n.gray_foreground = next.contains(h);
+                n.lcd_layer = None;
+                if let Some(draw) = n.draw {
+                    self.damage.invalidate(draw.clip);
+                }
+            }
+        }
+        self.foreground_text = next;
+    }
+
     #[cfg(windows)]
     #[cfg(feature = "text-input")]
     pub(super) fn refresh_caret_overlay(&mut self, layout_changed: bool) {

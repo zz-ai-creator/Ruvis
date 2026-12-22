@@ -1219,6 +1219,20 @@ impl Scene {
     }
 }
 impl Motions {
+    #[cfg(windows)]
+    pub(super) fn active_transforms(&self) -> impl Iterator<Item = Handle> + '_ {
+        self.jobs
+            .values()
+            .filter(|job| {
+                job.tracks.iter().any(|t| {
+                    matches!(
+                        t.property,
+                        P::Translate | P::Rotate | P::Scale | P::Transform
+                    )
+                }) && job.position(job.last).1 == MotionPhase::Active
+            })
+            .map(|job| job.owner)
+    }
     pub(super) fn geometry(&self, h: Handle) -> Option<&BTreeMap<P, V>> {
         self.nodes
             .get(&h)

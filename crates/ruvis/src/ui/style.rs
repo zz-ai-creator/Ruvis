@@ -736,6 +736,18 @@ impl Scene {
         }
         Ok(())
     }
+    /// Mark a positioned paint group independently of layout positioning.
+    /// On Windows, transparent foreground groups above animated transforms
+    /// use grayscale text coverage. Static content defaults to false.
+    pub fn set_positioned_paint(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        if n.positioned_paint != enabled {
+            n.positioned_paint = enabled;
+            self.invalidate_paint(h);
+        }
+        Ok(())
+    }
     /// Change panel decoration without changing layout.
     pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {
         self.check(h)?;

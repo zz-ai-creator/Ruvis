@@ -12,6 +12,7 @@ categories = ["gui", "no-std"]
 include = ["src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "LICENSE-Skia", "Cargo.toml"]
 
 [package.metadata.ruvis.capabilities]
+positioned-paint = 1
 native-indicator = 1
 border-paint = 1
 unnamed-separator = 1

@@ -490,6 +490,9 @@ struct Node {
     radial_mask: Option<RadialMask>,
     clip_radius: f32,
     gradient: Option<GradientFill>,
+    positioned_paint: bool,
+    #[cfg(windows)]
+    gray_foreground: bool,
     separate_border_paint: bool,
     gradient_dither: bool,
     compositor_opacity: bool,
@@ -715,6 +718,9 @@ impl Node {
             radial_mask: None,
             clip_radius: 0.,
             gradient: None,
+            positioned_paint: false,
+            #[cfg(windows)]
+            gray_foreground: false,
             separate_border_paint: false,
             gradient_dither: false,
             compositor_opacity: false,
@@ -829,6 +835,8 @@ pub struct Scene {
     nodes: HashMap<NodeId, Node>,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_start: Option<(usize, Rect)>,
+    #[cfg(windows)]
+    foreground_text: std::collections::HashSet<Handle>,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_editors: Vec<usize>,
     list: Vec<Draw>,
@@ -937,6 +945,8 @@ impl Scene {
             nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_start: None,
+            #[cfg(windows)]
+            foreground_text: Default::default(),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_editors: Vec::new(),
             list: Vec::new(),
@@ -2381,6 +2391,8 @@ impl Scene {
             stats.layout_time = t.elapsed();
         }
         self.notify_scroll();
+        #[cfg(windows)]
+        self.refresh_positioned_text();
         #[cfg(all(windows, feature = "text-input"))]
         self.refresh_caret_overlay(layout_changed);
         if (self.native_effects

@@ -818,3 +818,54 @@ fn observed_timeline_preserves_skips_pause_and_removal_times() {
     );
     s.clear_motion_event();
 }
+
+#[cfg(windows)]
+#[test]
+fn positioned_foreground_text_tracks_transform_lifetime() {
+    let (mut s, h, start) = fixture();
+    let text = s
+        .append(
+            s.root(),
+            Style::default(),
+            Visual::Text("Text".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    s.set_positioned_paint(h, true).unwrap();
+    s.set_positioned_paint(text, true).unwrap();
+    let stripes = |s: &mut Scene| {
+        s.render().unwrap();
+        s.pixels()
+            .chunks_exact(160)
+            .flat_map(|r| &r[80..])
+            .filter(|&&p| p & 255 != (p >> 16) & 255)
+            .count()
+    };
+    let style = Style {
+        position: Position::Absolute,
+        inset: Rect {
+            left: length(90.),
+            ..Rect::auto()
+        },
+        ..Default::default()
+    };
+    s.apply(vec![Change::Layout(text, Box::new(style))])
+        .unwrap();
+    let original = stripes(&mut s);
+    assert!(original > 0);
+    let motion = track(P::Translate, x(0.), x(10.));
+    let id = s
+        .play_motion(h, std::slice::from_ref(&motion), timing(200))
+        .unwrap();
+    assert_eq!(stripes(&mut s), 0);
+    s.set_positioned_paint(text, false).unwrap();
+    assert_eq!(stripes(&mut s), original);
+    s.set_positioned_paint(text, true).unwrap();
+    assert_eq!(stripes(&mut s), 0);
+    assert!(s.cancel_motion(id, MotionCancel::Restore));
+    assert_eq!(stripes(&mut s), original);
+    s.play_motion(h, &[motion], timing(200)).unwrap();
+    s.tick(start + Duration::from_millis(50));
+    assert_eq!(stripes(&mut s), 0);
+    s.tick(start + Duration::from_millis(200));
+    assert_eq!(stripes(&mut s), original);
+}

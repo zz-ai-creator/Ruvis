@@ -292,7 +292,7 @@ impl Layer {
             None,
             fonts,
             &buffer,
-            false,
+            n.gray_foreground,
             scale,
             accent,
             |row, y| {
