@@ -1932,3 +1932,31 @@ fn unpadded_field_checks_ink_before_rejecting_lcd() {
         assert!(render(16.).iter().all(|p| p & 255 == (p >> 16) & 255));
     }
 }
+
+#[test]
+fn inset_border_uses_outer_radius_independently_of_button_role() {
+    let mut s = Scene::new(48, 24, 1.).unwrap();
+    let black = Ink::Rgb(0);
+    for x in [0., 24.] {
+        let mut style = at(x, 0., 24., 24.);
+        style.border = Rect::length(1.);
+        let h = s.append(s.root(), style, panel(0xffffff)).unwrap();
+        if x == 0. {
+            s.control(h, "Action", Role::Button).unwrap();
+        }
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(black),
+                radii: [2.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_inset_shadow(h, Some((1., black))).unwrap();
+    }
+    s.render().unwrap();
+    for row in s.pixels().chunks_exact(48) {
+        assert_eq!(&row[..24], &row[24..]);
+    }
+}

@@ -2681,6 +2681,7 @@ impl Scene {
                 };
                 // Native buttons stroke a rounded centerline.
                 let button = !single
+                    && n.inset_shadows.is_empty()
                     && widths == [self.scale; 4]
                     && stroke == self.scale
                     && radii == [2. * self.scale; 4]
