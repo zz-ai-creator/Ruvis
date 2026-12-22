@@ -37,3 +37,5 @@ The `field-state` capability exposes three independent properties:
 Snapshots expose `placeholder`, `read_only` and `invalid` independently. The desktop adapter forwards each property to AccessKit.
 
 [Pointer, keyboard and focus](input.md) · [WebAssembly and browser input](web-settings.md) · [Accessibility and assistive technology](accessibility.md)
+
+[Windowed multiline editing](editor-runtime.md)

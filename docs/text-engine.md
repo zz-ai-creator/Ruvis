@@ -35,3 +35,5 @@ Windows x64, ANGLE D3D11, Chrome 159.0.8154.108. Compare c1bb661 and 19a015e usi
 The 100-frame reported texture upload fell from 149,160 bytes on each desktop GPU and 145,288 in WebGL2 to zero after warm-up. Initial atlas upload on desktop was 9,724 bytes. Three caret positions and one selection matched software in separate checks. This does not establish the same speed for selection, typing or composition.
 
 Six paired document runs, 100,000 paragraphs with one million ASCII digits, 40 visible and 1,000 successive insertions in the middle paragraph. One layout rebuilt per edit. Median within-run P50/P90/P99 in microseconds changed from 68.75/130.50/141.60 to 67.70/119.80/133.35. History disabled. Timing varies across runs. Do not extrapolate to end-to-end application latency.
+
+[Windowed multiline editing](editor-runtime.md)

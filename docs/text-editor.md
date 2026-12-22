@@ -32,7 +32,7 @@ Software and GPU atlas uploads combine coverage and foreground alpha before prem
 
 ## P0-8 Documents
 
-Document::layout_window bounds retained paragraph shapes by viewport and overscan. Repaint tiles for returned rebuilt indices and handle scroll displacement separately. cached_text counts retained shapes and their source bytes. Editor mask traversal clips actual strike rows before visiting pixels. Single multiline fields still shape the full string.
+Document::layout_window bounds retained paragraph shapes by viewport and overscan. Repaint tiles for returned rebuilt indices and handle scroll displacement separately. cached_text counts retained shapes and their source bytes. Editor mask traversal clips actual strike rows before visiting pixels. Multiline fields use complete layout by default. See [windowed layout](editor-runtime.md) for opt-in virtualization and long-paragraph limitations.
 
 ```sh
 cargo test --locked -p ruvis --features desktop,gles --test inline --test authoring --test edit --test text_runs

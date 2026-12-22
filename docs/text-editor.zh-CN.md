@@ -32,7 +32,7 @@ editor_lines 以 UTF-8 返回已提交的视觉行，换行符归前一行。Acc
 
 ## P0-8 大文档
 
-Document::layout_window 按可见段落和两侧预留数量保留整形缓存，返回重建下标。调用者按下标更新瓦片，滚动时另处理位置变化。cached_text 报告缓存段落数及其源字节。编辑器先按实际字形掩码裁行，再遍历像素。单个多行字段仍整段整形，未实现任意长单段增量重排。
+Document::layout_window 按可见段落和两侧预留数量保留整形缓存，返回重建下标。调用者按下标更新瓦片，滚动时另处理位置变化。cached_text 报告缓存段落数及其源字节。编辑器先按实际字形掩码裁行，再遍历像素。多行字段默认使用完整排版。按需启用[窗口化排版](editor-runtime.zh-CN.md)，超长单段的边界条件见该文档。
 
 ```sh
 cargo test --locked -p ruvis --features desktop,gles --test inline --test authoring --test edit --test text_runs

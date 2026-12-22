@@ -37,3 +37,5 @@
 快照分别提供 `placeholder`、`read_only` 和 `invalid`。桌面适配层将三项状态传给 AccessKit。
 
 [指针、键盘与焦点](input.zh-CN.md) · [WebAssembly 与浏览器输入](web-settings.zh-CN.md) · [无障碍与辅助技术](accessibility.zh-CN.md)
+
+[多行编辑器窗口化](editor-runtime.zh-CN.md)
