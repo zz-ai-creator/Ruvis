@@ -1548,7 +1548,14 @@ impl Scene {
         }
     }
 
-    fn collect(&mut self, key: NodeId, x: f32, y: f32, parent: Option<Rect>) -> bool {
+    fn collect(
+        &mut self,
+        key: NodeId,
+        x: f32,
+        y: f32,
+        parent: Option<Rect>,
+        grid: [f32; 2],
+    ) -> bool {
         if self.render_timing {
             self.visited += 1;
         }
@@ -1568,9 +1575,8 @@ impl Scene {
                 height: h,
             };
         }
-        let (x, y) = self
-            .popup_position(key, l.size.width, l.size.height)
-            .unwrap_or((x + l.location.x, y + l.location.y));
+        let position = self.popup_position(key, l.size.width, l.size.height);
+        let (x, y) = position.unwrap_or((x + l.location.x, y + l.location.y));
         let s = self.scale;
         let p = self
             .layout
@@ -1596,16 +1602,32 @@ impl Scene {
             || geometry.is_some_and(|(m,_)| !m.is_identity());
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
+        // A snapped overlay is positioned in physical pixels. Quantize its
+        // contents relative to that origin, not the window logical grid.
+        let snap_origin = if position.is_some() {
+            if self
+                .popup
+                .iter()
+                .chain(&self.hint)
+                .any(|p| p.root.1 == key && p.pixel_snap)
+            {
+                [x, y]
+            } else {
+                [0.; 2]
+            }
+        } else {
+            grid
+        };
         let snap_viewport = !transformed
             || (geometry.is_some() && self.nodes[&key].rounded_fill())
             || self.has_field_viewport(Handle(self.id, key))
             || matches!(self.nodes[&key].visual, Visual::Picture(_));
-        let edges = |start: f32, size: f32| {
+        let edges = |start: f32, size: f32, origin: f32| {
             let end = start + size;
             // Pictures and gradient fields use the snapped local viewport before the world transform.
             // Outward rounding here would rescale its source when only the origin moves.
             if snap_viewport && key != self.root && size >= 1. {
-                let snap = |v: f32| ((v + 0.5).floor() * s).round() as i32;
+                let snap = |v: f32| (((v - origin + 0.5).floor() + origin) * s).round() as i32;
                 let pair = (snap(start), snap(end));
                 if pair.0 < pair.1 {
                     return pair;
@@ -1615,11 +1637,11 @@ impl Scene {
         };
         // Snap the unshifted box once, then move both edges by the same amount.
         let horizontal_edges = |x, w| {
-            let (left, right) = edges(x, w);
+            let (left, right) = edges(x, w, snap_origin[0]);
             (left.saturating_add(dx), right.saturating_add(dx))
         };
         let (left, right) = horizontal_edges(x, l.size.width);
-        let (top, bottom) = edges(y, l.size.height);
+        let (top, bottom) = edges(y, l.size.height, snap_origin[1]);
         let bounds = Rect::new(left, top, right, bottom);
         // A collapsed box has no drawable Rect, but its transform still applies
         // to overflowing descendants. Keep the origin and both edge pairs.
@@ -1878,8 +1900,11 @@ impl Scene {
                 let border = l.border;
                 let (left, right) =
                     horizontal_edges(x + border.left, l.size.width - border.left - border.right);
-                let (top, bottom) =
-                    edges(y + border.top, l.size.height - border.top - border.bottom);
+                let (top, bottom) = edges(
+                    y + border.top,
+                    l.size.height - border.top - border.bottom,
+                    snap_origin[1],
+                );
                 let [l, t, r, bottom] =
                     composition::mapped(world, Rect::new(left, top, right, bottom)?)?.edges();
                 let x = if axes[0] {
@@ -1911,7 +1936,7 @@ impl Scene {
                     return None;
                 }
                 let (left, right) = horizontal_edges(x + b.left, w);
-                let (top, bottom) = edges(y + b.top, h);
+                let (top, bottom) = edges(y + b.top, h, snap_origin[1]);
                 composition::mapped(world, Rect::new(left, top, right, bottom)?)?
                     .intersection(d.clip)
             })
@@ -2019,7 +2044,7 @@ impl Scene {
             );
             if !overlays.contains(&child) && !self.top_layers.contains(&Handle(self.id, child)) {
                 let before = self.navigation.len();
-                clipped &= self.collect(child, x, y, child_clip);
+                clipped &= self.collect(child, x, y, child_clip, snap_origin);
                 if order.is_some() {
                     ranges[source] = before..self.navigation.len();
                 }
@@ -2056,6 +2081,7 @@ impl Scene {
                     } else {
                         None
                     },
+                    [0.; 2],
                 );
                 continue;
             }
@@ -2064,6 +2090,7 @@ impl Scene {
                 x,
                 y,
                 Rect::new(0, 0, self.width as i32, self.height as i32),
+                [0.; 2],
             );
         }
         let node = self.nodes.get_mut(&key).unwrap();
@@ -2361,6 +2388,7 @@ impl Scene {
                     0.,
                     0.,
                     Rect::new(0, 0, self.width as i32, self.height as i32),
+                    [0.; 2],
                 );
                 self.damage.motion = motion;
                 if let Some(t) = phase {

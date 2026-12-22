@@ -3099,6 +3099,12 @@ fn overlay_pixel_snap_is_optional_and_reversible() {
                 s.set_overlay_pixel_snap(h, enabled).unwrap();
                 s.render().unwrap();
                 let b = s.layout_bounds(h).unwrap().unwrap();
+                if enabled {
+                    assert_eq!(
+                        s.bounds(h).unwrap().unwrap().edges()[0],
+                        (b[0] * scale).round() as i32
+                    );
+                }
                 assert_eq!(
                     b[0],
                     if enabled {

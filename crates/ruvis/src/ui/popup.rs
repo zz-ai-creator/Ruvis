@@ -62,7 +62,7 @@ pub(super) struct Popup {
     side: bool,
     anchored_height: Option<f32>,
     pub(super) manual: bool,
-    pixel_snap: bool,
+    pub(super) pixel_snap: bool,
     dismiss_tab: bool,
     independent: Option<OverlayOptions>,
     point: Option<[f32; 2]>,
