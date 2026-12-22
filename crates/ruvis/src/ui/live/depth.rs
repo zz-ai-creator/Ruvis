@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Default)]
 pub(in crate::ui) struct Depth {
+    layers: Vec<Value>,
     sources: HashMap<Handle, Value>,
     pub(super) revision: u64,
     work: HashMap<Handle, [usize; 2]>,
@@ -17,8 +18,18 @@ impl Depth {
     pub(super) fn disconnect(&mut self) {
         self.pending = None;
         self.image = None;
+        self.layers.clear();
         self.work.clear();
         self.truncated = false;
+    }
+    #[cfg(feature = "gles")]
+    pub(in crate::ui) fn isolation(&mut self, h: Handle, kind: &str, area: Rect) {
+        if self.layers.len() < 128 {
+            self.layers
+                .push(json!({"node":id(h),"kind":kind,"rect":area.edges()}));
+        } else {
+            self.truncated = true;
+        }
     }
     pub(in crate::ui) fn work(&mut self, h: Handle, measures: usize, upload: usize) {
         if self.work.len() >= 128 && !self.work.contains_key(&h) {
@@ -122,6 +133,7 @@ impl Scene {
         if let Some(l) = self.live.as_mut() {
             l.depth.sources.remove(&h);
             l.providers.forget(h);
+            l.patch.forget(h);
             if l.selected == Some(h) {
                 l.selected = None;
             }
@@ -302,6 +314,7 @@ impl Scene {
             "work":work,"damage":f.damage.map(|r|r.edges()),"measurements":f.measurements,"painted":f.painted,"rasterized":f.rasterized,"capture":pending.is_some()});
         l.depth.last_event = l.event_seq;
         l.depth.truncated = false;
+        sample["isolations"] = Value::Array(std::mem::take(&mut l.depth.layers));
         sample["serial"] = json!(serial);
         sample["phases"] = json!({"textLayout":f.text_layout_time.as_micros(),"collect":f.collect_time.as_micros(),
             "textPaint":f.text_paint_time.as_micros(),"queue":f.queue_time.map(|t|t.as_micros())});

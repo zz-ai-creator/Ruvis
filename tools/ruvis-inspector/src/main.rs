@@ -1,4 +1,5 @@
 //! Independent Ruvis client. Never pass credentials as command-line arguments.
+mod analysis;
 mod app;
 mod model;
 mod view;
@@ -35,7 +36,7 @@ fn run() -> Result<(), String> {
     let option = |key: &str| args.windows(2).find(|a| a[0] == key).map(|a| a[1].as_str());
     if has("--help") {
         println!(
-            "ruvis-inspector [--stdin | --open REPORT] [--dark] [--tree components|elements|nodes] [--page inspect|performance|memory|events] [--save PNG]\n--dump writes a JSON report. --stream forwards JSON lines. Both accept a private PORT:TOKEN on stdin or via RUVIS_INSPECTOR. GUI supports RUVIS_INSPECTORS JSON aliases."
+            "ruvis-inspector [--stdin | --open REPORT] [--dark] [--tree components|elements|nodes] [--page inspect|performance|memory|events|render] [--save PNG]\n--dump writes a JSON report. --stream forwards JSON lines. Both accept a private PORT:TOKEN on stdin or via RUVIS_INSPECTOR. --record PATH --samples N, --open PATH --sample INDEX, --analyze --baseline PATH --budget-us N, --node ID --panel NAME, --workspace PATH, --source-root DIR. GUI supports RUVIS_INSPECTORS JSON aliases."
         );
         return Ok(());
     }
@@ -64,29 +65,47 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    let number = |name: &str| {
+        option(name)
+            .map(str::parse::<usize>)
+            .transpose()
+            .map_err(|_| "Invalid number")
+    };
+    if let Some(file) = option("--record") {
+        return analysis::record(
+            connect(&mut keys)?,
+            file,
+            number("--samples")?.unwrap_or(40),
+        );
+    }
     let report = if let Some(file) = offline {
-        let mut d: V = serde_json::from_reader(
-            std::fs::File::open(file).map_err(|_| "Unable to open report")?,
-        )
-        .map_err(|_| "Invalid report")?;
-        if d["nodes"].is_array() {
-            d = json!({"snapshot":d,"frames":[],"providers":{}});
-        }
-        if !d["snapshot"]["nodes"].is_array() {
-            return Err("No snapshot in report".into());
-        }
-        Some(d)
-    } else if has("--dump") || has("--save") {
+        Some(analysis::read(file, number("--sample")?)?)
+    } else if has("--dump") || has("--save") || has("--analyze") {
         Some(connect(&mut keys)?.dump()?)
     } else {
         None
     };
+    if has("--analyze") {
+        let current = report.as_ref().unwrap();
+        let budget = number("--budget-us")?.unwrap_or(16667) as u64;
+        let summary = |v: &V| analysis::analyze(model::list(&v["frames"]), budget);
+        let mut output = json!({"version":1,"timing":summary(current),"diagnostics":current["snapshot"]["diagnostics"],"notices":current["snapshot"]["notices"]});
+        if let Some(path) = option("--baseline") {
+            let old = analysis::read(path, None)?;
+            output["baseline"] = summary(&old);
+            output["comparison"] = analysis::compare(&old, current);
+        }
+        println!("{output}");
+        return Ok(());
+    }
     if has("--dump") {
         println!("{}", report.unwrap());
         return Ok(());
     }
     let mut app = app::App::new(keys, report, has("--dark"));
     app.select_view(option("--tree"), option("--page"), option("--panel"));
+    app.settings(option("--workspace"), option("--source-root"))?;
+    app.choose_report_row(option("--node"))?;
     app.run(option("--save"))
 }
 

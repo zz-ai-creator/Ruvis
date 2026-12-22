@@ -1608,6 +1608,14 @@ impl Backend for Graphics {
                     let [x, y, r, b] = rect.edges();
                     let size = (r - x) as usize * (b - y) as usize * 4;
                     stats.gpu_isolations += 1;
+                    #[cfg(all(
+                        feature = "inspector-live",
+                        feature = "gles",
+                        not(target_arch = "wasm32")
+                    ))]
+                    if let Some(l) = s.live.as_mut().filter(|l| l.active) {
+                        l.depth.isolation(cmd.node, "mask", rect);
+                    }
                     bytes += size;
                     if bytes > s.gpu_budget.isolation_bytes {
                         return Err(Error::Surface);
@@ -1767,6 +1775,14 @@ impl Backend for Graphics {
                     bytes += group.bytes;
                     stats.composition_bytes = stats.composition_bytes.max(peak);
                     stats.gpu_isolations += 1;
+                    #[cfg(all(
+                        feature = "inspector-live",
+                        feature = "gles",
+                        not(target_arch = "wasm32")
+                    ))]
+                    if let Some(l) = s.live.as_mut().filter(|l| l.active) {
+                        l.depth.isolation(cmd.node, "effect", region);
+                    }
                     self.begin_fx(s, cmd.node, region, stats)?;
                     group.effect = Some((cmd.node, region));
                 } else if !n.transformed
@@ -1776,6 +1792,14 @@ impl Backend for Graphics {
                     let [x, y, r, b] = region.edges();
                     group.bytes = (r - x) as usize * (b - y) as usize * 4;
                     stats.gpu_isolations += 1;
+                    #[cfg(all(
+                        feature = "inspector-live",
+                        feature = "gles",
+                        not(target_arch = "wasm32")
+                    ))]
+                    if let Some(l) = s.live.as_mut().filter(|l| l.active) {
+                        l.depth.isolation(cmd.node, "group", region);
+                    }
                     bytes += group.bytes;
                     if bytes > s.gpu_budget.isolation_bytes {
                         return Err(Error::Surface);

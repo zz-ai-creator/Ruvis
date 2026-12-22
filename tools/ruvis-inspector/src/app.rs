@@ -30,6 +30,12 @@ pub enum Action {
     Connect,
     NextNative,
     Split,
+    Menu,
+    Tool(&'static str),
+    Patch(&'static str, u32),
+    Range(usize),
+    Frame(u64),
+    Layer(usize),
 }
 #[derive(Default)]
 pub struct Navigation {
@@ -133,6 +139,11 @@ impl Navigation {
 }
 
 pub struct App {
+    pub lab: Lab,
+    pub editable: bool,
+    pub feedback: String,
+    pub preview: Option<ruvis::ui::Image>,
+    preview_id: Option<u64>,
     keys: Vec<(String, String)>,
     targets: Vec<Target>,
     index: usize,
@@ -160,6 +171,11 @@ impl App {
             .map(|v| Target::offline("Report".into(), v))
             .collect();
         Self {
+            lab: Lab::default(),
+            editable: false,
+            feedback: String::new(),
+            preview: None,
+            preview_id: None,
             keys,
             targets,
             index: 0,
@@ -190,6 +206,7 @@ impl App {
             Some("performance") => 1,
             Some("memory") => 2,
             Some("events") => 3,
+            Some("render") => 4,
             _ => 0,
         };
         self.nav.panel = panel.unwrap_or_default().into();
@@ -216,7 +233,42 @@ impl App {
         self.dirty = true;
         let data = self.data();
         let m = Model::new(&data, self.nav.provider);
+        let menu = self.lab.menu.take();
+        self.lab.status.clear();
+        if action != Action::Panel("Source".into()) {
+            self.lab.source.clear();
+        }
         match action {
+            Action::Menu => {
+                if menu.is_none() {
+                    self.lab.menu = Some([self.size[0] - 218., 60.]);
+                }
+            }
+            Action::Tool(op) => {
+                if let Err(e) = self.tool(op, &m, &data) {
+                    self.lab.status = e;
+                }
+            }
+            Action::Patch(k, value) => {
+                let number = if k == "opacity" {
+                    value as f64 / 100.
+                } else {
+                    value as f64
+                };
+                self.command(
+                    json!({"op":"override","node":self.nav.native,"property":k,"value":number}),
+                );
+            }
+            Action::Range(count) => {
+                self.lab.range = count;
+                self.lab.frame = None;
+                self.nav.scroll = 0;
+            }
+            Action::Frame(id) => {
+                self.lab.frame = Some(id);
+                self.nav.scroll = 0;
+            }
+            Action::Layer(n) => self.lab.layer = n,
             Action::Connect => {
                 if let Some(h) = self.editor
                     && let Some(w) = self.wake.clone()
@@ -233,6 +285,11 @@ impl App {
                 }
             }
             Action::Target => {
+                self.preview_id = None;
+                self.preview = None;
+                self.lab.pin.clear();
+                self.lab.baseline = None;
+                self.lab.frame = None;
                 self.command(json!({"op":"clear"}));
                 self.index = (self.index + 1) % self.targets.len();
                 self.nav = Navigation::default();
@@ -256,6 +313,8 @@ impl App {
                 self.command(json!({"op":"clear"}));
             }
             Action::Page(n) => {
+                self.nav.follow = false;
+                self.command(json!({"op":"clear"}));
                 self.nav.page = n;
                 self.nav.scroll = 0;
             }
@@ -302,6 +361,54 @@ impl App {
     }
     fn input(&mut self, s: &Scene, raw: &RawInput) -> RawReply {
         let scale = f64::from(s.scale_factor());
+        if !self.input_mode {
+            match raw {
+                RawInput::Key { event, .. }
+                    if event.pressed
+                        && !event.repeat
+                        && !self.editor.is_some_and(|h| s.focused() == Some(h)) =>
+                {
+                    let cmd = match (event.ctrl, event.key.as_str()) {
+                        (true, "s" | "S") => Action::Tool("Save workspace"),
+                        (true, "c" | "C") => Action::Tool("Copy properties"),
+                        (true, "z" | "Z") => Action::Tool("Undo"),
+                        (false, "F2") => Action::Follow,
+                        (false, "Escape") => Action::Clear,
+                        (false, "Enter") if self.nav.follow => Action::Tool("Lock"),
+                        (false, "ArrowUp") => Action::Tool("Parent"),
+                        (false, "ArrowDown") => Action::Tool("Child"),
+                        _ => return RawReply::default(),
+                    };
+                    return self.defer(cmd);
+                }
+                RawInput::Pointer {
+                    contact,
+                    button: 2,
+                    hit,
+                    ..
+                } if contact.phase == PointerPhase::Start => {
+                    self.lab.menu = Some([
+                        (contact.position[0] / scale) as f32,
+                        (contact.position[1] / scale) as f32,
+                    ]);
+                    if let Some(Action::Row(id)) = hit.and_then(|h| self.actions.get(&h)) {
+                        let data = self.data();
+                        let m = Model::new(&data, self.nav.provider);
+                        self.nav.choose(&m, id);
+                        self.nav.follow = false;
+                    }
+                    self.dirty = true;
+                    if let Some(w) = &self.wake {
+                        w.request_redraw();
+                    }
+                    return RawReply {
+                        prevent_default: true,
+                        ..Default::default()
+                    };
+                }
+                _ => {}
+            }
+        }
         match raw {
             RawInput::Wheel {
                 position,
@@ -370,6 +477,9 @@ impl App {
                 self.dirty = true;
             }
         }
+        if let Some(a) = self.lab.pending.take() {
+            self.act(s, a);
+        }
         let size = s.logical_size();
         let data = self.data();
         let target = self.targets.get(self.index);
@@ -398,6 +508,14 @@ impl App {
         }
         self.size = size;
         self.dirty = false;
+        self.lab.flash = data["flash"] == true;
+        self.editable = data["edits"] == true && self.status == "Live";
+        self.feedback = text(&data["feedback"]).into();
+        let id = data["preview"]["serial"].as_u64();
+        if id != self.preview_id {
+            self.preview_id = id;
+            self.preview = crate::view::image(&data["preview"]);
+        }
         let providers = data["providers"].as_object().map_or(0, |p| p.len());
         if self.nav.provider >= providers {
             self.nav.provider = 0;
@@ -464,6 +582,28 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn workspace_and_source_scope() {
+        let dir = std::env::temp_dir().join(format!("inspector-workspace-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("options.json");
+        std::fs::write(dir.join("App.rv"), "source").unwrap();
+        let mut a = App::new(vec![("test".into(), "secret".into())], None, true);
+        let row = json!({"source":{"file":"App.rv","line":2}});
+        assert!(a.source(&row).is_err());
+        a.settings(path.to_str(), dir.to_str()).unwrap();
+        assert!(a.source(&json!({"source":{"file":"../App.rv"}})).is_err());
+        a.source(&row).unwrap();
+        assert_eq!(a.lab.source, "source");
+        a.save_workspace().unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("secret"));
+        let mut b = App::new(vec![], None, false);
+        b.settings(path.to_str(), None).unwrap();
+        assert!(b.dark);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(dir.join("App.rv")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
     fn native_pages_and_linked_selection_survive_rebuilds() {
         let report = json!({"snapshot":{"nodes":[{"id":"h","kind":"panel","depth":0}],"draw":[{"id":"h"}]},
             "frames":[{"layout":34,"pixelBytes":400,"gpuBytes":null}],
@@ -493,5 +633,175 @@ mod tests {
                 .values()
                 .any(|a| *a == Action::Panel("State".into()))
         );
+    }
+}
+#[derive(Default)]
+pub struct Lab {
+    pub flash: bool,
+    pub menu: Option<[f32; 2]>,
+    pub pin: String,
+    pub baseline: Option<Arc<V>>,
+    pub status: String,
+    pub range: usize,
+    pub frame: Option<u64>,
+    pub layer: usize,
+    pub source: String,
+    workspace: Option<std::path::PathBuf>,
+    root: Option<std::path::PathBuf>,
+    pending: Option<Action>,
+}
+impl App {
+    pub fn choose_report_row(&mut self, key: Option<&str>) -> Result<(), String> {
+        let data = self.data();
+        if data.is_null() {
+            if key.is_some() {
+                return Err("--node requires an offline report".into());
+            }
+            return Ok(());
+        }
+        let m = Model::new(&data, self.nav.provider);
+        if let Some(key) = key {
+            m.get(self.nav.tree, key).ok_or("No matching node")?;
+            self.nav.choose(&m, key);
+            self.nav.reveal = true;
+        }
+        self.nav.sync(&m);
+        if self.nav.panel.eq_ignore_ascii_case("source") && self.lab.root.is_some() {
+            self.source(
+                m.get(self.nav.tree, &self.nav.selected)
+                    .ok_or("No source node")?,
+            )?;
+        }
+        Ok(())
+    }
+    pub fn settings(&mut self, workspace: Option<&str>, root: Option<&str>) -> Result<(), String> {
+        if let Some(dir) = root {
+            self.lab.root = Some(std::fs::canonicalize(dir).map_err(|_| "Invalid source root")?);
+        }
+        if let Some(path) = workspace {
+            let path = std::path::PathBuf::from(path);
+            if path.exists() {
+                let data: V = serde_json::from_slice(
+                    &std::fs::read(&path).map_err(|_| "Workspace read failed")?,
+                )
+                .map_err(|_| "Invalid workspace")?;
+                if data["ruvisWorkspace"] != 1 {
+                    return Err("Not an Inspector workspace".into());
+                }
+                self.dark = data["dark"] == true;
+                self.split = data["split"].as_f64().unwrap_or(368.) as f32;
+                self.nav.page = data["page"].as_u64().unwrap_or(0).min(4) as usize;
+                self.nav.tree = match text(&data["tree"]) {
+                    "elements" => Tree::Elements,
+                    "components" => Tree::Components,
+                    _ => Tree::Native,
+                };
+                self.nav.panel = text(&data["panel"]).into();
+            }
+            self.lab.workspace = Some(path);
+        }
+        Ok(())
+    }
+    fn save_workspace(&self) -> Result<(), String> {
+        let path = self
+            .lab
+            .workspace
+            .as_ref()
+            .ok_or("Specify --workspace PATH")?;
+        let v = json!({"ruvisWorkspace":1,"dark":self.dark,"split":self.split,"page":self.nav.page,"tree":self.nav.tree.key(),"panel":self.nav.panel});
+        std::fs::write(path, v.to_string()).map_err(|_| "Save failed".into())
+    }
+    fn source(&mut self, row: &V) -> Result<(), String> {
+        let src = &row["source"];
+        let name = text(&src["file"]);
+        let root = self.lab.root.as_ref().ok_or("Specify --source-root DIR")?;
+        let path = std::path::Path::new(name);
+        if name.is_empty()
+            || name.contains(['\\', ':'])
+            || !path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("Invalid relative path".into());
+        }
+        let file = root
+            .join(path)
+            .canonicalize()
+            .map_err(|_| "Missing source")?;
+        if !file.starts_with(root)
+            || !file.is_file()
+            || std::fs::metadata(&file)
+                .map_err(|_| "Missing source")?
+                .len()
+                > 2_097_152
+        {
+            return Err("Outside source scope".into());
+        }
+        let body = std::fs::read_to_string(file).map_err(|_| "Not UTF-8")?;
+        let line = src["line"].as_u64().unwrap_or(1).max(1) as usize;
+        self.lab.source = body;
+        self.nav.panel = "Source".into();
+        self.nav.scroll = line.saturating_sub(4);
+        Ok(())
+    }
+    fn tool(&mut self, op: &str, m: &Model, data: &Arc<V>) -> Result<(), String> {
+        use ruvis::ui::{Clipboard, Transfer};
+        let row = m.get(self.nav.tree, &self.nav.selected).unwrap_or(&V::Null);
+        match op {
+            "Save workspace" => {
+                self.save_workspace()?;
+                self.lab.status = "Saved".into();
+            }
+            "Copy properties" => {
+                desktop::SystemClipboard::open()?.write(Transfer::Text(row.to_string()))?;
+                self.lab.status = "Copied".into();
+            }
+            "Source" => self.source(row)?,
+            "Pin" => self.lab.pin = self.nav.native.clone(),
+            "Parent" | "Child" => {
+                let key = if op == "Parent" {
+                    text(&row["parent"])
+                } else {
+                    m.rows(self.nav.tree)
+                        .iter()
+                        .find(|e| e["parent"] == row["id"])
+                        .map_or("", |e| text(&e["id"]))
+                };
+                if !key.is_empty() {
+                    self.nav.choose(m, key);
+                    self.nav.closed.clear();
+                    self.nav.reveal = true;
+                    self.nav.follow = false;
+                    self.highlight(m);
+                }
+            }
+            "Baseline" => {
+                self.lab.baseline = Some(data.clone());
+                self.nav.scroll = 0;
+            }
+            "Reset baseline" => self.lab.baseline = None,
+            "Capture" => {
+                self.lab.layer = 5;
+                self.command(json!({"op":"capture"}));
+            }
+            "Undo" | "Restore" => self.command(json!({"op":op.to_lowercase()})),
+            "Lock" => {
+                self.nav.follow = false;
+                self.highlight(m);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn defer(&mut self, a: Action) -> RawReply {
+        self.lab.pending = Some(a);
+        self.dirty = true;
+        if let Some(w) = &self.wake {
+            w.request_redraw();
+        }
+        RawReply {
+            prevent_default: true,
+            ..Default::default()
+        }
     }
 }

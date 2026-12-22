@@ -12,11 +12,13 @@ use std::{
 };
 
 mod depth;
+mod patch;
 mod provider;
 const LIMIT: usize = 180;
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(super) struct Live {
+    patch: patch::Overrides,
     providers: provider::Providers,
     listener: Option<(TcpListener, String)>,
     closed: Arc<AtomicBool>,
@@ -206,6 +208,7 @@ impl Scene {
         let address = listener.local_addr()?;
         let credential = format!("{}:{key}", address.port());
         self.live = Some(Box::new(Live {
+            patch: Default::default(),
             providers: Default::default(),
             listener: Some((listener, key)),
             address,
@@ -252,7 +255,7 @@ impl Scene {
         l.depth.disconnect();
         self.render_timing = l.previous_timing;
         l.events.clear();
-        self.highlight(None)
+        self.highlight(None) | self.rollback(true)
     }
 
     fn highlight(&mut self, next: Option<Handle>) -> bool {
@@ -360,8 +363,9 @@ impl Scene {
                 l.previous_timing = self.render_timing;
 
                 self.set_render_timing(true);
-                json!({"provider":1,"depth":1,"history":LIMIT,"units":"physical","ops":["snapshot","timeline","pick","highlight","follow","clear","delta","locate","capture","pixels","providers"]})
+                json!({"edits":self.live.as_ref().unwrap().patch.enabled,"provider":1,"depth":1,"history":LIMIT,"units":"physical","ops":["snapshot","timeline","pick","highlight","follow","clear","delta","locate","capture","pixels","providers","override","undo","restore"]})
             }
+            Some("override" | "undo" | "restore") => return self.patch_request(request),
             Some("providers") => self.inspector_providers(),
             Some("snapshot") => {
                 let Some(mut data) = l.last.as_ref().and_then(|stats| self.inspect(stats, None))

@@ -104,6 +104,9 @@ fn main() {
     if std::env::args().any(|a| a == "--capture") {
         scene.set_inspector_capture(true).unwrap();
     }
+    if std::env::args().any(|a| a == "--edits") {
+        scene.set_inspector_edits(true).unwrap();
+    }
     let framework = std::env::args().any(|a| a == "--framework");
     let publish = move |scene: &mut Scene, changed: bool| {
         if framework {

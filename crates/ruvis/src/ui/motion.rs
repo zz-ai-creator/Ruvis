@@ -660,6 +660,10 @@ pub(super) struct Motions {
     nodes: HashMap<Handle, State>,
 }
 impl Motions {
+    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+    pub(super) fn inspect_busy(&self, h: Handle) -> bool {
+        self.owners.contains_key(&h)
+    }
     pub(super) fn observed(&self, h: Handle) -> bool {
         self.observer.is_some() && self.owners.contains_key(&h)
     }
@@ -759,6 +763,8 @@ impl Scene {
         timing: MotionTiming,
     ) -> Result<ClockId, Error> {
         self.validate_motion(h, tracks, timing)?;
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        self.release_inspector_fields(h);
         let id = self.clocks.allocate(self.id);
         let now = self.clock_now();
         self.install_motion(

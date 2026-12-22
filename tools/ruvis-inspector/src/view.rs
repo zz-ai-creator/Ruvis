@@ -251,6 +251,7 @@ impl Paint<'_> {
             ("Performance", 114.),
             ("Memory", 84.),
             ("Events", 74.),
+            ("Render", 74.),
         ]
         .iter()
         .enumerate()
@@ -258,8 +259,14 @@ impl Paint<'_> {
             self.tab([x, 15., *w, 34.], t, app.nav.page == i, Action::Page(i));
             x += w + 3.;
         }
-        if self.w >= 852. {
-            let b = [self.w - 239., 15., 102., 34.];
+        self.tab(
+            [self.w - 59., 15., 53., 34.],
+            "•••",
+            app.lab.menu.is_some(),
+            Action::Menu,
+        );
+        if self.w >= 970. {
+            let b = [self.w - 284., 15., 102., 34.];
             self.rect(b, if app.nav.follow { c.selected } else { c.base }, 7.);
             self.icon(
                 b[0] + 10.,
@@ -275,20 +282,24 @@ impl Paint<'_> {
             );
             self.hit(b, "Pick", Action::Follow);
             self.tab(
-                [self.w - 132., 15., 64., 34.],
+                [self.w - 177., 15., 64., 34.],
                 "Clear",
                 false,
                 Action::Clear,
             );
         }
-        if self.w >= 660. {
+        if self.w >= 780. {
             self.icon(
-                self.w - 43.,
+                self.w - 94.,
                 23.,
                 c.dim,
                 "M9 2A8 8 0 1 0 18 11A7 7 0 0 1 9 2Z",
             );
-            self.hit([self.w - 53., 14., 38., 36.], "Toggle theme", Action::Theme);
+            self.hit(
+                [self.w - 104., 14., 38., 36.],
+                "Toggle theme",
+                Action::Theme,
+            );
         }
         self.rect([0., 63., self.w, 1.], c.border, 0.);
         let y = self.h - 32.;
@@ -533,6 +544,10 @@ impl Paint<'_> {
         let tabs = [
             ("Layout", !native.is_null()),
             ("Properties", true),
+            ("Measure", !native.is_null()),
+            ("Edit", app.editable && !native.is_null()),
+            ("Updates", !row["updates"].is_null()),
+            ("Source", !row["source"]["file"].is_null()),
             (
                 "Styles",
                 !row["styles"].is_null() || !row["inherited"].is_null(),
@@ -561,7 +576,41 @@ impl Paint<'_> {
         }
         y += 47.;
         let mut rows = vec![];
-        if active == "Layout" {
+        if active == "Measure" {
+            self.measure(app, m, x, y, w);
+            return;
+        } else if active == "Edit" {
+            self.edits(app, m, x, y, w);
+            return;
+        } else if active == "Source" {
+            self.tab(
+                [x, y, 150., 32.],
+                "Open source",
+                true,
+                Action::Tool("Source"),
+            );
+            self.txt(
+                [x + 158., y, w - 158., 32.],
+                &label(&row["source"]),
+                13.,
+                c.dim,
+            );
+            y += 42.;
+            for (i, line) in app.lab.source.lines().enumerate() {
+                rows.push((
+                    format!(
+                        "{} {}",
+                        if row["source"]["line"] == i + 1 {
+                            "›"
+                        } else {
+                            ""
+                        },
+                        i + 1
+                    ),
+                    line.into(),
+                ));
+            }
+        } else if active == "Layout" {
             let b = &native["box"];
             if !b.is_null() && self.h - y > 320. {
                 for (i, (key, color)) in [
@@ -698,68 +747,7 @@ impl Paint<'_> {
             return;
         }
         let mem = page == 2;
-        let keys = if mem {
-            ["pixelBytes", "imageBytes", "gpuBytes"]
-        } else {
-            ["layout", "paint", "present"]
-        };
-        self.strong(
-            [32., 80., w, 39.],
-            &format!(
-                "{}    ·    {} samples",
-                if mem {
-                    "Resource usage"
-                } else {
-                    "Frame timing"
-                },
-                m.frames.len()
-            ),
-            22.,
-            c.ink,
-        );
-        for (i, key) in keys.iter().enumerate() {
-            let width = (w - 28.) / 3.;
-            let x = 32. + i as f32 * (width + 14.);
-            self.rect([x, 137., width, 204.], c.base, 10.);
-            self.strong([x + 18., 148., width - 36., 24.], key, 14., c.dim);
-            let vals: Vec<_> = m.frames.iter().map(|f| f[key].as_f64()).collect();
-            let max = vals.iter().flatten().copied().fold(1., f64::max);
-            let color = [c.accent, c.teal, c.ink][i];
-            let step = (width - 36.) / vals.len().max(1) as f32;
-            for (j, v) in vals.iter().enumerate() {
-                if let Some(v) = v {
-                    let h = 80. * (v / max) as f32;
-                    if h > 0. {
-                        self.rect(
-                            [x + 18. + j as f32 * step, 321. - h, step.max(1.), h],
-                            color,
-                            0.,
-                        );
-                    }
-                }
-            }
-            let t = vals
-                .last()
-                .copied()
-                .flatten()
-                .map_or("Unavailable".into(), |v| {
-                    if mem {
-                        format!("{:.2} MiB", v / 1048576.)
-                    } else {
-                        format!("{:.3} ms", v / 1000.)
-                    }
-                });
-            self.strong([x + 18., 176., width - 36., 38.], &t, 22., color);
-        }
-        if m.frames.is_empty() {
-            fields("resources", &m.snapshot["resources"], &mut rows);
-            fields("frame", &m.snapshot["frame"], &mut rows);
-        }
-        if let Some(f) = m.frames.last() {
-            fields("", f, &mut rows);
-        }
-        self.strong([32., 356., w, 32.], "Latest frame", 17., c.ink);
-        self.table(app, 32., 399., w, &rows);
+        self.analysis(app, m, mem);
     }
 }
 fn fields(key: &str, v: &V, rows: &mut Vec<(String, String)>) {
@@ -808,15 +796,462 @@ pub fn draw(app: &mut App, s: &mut Scene, m: &Model) -> Handle {
     } else {
         p.header(app, m);
         if let Some(h) = app.editor {
-            p.s.set_visibility(h, Some(app.nav.page == 0)).unwrap();
+            p.s.set_visibility(h, Some(app.nav.page == 0 && app.lab.menu.is_none()))
+                .unwrap();
         }
         if app.nav.page == 0 {
             p.tree(app, m);
             p.details(app, m)
+        } else if app.nav.page == 4 {
+            p.render_map(app, m)
         } else {
             p.monitor(app, m)
         }
     }
+    if !m.snapshot.is_null() {
+        if app.lab.menu.is_some()
+            && let Some(h) = app.editor
+        {
+            p.s.set_visibility(h, Some(false)).unwrap();
+        }
+        p.commands(app);
+    }
     app.actions = p.actions;
     root
+}
+pub fn image(v: &V) -> Option<Image> {
+    let w = v["rect"][2].as_u64()?;
+    let h = v["rect"][3].as_u64()?;
+    let hex = v["rgb"].as_str()?;
+    if !hex.is_ascii() || w.checked_mul(h)?.checked_mul(6)? != hex.len() as u64 || w == 0 || h == 0
+    {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 6 * 4);
+    for px in hex.as_bytes().as_chunks::<6>().0 {
+        let rgb = u32::from_str_radix(std::str::from_utf8(px).ok()?, 16).ok()?;
+        bytes.extend_from_slice(&(rgb << 8 | 255).to_be_bytes());
+    }
+    Image::from_rgba8(w as u32, h as u32, &bytes).ok()
+}
+fn box4(v: &V) -> Option<Box4> {
+    let [a, b, c, d] = list(v) else { return None };
+    let x = a.as_f64()? as f32;
+    let y = b.as_f64()? as f32;
+    Some([x, y, c.as_f64()? as f32 - x, d.as_f64()? as f32 - y])
+}
+impl Paint<'_> {
+    fn commands(&mut self, app: &App) {
+        let c = self.c;
+        let feedback = if app.lab.status.is_empty() {
+            &app.feedback
+        } else {
+            &app.lab.status
+        };
+        if !feedback.is_empty() {
+            self.rect([364., self.h - 30., self.w - 590., 28.], c.paper, 0.);
+            self.txt(
+                [372., self.h - 30., self.w - 600., 28.],
+                feedback,
+                13.,
+                c.teal,
+            );
+        }
+        if let Some([mx, my]) = app.lab.menu {
+            let x = mx.min(self.w - 204.).max(0.);
+            let y = my.min(self.h - 299.).max(0.);
+            self.rect([x - 1., y - 1., 196., 291.], c.border, 10.);
+            self.rect([x, y, 194., 289.], c.paper, 9.);
+            for (i, (op, key)) in [
+                ("Parent", "↑"),
+                ("Child", "↓"),
+                ("Lock", "Enter"),
+                ("Pin", ""),
+                ("Copy properties", "Ctrl C"),
+                ("Source", ""),
+                ("Save workspace", "Ctrl S"),
+                ("Undo", "Ctrl Z"),
+                ("Restore", ""),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let b = [x + 5., y + 5. + 31. * i as f32, 184., 30.];
+                self.txt([x + 14., b[1], 126., 30.], op, 13., c.ink);
+                self.string(
+                    [x + 135., b[1], 48., 30.],
+                    key,
+                    12.,
+                    c.dim,
+                    false,
+                    TextAlign::Right,
+                );
+                self.hit(b, op, Action::Tool(op));
+            }
+        }
+    }
+    fn measure(&mut self, app: &mut App, m: &Model, x: f32, y: f32, w: f32) {
+        let c = self.c;
+        self.tab(
+            [x, y, 120., 32.],
+            "Pin reference",
+            true,
+            Action::Tool("Pin"),
+        );
+        self.txt([x + 135., y, w - 140., 32.], &app.lab.pin, 13., c.dim);
+        let mut rows = vec![];
+        let bounds = |id: &str| box4(&m.draw(id)?["bounds"]);
+        if let Some([a, b, r, s]) = bounds(&app.nav.native) {
+            let scale = m.snapshot["scale"].as_f64().unwrap_or(1.) as f32;
+            rows.push(("Physical size".into(), format!("{r} × {s} px")));
+            rows.push((
+                "Logical size".into(),
+                format!("{} × {}", r / scale, s / scale),
+            ));
+            if let Some([l, t, u, v]) = bounds(&app.lab.pin) {
+                rows.push((
+                    "Origin difference".into(),
+                    format!("{} , {} px", a - l, b - t),
+                ));
+                rows.push((
+                    "Gap X / Y".into(),
+                    format!(
+                        "{} , {} px",
+                        (a - l - u).max(l - a - r).max(0.),
+                        (b - t - v).max(t - b - s).max(0.)
+                    ),
+                ));
+            } else {
+                rows.push(("Reference".into(), "No drawn reference".into()));
+            }
+        } else {
+            rows.push(("Size".into(), "Not drawn".into()));
+        }
+        self.table(app, x, y + 50., w, &rows);
+    }
+    fn edits(&mut self, _: &App, m: &Model, x: f32, y: f32, w: f32) {
+        let c = self.c;
+        self.txt(
+            [x, y, w, 28.],
+            "Session preview   /   Restored on disconnect",
+            14.,
+            c.dim,
+        );
+        for (i, (k, values)) in [
+            ("width", [80, 120, 180, 240]),
+            ("height", [24, 32, 48, 64]),
+            ("padding", [0, 4, 8, 16]),
+            ("opacity", [25, 50, 75, 100]),
+            ("color", [0x5933de, 0x008479, 0xf1764d, 0x202139]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let t = y + 42. + i as f32 * 46.;
+            self.strong([x, t, 83., 32.], k, 14., c.ink);
+            let step = (w - 90.) / 4.;
+            for (j, v) in values.iter().enumerate() {
+                let b = [x + 86. + step * j as f32, t, step - 6., 32.];
+                if *k == "color" {
+                    self.rect(b, *v, 6.);
+                    self.hit(b, &format!("#{v:06x}"), Action::Patch(k, *v));
+                } else {
+                    self.tab(
+                        b,
+                        &format!("{v}{}", if *k == "opacity" { "%" } else { " px" }),
+                        true,
+                        Action::Patch(k, *v),
+                    );
+                }
+            }
+        }
+        for (i, k) in ["Undo", "Restore"].iter().enumerate() {
+            self.tab(
+                [x + i as f32 * 114., y + 281., 106., 32.],
+                k,
+                true,
+                Action::Tool(k),
+            );
+        }
+        self.txt(
+            [x, y + 332., w, 28.],
+            &format!("Snapshot  {}", label(&m.snapshot["serial"])),
+            13.,
+            c.dim,
+        );
+    }
+    fn outline(&mut self, [x, y, w, h]: Box4, color: u32) {
+        for b in [
+            [x, y, w, 1.5],
+            [x, y + h - 1.5, w, 1.5],
+            [x, y, 1.5, h],
+            [x + w - 1.5, y, 1.5, h],
+        ] {
+            self.rect(b, color, 0.)
+        }
+    }
+    fn render_map(&mut self, app: &App, m: &Model) {
+        let c = self.c;
+        let mut x = 20.;
+        for (i, name) in [
+            "Damage",
+            "Clip",
+            "Overflow",
+            "Effects",
+            "GPU layers",
+            "Preview",
+        ]
+        .iter()
+        .enumerate()
+        {
+            self.tab(
+                [x, 79., 94., 32.],
+                name,
+                app.lab.layer == i,
+                Action::Layer(i),
+            );
+            x += 97.;
+        }
+        if app.status == "Live" {
+            self.tab(
+                [x + 10., 79., 124., 32.],
+                "Capture once",
+                true,
+                Action::Tool("Capture"),
+            );
+        }
+        let s = m.snapshot;
+        let w = s["size"][0].as_f64().unwrap_or(1.).max(1.) as f32;
+        let h = s["size"][1].as_f64().unwrap_or(1.).max(1.) as f32;
+        let k = ((self.w - 86.) / w).min((self.h - 225.) / h).max(0.);
+        let left = (self.w - w * k) / 2.;
+        let top = 147.;
+        let board = [left, top, w * k, h * k];
+        self.rect(board, c.paper, 0.);
+        let map = |[x, y, w, h]: Box4| [left + x * k, top + y * k, w * k, h * k];
+        let mut marks = Vec::new();
+        match app.lab.layer {
+            0 => {
+                for v in list(&s["regions"]) {
+                    if let Some(b) = box4(v) {
+                        marks.push(b);
+                    }
+                }
+                if marks.is_empty()
+                    && let Some(b) = box4(&s["damage"])
+                {
+                    marks.push(b);
+                }
+            }
+            1 => {
+                if let Some(d) = m.draw(&app.nav.native) {
+                    if let Some(b) = box4(&d["bounds"]) {
+                        self.outline(map(b), c.dim);
+                    }
+                    if let Some(b) = box4(&d["clip"]) {
+                        marks.push(b);
+                    }
+                }
+            }
+            2 | 3 => {
+                let keys: std::collections::HashSet<_> = if app.lab.layer == 2 {
+                    list(&s["diagnostics"])
+                        .iter()
+                        .filter(|r| r["code"] == "overflowCandidate" || r["code"] == "clipped")
+                        .map(|r| text(&r["node"]))
+                        .collect()
+                } else {
+                    list(&s["nodes"])
+                        .iter()
+                        .filter(|r| {
+                            r["effect"] == true || r["rasterBytes"].as_u64().unwrap_or_default() > 0
+                        })
+                        .map(|r| text(&r["id"]))
+                        .collect()
+                };
+                for d in list(&s["draw"]) {
+                    if keys.contains(text(&d["id"]))
+                        && let Some(b) = box4(&d["bounds"])
+                    {
+                        marks.push(b);
+                    }
+                }
+            }
+            4 => {
+                if let Some(frame) = m.frames.last() {
+                    for layer in list(&frame["isolations"]) {
+                        if let Some(rect) = box4(&layer["rect"]) {
+                            marks.push(rect)
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(img) = &app.preview {
+                    self.node(board, Visual::Picture(img.clone()));
+                } else {
+                    self.center(board, "No authorized preview", 16., c.dim);
+                }
+            }
+        }
+        for b in marks.iter().take(500) {
+            let [x, y, w, h] = map(*b);
+            let a = x.max(left);
+            let t = y.max(top);
+            let r = (x + w).min(left + board[2]);
+            let bot = (y + h).min(top + board[3]);
+            if r > a && bot > t {
+                let area = [a, t, r - a, bot - t];
+                if app.lab.layer == 0 {
+                    self.node(
+                        area,
+                        Visual::Panel(
+                            Ink::Rgba(if app.lab.flash {
+                                0x6737e5a0
+                            } else {
+                                0x6737e538
+                            }),
+                            0.,
+                        ),
+                    );
+                }
+                self.outline(area, c.accent);
+            }
+        }
+        self.txt([32.,self.h-74.,self.w-64.,30.],&format!("Frame {}    /    {} of {} regions    /    GPU batches {}    /    effect passes {}    /    fallback pixels {}",label(&s["serial"]),marks.len().min(500),marks.len(),label(&s["frame"]["gpu"]["batches"]),label(&s["frame"]["gpu"]["effects"]),label(&s["frame"]["gpu"]["fallbackPixels"])),14.,c.dim);
+    }
+    fn analysis(&mut self, app: &mut App, m: &Model, mem: bool) {
+        let c = self.c;
+        let w = self.w - 64.;
+        let range = app.lab.range;
+        let frames = &m.frames[if range == 0 {
+            0
+        } else {
+            m.frames.len().saturating_sub(range)
+        }..];
+        let stats = crate::analysis::analyze(frames, 16667);
+        self.strong(
+            [32., 77., 300., 37.],
+            if mem { "Resources" } else { "Frame waterfall" },
+            21.,
+            c.ink,
+        );
+        for (i, count) in [0, 30, 60, 120].iter().enumerate() {
+            self.tab(
+                [294. + i as f32 * 65., 81., 60., 31.],
+                &if *count == 0 {
+                    "All".into()
+                } else {
+                    count.to_string()
+                },
+                *count == range,
+                Action::Range(*count),
+            );
+        }
+        let mut rows = vec![];
+        if mem {
+            let has = app.lab.baseline.is_some();
+            let k = if has { "Reset baseline" } else { "Baseline" };
+            self.tab([self.w - 183., 81., 147., 31.], k, true, Action::Tool(k));
+            if let Some(a) = &app.lab.baseline {
+                let delta =
+                    crate::analysis::compare(a, &serde_json::json!({"snapshot":m.snapshot}));
+                fields("delta", &delta["resourceDelta"], &mut rows);
+                for k in ["retained", "added", "removed", "retainedIds"] {
+                    fields(k, &delta[k], &mut rows);
+                }
+            }
+            fields("resources", &m.snapshot["resources"], &mut rows);
+            fields("growth", &stats["growth"], &mut rows);
+            fields("cache hit ratio", &stats["hitRatio"], &mut rows);
+            let keys = ["pixelBytes", "gpuBytes", "imageBytes", "scratchBytes"];
+            for (i, key) in keys.iter().enumerate() {
+                let width = w / 4.;
+                let x = 32. + width * i as f32;
+                self.rect([x, 138., width - 10., 155.], c.base, 9.);
+                self.strong([x + 13., 144., width - 32., 28.], key, 14., c.dim);
+                let last = frames
+                    .last()
+                    .and_then(|f| f[key].as_f64())
+                    .or_else(|| m.snapshot["resources"][key].as_f64());
+                self.strong(
+                    [x + 13., 173., width - 30., 29.],
+                    &last.map_or("Unavailable".into(), |b| format!("{:.2} MiB", b / 1048576.)),
+                    18.,
+                    c.teal,
+                );
+                let peak = frames
+                    .iter()
+                    .filter_map(|f| f[key].as_f64())
+                    .fold(1., f64::max);
+                let step = (width - 38.) / frames.len().max(1) as f32;
+                for (j, f) in frames.iter().enumerate() {
+                    if let Some(v) = f[key].as_f64() {
+                        let h = 58. * (v / peak) as f32;
+                        self.rect(
+                            [x + 13. + step * j as f32, 278. - h, step.max(1.), h],
+                            c.accent,
+                            0.,
+                        );
+                    }
+                }
+            }
+            self.table(app, 32., 308., w, &rows);
+            return;
+        }
+        let quant = |k: &str| {
+            stats[k]
+                .as_f64()
+                .map_or("—".into(), |v| format!("{:.3}", v / 1000.))
+        };
+        self.strong([32.,127.,w,32.],&format!("Present (ms)     P50  {}      P95  {}      P99  {}      Max  {}      Over 16.667 ms  {}",quant("p50"),quant("p95"),quant("p99"),quant("peak"),list(&stats["slow"]).len()),15.,c.ink);
+        let selected = app
+            .lab
+            .frame
+            .and_then(|id| frames.iter().find(|f| f["serial"] == id))
+            .or_else(|| frames.iter().max_by_key(|f| f["present"].as_u64()));
+        let step = w / frames.len().max(1) as f32;
+        let peak = stats["peak"].as_f64().unwrap_or(1.).max(1.);
+        for (i, f) in frames.iter().enumerate() {
+            let x = 32. + i as f32 * step;
+            let width = (step - 1.).max(1.);
+            if selected.is_some_and(|s| s["serial"] == f["serial"]) {
+                self.rect([x, 169., width, 121.], c.selected, 0.);
+            }
+            let mut bottom = 289.;
+            let mut remaining = f["present"].as_f64().unwrap_or_default();
+            for (k, color) in [("layout", c.teal), ("paint", c.accent), ("other", c.dim)] {
+                let v = if k == "other" {
+                    remaining
+                } else {
+                    f[k].as_f64().unwrap_or_default().min(remaining)
+                };
+                let height = (v / peak) as f32 * 113.;
+                bottom -= height;
+                if height > 0. {
+                    self.rect([x, bottom, width, height], color, 0.);
+                }
+                remaining -= v;
+            }
+            if let Some(id) = f["serial"].as_u64() {
+                self.hit(
+                    [x, 169., step, 122.],
+                    &format!("Frame {id}"),
+                    Action::Frame(id),
+                );
+            }
+        }
+        self.txt([32.,297.,w,25.],&format!("{} frames     /     Layout · teal     Paint · purple     Remaining · slate     /     Selected  {}",frames.len(),selected.map_or("—".into(),|f|label(&f["serial"]))),13.,c.dim);
+        if let Some(f) = selected {
+            for k in [
+                "present", "layout", "paint", "swap", "phases", "causes", "cache", "effects",
+                "atlas",
+            ] {
+                fields(k, &f[k], &mut rows);
+            }
+        } else {
+            fields("snapshot", &m.snapshot["frame"], &mut rows);
+        }
+        self.table(app, 32., 332., w, &rows);
+    }
 }

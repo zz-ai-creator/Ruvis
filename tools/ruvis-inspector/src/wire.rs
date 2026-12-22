@@ -18,7 +18,7 @@ pub struct Client {
     since: Option<u64>,
     serial: Option<(u64, u64, u64)>,
     provider: Option<u64>,
-    report: V,
+    pub report: V,
 }
 #[derive(Default)]
 struct Table {
@@ -86,6 +86,7 @@ impl Client {
             report: json!({"providers":{},"frames":[]}),
         };
         client.hello = client.ask(json!({"op":"hello","token":token}))?;
+        client.report["edits"] = json!(client.hello["edits"] == true);
         Ok(client)
     }
     pub fn exchange(&mut self, request: &V) -> Result<V> {
@@ -212,18 +213,67 @@ impl Target {
                 loop {
                     match c.refresh() {
                         Ok(true) => {
+                            c.report["flash"] = json!(true);
                             if !post(Ok(Arc::new(c.report.clone()))) {
                                 return Ok(());
                             }
                         }
-                        Ok(false) => {}
+                        Ok(false) => {
+                            if c.report["flash"] == true {
+                                c.report["flash"] = json!(false);
+                                if !post(Ok(Arc::new(c.report.clone()))) {
+                                    return Ok(());
+                                }
+                            }
+                        }
                         Err(e) if e == "pending" => {}
                         Err(e) => return Err(e),
                     }
                     match rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(command) if command["op"] == "capture" => {
+                            let capture = (|| -> Result<V> {
+                                c.ask(command)?;
+                                for _ in 0..60 {
+                                    thread::sleep(Duration::from_millis(35));
+                                    match c.ask(json!({"op":"pixels"})) {
+                                        Err(e) if e == "pending" => continue,
+                                        other => return other,
+                                    }
+                                }
+                                Err("Capture timeout".into())
+                            })();
+                            match capture {
+                                Ok(image) => {
+                                    c.report["preview"] = image;
+                                    c.report["feedback"] = json!("Captured");
+                                }
+                                Err(e) => {
+                                    c.report["preview"] = V::Null;
+                                    c.report["feedback"] = json!(e);
+                                }
+                            }
+                            c.serial = None;
+                        }
                         Ok(command) => match c.ask(command) {
-                            Ok(_) => c.serial = None,
-                            Err(e) if e == "notDrawn" => {
+                            Ok(v) => {
+                                c.report["feedback"] = v
+                                    .get("undo")
+                                    .map_or(V::Null, |n| json!(format!("Undo depth {n}")));
+                                c.serial = None;
+                            }
+                            Err(e)
+                                if matches!(
+                                    e.as_str(),
+                                    "notDrawn"
+                                        | "editDenied"
+                                        | "historyFull"
+                                        | "node"
+                                        | "unsupported"
+                                        | "operation"
+                                        | "value"
+                                ) =>
+                            {
+                                c.report["feedback"] = json!(e);
                                 c.serial = None;
                             }
                             Err(e) => return Err(e),
