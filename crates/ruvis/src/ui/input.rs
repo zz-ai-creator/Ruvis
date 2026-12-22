@@ -1396,11 +1396,24 @@ impl Scene {
         event: Input,
         modifiers: ActivationModifiers,
     ) -> Option<Handle> {
+        self.dispatch_current(event, modifiers, false)
+    }
+    /// Apply an unconsumed keyboard Escape without moving the pointer.
+    /// Pointer cancellation and window blur still use regular dispatch.
+    pub fn dispatch_escape(&mut self) -> Option<Handle> {
+        self.dispatch_current(Input::Cancel, Default::default(), true)
+    }
+    fn dispatch_current(
+        &mut self,
+        event: Input,
+        modifiers: ActivationModifiers,
+        escape: bool,
+    ) -> Option<Handle> {
         #[cfg(target_arch = "wasm32")]
         let now = self.clocks.time.unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
         let now = clock::now();
-        self.dispatch_edge(event, now, modifiers)
+        self.dispatch_edge(event, now, modifiers, escape)
     }
     /// Route one event against rendered geometry. Returns an activation exactly once.
     pub fn dispatch(&mut self, event: Input) -> Option<Handle> {
@@ -1408,13 +1421,14 @@ impl Scene {
     }
     /// Route an event at a specified time for deterministic double-click tests.
     pub fn dispatch_at(&mut self, event: Input, now: clock::Instant) -> Option<Handle> {
-        self.dispatch_edge(event, now, Default::default())
+        self.dispatch_edge(event, now, Default::default(), false)
     }
     fn dispatch_edge(
         &mut self,
         event: Input,
         now: clock::Instant,
         modifiers: ActivationModifiers,
+        escape: bool,
     ) -> Option<Handle> {
         if matches!(event, Input::Blur) {
             self.cancel_raw_pointers();
@@ -1461,7 +1475,8 @@ impl Scene {
                 self.input.keyboard = true;
             }
             Input::Focus(_) => self.input.keyboard = true,
-            Input::Blur | Input::Cancel => self.pointer_leave(),
+            Input::Blur => self.pointer_leave(),
+            Input::Cancel if !escape => self.pointer_leave(),
             _ => {}
         }
         if keyboard != self.input.keyboard {

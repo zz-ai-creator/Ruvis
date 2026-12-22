@@ -49,6 +49,7 @@ focus-eligibility = 1
 inert = 1
 motion-max-height = 1
 overlay-tab = 1
+keyboard-escape = 1
 scroll-chain-axes = 1
 visibility = 1
 inline-context = 1

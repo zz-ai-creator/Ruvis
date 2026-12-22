@@ -2839,7 +2839,11 @@ fn modeless_overlay_can_keep_tab_navigation_without_changing_dismissal() {
         assert_eq!(s.active_popup(), Some(layer));
     }
     s.dispatch(Input::Focus(last));
+    s.pointer_move(5, 5);
+    s.dispatch_escape();
+    assert_eq!(s.hovered(), Some(owner));
     s.dispatch(Input::Cancel);
+    assert_eq!(s.hovered(), None);
     assert_eq!(s.focused(), Some(owner));
     assert_eq!(s.active_popup(), None);
     assert_eq!(

@@ -386,7 +386,12 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.scene.active_popup(),
             self.scene.interaction_flags(),
         );
-        let action = self.scene.dispatch_with_modifiers(input, modifiers);
+        // Desktop routes Cancel only from the unconsumed Escape key.
+        let action = if input == Input::Cancel {
+            self.scene.dispatch_escape()
+        } else {
+            self.scene.dispatch_with_modifiers(input, modifiers)
+        };
         if let Some(h) = action.filter(|h| !self.scene.has_editor(*h)) {
             (self.activate)(&mut self.scene, h)
         }
