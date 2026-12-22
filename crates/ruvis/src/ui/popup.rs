@@ -147,9 +147,6 @@ impl Scene {
             return Err(Error::Invalid);
         }
         let [w, h] = self.logical_size();
-        if self.bounds(owner)?.is_none() && self.dirty {
-            self.resolve_layout(&mut Stats::default())?;
-        }
         let previous = self.focused();
         let root = self.overlay(
             owner,
@@ -467,6 +464,10 @@ impl Scene {
         height: f32,
         visual: Visual,
     ) -> Result<Handle, Error> {
+        // Both hints and overlays may mount before the anchor's first frame.
+        if self.bounds(owner)?.is_none() && self.dirty {
+            self.resolve_layout(&mut Stats::default())?;
+        }
         self.bounds(owner)?.ok_or(Error::Invalid)?;
         if !self.input_scope(owner)
             || !width.is_finite()

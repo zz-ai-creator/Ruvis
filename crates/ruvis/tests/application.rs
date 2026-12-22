@@ -3118,3 +3118,38 @@ fn overlay_pixel_snap_is_optional_and_reversible() {
         }
     }
 }
+
+#[test]
+fn initial_hint_resolves_pending_anchor_before_first_frame() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    let owner = s
+        .append(s.root(), at(100., 100., 80., 30.), panel())
+        .unwrap();
+    s.control(owner, "Owner", Role::Button).unwrap();
+    let opts = HintOptions {
+        width: Some(80.),
+        height: Some(30.),
+        gap: 4.,
+        placement: OverlayPlacement::TopCenter,
+    };
+    assert!(s.bounds(owner).unwrap().is_none());
+    let hint = s.anchored_hint(owner, panel(), opts).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.bounds(hint).unwrap().unwrap().edges(), [100, 66, 180, 96]);
+    assert_eq!(s.focused(), None);
+    let hidden = s
+        .append(
+            s.root(),
+            Style {
+                display: Display::None,
+                ..Default::default()
+            },
+            panel(),
+        )
+        .unwrap();
+    assert!(s.anchored_hint(hidden, panel(), opts).is_err());
+    assert_eq!(s.active_hint(), Some(hint));
+    s.dispatch_escape();
+    assert_eq!(s.active_hint(), None);
+    assert_eq!(s.focused(), None);
+}
