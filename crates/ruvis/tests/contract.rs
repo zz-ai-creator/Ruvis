@@ -185,3 +185,89 @@ fn selectable_label_copies_without_an_editor() {
     }
     assert_eq!(s.selected_text(""), "abe");
 }
+
+#[test]
+fn disabled_button_preserves_raw_leaf_without_default_activation() {
+    use ruvis::ui::{Contact, PointerDevice, PointerPhase, RawInput, RawReply};
+    use std::{cell::Cell, rc::Rc};
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(200, 120, scale).unwrap();
+        let box_style = |w, h| Style {
+            size: Size {
+                width: length(w),
+                height: length(h),
+            },
+            ..Default::default()
+        };
+        let b = s
+            .append(s.root(), box_style(96., 32.), tile(0xffffff))
+            .unwrap();
+        s.control(b, "Save", Role::Button).unwrap();
+        let leaf = s
+            .append(
+                b,
+                box_style(48., 20.),
+                Visual::Text("Save".into(), 14., 400, Ink::Accent),
+            )
+            .unwrap();
+        let raw = Rc::new(Cell::new(None));
+        let received = raw.clone();
+        s.on_raw_input(move |_, event| {
+            if let RawInput::Pointer { hit, .. } = event {
+                received.set(*hit)
+            }
+            RawReply::default()
+        });
+        let activated = Rc::new(Cell::new(0));
+        let count = activated.clone();
+        s.on_activation_preview(move |_, target, _, _| {
+            assert_eq!(target, b);
+            count.set(count.get() + 1);
+            false
+        });
+        for (disabled, midway) in [(true, false), (false, true), (false, false)] {
+            for (x, expected) in [(8, leaf), ((80. * scale) as i32, b)] {
+                s.set_disabled(b, disabled).unwrap();
+                s.render().unwrap();
+                assert_eq!(s.hit_test(x, 8), (!disabled).then_some(b));
+                s.trace(16);
+                activated.set(0);
+                for (phase, input) in [
+                    (PointerPhase::Start, Input::Down(x, 8)),
+                    (PointerPhase::End, Input::Up(x, 8)),
+                ] {
+                    raw.set(None);
+                    assert!(!s.preview_pointer(
+                        Contact {
+                            id: 1,
+                            phase,
+                            device: PointerDevice::Mouse,
+                            position: [x as f64, 8.],
+                            pressure: None,
+                            tilt: None
+                        },
+                        0,
+                        Default::default()
+                    ));
+                    assert_eq!(raw.get(), Some(expected));
+                    let result = s.dispatch(input);
+                    if phase == PointerPhase::Start {
+                        if midway {
+                            s.set_disabled(b, true).unwrap();
+                        }
+                    } else {
+                        assert_eq!(result, (!disabled && !midway).then_some(b));
+                    }
+                }
+                let clicks = usize::from(!disabled && !midway);
+                assert_eq!(activated.get(), clicks);
+                assert_eq!(
+                    s.drain_records()
+                        .filter(|r| matches!(r.event, Event::Activate(_)))
+                        .count(),
+                    clicks
+                );
+            }
+        }
+    }
+}
