@@ -12,10 +12,12 @@ use std::{
 };
 
 mod depth;
+mod provider;
 const LIMIT: usize = 180;
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(super) struct Live {
+    providers: provider::Providers,
     listener: Option<(TcpListener, String)>,
     closed: Arc<AtomicBool>,
     address: SocketAddr,
@@ -204,6 +206,7 @@ impl Scene {
         let address = listener.local_addr()?;
         let credential = format!("{}:{key}", address.port());
         self.live = Some(Box::new(Live {
+            providers: Default::default(),
             listener: Some((listener, key)),
             address,
             closed: Arc::new(AtomicBool::new(false)),
@@ -357,8 +360,9 @@ impl Scene {
                 l.previous_timing = self.render_timing;
 
                 self.set_render_timing(true);
-                json!({"depth":1,"history":LIMIT,"units":"physical","ops":["snapshot","timeline","pick","highlight","follow","clear","delta","locate","capture","pixels"]})
+                json!({"provider":1,"depth":1,"history":LIMIT,"units":"physical","ops":["snapshot","timeline","pick","highlight","follow","clear","delta","locate","capture","pixels","providers"]})
             }
+            Some("providers") => self.inspector_providers(),
             Some("snapshot") => {
                 let Some(mut data) = l.last.as_ref().and_then(|stats| self.inspect(stats, None))
                 else {
@@ -384,11 +388,11 @@ impl Scene {
                         .filter(|f| f["serial"].as_u64().is_some_and(|v| v > since))
                         .collect();
                     return (
-                        json!({"version":1,"result":{"frames":frames,"eventSerial":l.event_seq,"metadataSerial":l.depth.revision,"serial":l.seq,"nowUs":l.start.elapsed().as_micros()}}),
+                        json!({"version":1,"result":{"frames":frames,"eventSerial":l.event_seq,"providerSerial":l.providers.revision,"metadataSerial":l.depth.revision,"serial":l.seq,"nowUs":l.start.elapsed().as_micros()}}),
                         false,
                     );
                 }
-                json!({"frames":l.frames,"eventSerial":l.event_seq,"metadataSerial":l.depth.revision,"serial":l.seq,"nowUs":l.start.elapsed().as_micros()})
+                json!({"frames":l.frames,"eventSerial":l.event_seq,"providerSerial":l.providers.revision,"metadataSerial":l.depth.revision,"serial":l.seq,"nowUs":l.start.elapsed().as_micros()})
             }
             Some("locate") => self.inspect_locate(request),
             Some("capture") => return self.inspect_arm(request),

@@ -12,6 +12,7 @@ categories = ["gui", "no-std"]
 include = ["src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "LICENSE-Skia", "Cargo.toml"]
 
 [package.metadata.ruvis.capabilities]
+inspector-provider = 1
 motion-tracks = 1
 listener-lifecycle = 1
 list-navigation = 1

@@ -121,6 +121,7 @@ impl Scene {
     pub(in crate::ui) fn inspect_forget(&mut self, h: Handle) {
         if let Some(l) = self.live.as_mut() {
             l.depth.sources.remove(&h);
+            l.providers.forget(h);
             if l.selected == Some(h) {
                 l.selected = None;
             }
