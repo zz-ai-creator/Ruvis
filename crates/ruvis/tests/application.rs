@@ -3053,3 +3053,62 @@ fn overlay_gap_repositions_live_roots() {
         }
     }
 }
+
+#[test]
+fn overlay_pixel_snap_is_optional_and_reversible() {
+    for scale in [1., 1.25, 2.] {
+        for hint in [true, false] {
+            let mut s = Scene::new(600, 400, scale).unwrap();
+            let owner = s
+                .append(s.root(), at(64., 110., 96., 30.), panel())
+                .unwrap();
+            s.render().unwrap();
+            let width = Some(95.46875);
+            let height = Some(28.);
+            let placement = OverlayPlacement::TopCenter;
+            let h = if hint {
+                s.anchored_hint(
+                    owner,
+                    panel(),
+                    HintOptions {
+                        width,
+                        height,
+                        placement,
+                        gap: 4.,
+                    },
+                )
+                .unwrap()
+            } else {
+                s.anchored_overlay_with(
+                    owner,
+                    panel(),
+                    OverlayOptions {
+                        width,
+                        height,
+                        placement,
+                        gap: 4.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+            s.render().unwrap();
+            let initial = s.layout_bounds(h).unwrap().unwrap();
+            assert_eq!(initial[0], 64.265625);
+            for enabled in [true, false] {
+                s.set_overlay_pixel_snap(h, enabled).unwrap();
+                s.render().unwrap();
+                let b = s.layout_bounds(h).unwrap().unwrap();
+                assert_eq!(
+                    b[0],
+                    if enabled {
+                        (initial[0] * scale).round() / scale
+                    } else {
+                        initial[0]
+                    }
+                );
+                assert_eq!(b[2..], initial[2..]);
+            }
+        }
+    }
+}

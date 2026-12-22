@@ -50,6 +50,7 @@ inert = 1
 motion-max-height = 1
 overlay-tab = 1
 overlay-gap = 1
+overlay-pixel-snap = 1
 clip-polygon = 1
 overlay-manual = 1
 keyboard-escape = 1

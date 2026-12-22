@@ -62,6 +62,7 @@ pub(super) struct Popup {
     side: bool,
     anchored_height: Option<f32>,
     pub(super) manual: bool,
+    pixel_snap: bool,
     dismiss_tab: bool,
     independent: Option<OverlayOptions>,
     point: Option<[f32; 2]>,
@@ -175,6 +176,22 @@ impl Scene {
         let options = self.overlay_options_mut(h)?;
         if options.placement != placement {
             options.placement = placement;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+    /// Snap the final client origin of an independent modeless overlay or
+    /// hint to the nearest physical pixel. Its layout size is unchanged.
+    pub fn set_overlay_pixel_snap(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let popup = self
+            .popup
+            .iter_mut()
+            .chain(&mut self.hint)
+            .find(|p| p.root == h && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        if popup.pixel_snap != enabled {
+            popup.pixel_snap = enabled;
             self.dirty = true;
         }
         Ok(())
@@ -400,6 +417,7 @@ impl Scene {
             side: false,
             point: None,
             anchored_height: None,
+            pixel_snap: false,
             manual: false,
             dismiss_tab: true,
             independent: None,
@@ -431,6 +449,7 @@ impl Scene {
             restore: Some(self.focused().unwrap_or(owner)),
             point: None,
             anchored_height: None,
+            pixel_snap: false,
             manual: false,
             dismiss_tab: true,
             independent: None,
@@ -498,6 +517,7 @@ impl Scene {
             side: false,
             point: None,
             anchored_height: None,
+            pixel_snap: false,
             manual: false,
             dismiss_tab: true,
             independent: Some(OverlayOptions {
@@ -576,7 +596,7 @@ impl Scene {
                 start.clamp(0., (limit - size).max(0.))
             };
             let max_x = (w - width).max(0.);
-            return Some(match options.placement {
+            let (x, y) = match options.placement {
                 OverlayPlacement::RightStart => (
                     place(l, r, width, w, false),
                     t.clamp(0., (h - height).max(0.)),
@@ -592,7 +612,15 @@ impl Scene {
                         place(t, b, height, h, false),
                     )
                 }
-            });
+            };
+            let snap = |v: f32| {
+                if p.pixel_snap {
+                    (v * self.scale).round() / self.scale
+                } else {
+                    v
+                }
+            };
+            return Some((snap(x), snap(y)));
         }
         if p.side {
             let right = r as f32 / self.scale;
