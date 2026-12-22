@@ -107,16 +107,18 @@
 
 ## 选择 Cargo 特性
 
-无特性时仅支持几何和损伤追踪。`ui` 预设包含 `ui-core` 和四种静态图像格式。`desktop` 在此基础上加入原生窗口、系统无障碍及全部剪贴板格式。需要精简时直接选取单项特性。
+无特性时仅支持几何和损伤追踪。`ui` 预设包含 `ui-core`、`text-input` 和四种静态图像格式。`desktop` 在此基础上加入原生窗口、系统无障碍及全部剪贴板格式。需要精简时直接选取单项特性。
 
 | 特性 | 包含能力 | 未启用时 |
 | --- | --- | --- |
 | `ui-core` | 布局、输入、文字、语义状态、Drawing、Canvas2D 和原始 RGBA | 所有 UI 特性均依赖此项 |
+| `text-input` | 单行、密码、多行、选区、输入法及历史记录 | 静态文字仍可选择和复制，编辑控件 API 不参与编译 |
+| `large-editor` | `text-input`、行索引、断行缓存及 `set_editor_window` | 多行输入保留完整排版 |
 | `window` | 桌面软件渲染窗口及 `ui-core` | 仍可用 `ui-core` 离屏绘制 |
 | `svg` | SVG 解析与光栅化 | SVG 解码返回 `Error::Image` |
 | `png` | PNG 解码、导出及截图 | 包括 `Scene::save` 在内的 PNG 操作返回 `Error::Image` |
 | `jpeg`、`webp` | 分别启用对应编解码器 | 已关闭的格式返回 `Error::Image` |
-| `clipboard` | 窗口、编辑器文本快捷键及系统剪贴板 | 不提供 `desktop::SystemClipboard` |
+| `clipboard` | 窗口及系统剪贴板，编辑快捷键另需 `text-input` | 不提供 `desktop::SystemClipboard` |
 | `clipboard-files`、`clipboard-image` | 各自包含 `clipboard` 和相应传输格式 | 已关闭的传输格式返回错误 |
 | `accessibility` | 窗口及原生 AccessKit 适配器 | 保留 Scene 语义，但辅助技术无法通过原生适配器查询 |
 

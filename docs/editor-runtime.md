@@ -2,6 +2,14 @@
 
 Keep the committed UTF-8 model authoritative. Derive a display slice and visible layout without changing document content. The opt-in window contract must preserve global byte positions and selection direction.
 
+## Choosing a build
+
+- `ui-core` and `window` support static text, hit testing and selection. Add `clipboard` for the system clipboard.
+- A host referencing field APIs needs `text-input` even for a template without fields. The `ui`, `desktop`, `gles` and `webgl2` presets include it. Migrate lean hosts to `window,text-input` or just `text-input` offscreen.
+- Existing users of `set_editor_window` must add `large-editor`. This includes ordinary fields. Enable viewport layout separately per multiline field.
+- Manifest capabilities describe the available source API. Check selected features when generating a host. At runtime use `editor` and `editor-window` in `ui::CAPABILITIES`. Another dependency can enable a feature in the same build graph. Inspect it with `cargo tree -e features -i ruvis`.
+
+
 ## Implementation and verification
 
 1. Share text boundary checks and shaping primitives between labels, authoring documents and fields.
@@ -28,10 +36,10 @@ The Cargo metadata capability is `editor-window = 1`. Call `scene.set_editor_win
 Use a Release build, keep the same font environment and set RUVIS_MATRIX_ROWS to 1000. Compare RUVIS_MATRIX_WINDOW=0 and 1 on the same binary. Use 1000000 with window mode for the scale probe. Without these variables the original 12-line workload remains active. The WebGL2 script takes an installed Chrome executable. Keep diagnostics outside timed frames.
 
 ```sh
-cargo test --release -p ruvis --features gles --test edit window_stress -- --ignored --nocapture
-cargo run --release -p ruvis --features gles --example editor_matrix
-cargo run --release -p ruvis --features gles --example editor_matrix -- <adapter-luid>
-cargo build --release -p ruvis --features webgl2 --example editor_matrix --target wasm32-unknown-unknown
+cargo test --release -p ruvis --features gles,large-editor --test edit window_stress -- --ignored --nocapture
+cargo run --release -p ruvis --features gles,large-editor --example editor_matrix
+cargo run --release -p ruvis --features gles,large-editor --example editor_matrix -- <adapter-luid>
+cargo build --release -p ruvis --features webgl2,large-editor --example editor_matrix --target wasm32-unknown-unknown
 python tools/editor_matrix.py <chrome-path>
 ```
 
@@ -53,3 +61,27 @@ The separate software edit test starts with a 440 × 260 scene and a 210 × 110 
 ## Host acceptance
 
 With Ruvis eccec2f the isolated Ruvue rust-view and static-rust hosts explicitly enabled the API. The 27-step scenarios exercised selection, preedit cancellation, commit, undo, redo and navigation. At 1k and 10k lines all 12 end, start and return images matched complete layout. At 100k lines both hosts passed in window mode. A separate nine-frame scenario exercised same-row caret damage in all four configurations. These checks do not assert that the earlier 10k full-layout rasterizer matched the new one, or that the shipping Ruvue host opts in.
+
+## Input feature checks
+
+Windows x64 Release, `f338f5b` versus `fcc31ec`. Values are EXE bytes. The last two columns use identical application source with different features. Builds reused third-party dependencies under concurrent load.
+
+| Application | Before | Ordinary fields | Large editor |
+|---|---:|---:|---:|
+| Ruvue textarea | 9,971,200 | 9,958,912 | 9,972,224 |
+| RV-Explorer | 14,688,768 | 14,656,512 | 14,689,792 |
+| Picker | 13,923,328 | 13,890,560 | 13,924,352 |
+
+Ruvue uses `window`. Explorer and Picker also enable SVG, PNG, file clipboard and accessibility. The two candidate columns add `text-input` or `large-editor` without calling the viewport setter. A single Ruvue rebuild took 95.47 → 59.56 seconds. Lock contention invalidated the large build timing. Both Explorer binaries together took 111.03 → 107.98 / 105.23 seconds. With the full `desktop` preset they shrank by 512 / 0 bytes. These samples do not establish a compilation speedup.
+
+Ruvue used isolated generated manifests. The CLI allowlist did not yet accept the new features. Both hosts matched all ten ordinary field reference images. Separate viewport tests covered 1,000 and 10,000 lines. Explorer tested filtering, backspace and nine picker actions at 125% scaling. Both generic hosts reference editor APIs even for templates without fields and cannot use `window` alone.
+
+### Same-source window example
+
+Windows x64 MSVC, rustc 1.100.1. Run `python tools/editor_features.py --reverse` and repeat without the flag. Before each pass update only the modification time of `crates/ruvis/src/lib.rs`, retaining the dependency cache. Each configuration builds the Release `frame` example twice and verifies window exit. Sizes are bytes and times are seconds. The last column lists both unchanged rebuilds. Background load and sample size preclude a speedup claim.
+
+| Features | EXE | Reverse rebuild | Forward rebuild | Unchanged |
+|---|---:|---:|---:|---:|
+| `window` | 6,080,000 | 41.434 | 43.321 | 0.260 / 0.222 |
+| `window,text-input` | 6,217,728 | 46.172 | 30.948 | 0.827 / 0.227 |
+| `window,large-editor` | 6,232,064 | 40.362 | 25.943 | 0.397 / 0.259 |

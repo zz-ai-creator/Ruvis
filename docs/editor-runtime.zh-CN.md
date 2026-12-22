@@ -2,6 +2,14 @@
 
 以已经提交的 UTF-8 文本为准，显示切片和可见排版不改写文档内容。窗口模式按需启用，保留全局字节位置和选区方向。
 
+## 构建选择
+
+- `ui-core` 和 `window` 支持静态文字、命中和文字选择。系统剪贴板另选 `clipboard`。
+- 通用宿主只要引用输入框 API，就需要 `text-input`，即使本次模板没有输入框。`ui`、`desktop`、`gles`、`webgl2` 已包含此项。旧的精简宿主应改用 `window,text-input` 或离屏 `text-input`。
+- 从前一版本迁移使用 `set_editor_window` 的代码时，加选 `large-editor`，再按字段启用。此特性包含普通输入。单独编译此特性不会自动切换所有字段。
+- Cargo 清单中的能力版本描述源码接口。生成宿主应核对实际启用的特性。运行时查 `ui::CAPABILITIES` 中的 `editor` 和 `editor-window`。同一构建图中其他依赖可能重新启用特性，请用 `cargo tree -e features -i ruvis` 核查。
+
+
 ## 实施与验收
 
 1. 标签、富文档、编辑框共享文本边界校验和排版基础能力。
@@ -28,10 +36,10 @@ Cargo 元数据能力为 `editor-window = 1`。在 `text_area` 之后调用 `sce
 使用 Release 和相同字体环境，设置 RUVIS_MATRIX_ROWS 为 1000，在同一二进制上对比 RUVIS_MATRIX_WINDOW=0 和 1。规模测试设置为 1000000 并开启窗口化。未设置变量时保留原 12 行负载。WebGL2 脚本传入已安装的 Chrome 路径，诊断读回在计时外。
 
 ```sh
-cargo test --release -p ruvis --features gles --test edit window_stress -- --ignored --nocapture
-cargo run --release -p ruvis --features gles --example editor_matrix
-cargo run --release -p ruvis --features gles --example editor_matrix -- <adapter-luid>
-cargo build --release -p ruvis --features webgl2 --example editor_matrix --target wasm32-unknown-unknown
+cargo test --release -p ruvis --features gles,large-editor --test edit window_stress -- --ignored --nocapture
+cargo run --release -p ruvis --features gles,large-editor --example editor_matrix
+cargo run --release -p ruvis --features gles,large-editor --example editor_matrix -- <adapter-luid>
+cargo build --release -p ruvis --features webgl2,large-editor --example editor_matrix --target wasm32-unknown-unknown
 python tools/editor_matrix.py <chrome-path>
 ```
 
@@ -53,3 +61,27 @@ Release eccec2f，640 × 320，Chrome 159.0.8154.108。在文档中部移动折�
 ## 宿主联合验收
 
 隔离的 Ruvue rust-view 和 static-rust 宿主显式接入 Ruvis eccec2f。27 步场景覆盖选区、预编辑取消、提交、撤销、重做和导航。千行和万行的文末、文首、返回共 12 张图与同版完整模式逐像素一致。十万行窗口模式两宿主均通过。另用 9 帧场景验证两种模式和两个宿主组合下的同排光标损伤。旧版万行完整模式与新版的光栅化差异仍保留，正式 Ruvue 宿主尚未默认启用此接口。
+
+## 输入特性联验
+
+Windows x64 Release，比较 `f338f5b` 与 `fcc31ec`。下表记录 EXE 字节数。普通输入和大型编辑器两列使用同一候选源码，仅变更 Cargo 特性。构建计时复用第三方依赖缓存，存在并发负载。
+
+| 应用 | 拆分前 | 普通输入 | 大型编辑器 |
+|---|---:|---:|---:|
+| Ruvue textarea | 9,971,200 | 9,958,912 | 9,972,224 |
+| RV-Explorer | 14,688,768 | 14,656,512 | 14,689,792 |
+| Picker | 13,923,328 | 13,890,560 | 13,924,352 |
+
+Ruvue 使用 `window`，Explorer 和 Picker 还启用 SVG、PNG、文件剪贴板和无障碍。拆分后分别添加 `text-input` 和 `large-editor`，表内均未调用窗口化。Ruvue 普通组单次重编 95.47 → 59.56 秒，大文档组等待锁，未计时。Explorer 两入口合计 111.03 → 107.98 / 105.23 秒。完整 `desktop` 两入口分别减少 512 / 0 字节。以上样本不足以推断编译加速。
+
+Ruvue 通过隔离宿主清单联验，当前 CLI 白名单尚未接入新名称。普通输入双宿主 10 张整图与基线一致，显式启用窗口化后另验千行和万行。Explorer 在 125% 缩放下验证筛选、退格及 Picker 9 项操作。两者的通用宿主均静态引用编辑器，不能只用 `window`。
+
+### 同源窗口示例
+
+Windows x64 MSVC、rustc 1.100.1。运行 `python tools/editor_features.py --reverse`，再去掉参数正序执行。每轮开始前仅更新 `crates/ruvis/src/lib.rs` 的修改时间，保留依赖缓存。每组先编译 Release 的 `frame`，再原样构建一次并验证窗口退出。下表单位为字节和秒，最后一列为两次无改动构建。样本量和后台负载不足以支持编译提速结论。
+
+| 特性 | EXE | 逆序重编 | 正序重编 | 无改动 |
+|---|---:|---:|---:|---:|
+| `window` | 6,080,000 | 41.434 | 43.321 | 0.260 / 0.222 |
+| `window,text-input` | 6,217,728 | 46.172 | 30.948 | 0.827 / 0.227 |
+| `window,large-editor` | 6,232,064 | 40.362 | 25.943 | 0.397 / 0.259 |

@@ -101,16 +101,18 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 
 ## Choosing Cargo features
 
-With no features, Ruvis provides only geometry and damage tracking. The `ui` preset includes `ui-core` and all four still-image formats. The `desktop` preset adds the window, system accessibility, and all clipboard formats. Use individual features instead of a preset to omit capabilities.
+With no features, Ruvis provides only geometry and damage tracking. The `ui` preset includes `ui-core`, `text-input` and all four still-image formats. The `desktop` preset adds the window, system accessibility, and all clipboard formats. Use individual features instead of a preset to omit capabilities.
 
 | Feature | Includes | If omitted |
 | --- | --- | --- |
 | `ui-core` | Layout, input, text, semantic state, Drawing, Canvas2D and raw RGBA | Required by all UI features |
+| `text-input` | Single-line, password and multiline fields, selection, IME and history | Static text selection and copy remain available. Field APIs are excluded. |
+| `large-editor` | `text-input`, line and wrap indexes, and `set_editor_window` | Multiline fields still use full layout with `text-input` |
 | `window` | Software desktop host and `ui-core` | Offscreen UI remains available with `ui-core` |
 | `svg` | SVG parsing and rasterization | SVG decode returns `Error::Image` |
 | `png` | PNG decode, export and screenshots | PNG operations including `Scene::save` return `Error::Image` |
 | `jpeg`, `webp` | Each enables its own decoder and encoder | Disabled formats return `Error::Image` |
-| `clipboard` | Window, editor text shortcuts and native clipboard | No `desktop::SystemClipboard` |
+| `clipboard` | Window and native clipboard. Editor shortcuts require `text-input` | No `desktop::SystemClipboard` |
 | `clipboard-files`, `clipboard-image` | Each includes `clipboard` and its own transfer format | Disabled transfers return an error |
 | `accessibility` | Window and native AccessKit adapter | Scene semantics remain available, but assistive software cannot query the native adapter |
 

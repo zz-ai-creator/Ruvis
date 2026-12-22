@@ -15,9 +15,9 @@ The Scene owns input, layout and painting. The optional authoring Document owns 
 
 ```sh
 cargo test --release -p ruvis --features authoring --test authoring hundred_thousand -- --ignored --nocapture
-cargo run --release -p ruvis --features gles --example editor_matrix
-cargo run --release -p ruvis --features gles --example editor_matrix -- <adapter-luid>
-cargo build --release -p ruvis --target wasm32-unknown-unknown --features webgl2 --example editor_matrix
+cargo run --release -p ruvis --features gles,large-editor --example editor_matrix
+cargo run --release -p ruvis --features gles,large-editor --example editor_matrix -- <adapter-luid>
+cargo build --release -p ruvis --target wasm32-unknown-unknown --features webgl2,large-editor --example editor_matrix
 python tools/editor_matrix.py <chrome-path>
 ```
 

@@ -24,6 +24,8 @@ class Planner(unittest.TestCase):
         jobs = v.plan(2, groups)
         self.assertEqual(jobs["focused"].count("--test edit"), 1)
         self.assertIn("accessibility", jobs.values())
+        self.assertIn("text-input", jobs.values())
+        self.assertIn("large-editor", jobs.values())
         self.assertIn("clipboard-files", jobs.values())
         self.assertNotIn("jpeg", jobs.values())
         self.assertNotIn("focused", v.plan(0, groups))

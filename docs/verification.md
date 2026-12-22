@@ -7,7 +7,7 @@ Run Python 3.11+ from the repository root. Use a writable, ignored target direct
 | L0 | `python tools/verify.py L0` | Dependency-free core compilation |
 | L1 | `python tools/verify.py L1 --module input` | Core, all-feature library tests and selected integration suites |
 | L2 | `python tools/verify.py L2 --base origin/main` | Union of affected suites plus individual Cargo profiles |
-| L3 | `python tools/verify.py L3` | Workspace, UI, desktop GLES, Settings, lint, doctests and 12 independent feature profiles |
+| L3 | `python tools/verify.py L3` | Workspace, UI, desktop GLES, Settings, lint, doctests and 14 independent feature profiles |
 | L4 | `python tools/verify.py L4` | L3, desktop smoke and native/WebGL2 docs locally. Also require hosted platform and API documentation checks on the same revision. |
 
 Pass `--plan` to inspect commands without executing them. Repeat `--module` for layout, input, text, drawing or backend. Explicit modules override automatic selection and are for iteration only. With no override, L1 and L2 inspect tracked changes against the base and untracked non-ignored files. Unknown paths, an unavailable base or no detected changes select L3. The planner maps files conservatively and does not prove independence. Shared changes require full integration before release. Run `python tools/test_verify.py` to check selection and invalidation.

@@ -159,3 +159,29 @@ fn editor_capabilities_follow_build_features() {
     }
     scene.render().unwrap();
 }
+
+#[test]
+fn selectable_label_copies_without_an_editor() {
+    use ruvis::ui::{Clipboard, ClipboardCommand, MemoryClipboard, Transfer};
+    let mut s = Scene::new(160, 80, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style::default(),
+            Visual::Text("Label".into(), 14., 400, Ink::Accent),
+        )
+        .unwrap();
+    s.set_selectable(h, true).unwrap();
+    s.render().unwrap();
+    s.select_text((h, 1), (h, 4)).unwrap();
+    let mut clipboard = MemoryClipboard::default();
+    assert!(
+        s.dispatch_clipboard(ClipboardCommand::Copy, &mut clipboard)
+            .unwrap()
+    );
+    assert!(matches!(clipboard.read("text/plain"),Ok(Transfer::Text(text)) if text=="abe"));
+    for cmd in [ClipboardCommand::Cut, ClipboardCommand::Paste] {
+        assert!(!s.dispatch_clipboard(cmd, &mut clipboard).unwrap());
+    }
+    assert_eq!(s.selected_text(""), "abe");
+}
