@@ -6,11 +6,12 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+# Set the pointer-sized DPI context before any toolkit initializes user32.
+c.windll.user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
 from inspector import Client, App
 from inspector_depth import Replica, analyze, capture, compare, query
 
 user = c.windll.user32
-user.SetProcessDpiAwarenessContext(-4)
 gdi = c.windll.gdi32
 
 

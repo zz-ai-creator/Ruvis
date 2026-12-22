@@ -107,7 +107,7 @@ cargo run --locked -p ruvis --features desktop --example settings
 | --- | --- |
 | 默认（无特性） | 零依赖、无堆分配的 `no_std` 几何计算与损伤追踪 |
 | `ui-core` / `window` | 含文字和 RGBA 缓冲的离屏界面 / 原生软件渲染窗口 |
-| `inspector` / `inspector-live` | 可选[离线报告](docs/inspector.zh-CN.md) / [实时诊断与自动化](docs/inspector-depth.zh-CN.md)。监听和截图均需单独启用。 |
+| `inspector` / `inspector-live` | 可选[离线报告](docs/inspector.zh-CN.md) / [实时诊断与自动化](docs/inspector-depth.zh-CN.md) · [原生 Inspector 与框架调试扩展](docs/inspector-native.zh-CN.md)。监听和截图均需单独启用。 |
 | `svg` / `png` / `jpeg` / `webp` | 独立选择图像格式 |
 | `clipboard` / `clipboard-files` / `clipboard-image` | 系统文本 / 文件列表 / 图片剪贴板 |
 | `accessibility` | 系统无障碍桥接 |

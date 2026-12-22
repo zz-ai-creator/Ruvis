@@ -107,7 +107,7 @@ This table describes the repository. The [published crate](https://crates.io/cra
 | --- | --- |
 | Default (none) | Allocation-free `no_std` geometry and damage tracking with no dependencies |
 | `ui-core` / `window` | Offscreen UI with text and RGBA buffers / native software windows |
-| `inspector` / `inspector-live` | Optional [offline reports](docs/inspector.md) / [live diagnostics and automation](docs/inspector-depth.md). The listener and screenshots require separate opt-ins. |
+| `inspector` / `inspector-live` | Optional [offline reports](docs/inspector.md) / [live diagnostics and automation](docs/inspector-depth.md) · [Native Inspector and framework providers](docs/inspector-native.md). The listener and screenshots require separate opt-ins. |
 | `svg` / `png` / `jpeg` / `webp` | Select individual image formats |
 | `clipboard` / `clipboard-files` / `clipboard-image` | Native text / file lists / images |
 | `accessibility` | Native AccessKit bridge |
