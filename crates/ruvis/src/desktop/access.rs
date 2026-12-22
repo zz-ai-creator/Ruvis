@@ -313,9 +313,13 @@ fn text_runs(
     edges: [i32; 4],
 ) -> Option<AccessibleRuns> {
     use unicode_segmentation::UnicodeSegmentation;
-    let ranges = scene
+    let mut ranges = scene
         .editor_lines(h)
         .unwrap_or_else(|| std::iter::once(0..e.text().len()).collect());
+    // The first and last accessibility runs own the unmaterialized prefix
+    // and suffix. Never lose an offscreen selection anchor, or invent boxes.
+    ranges.first_mut()?.start = 0;
+    ranges.last_mut()?.end = e.text().len();
     let boxes = scene.accessible_text_boxes(h).unwrap_or_default();
     let mut rows = Vec::new();
     let mut rest = boxes.as_slice();

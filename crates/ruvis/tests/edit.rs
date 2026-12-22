@@ -754,3 +754,26 @@ fn viewport_matches_full_at_global_offsets() {
         assert_eq!(a.editor_lines(h), b.editor_lines(k));
     }
 }
+
+#[test]
+fn long_wrapped_paragraph_matches_full() {
+    for line in [
+        "abc def ghi abc ",
+        "中文中文👩‍💻中文中文 ",
+        "e\u{301}cole test ",
+    ] {
+        let text = line.repeat(500);
+        let (mut a, h) = page(&text, false, 1.25);
+        let (mut b, k) = page(&text, true, 1.25);
+        for n in [500, 0, 200, 201, 205, 450, 400] {
+            let pos = line.len() * n;
+            for (s, key) in [(&mut a, h), (&mut b, k)] {
+                s.set_editor_selection(key, pos, pos).unwrap();
+                s.render().unwrap();
+            }
+            assert_eq!(a.caret_area(), b.caret_area(), "{n} {line}");
+            assert!(a.pixels() == b.pixels(), "{n} {line}");
+            assert!(b.editor_lines(k).unwrap().len() < 60);
+        }
+    }
+}

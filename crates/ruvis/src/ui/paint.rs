@@ -2829,6 +2829,101 @@ impl Scene {
     }
 }
 
+// Only restart shaping after a measured wrap at a context-independent
+// boundary. Leave contextual scripts and bidi paragraphs together.
+type WrapKey = (Option<Rc<Shaping>>, TextStyle, f32, u16, f32, f32);
+#[derive(Default)]
+pub(super) struct WrapIndex {
+    key: Option<WrapKey>,
+    safe: Option<bool>,
+    // Ordered global byte offsets of restartable visual lines and their ranks.
+    points: Vec<(usize, usize)>,
+    scanned: usize,
+}
+impl WrapIndex {
+    fn independent(s: &str) -> bool {
+        s.chars().all(|c| c.is_ascii() || matches!(c,'\u{3400}'..='\u{9fff}'|'\u{3000}'..='\u{303f}'|'\u{1f300}'..='\u{1faff}'|'\u{200d}'|'\u{fe0f}'|'\u{300}'..='\u{36f}'))
+    }
+    pub(super) fn invalidate(&mut self, at: usize, insert: &str) {
+        if self.safe != Some(true) || !Self::independent(insert) {
+            *self = Self::default();
+            return;
+        }
+        let n = self.points.partition_point(|p| p.0 < at);
+        // Reflow the preceding line as a changed word can now fit there.
+        self.points.truncate(n.saturating_sub(1));
+        self.scanned = self.points.last().map_or(0, |p| p.0);
+    }
+    fn slice(
+        &mut self,
+        s: &str,
+        caret: usize,
+        pad: usize,
+        mut shape: impl FnMut(&str) -> Rc<Buffer>,
+    ) -> (usize, std::ops::Range<usize>) {
+        if !*self.safe.get_or_insert_with(|| Self::independent(s)) {
+            return (0, 0..s.len());
+        }
+        let mut chunk = 4096;
+        loop {
+            let before = self.points.partition_point(|p| p.0 <= caret);
+            let row = before.checked_sub(1).map_or(0, |i| self.points[i].1);
+            let lower = self
+                .points
+                .partition_point(|p| p.1 <= row.saturating_sub(pad));
+            let (start, first) = lower.checked_sub(1).map_or((0, 0), |i| self.points[i]);
+            if let Some(end) = self.points.get(before + pad) {
+                return (first, start..end.0);
+            }
+            if self.scanned == s.len() {
+                return (first, start..s.len());
+            }
+            let (base, rank) = self.points.last().copied().unwrap_or_default();
+            let mut end = s.floor_char_boundary((base + chunk).min(s.len()));
+            if end < s.len() && !selection::boundary(s, end) {
+                end = unicode_segmentation::GraphemeCursor::new(end, s.len(), true)
+                    .prev_boundary(s, 0)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(base);
+            }
+            if end <= base {
+                chunk = chunk.saturating_mul(2);
+                continue;
+            }
+            let buf = shape(&s[base..end]);
+            let old = self.points.len();
+            // Exclude the unfinished last line and its lookahead.
+            for (i, r) in buf
+                .lines
+                .iter()
+                .enumerate()
+                .take(buf.lines.len().saturating_sub(2))
+                .skip(1)
+            {
+                let Some(c) = r.clusters.first() else {
+                    continue;
+                };
+                let at = base + c.start;
+                if at > base
+                    && selection::boundary(s, at)
+                    && (s.as_bytes()[at - 1] == b' '
+                        || (s.as_bytes()[at - 1] >= 128 && s.as_bytes()[at] >= 128))
+                {
+                    self.points.push((at, rank + i));
+                }
+            }
+            if end == s.len() {
+                self.scanned = end
+            } else if old == self.points.len() {
+                chunk = chunk.saturating_mul(2)
+            } else {
+                self.scanned = self.points.last().unwrap().0;
+                chunk = 4096
+            }
+        }
+    }
+}
 /// Physical glyph (or solid rectangle), local clip and straight RGBA.
 pub(super) type FieldSink<'a> = dyn FnMut(Option<super::text::PhysicalGlyph>, [i32; 4], Color) + 'a;
 impl Fonts {
@@ -2868,7 +2963,48 @@ impl Fonts {
         let overscan = (((bottom - pt) / line).ceil() as usize)
             .saturating_add(3)
             .min(1 << 20);
-        let (source, view) = e.view(overscan);
+        let field_style = TextStyle {
+            align: style.align,
+            wrap: e.multi,
+            families: style.families.clone(),
+            line_height: Some(line),
+            ellipsis: false,
+        };
+        let (source, mut view) = e.view(overscan);
+        if view.len() > 4096 && !e.composing() {
+            let caret = e.position();
+            if let Some(rows) = &mut e.window
+                && rows.single()
+            {
+                let key = (
+                    node.typography.clone(),
+                    field_style.clone(),
+                    size,
+                    weight,
+                    scale,
+                    avail,
+                );
+                let wraps = &mut rows.wraps;
+                if wraps.key.as_ref() != Some(&key) {
+                    *wraps = WrapIndex {
+                        key: Some(key),
+                        ..Default::default()
+                    };
+                }
+                (rows.first, view) = wraps.slice(&source, caret, overscan, |t| {
+                    self.styled_runs(
+                        &node.typography,
+                        t,
+                        size * scale,
+                        weight,
+                        &field_style,
+                        Some(avail),
+                        &[],
+                        scale,
+                    )
+                });
+            }
+        }
         let base_offset = view.start;
         let text = if e.composing() || e.is_password() {
             source.as_str()
@@ -2882,13 +3018,6 @@ impl Fonts {
             (rows.first as f64 * f64::from(line)).fract() as f32
         });
         e.painted_line_height = line;
-        let field_style = TextStyle {
-            align: style.align,
-            wrap: e.multi,
-            families: style.families.clone(),
-            line_height: Some(line),
-            ellipsis: false,
-        };
         let buf = self.styled_runs(
             &node.typography,
             text,
@@ -2906,10 +3035,9 @@ impl Fonts {
         if e.window.is_some() && view.start != e.painted.start {
             if let Some((_, _, y)) = e.stops.iter().find(|v| v.0 == view.start) {
                 e.scroll = (e.scroll - y).max(0.);
-            } else if let Some(row) = buf
-                .layout_runs()
-                .find(|r| starts[r.line_i] == e.painted.start)
-            {
+            } else if let Some(row) = buf.layout_runs().find(|r| {
+                starts[r.line_i] + r.clusters.first().map_or(0, |c| c.start) == e.painted.start
+            }) {
                 e.scroll += row.line_top;
             } else if view.start < e.painted.start {
                 e.scroll = f32::MAX;
@@ -3196,12 +3324,13 @@ impl Fonts {
                 && (l.min(insets[2]) as f32 >= radius || t.min(insets[3]) as f32 >= radius);
             inside
                 && lcd::Layer::shape(
+                    Some(clip),
                     self,
                     &buf,
                     ink.is_some_and(|v| alpha(v) < 255),
                     scale,
                     accent,
-                    |_, y| (paint_left, (y).round() + top + baseline_shift - phase),
+                    |_, y| (paint_left, y.round() + top + baseline_shift - phase),
                     |row, glyph| {
                         if selected(starts[row] + glyph.start, starts[row] + glyph.end) {
                             e.colors.selected.map_or(0xffffff, |v| solid(v, accent))

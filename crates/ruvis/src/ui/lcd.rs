@@ -289,6 +289,7 @@ impl Layer {
         }
         let buffer = n.label_buffer(fonts, scale, width);
         Self::shape(
+            None,
             fonts,
             &buffer,
             false,
@@ -312,7 +313,9 @@ impl Layer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn shape(
+        clip: Option<Rect>,
         fonts: &mut paint::Fonts,
         buffer: &text::Buffer,
         grayscale: bool,
@@ -349,6 +352,17 @@ impl Layer {
                     previous = color;
                 }
                 let g = fonts.lcd.glyph(system, glyph.physical(origin))?;
+                // Discard invisible strikes before charging the sample budget.
+                if let Some(clip) = clip {
+                    let [l, t, r, b] = clip.edges();
+                    if g.x >= r
+                        || g.y >= b
+                        || g.x.saturating_add_unsigned(g.mask.width as u32) <= l
+                        || g.y.saturating_add_unsigned(g.mask.height as u32) <= t
+                    {
+                        continue;
+                    }
+                }
                 let size = f32::from_bits(g.key.font_size_bits);
                 for (index, p) in g.mask.pixels.as_chunks::<3>().0.iter().enumerate() {
                     if *p == [0; 3] {
@@ -356,6 +370,12 @@ impl Layer {
                     }
                     let x = g.x + (index % g.mask.width) as i32;
                     let y = g.y + (index / g.mask.width) as i32;
+                    if clip.is_some_and(|c| {
+                        let [l, t, r, b] = c.edges();
+                        x < l || x >= r || y < t || y >= b
+                    }) {
+                        continue;
+                    }
                     // Transparent text uses one A8 sample. Average the raw
                     // stripe mask before luminance transfer and opacity.
                     let rgb = if grayscale {

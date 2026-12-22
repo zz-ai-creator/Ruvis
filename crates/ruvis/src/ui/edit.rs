@@ -143,6 +143,7 @@ impl Scene {
 // backwards from EOF, so typing without crossing a line never shifts the tail.
 #[derive(Default)]
 pub(super) struct RowIndex {
+    pub(super) wraps: paint::WrapIndex,
     ready: bool,
     pub(super) first: usize,
     before: Vec<usize>,
@@ -150,6 +151,7 @@ pub(super) struct RowIndex {
 }
 impl RowIndex {
     fn patch(&mut self, len: usize, r: Range<usize>, v: &str) {
+        self.wraps.invalidate(r.start, v);
         if !self.ready {
             return;
         }
@@ -166,6 +168,9 @@ impl RowIndex {
         }
         self.before
             .extend(v.match_indices('\n').map(|(i, _)| i + r.start));
+    }
+    pub(super) fn single(&self) -> bool {
+        self.before.is_empty() && self.after.is_empty()
     }
     fn around(&mut self, text: &str, focus: Range<usize>, n: usize) -> Range<usize> {
         let len = text.len();
@@ -248,6 +253,12 @@ fn clean(s: &str) -> String {
         .collect()
 }
 fn lines(v: &str) -> String {
+    if !v
+        .chars()
+        .any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return v.to_owned();
+    }
     v.replace("\r\n", "\n")
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
         .chars()
@@ -1097,7 +1108,20 @@ impl Scene {
         } else {
             let compare = after.is_some() || self.tracing();
             let e = self.nodes.get_mut(&h.1).unwrap().editor.as_mut().unwrap();
-            let before = compare.then(|| e.state.text.clone());
+            let before = (compare
+                && !matches!(
+                    cmd,
+                    Edit::Left(_)
+                        | Edit::Right(_)
+                        | Edit::Up(_)
+                        | Edit::Down(_)
+                        | Edit::All
+                        | Edit::Home(_)
+                        | Edit::End(_)
+                        | Edit::Preedit(..)
+                        | Edit::Cancel
+                ))
+            .then(|| e.state.text.clone());
             apply(e, cmd);
             let changed = before.is_some_and(|v| v != e.state.text);
             if changed && self.tracing() {
