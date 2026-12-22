@@ -2594,6 +2594,7 @@ impl Scene {
                 // Painting it twice would darken the antialiased silhouette.
                 let stroke = if n.gradient.is_none()
                     && n.border_colors.is_none()
+                    && !n.separate_border_paint
                     && n.decoration.border == Some(ink)
                     && alpha(ink) == 255
                 {

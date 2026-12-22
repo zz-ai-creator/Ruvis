@@ -726,6 +726,16 @@ impl Scene {
         }
         Ok(())
     }
+    /// Paint matching opaque panel borders as a separate stroke, retaining
+    /// the fill's centerline coverage. Defaults to a shared silhouette.
+    pub fn set_separate_border_paint(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].separate_border_paint != enabled {
+            self.invalidate_paint(h);
+            self.nodes.get_mut(&h.1).unwrap().separate_border_paint = enabled;
+        }
+        Ok(())
+    }
     /// Change panel decoration without changing layout.
     pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {
         self.check(h)?;

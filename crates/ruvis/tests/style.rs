@@ -647,3 +647,44 @@ fn matching_opaque_border_preserves_round_silhouette() {
         }
     }
 }
+
+#[test]
+fn separate_border_paint_keeps_centerline_coverage_and_resets() {
+    let ink = Ink::Rgb(0x0f6cbd);
+    for scale in [1, 2] {
+        let side = 16 * scale;
+        let mut scene = Scene::new(side, side, scale as f32).unwrap();
+        let mut style = at(0., 0., 16., 16.);
+        style.border = Rect::length(1.);
+        let h = scene
+            .append(scene.root(), style, Visual::Panel(ink, 8.))
+            .unwrap();
+        scene
+            .set_decoration(
+                h,
+                Decoration {
+                    border: Some(ink),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.render().unwrap();
+        let old = scene.pixels().to_vec();
+        scene.set_separate_border_paint(h, true).unwrap();
+        scene.render().unwrap();
+        // Chrome 159, D3D11, red channel on white at the top of the disk.
+        let (x, expected) = if scale == 1 {
+            (4, &[201u32, 103, 38, 17][..])
+        } else {
+            (10, &[242, 168, 108, 63, 32, 17][..])
+        };
+        for (i, &red) in expected.iter().enumerate() {
+            assert!(((scene.pixels()[x + i] >> 16) & 255).abs_diff(red) <= 1);
+        }
+        scene.set_separate_border_paint(h, false).unwrap();
+        scene.render().unwrap();
+        assert_eq!(scene.pixels(), old);
+        scene.remove(h).unwrap();
+        assert!(scene.set_separate_border_paint(h, true).is_err());
+    }
+}
