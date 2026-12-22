@@ -2409,3 +2409,46 @@ fn translucent_rounded_face_cuts_a_smooth_hole_in_outer_shadows() {
         assert!(scene.pixels().iter().all(|&p| p == 0xffffff));
     }
 }
+
+#[test]
+fn opaque_round_fill_overlaps_shadow_under_transparent_border() {
+    let mut scene = Scene::new(80, 64, 1.).unwrap();
+    scene
+        .apply(vec![Change::Visual(scene.root(), panel(0xffffff))])
+        .unwrap();
+    let mut style = at(8., 8., 64., 32.);
+    style.border = Rect::length(1.);
+    let h = scene.append(scene.root(), style, panel(0)).unwrap();
+    scene
+        .set_decoration(
+            h,
+            Decoration {
+                radii: [16.; 4],
+                border: Some(Ink::Rgba(0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    scene
+        .set_box_shadows(
+            h,
+            &[Shadow {
+                spread: 3.,
+                color: Ink::Rgb(0),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    scene.render().unwrap();
+    // The backing must never show through two contiguous black surfaces.
+    for x in 18..30 {
+        assert_eq!(scene.pixels()[8 * 80 + x] & 0xffffff, 0);
+    }
+    scene
+        .set_inset_shadow(h, Some((1., Ink::Rgb(0xffffff))))
+        .unwrap();
+    scene.render().unwrap();
+    let channel = |x: usize| scene.pixels()[9 * 80 + x] & 255;
+    assert!(channel(18) > 0 && channel(18) < channel(19));
+    assert_eq!(channel(24), 255);
+}

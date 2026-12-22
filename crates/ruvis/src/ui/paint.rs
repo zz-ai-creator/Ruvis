@@ -2839,9 +2839,10 @@ impl Scene {
                             };
                             let (px, py) = (p.x, p.y);
                             // Keep the shadow behind partial coverage of an opaque
-                            // translated silhouette, including the inner AA half.
-                            let inset = if fractional_panel
-                                && matches!(node.visual,Visual::Panel(ink,_) if alpha(ink)==255)
+                            // rounded or translated silhouette, including the inner AA half.
+                            let inset = if (fractional_panel || radii != [0.; 4])
+                                && (matches!(node.visual,Visual::Panel(ink,_) if alpha(ink)==255)
+                                    || node.text_background.is_some_and(|ink| alpha(ink) == 255))
                                 && node.gradient.is_none()
                             {
                                 -0.5
@@ -3126,7 +3127,12 @@ impl Scene {
                     .filter(|_| radii[0] > stroke && radii[0].fract() == 0. && stroke.fract() == 0.)
                     .map(|_| coverage::PaddingArc::new(radii[0] - stroke));
                 // Composite concentric inset rings before the border.
-                let rings = concentric
+                let transparent_rim = uniform_ring
+                    && n.border_colors.map_or_else(
+                        || n.decoration.border.is_some_and(|c| alpha(c) == 0),
+                        |cs| cs.iter().all(|c| alpha(*c) == 0),
+                    );
+                let rings = (concentric || transparent_rim)
                     && !n.inset_shadows.is_empty()
                     && n.inset_shadows.iter().all(|s| {
                         s.x == 0.
