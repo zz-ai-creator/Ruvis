@@ -3260,3 +3260,50 @@ fn sequential_origin_tracks_the_gap_without_focusing_the_anchor() {
     s.dispatch(Input::Tab(false));
     assert_eq!(s.focused(), Some(open));
 }
+
+#[test]
+fn scroll_navigation_preserves_offscreen_focus_without_pointer_capture() {
+    let mut s = Scene::new(300, 200, 1.).unwrap();
+    s.set_scroll_navigation(true);
+    let v = s
+        .append(s.root(), at(10., 20., 100., 40.), panel())
+        .unwrap();
+    s.scroll_area(v, 160.).unwrap();
+    let row = s.append(v, at(0., 120., 100., 40.), panel()).unwrap();
+    let b = s.append(row, at(0., 0., 80., 30.), panel()).unwrap();
+    s.control(b, "Bottom", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(b).unwrap(), None);
+    assert_eq!(
+        s.scroll_layout_bounds(b).unwrap(),
+        Some([10., 140., 80., 30.])
+    );
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(b));
+    assert!(s.reveal(v, b).unwrap());
+    s.render().unwrap();
+    assert_eq!(
+        s.scroll_layout_bounds(b).unwrap(),
+        s.layout_bounds(b).unwrap()
+    );
+    s.dispatch(Input::Down(20, 40));
+    assert_eq!(s.captured(), Some(b));
+    s.scroll_to(v, 0.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.captured(), None);
+    assert_eq!(s.focused(), Some(b));
+    assert_ne!(s.hit_test(20, 40), Some(b));
+    assert_eq!(s.bounds(b).unwrap(), None);
+    let mut hidden = at(0., 0., 40., 40.);
+    hidden.display = Display::None;
+    let parent = s.append(v, hidden, panel()).unwrap();
+    let child = s.append(parent, at(0., 0., 30., 30.), panel()).unwrap();
+    s.control(child, "Hidden", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_layout_bounds(child).unwrap(), None);
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(b));
+    s.set_scroll_navigation(false);
+    s.render().unwrap();
+    assert_ne!(s.focused(), Some(b));
+}

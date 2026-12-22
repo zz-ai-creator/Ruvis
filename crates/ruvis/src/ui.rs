@@ -852,6 +852,7 @@ pub struct Scene {
     overlay_editors: Vec<usize>,
     list: Vec<Draw>,
     navigation: Vec<Handle>,
+    scroll_navigation: bool,
     width: u32,
     height: u32,
     layout_scale: f32,
@@ -901,6 +902,8 @@ pub struct Scene {
     offscreen_frame: u64,
     fonts: paint::Fonts,
 }
+type LayoutFrame = ([f64; 2], [f32; 2]);
+
 impl Scene {
     /// Create an empty, opaque white viewport. Pass physical dimensions.
     pub fn new(width: u32, height: u32, scale: f32) -> Result<Self, Error> {
@@ -966,6 +969,7 @@ impl Scene {
             overlay_editors: Vec::new(),
             list: Vec::new(),
             navigation: Vec::new(),
+            scroll_navigation: false,
             width: 0,
             height: 0,
             layout_scale: 1.,
@@ -1401,6 +1405,40 @@ impl Scene {
     /// layout or under display:none. A zero-sized or clipped box remains observable.
     /// Walks ancestors for the unscrolled pixel phase, ignoring paint transforms.
     pub fn layout_boxes(&self, h: Handle) -> Result<Option<LayoutBoxes>, Error> {
+        let Some((origin, size)) = self.layout_frame(h, false)? else {
+            return Ok(None);
+        };
+        let l = self.layout.layout(h.1).unwrap();
+        let p = l.padding;
+        let b = l.border;
+        let w = (size[0] - p.left - p.right - b.left - b.right - l.scrollbar_size.width).max(0.);
+        let height =
+            (size[1] - p.top - p.bottom - b.top - b.bottom - l.scrollbar_size.height).max(0.);
+        let snap = |start: f64, inset: f32, length: f32| {
+            let x = start + f64::from(inset);
+            let scale = f64::from(self.layout_scale);
+            let edge = |v: f64| (v * scale + 0.5).floor();
+            (edge(x + f64::from(length)) - edge(x)) as u32
+        };
+        Ok(Some(LayoutBoxes {
+            border_size: size,
+            content_rect: [p.left, p.top, w, height],
+            device_content_size: [
+                snap(origin[0], b.left + p.left, w),
+                snap(origin[1], b.top + p.top, height),
+            ],
+        }))
+    }
+
+    /// Return the logical border box including ancestor scrolling before transforms
+    /// and clipping. No layout is forced. Hidden layout subtrees have no box.
+    pub fn scroll_layout_bounds(&self, h: Handle) -> Result<Option<[f32; 4]>, Error> {
+        Ok(self
+            .layout_frame(h, true)?
+            .map(|([x, y], [w, height])| [x as f32, y as f32, w, height]))
+    }
+
+    fn layout_frame(&self, h: Handle, scrolled: bool) -> Result<Option<LayoutFrame>, Error> {
         self.check(h)?;
         if self.transparent_box(h.1) {
             return Ok(None);
@@ -1430,33 +1468,27 @@ impl Scene {
             }
             origin[0] += f64::from(x);
             origin[1] += f64::from(y);
-            if overlay {
+            if overlay || (scrolled && self.top_layers.contains(&Handle(self.id, key))) {
                 break;
             }
             let Some(parent) = self.layout.parent(key) else {
                 break;
             };
+            let container = Handle(self.id, parent);
+            if scrolled && !self.grids.contains_key(&container) {
+                origin[0] -= self
+                    .horizontal_range(container)
+                    .map_or(0., |r| f64::from(r.0 as f32));
+                if !self.rows.contains_key(&container) {
+                    origin[1] -= self
+                        .scrolls
+                        .get(&container)
+                        .map_or(0., |s| f64::from(s.translation()));
+                }
+            }
             key = parent;
         }
-        let p = l.padding;
-        let b = l.border;
-        let w = (size[0] - p.left - p.right - b.left - b.right - l.scrollbar_size.width).max(0.);
-        let height =
-            (size[1] - p.top - p.bottom - b.top - b.bottom - l.scrollbar_size.height).max(0.);
-        let snap = |start: f64, inset: f32, length: f32| {
-            let x = start + f64::from(inset);
-            let scale = f64::from(self.layout_scale);
-            let edge = |v: f64| (v * scale + 0.5).floor();
-            (edge(x + f64::from(length)) - edge(x)) as u32
-        };
-        Ok(Some(LayoutBoxes {
-            border_size: size,
-            content_rect: [p.left, p.top, w, height],
-            device_content_size: [
-                snap(origin[0], b.left + p.left, w),
-                snap(origin[1], b.top + p.top, height),
-            ],
-        }))
+        Ok(Some((origin, size)))
     }
 
     /// Last visible layout box in absolute logical coordinates [x, y, width, height].
@@ -1555,6 +1587,7 @@ impl Scene {
         y: f32,
         parent: Option<Rect>,
         grid: [f32; 2],
+        in_scroll: bool,
     ) -> bool {
         if self.render_timing {
             self.visited += 1;
@@ -1875,8 +1908,7 @@ impl Scene {
         } else if visible
             && !transparent
             && inverse.is_some()
-            && parent.is_some()
-            && (l.size.width == 0. || l.size.height == 0.)
+            && (in_scroll || (parent.is_some() && (l.size.width == 0. || l.size.height == 0.)))
             && self.layout.style(key).unwrap().display != taffy::Display::None
         {
             self.navigation.push(Handle(self.id, key));
@@ -1985,7 +2017,10 @@ impl Scene {
                 || ((left + rect.left - 0.5) * s).floor() >= c as f32
                 || ((top + rect.top - 0.5) * s).floor() >= d as f32
         };
+        let in_scroll = in_scroll
+            || (self.scroll_navigation && self.scrolls.contains_key(&h) && parent.is_some());
         if clipped
+            && !in_scroll
             && node.clipped_branch
             && self.layout.child_count(key) > 0
             && child_clip.is_none_or(outside)
@@ -2044,7 +2079,7 @@ impl Scene {
             );
             if !overlays.contains(&child) && !self.top_layers.contains(&Handle(self.id, child)) {
                 let before = self.navigation.len();
-                clipped &= self.collect(child, x, y, child_clip, snap_origin);
+                clipped &= self.collect(child, x, y, child_clip, snap_origin, in_scroll);
                 if order.is_some() {
                     ranges[source] = before..self.navigation.len();
                 }
@@ -2082,6 +2117,7 @@ impl Scene {
                         None
                     },
                     [0.; 2],
+                    false,
                 );
                 continue;
             }
@@ -2091,6 +2127,7 @@ impl Scene {
                 y,
                 Rect::new(0, 0, self.width as i32, self.height as i32),
                 [0.; 2],
+                false,
             );
         }
         let node = self.nodes.get_mut(&key).unwrap();
@@ -2389,6 +2426,7 @@ impl Scene {
                     0.,
                     Rect::new(0, 0, self.width as i32, self.height as i32),
                     [0.; 2],
+                    false,
                 );
                 self.damage.motion = motion;
                 if let Some(t) = phase {

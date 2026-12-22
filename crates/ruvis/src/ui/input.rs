@@ -1262,7 +1262,9 @@ impl Scene {
         self.sync_native_hover();
         self.reconcile_devices();
         self.input.pressed_node = self.pressed_node();
-        if self.captured().is_some_and(|h| !self.activatable(h)) {
+        if self.captured().is_some_and(|h| {
+            !self.activatable(h) || (self.scroll_navigation && self.nodes[&h.1].draw.is_none())
+        }) {
             self.capture_control(None)
         }
         if self.focused().is_some_and(|h| !self.eligible(h))
@@ -1546,6 +1548,16 @@ impl Scene {
         }
         action
     }
+    /// Include mounted descendants of scroll areas in keyboard navigation
+    /// when clipped. Hosts can reveal newly focused controls after layout.
+    /// Does not change hit testing or scroll on manual viewport changes.
+    pub fn set_scroll_navigation(&mut self, enabled: bool) {
+        if self.scroll_navigation != enabled {
+            self.scroll_navigation = enabled;
+            self.dirty = true;
+        }
+    }
+
     /// Set a one-shot sequential navigation origin without moving focus.
     /// With no focused control, Tab starts after this subtree and reverse Tab
     /// includes its last candidate. None clears the origin. An absent subtree
