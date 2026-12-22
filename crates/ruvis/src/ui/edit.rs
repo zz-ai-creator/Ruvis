@@ -238,6 +238,7 @@ pub struct Editor {
     pub(super) painted_line_height: f32,
 
     state: State,
+    revision: u64,
     typing: Option<Typing>,
     undo: Vec<Shared<State>>,
     redo: Vec<Shared<State>>,
@@ -378,7 +379,12 @@ impl Editor {
         self.state.pos
     }
     pub(super) fn nearest(&self, x: f32, y: f32) -> Option<usize> {
+        // Stops are in visual (y,x) order. Keep both rows on a vertical tie.
+        let split = self.stops.partition_point(|v| v.2 < y);
+        let lo = self.stops.get(split.saturating_sub(1))?.2;
+        let hi = self.stops.get(split).map_or(lo, |v| v.2);
         self.stops
+            [self.stops.partition_point(|v| v.2 < lo)..self.stops.partition_point(|v| v.2 <= hi)]
             .iter()
             .min_by(|(_, a, b), (_, c, d)| {
                 (y - b)
@@ -557,6 +563,9 @@ impl Editor {
         if let Some(rows) = &mut self.window {
             rows.patch(self.state.text.len(), range.clone(), v);
         }
+        if &self.text()[range.clone()] != v {
+            self.revision = self.revision.wrapping_add(1);
+        }
         Shared::make_mut(&mut self.state.text).replace_range(range, v);
         let text = self.text();
         let pos = if selection::boundary(text, pos) {
@@ -733,6 +742,9 @@ impl Editor {
             }
             Undo => {
                 if let Some(prev) = self.undo.pop() {
+                    if s.text != prev.text {
+                        self.revision = self.revision.wrapping_add(1);
+                    }
                     self.redo.push(Shared::new(std::mem::replace(
                         s,
                         Shared::unwrap_or_clone(prev),
@@ -741,6 +753,9 @@ impl Editor {
             }
             Redo => {
                 if let Some(next) = self.redo.pop() {
+                    if s.text != next.text {
+                        self.revision = self.revision.wrapping_add(1);
+                    }
                     self.undo.push(Shared::new(std::mem::replace(
                         s,
                         Shared::unwrap_or_clone(next),
@@ -1044,6 +1059,35 @@ impl Scene {
             self.sync_selection(h);
         }
     }
+    // A collapsed caret moving within a measured multiline row cannot
+    // reflow text or change vertical scrolling. Damage its complete band.
+    fn caret_band(&self, h: Handle, at: usize) -> Option<crate::Rect> {
+        let n = self.nodes.get(&h.1)?;
+        let e = n.editor.as_ref()?;
+        if n.transformed
+            || n.native
+            || !e.multi
+            || e.composing()
+            || e.is_password()
+            || !e.selected().is_empty()
+            || e.row_offsets.is_empty()
+        {
+            return None;
+        }
+        let y = e.stops.iter().find(|v| v.0 == at)?.2;
+        if !e.stops.iter().any(|v| v.0 == e.position() && v.2 == y) {
+            return None;
+        }
+        let [l, t, r, _] = n.local?.edges();
+        let top = e.origin[1] + y;
+        crate::Rect::new(
+            l,
+            t + top.floor() as i32,
+            r,
+            t + (top + e.painted_line_height).ceil() as i32,
+        )?
+        .intersection(n.draw?.clip)
+    }
     /// Set a directed selection at grapheme boundaries. Provisional IME text owns its range.
     pub fn set_editor_selection(
         &mut self,
@@ -1065,10 +1109,25 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
+        let band = if anchor == caret {
+            self.caret_band(h, caret)
+        } else {
+            None
+        };
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        let e = n.editor.as_mut().unwrap();
         e.typing = None;
         e.state.anchor = anchor;
         e.state.pos = caret;
-        self.refresh_field(h);
+        if let Some(band) = band {
+            e.cells.clear();
+            e.row_offsets.clear();
+            n.clear_layer();
+            self.damage.invalidate(band);
+            self.sync_selection(h);
+        } else {
+            self.refresh_field(h);
+        }
         Ok(())
     }
     /// Apply an editing command to the focused field.
@@ -1108,22 +1167,9 @@ impl Scene {
         } else {
             let compare = after.is_some() || self.tracing();
             let e = self.nodes.get_mut(&h.1).unwrap().editor.as_mut().unwrap();
-            let before = (compare
-                && !matches!(
-                    cmd,
-                    Edit::Left(_)
-                        | Edit::Right(_)
-                        | Edit::Up(_)
-                        | Edit::Down(_)
-                        | Edit::All
-                        | Edit::Home(_)
-                        | Edit::End(_)
-                        | Edit::Preedit(..)
-                        | Edit::Cancel
-                ))
-            .then(|| e.state.text.clone());
+            let before = e.revision;
             apply(e, cmd);
-            let changed = before.is_some_and(|v| v != e.state.text);
+            let changed = compare && e.revision != before;
             if changed && self.tracing() {
                 self.record(Event::Edited(h));
             }

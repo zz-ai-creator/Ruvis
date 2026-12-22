@@ -693,6 +693,32 @@ mod tests {
     }
 
     #[test]
+    fn windowed_editor_offscreen_anchor_round_trip() {
+        let mut s = Scene::new(220, 160, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let text = "x\u{301}\n".repeat(200);
+        s.text_area(h, "Notes", &text).unwrap();
+        s.set_editor_window(h, true).unwrap();
+        s.set_editor_selection(h, 0, text.len()).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "App");
+        let n = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        let selection = n.text_selection().unwrap();
+        let req = ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            action: Action::SetTextSelection,
+            data: Some(accesskit::ActionData::SetTextSelection(*selection)),
+        };
+        assert!(range_action(&mut s, &req));
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [0, text.len()]);
+    }
+    #[test]
     fn multiline_ranges_use_row_local_graphemes() {
         let mut s = Scene::new(220, 160, 1.).unwrap();
         let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();

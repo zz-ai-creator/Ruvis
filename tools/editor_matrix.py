@@ -23,7 +23,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),handler) as server,sync_pla
     browser=pw.chromium.launch(executable_path=sys.argv[1])
     page=browser.new_page()
     page.goto(f"http://127.0.0.1:{server.server_port}/")
-    result=page.evaluate("""async () => {
+    result=page.evaluate("""async ([rows,win]) => {
         const {connect}=await import('./webgl.js');
         const bytes=await(await fetch('editor_matrix.wasm')).arrayBuffer();
         async function setup(){
@@ -31,6 +31,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),handler) as server,sync_pla
             const canvas=new OffscreenCanvas(640,320);
             const d=await connect(canvas,()=>api.memory,{});
             api=(await WebAssembly.instantiate(bytes,{env:d.env})).instance.exports;
+            if(rows!==12||win)api.editor_setup(rows,win);
             return {api,d,gl:canvas.getContext('webgl2')};
         }
         const sw=await setup(),gpu=await setup(),gl=gpu.gl;
@@ -57,7 +58,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),handler) as server,sync_pla
         }
         function summary(a){a.sort((x,y)=>x-y);return [a[49],a[89]];}
         return {renderer,cpu_ms:summary(cpu),web_ms:summary(web),uploads,diff};
-    }""")
+    }""", [int(os.getenv("RUVIS_MATRIX_ROWS","12")),os.getenv("RUVIS_MATRIX_WINDOW")=="1"])
     print(browser.version,json.dumps(result))
     assert result["diff"]==[0,0,0,0]
     browser.close()

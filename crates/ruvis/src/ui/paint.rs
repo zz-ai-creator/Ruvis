@@ -1598,6 +1598,11 @@ impl Scene {
         }
     }
     fn clear_text_entries(&mut self) {
+        for n in self.nodes.values_mut() {
+            if let Some(rows) = n.editor.as_mut().and_then(|e| e.window.as_mut()) {
+                rows.wraps = WrapIndex::default();
+            }
+        }
         self.fonts.cache = GlyphCache::new();
         self.fonts.shapes = Default::default();
         self.fonts.metrics = Default::default();
@@ -3018,16 +3023,36 @@ impl Fonts {
             (rows.first as f64 * f64::from(line)).fract() as f32
         });
         e.painted_line_height = line;
-        let buf = self.styled_runs(
-            &node.typography,
-            text,
-            size * scale,
-            weight,
-            &field_style,
-            e.multi.then_some(avail),
-            &[],
-            scale,
-        );
+        let mut shape = |t: &str| {
+            self.styled_runs(
+                &node.typography,
+                t,
+                size * scale,
+                weight,
+                &field_style,
+                e.multi.then_some(avail),
+                &[],
+                scale,
+            )
+        };
+        let buf = if e.window.is_some() && text.contains('\n') {
+            // Hard paragraphs have independent shaping context. Share the
+            // bounded short-run cache, rebuilding only placement for hits.
+            let mut lines = Vec::new();
+            let mut top = 0.;
+            for (row, part) in text.split('\n').enumerate() {
+                let shaped = shape(part);
+                for mut r in shaped.lines.iter().cloned() {
+                    r.line_i = row;
+                    r.line_top = top;
+                    top += r.line_height;
+                    lines.push(r);
+                }
+            }
+            Rc::new(Buffer { lines })
+        } else {
+            shape(text)
+        };
         let (cursor, selection, pre) = e.geometry();
         let starts: Vec<_> = std::iter::once(base_offset)
             .chain(text.match_indices('\n').map(|(i, _)| base_offset + i + 1))

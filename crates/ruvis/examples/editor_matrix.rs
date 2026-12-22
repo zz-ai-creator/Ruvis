@@ -1,5 +1,14 @@
 use ruvis::ui::{taffy::prelude::*, *};
+thread_local! {
+    static CONFIG: std::cell::Cell<(usize,bool)> = const { std::cell::Cell::new((12,false)) };
+}
+#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn editor_setup(rows: usize, window: bool) {
+    CONFIG.set((rows, window));
+}
 fn fixture() -> (Scene, Handle) {
+    let (rows, window) = CONFIG.get();
     let mut s = Scene::new(640, 320, 1.).unwrap();
     #[cfg(target_arch = "wasm32")]
     s.register_web_font(
@@ -23,9 +32,10 @@ fn fixture() -> (Scene, Handle) {
     s.text_area(
         h,
         "Notes",
-        &"Alpha beta gamma delta 0123456789\n".repeat(12),
+        &"Alpha beta gamma delta 0123456789\n".repeat(rows),
     )
     .unwrap();
+    s.set_editor_window(h, window).unwrap();
     s.set_resize(h, ResizeMode::None).unwrap();
     s.set_text_style(
         h,
@@ -40,13 +50,24 @@ fn fixture() -> (Scene, Handle) {
     (s, h)
 }
 fn step(s: &mut Scene, h: Handle, i: usize) {
-    let a = i % 30;
-    s.set_editor_selection(h, if i >= 120 { 0 } else { a }, a)
+    let start = if CONFIG.get().0 == 12 {
+        0
+    } else {
+        s.editor(h).unwrap().text().len() / 2
+    };
+    let a = start + i % 30;
+    s.set_editor_selection(h, if i >= 120 { start } else { a }, a)
         .unwrap();
 }
 #[cfg(all(windows, feature = "gles"))]
 fn main() {
     use std::time::Instant;
+    if let Ok(v) = std::env::var("RUVIS_MATRIX_ROWS") {
+        CONFIG.set((
+            v.parse().unwrap(),
+            std::env::var("RUVIS_MATRIX_WINDOW").as_deref() == Ok("1"),
+        ));
+    }
     let (mut s, h) = fixture();
     let mut gpu = std::env::args()
         .nth(1)

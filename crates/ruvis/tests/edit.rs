@@ -777,3 +777,56 @@ fn long_wrapped_paragraph_matches_full() {
         }
     }
 }
+
+#[test]
+fn caret_damage_inside_a_stable_row() {
+    let (mut s, h) = page("one two\nthree four", true, 1.25);
+    s.set_editor_selection(h, 1, 1).unwrap();
+    s.render().unwrap();
+    s.set_editor_selection(h, 3, 3).unwrap();
+    let [_, t, _, b] = s.render().unwrap().damage.unwrap().edges();
+    assert!(b - t < 110);
+    let p = s.pixels().to_vec();
+    s.set_editor_window(h, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(p, s.pixels());
+}
+
+#[test]
+#[ignore = "Release large editor latency and geometry"]
+fn window_stress() {
+    for (name, text) in [
+        ("100k", "0123456789\n".repeat(100_000)),
+        ("1M", "0123456789\n".repeat(1_000_000)),
+        ("single", "abc def ghi ".repeat(83_334)),
+    ] {
+        let t = std::time::Instant::now();
+        let (mut s, h) = page(&text, true, 1.);
+        s.render().unwrap();
+        let cold = t.elapsed();
+        let count = s.editor_lines(h).unwrap().len();
+        assert!(count < 64);
+        let pos = text.len() / 2;
+        s.set_editor_selection(h, pos, pos).unwrap();
+        s.render().unwrap();
+        let mut samples = Vec::new();
+        for i in 0..1000 {
+            let now = std::time::Instant::now();
+            s.edit(Type(if i % 5 == 4 { " " } else { "x" }.into()));
+            s.render().unwrap();
+            samples.push(now.elapsed().as_nanos());
+            assert_eq!(s.editor(h).unwrap().position(), pos + i + 1);
+        }
+        samples.sort();
+        println!(
+            "{name} first {cold:?} rows {count} edit_frame_ns {} {} {}",
+            samples[499], samples[899], samples[989]
+        );
+        s.edit(Undo);
+        s.render().unwrap();
+        assert_eq!(s.editor(h).unwrap().text(), text);
+        s.edit(Redo);
+        s.render().unwrap();
+        assert_eq!(s.editor(h).unwrap().text().len(), text.len() + 1000);
+    }
+}
