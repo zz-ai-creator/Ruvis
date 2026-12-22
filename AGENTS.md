@@ -22,7 +22,7 @@ Follow the [release policy](CONTRIBUTING.md#release-branches). Keep changes for 
 
 ## Verify the change
 
-Follow the [verification levels](docs/verification.md). Use L0 for a core check, L1 for focused iteration and L2 for changed modules. Escalate uncertain impact to L3. Keep the complete feature matrix for integration and require L4 before release. Report skipped stages, ignored tests and actual backends. Never substitute a cached result for a test run.
+Run python tools/verify.py locally before pushing (L2 by default, L3 for unknown impact). Use --base origin/main for committed changes. Push after local checks and report hosted results as pending without waiting. Track failures to resolution. Only an explicitly authorized release may run in the background, pinned to a clean SHA with successful local L4 and all three push workflows on both branches. Follow the [verification levels](docs/verification.md). Use L0 for a core check, L1 for focused iteration and L2 for changed modules. Escalate uncertain impact to L3. Keep the complete feature matrix for integration and require L4 before release. Report skipped stages, ignored tests and actual backends. Never substitute a cached result for a test run.
 
 1. Reproduce the issue with a minimal test in `crates/ruvis/tests/` or a focused unit test. Check old and new bounds after layout, scrolling and resize when relevant.
 2. Run the matching commands in [CONTRIBUTING.md](CONTRIBUTING.md). Keep generated hosts, profiles, caches and test output under the ignored `target/` directory.

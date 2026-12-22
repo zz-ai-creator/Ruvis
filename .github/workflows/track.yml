@@ -1,0 +1,47 @@
+name: Track CI failures
+on:
+  workflow_run:
+    workflows: [Engine regression, Release platforms, API documentation]
+    types: [completed]
+    branches: [main, 'release/**']
+permissions:
+  actions: write
+  checks: read
+jobs:
+  inspect:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    steps:
+      # Never execute or download code from the triggering revision.
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run
+            const repo = context.repo
+            const api = github.rest.actions
+            const ref = {...repo, run_id: run.id}
+            const current = (await api.getWorkflowRun(ref)).data
+            if (current.run_attempt !== run.run_attempt || current.status !== 'completed') return
+            const jobs = await github.paginate(api.listJobsForWorkflowRun, {...ref, filter: 'latest'})
+            const failed = jobs.filter(j => !['success', 'skipped'].includes(j.conclusion))
+            let retry = run.conclusion === 'failure' && run.run_attempt <= 5 && failed.length > 0
+            const log = core.summary.addHeading(run.name).addLink(run.head_sha, run.html_url)
+              .addRaw(' attempt ' + run.run_attempt + ' ' + run.conclusion, true)
+            for (const job of failed) {
+              log.addLink(job.name, job.html_url).addRaw(' ' + job.conclusion, true)
+              if (!retry) continue
+              if (job.runner_name || job.steps?.length || !job.check_run_url) {
+                retry = false
+                continue
+              }
+              const notes = await github.paginate(github.rest.checks.listAnnotations,
+                {...repo, check_run_id: Number(job.check_run_url.split('/').pop())})
+              retry = notes.some(a => a.message.includes('not acquired by Runner of type hosted'))
+            }
+            if (!retry) {
+              await log.addRaw('Inspect the original run. No automatic retry.').write()
+              core.setFailed('Unresolved CI failure on ' + run.head_sha)
+              return
+            }
+            await api.reRunWorkflowFailedJobs(ref)
+            await log.addRaw('Hosted capacity retry requested. Check the original run for results.').write()

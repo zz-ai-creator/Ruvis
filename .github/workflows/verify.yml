@@ -31,16 +31,7 @@ jobs:
           env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
           cache-on-failure: false
       - run: python tools/test_verify.py
-      - name: Run impacted checks or full regression
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          FULL: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-        run: |
-          if ($env:FULL -eq 'true' -or !$env:BASE) {
-            python tools/verify.py L3
-          } else {
-            python tools/verify.py L2 --base $env:BASE
-          }
+      - run: python tools/verify.py L3
       - if: always()
         uses: actions/upload-artifact@v4
         with:

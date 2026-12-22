@@ -106,7 +106,7 @@ def fingerprint(jobs, paths, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("level", choices=["L0","L1","L2","L3","L4"])
+    parser.add_argument("level", nargs="?", default="L2", choices=["L0","L1","L2","L3","L4"])
     parser.add_argument("--module", choices=GROUPS, action="append")
     parser.add_argument("--base", default="HEAD")
     parser.add_argument("--plan", action="store_true")

@@ -16,10 +16,40 @@ Each run creates `target/verification/<timestamp>/report.json` and per-stage log
 
 ## Automation and isolation
 
-Engine regression runs L2 for development and L3 on main, release branches, tags, manual and weekly runs. Platform and rustdoc jobs still run independently. Superseded development runs may be cancelled. Release runs keep unique concurrency groups. Each desktop host OS checks the minimal core once. A locked build of the platform probe covers compilation and linking. The Linux Lavapipe build changes the probe environment and remains separate. See [platforms](platforms.md) for actual backend requirements. A browser WebGL2 context, software Vulkan and dedicated hardware have distinct evidence requirements. Run Hardware rendering on the dedicated runner for GPU acceptance.
+Engine regression runs L3 for every push, pull request, manual and weekly run. Platform and rustdoc jobs still run independently. Superseded development runs may be cancelled. Release runs keep unique concurrency groups. Each desktop host OS checks the minimal core once. A locked build of the platform probe covers compilation and linking. The Linux Lavapipe build changes the probe environment and remains separate. See [platforms](platforms.md) for actual backend requirements. A browser WebGL2 context, software Vulkan and dedicated hardware have distinct evidence requirements. Run Hardware rendering on the dedicated runner for GPU acceptance.
 
 Use the same compiled host within one configuration. The Settings browser suite shares the browser and creates isolated pages. Reuse compiled window and font fixtures while keeping separate process launches for cold startup, close, resource destruction and GPU context loss. Never reuse a live scene, font registry or graphics context across those boundaries. The native probe and its window invocation remain separate.
 
 Hosted dependency caches are partitioned by runner, toolchain, job, backend, manifest, lockfile, source and configuration. Cargo validates restored inputs. No test outcome is cached. Use separate build directories across worktrees to avoid locks and stale generated hosts. A shared download cache is sufficient for now. To reproduce the build comparison run `python tools/verify_bench.py` with dependencies already fetched. It writes two fresh targets under `target/verify-bench`, measures check/build versus build with identical desktop settings, repeats both warm, and verifies the same contract and media tests.
 
 Visual references remain freshly sampled. Before enabling reuse require the exact fixture, assets, fonts, browser build, OS, GPU and driver, backend, scale, viewport, locale, theme and sampling method. Unknown or changed inputs require recapture. Keep stability repeats and raw pixel assertions even on a cache hit. The build fingerprint alone cannot authorize image reuse.
+
+## Asynchronous verification and release
+
+Run `python tools/verify.py` for unstaged, staged and new files against HEAD.
+It defaults to L2. For an already committed branch use `--base origin/main`
+before pushing. Unknown scope still selects L3. Inspect the plan with `--plan`.
+Continue development after local success and push. Report CI as pending until
+the checks on that revision finish. A green tracking workflow never replaces
+a failed source run.
+
+On main and release pushes the failure tracker links failed jobs and records
+the SHA, attempt and outcome in the Actions summary. It retries failed jobs
+only for confirmed hosted runner allocation failures, up to five retries.
+Investigate all other failures from the linked logs. Revalidate fixes on a
+new revision. Hardware acceptance remains independent.
+
+For each authorized release create a detached worktree at the release SHA.
+Record L4 results, the six push run IDs (Engine regression, Release platforms,
+API documentation on both branches) and the dependency order. Schedule a
+local Codex condition watch with access to that worktree and local Cargo
+credentials. The computer must be available. Never put tokens in the prompt.
+Check the SHA, branch, event and success of every run and ancestry on both
+remote branches. A missing, skipped, queued or failed check blocks publication.
+Use `cargo publish --locked -p PACKAGE` in dependency order. Check each
+registry archive against the index checksum, packaged revision and license
+before continuing. Resume only from matching existing packages. Push an
+annotated version tag at the pinned commit and verify its peeled remote SHA.
+Check each versioned docs.rs build and API page, report results and stop the
+watch. A docs failure requires investigation without moving the tag or
+republishing the version. Ordinary pushes cannot initiate publication.
