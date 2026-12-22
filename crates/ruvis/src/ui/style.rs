@@ -57,7 +57,35 @@ pub struct RunStyle {
     /// Draw a line above the text.
     pub overline: bool,
 }
+/// Optional run-level language and line break controls.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct RunParagraph {
+    /// Language tag or inherited language.
+    pub language: Option<String>,
+    /// Resolved paragraph properties or inherited properties.
+    pub paragraph: Option<ParagraphStyle>,
+}
 impl Scene {
+    /// Set language and breaking for each run, preserving empty slots.
+    pub fn set_run_paragraphs(
+        &mut self,
+        h: Handle,
+        values: Vec<RunParagraph>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if !values.is_empty() && values.len() != self.nodes[&h.1].runs.len() {
+            return Err(Error::Invalid);
+        }
+        if values.iter().any(|v| {
+            v.language
+                .as_ref()
+                .is_some_and(|tag| parley::style::Language::parse(tag).is_err())
+                || v.paragraph.is_some_and(|p| !p.word_spacing.is_finite())
+        }) {
+            return Err(Error::Invalid);
+        }
+        self.update_shaping(h, |s| s.breaks = values)
+    }
     /// Supply a language tag for shaping and fallback. None restores automatic selection.
     pub fn set_text_language(&mut self, h: Handle, tag: Option<&str>) -> Result<(), Error> {
         let language = tag
@@ -90,6 +118,7 @@ impl Scene {
 pub(super) struct Shaping {
     pub paragraph: Option<ParagraphStyle>,
     pub language: Option<parley::style::Language>,
+    pub breaks: Vec<RunParagraph>,
     pub per_run: Vec<Typography>,
     pub spans: Vec<RunStyle>,
     pub typography: Typography,

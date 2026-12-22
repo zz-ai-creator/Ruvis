@@ -40,7 +40,8 @@ impl Scene {
         }
         self.update_shaping(h, |s| {
             s.spans.clear();
-            s.per_run.clear()
+            s.per_run.clear();
+            s.breaks.clear()
         })?;
         self.invalidate_style(h);
         let n = self.nodes.get_mut(&h.1).unwrap();

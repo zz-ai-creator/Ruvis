@@ -1245,6 +1245,7 @@ impl Scene {
                             let style = std::rc::Rc::make_mut(shape);
                             style.spans.clear();
                             style.per_run.clear();
+                            style.breaks.clear();
                         }
                     }
                     let previous_fringe = n.vector_fringe();

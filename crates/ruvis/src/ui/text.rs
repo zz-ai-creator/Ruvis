@@ -581,6 +581,23 @@ impl FontSystem {
                         start..end,
                     );
                 }
+                if let Some(v) = typography.and_then(|s| s.breaks.get(i)) {
+                    if let Some(tag) = &v.language {
+                        b.push(
+                            StyleProperty::Locale(parley::style::Language::parse(tag).ok()),
+                            start..end,
+                        );
+                    }
+                    if let Some(p) = v.paragraph {
+                        b.push(
+                            StyleProperty::WordSpacing(p.word_spacing * scale),
+                            start..end,
+                        );
+                        b.push(StyleProperty::WordBreak(p.word_break), start..end);
+                        b.push(StyleProperty::LineBreak(p.line_break), start..end);
+                        b.push(StyleProperty::OverflowWrap(p.overflow_wrap), start..end);
+                    }
+                }
                 if let Some(t) = typography.and_then(|s| s.per_run.get(i)) {
                     b.push(
                         StyleProperty::LetterSpacing(t.letter_spacing * scale),

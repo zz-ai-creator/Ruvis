@@ -153,7 +153,7 @@ pub(super) fn fragments(runs: &[TextRun], source: &str, part: &str) -> Vec<TextR
 }
 pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::Rc<Shaping>> {
     let style = n.typography.as_ref()?;
-    if style.spans.is_empty() && style.per_run.is_empty() {
+    if style.spans.is_empty() && style.per_run.is_empty() && style.breaks.is_empty() {
         return Some(style.clone());
     }
     let offset = part.as_ptr() as usize - text.as_ptr() as usize;
@@ -174,6 +174,9 @@ pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::
         if pos > offset && !r.text.is_empty() {
             if let Some(ext) = style.spans.get(i) {
                 out.spans.push(ext.clone());
+            }
+            if let Some(t) = style.breaks.get(i) {
+                out.breaks.push(t.clone());
             }
             if let Some(t) = style.per_run.get(i) {
                 out.per_run.push(t.clone());
@@ -207,6 +210,7 @@ impl Flow {
             exclusions: vec![],
             inline_style: None,
         };
+        let mut breaks = Vec::new();
         let mut per_run = Vec::new();
         let mut spans = Vec::new();
         for (range, offset) in parts {
@@ -218,6 +222,7 @@ impl Flow {
                         ..*r
                     });
                     spans.push(RunStyle::default());
+                    breaks.push(RunParagraph::default());
                     per_run.push(Typography::default());
                 }
             }
@@ -226,16 +231,18 @@ impl Flow {
             f.text.push_str(part);
             f.runs.extend(fragments(&n.runs, text, part));
             if let Some(style) = slice_styles(n, text, part) {
+                breaks.extend(style.breaks.iter().cloned());
                 per_run.extend(style.per_run.iter().cloned());
                 spans.extend(style.spans.iter().cloned());
             }
             f.offsets.push(offset);
         }
         if let Some(s) = &n.typography
-            && (!s.spans.is_empty() || !s.per_run.is_empty())
+            && (!s.spans.is_empty() || !s.per_run.is_empty() || !s.breaks.is_empty())
         {
             f.inline_style = Some(std::rc::Rc::new(Shaping {
                 spans: if s.spans.is_empty() { vec![] } else { spans },
+                breaks: if s.breaks.is_empty() { vec![] } else { breaks },
                 per_run: if s.per_run.is_empty() {
                     vec![]
                 } else {
@@ -323,16 +330,23 @@ impl Flow {
                     self.starts
                         .push(part.as_ptr() as usize - text.as_ptr() as usize);
                     if let Some(style) = slice_styles(node, text, part)
-                        && (!style.spans.is_empty() || !style.per_run.is_empty())
+                        && (!style.spans.is_empty()
+                            || !style.per_run.is_empty()
+                            || !style.breaks.is_empty())
                     {
                         let shape = self.inline_style.get_or_insert_with(|| {
                             std::rc::Rc::new(Shaping {
                                 spans: Vec::new(),
                                 per_run: Vec::new(),
+                                breaks: Vec::new(),
                                 ..(*style).clone()
                             })
                         });
                         let out = std::rc::Rc::make_mut(shape);
+                        if !style.breaks.is_empty() {
+                            out.breaks.resize(self.runs.len(), RunParagraph::default());
+                            out.breaks.extend(style.breaks.iter().cloned());
+                        }
                         if !style.per_run.is_empty() {
                             out.per_run.resize(self.runs.len(), Typography::default());
                             out.per_run.extend(style.per_run.iter().cloned());

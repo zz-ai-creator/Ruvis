@@ -53,6 +53,7 @@ pub(super) struct Formatting {
     contents: HashSet<NodeId>,
     sizes: HashMap<NodeId, SizeContainment>,
     lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
+    bidi: HashMap<NodeId, InlineBidi>,
     directions: HashMap<NodeId, InlineDirection>,
     baselines: HashMap<NodeId, f32>,
 }
@@ -62,6 +63,7 @@ impl Formatting {
         self.contents.remove(&k);
         self.sizes.remove(&k);
         self.lines.remove(&k);
+        self.bidi.remove(&k);
         self.directions.remove(&k);
         self.baselines.remove(&k);
     }
@@ -396,7 +398,37 @@ pub enum InlineDirection {
     /// Right to left.
     Rtl,
 }
+/// Directional scope of a child in a directed inline context.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InlineBidi {
+    /// Isolate from neighbouring text.
+    Isolate(InlineDirection),
+    /// Force an explicit direction.
+    Override(InlineDirection),
+    /// Apply a directional override inside an isolate.
+    IsolateOverride(InlineDirection),
+}
 impl Scene {
+    /// Set the child's scope. Auto is only valid for isolation.
+    pub fn set_inline_bidi(&mut self, h: Handle, mode: Option<InlineBidi>) -> Result<(), Error> {
+        self.check(h)?;
+        use InlineBidi::*;
+        if matches!(
+            mode,
+            Some(Override(InlineDirection::Auto) | IsolateOverride(InlineDirection::Auto))
+        ) {
+            return Err(Error::Invalid);
+        }
+        if self.formatting.bidi.get(&h.1).copied() != mode {
+            if let Some(m) = mode {
+                self.formatting.bidi.insert(h.1, m);
+            } else {
+                self.formatting.bidi.remove(&h.1);
+            }
+            self.formatting_changed(h);
+        }
+        Ok(())
+    }
     /// Reorder visual fragments without moving nodes.
     pub fn set_inline_direction(
         &mut self,
@@ -425,7 +457,27 @@ impl Scene {
             {
                 text.push('\n');
             }
-            starts.push(text.len());
+            use InlineBidi::*;
+            use InlineDirection::*;
+            let (prefix, suffix) = match self.formatting.bidi.get(&i.key) {
+                Some(Isolate(Auto)) => ("\u{2068}", "\u{2069}"),
+                Some(Isolate(Rtl)) => ("\u{2067}", "\u{2069}"),
+                Some(Isolate(Ltr)) => ("\u{2066}", "\u{2069}"),
+                Some(Override(Rtl)) => ("\u{202e}", "\u{202c}"),
+                Some(Override(Ltr)) => ("\u{202d}", "\u{202c}"),
+                Some(IsolateOverride(Rtl)) => ("\u{2067}\u{202e}", "\u{202c}\u{2069}"),
+                Some(IsolateOverride(Ltr)) => ("\u{2066}\u{202d}", "\u{202c}\u{2069}"),
+                _ => ("", ""),
+            };
+            let outer = text.len();
+            text.push_str(prefix);
+            starts.push(
+                if prefix.starts_with(['\u{2066}', '\u{2067}', '\u{2068}']) {
+                    outer
+                } else {
+                    text.len()
+                },
+            );
             if let (Some(r), Visual::Text(s, ..)) = (&i.text, &self.nodes[&i.key].visual)
                 && !r.is_empty()
             {
@@ -433,6 +485,7 @@ impl Scene {
             } else {
                 text.push('\u{fffc}');
             }
+            text.push_str(suffix);
         }
         let info = BidiInfo::new(
             &text,
