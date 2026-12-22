@@ -2233,3 +2233,129 @@ fn split_foreground_prefers_larger_opaque_backing() {
         assert_eq!(lcd(&s), [false, true, height > 40.]);
     }
 }
+#[test]
+fn nested_conic_masks_rotate_in_local_space() {
+    for scale in [1usize, 2] {
+        let w = 48 * scale;
+        let mut s = Scene::new(w as _, w as _, scale as f32).unwrap();
+        s.apply(vec![Change::Visual(s.root(), panel(0xffffff))])
+            .unwrap();
+        let outer = s
+            .append(s.root(), at(8., 8., 32., 32.), Visual::Empty)
+            .unwrap();
+        // Use a field so that panel-edge antialiasing is independent of mask sampling.
+        s.set_layer_style(
+            outer,
+            Some(LayerStyle {
+                backgrounds: vec![LayerFill {
+                    field: Field::Solid(Ink::Rgb(0xff0000)),
+                    stops: vec![],
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let inner = s
+            .append(outer, at(0., 0., 32., 32.), Visual::Empty)
+            .unwrap();
+        let off = [0.; 4];
+        let on = [1.; 4];
+        let blue = [0., 0., 1., 1.];
+        let conic = Field::Conic {
+            center: [0.5; 2],
+            turns: -0.25,
+        };
+        let mask = |field, stops| {
+            Some(PreciseLayers {
+                backgrounds: vec![],
+                mask: Some(PreciseFill {
+                    field,
+                    stops,
+                    repeat: false,
+                }),
+            })
+        };
+        s.set_precise_layers(
+            outer,
+            mask(
+                Field::Radial {
+                    center: [0.5; 2],
+                    radii: [0.5; 2],
+                },
+                vec![(0.75, off), (0.8125, on), (0.9375, on), (1., off)],
+            ),
+        )
+        .unwrap();
+        let cut = 105. / 360.;
+        s.set_precise_layers(inner, mask(conic.clone(), vec![(cut, off), (cut, on)]))
+            .unwrap();
+        let [a, b] = [0, 1].map(|_| {
+            let h = s
+                .append(inner, at(0., 0., 32., 32.), Visual::Empty)
+                .unwrap();
+            s.set_precise_layers(
+                h,
+                Some(PreciseLayers {
+                    mask: None,
+                    backgrounds: vec![PreciseFill {
+                        field: conic.clone(),
+                        stops: vec![(0.375, blue), (0.375, off)],
+                        repeat: false,
+                    }],
+                }),
+            )
+            .unwrap();
+            h
+        });
+        for angles in [
+            [0., -135., 0., 0.],
+            [180., 0., 105., 225.],
+            [63., -71., 22., 47.],
+            [0., -135., 0., 0.],
+        ] {
+            for (h, degrees) in [outer, inner, a, b].into_iter().zip(angles) {
+                s.set_transform(
+                    h,
+                    Affine {
+                        degrees,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            s.render().unwrap();
+            for (i, &pixel) in s.pixels().iter().enumerate() {
+                let xy = |v: usize| (v as f32 + 0.5) / scale as f32 - 24.;
+                let (x, y) = (xy(i % w), xy(i / w));
+                let radius = x.hypot(y);
+                // Both source colors have zero green, so the green channel
+                // directly measures transmission through the two radial ramps.
+                let alpha = (radius - 12.).min(16. - radius).clamp(0., 1.);
+                let green = 255 - (255. * alpha).round() as u32;
+                assert_eq!(
+                    (pixel >> 8) & 255,
+                    green,
+                    "{angles:?} {scale} {x} {y} {radius} {pixel:x}"
+                );
+                if alpha == 0. {
+                    assert_eq!(pixel, 0xffffff);
+                    continue;
+                }
+                let angle = (x.atan2(-y).to_degrees() - angles[0] - angles[1]).rem_euclid(360.);
+                let filled = angle >= 105.
+                    && angles[2..]
+                        .iter()
+                        .any(|start| (angle - start).rem_euclid(360.) < 135.);
+                assert_eq!(
+                    pixel,
+                    if filled {
+                        (green << 16) | (green << 8) | 255
+                    } else {
+                        0xff0000 | (green << 8) | green
+                    },
+                    "{angles:?} {x},{y} {angle}"
+                );
+            }
+        }
+    }
+}
