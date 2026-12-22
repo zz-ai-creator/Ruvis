@@ -1293,6 +1293,31 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_separator_preserves_orientation_without_actions() {
+        let mut s = Scene::new(120, 48, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        assert!(s.control(h, "", Role::Button).is_err());
+        s.control(h, "", Role::Separator).unwrap();
+        s.set_orientation_vertical(h, true).unwrap();
+        for label in ["", "Named", "  "] {
+            s.control(h, label, Role::Separator).unwrap();
+            s.render().unwrap();
+            let t = tree(&s, "Test");
+            let n = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(n.label(), (!label.trim().is_empty()).then_some(label));
+            assert_eq!(n.role(), accesskit::Role::Splitter);
+            assert_eq!(n.orientation(), Some(accesskit::Orientation::Vertical));
+            assert!(!n.supports_action(Action::Focus));
+            assert!(!n.supports_action(Action::Click));
+        }
+    }
+
+    #[test]
     fn orientation_is_semantic_and_resets_on_role_change() {
         use accesskit::Orientation::{Horizontal, Vertical};
         let mut s = Scene::new(120, 48, 1.).unwrap();

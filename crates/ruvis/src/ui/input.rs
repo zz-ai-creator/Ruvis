@@ -272,6 +272,7 @@ impl Scene {
                         | Role::ColumnHeader(_)
                         | Role::RowHeader(_)
                         | Role::Group
+                        | Role::Separator
                         | Role::Dialog
                         | Role::Navigation
                         | Role::List
