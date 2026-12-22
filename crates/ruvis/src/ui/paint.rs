@@ -3786,8 +3786,9 @@ impl Fonts {
             let inside = insets
                 .into_iter()
                 .zip(widths(_border, scale))
-                .all(|(v, border)| v as f32 >= border)
-                && (l.min(insets[2]) as f32 >= radius || t.min(insets[3]) as f32 >= radius);
+                .all(|(v, border)| v as f32 >= border);
+            let clear_of_corners =
+                l.min(insets[2]) as f32 >= radius || t.min(insets[3]) as f32 >= radius;
             inside
                 && lcd::Layer::shape(
                     Some(clip),
@@ -3806,6 +3807,11 @@ impl Fonts {
                     },
                 )
                 .is_some_and(|mut glyphs| {
+                    // An unpadded field can extend into the rounded corners
+                    // while the visible glyph samples remain inside the face.
+                    if !clear_of_corners && glyphs.touches_corner(clip, width, height, radius) {
+                        return false;
+                    }
                     glyphs.opacity = ink.map_or(255, alpha);
                     if e.deferred_lcd {
                         node.lcd_layer = Some(glyphs);

@@ -1905,3 +1905,30 @@ fn readonly_multiline_caret_and_rounded_scrollport() {
     s.render().unwrap();
     assert!(lcd(&s));
 }
+
+#[cfg(windows)]
+#[test]
+fn unpadded_field_checks_ink_before_rejecting_lcd() {
+    for scale in [1, 2] {
+        let render = |radius| {
+            let mut s = Scene::new(180 * scale, 48 * scale, scale as f32).unwrap();
+            let h = s
+                .append(
+                    s.root(),
+                    at(8., 8., 150., 32.),
+                    Visual::Panel(Ink::Rgba(0), radius),
+                )
+                .unwrap();
+            s.text_field(h, "Field", "Example").unwrap();
+            s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
+            s.set_editor_layout_padding(h, true).unwrap();
+            s.set_editor_subpixel(h, true).unwrap();
+            s.render().unwrap();
+            s.pixels().to_vec()
+        };
+        let square = render(0.);
+        assert!(square.iter().any(|p| p & 255 != (p >> 16) & 255));
+        assert_eq!(square, render(1.));
+        assert!(render(16.).iter().all(|p| p & 255 == (p >> 16) & 255));
+    }
+}

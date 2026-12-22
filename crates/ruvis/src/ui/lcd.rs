@@ -407,6 +407,22 @@ impl Layer {
             offset: [0.; 2],
         })
     }
+    #[cfg(feature = "text-input")]
+    pub(super) fn touches_corner(&self, clip: Rect, width: u32, height: u32, radius: f32) -> bool {
+        let [l, t, r, b] = clip.edges();
+        let extent = radius.ceil() as i32;
+        let x_end = width as i32 - extent;
+        let y_end = height as i32 - extent;
+        self.samples.iter().any(|&(x, y, _)| {
+            (x < extent || x >= x_end)
+                && (y < extent || y >= y_end)
+                && (l..r).contains(&x)
+                && (t..b).contains(&y)
+        }) || self.rules.iter().any(|&([x, y, right, bottom], _)| {
+            (x.max(l) < extent || right.min(r) > x_end)
+                && (y.max(t) < extent || bottom.min(b) > y_end)
+        })
+    }
     pub(super) fn intersects(&self, clip: Rect, origin: [i32; 2]) -> bool {
         let [x, y] = origin;
         if self.rules.iter().any(|&([l, t, r, b], _)| {
