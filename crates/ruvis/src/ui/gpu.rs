@@ -1374,6 +1374,56 @@ impl Graphics {
             }
             _ => {}
         }
+        // The panel (if any) has already been submitted. Keep group and LCD
+        // compositing on the retained path until those targets can blend safely.
+        #[cfg(any(windows, target_arch = "wasm32"))]
+        if !n.native
+            && !n.transformed
+            && opacity == 1.
+            && matches!(n.visual, Visual::Panel(..) | Visual::Empty)
+            && n.editor.as_ref().is_some_and(|e| {
+                !e.subpixel
+                    && !e.is_password()
+                    && e.resize == ResizeMode::None
+                    && e.font().0 * s.scale <= 128.
+            })
+        {
+            let focused = s.focused() == Some(cmd.node);
+            let border = s.layout.layout(cmd.node.1).unwrap().border;
+            let mut ops = Vec::new();
+            s.fonts.field(
+                s.nodes.get_mut(&cmd.node.1).unwrap(),
+                s.scale,
+                focused,
+                s.accent,
+                border,
+                Some(&mut |glyph, bounds, c| ops.push((glyph, bounds, c))),
+            );
+            for (glyph, [l, t, r, b], c) in ops {
+                let Some(area) =
+                    Rect::new(x + l, y + t, x + r, y + b).and_then(|r| r.intersection(clip))
+                else {
+                    continue;
+                };
+                let channels = [c.r(), c.g(), c.b(), c.a()];
+                if let Some(g) = glyph {
+                    if let Some(entry) = self.glyph(
+                        &mut s.fonts,
+                        g.cache_key,
+                        u32::from_be_bytes(channels),
+                        stats,
+                    )? {
+                        self.sprite(entry, x + g.x, y + g.y, area, 1.);
+                    }
+                } else {
+                    let mut q = quad(area, area, 0., 1.);
+                    q[2] = rgba(Ink::Rgba(u32::from_be_bytes(channels)), s.accent);
+                    q[3] = q[2];
+                    self.driver.add(q);
+                }
+            }
+            return Ok(());
+        }
         if translated_text
             || n.native
             || n.editor.is_some()

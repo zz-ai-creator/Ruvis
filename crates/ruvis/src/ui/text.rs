@@ -673,6 +673,7 @@ impl FontSystem {
                 // Inline fragment widths use the same logical grid as other
                 // intrinsic widths. Keep glyph advances unrounded inside each
                 // fragment and restart the grid on each physical line.
+                let mut discretionary = false;
                 let start_x = x;
                 let mut previous = None;
                 let mut fragment = x;
@@ -704,6 +705,37 @@ impl FontSystem {
                             out.line_w += snapped - w;
                             w = snapped;
                         }
+                        // Keep the source cluster, even when its glyph is suppressed.
+                        let soft = part.get(range.clone()) == Some("\u{ad}");
+                        let hyphen = if soft {
+                            let prev = w;
+                            w = 0.;
+                            let mut glyph = None;
+                            if range.end == line.text_range().end && range.end < part.len() {
+                                let face = &self.faces[font_id];
+                                let font = face.font();
+                                let map = font.charmap();
+                                let mut id = map.map('\u{2010}');
+                                if id == 0 {
+                                    id = map.map('-');
+                                }
+                                if id != 0 {
+                                    w = font
+                                        .glyph_metrics(&face.coords)
+                                        .scale(run.font_size())
+                                        .advance_width(id);
+                                    if mono {
+                                        w = w.round();
+                                    }
+                                    glyph = Some(id);
+                                }
+                            }
+                            out.line_w += w - prev;
+                            discretionary = true;
+                            glyph
+                        } else {
+                            None
+                        };
                         let is_tab =
                             tab.is_some() && part.as_bytes().get(range.start) == Some(&b'\t');
                         if is_tab {
@@ -790,7 +822,19 @@ impl FontSystem {
                             w,
                             rtl: cluster.is_rtl(),
                         });
-                        if is_tab {
+                        if let Some(glyph_id) = hyphen {
+                            out.glyphs.push(Glyph {
+                                ink: span.map(|r| r.ink),
+                                font_id,
+                                glyph_id,
+                                size: run.font_size(),
+                                x,
+                                y: 0.,
+                                start: range.start,
+                                end: range.end,
+                            });
+                        }
+                        if is_tab || soft {
                             x += w;
                             gx = x;
                             continue;
@@ -834,7 +878,7 @@ impl FontSystem {
                         (snap(out.max_ascent) + snap(out.max_descent) + snap(leading)).max(1.)
                             * scale;
                 }
-                if tab.is_some() && out.line_w != advance {
+                if (discretionary || tab.is_some()) && out.line_w != advance {
                     let diff = aligned - quantize(out.line_w);
                     let shift = match style.align {
                         TextAlign::Left => 0.,
@@ -1446,6 +1490,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn soft_hyphen_only_at_taken_break() {
+        let mut fonts = FontSystem::new();
+        let text = "hello\u{ad}world";
+        let style = TextStyle {
+            wrap: true,
+            ..Default::default()
+        };
+        let full = fonts.shape_runs(None, text, 16., 400, &style, None, &[], 1.);
+        assert!(!full.lines[0].glyphs.iter().any(|g| g.start == 5));
+        let w = full.lines[0].line_w * 0.7;
+        let split = fonts.shape_runs(None, text, 16., 400, &style, Some(w), &[], 1.);
+        assert!(
+            split.lines[0]
+                .glyphs
+                .iter()
+                .any(|g| g.start == 5 && g.end == 7)
+        );
+    }
     #[test]
     fn cjk_closing_marks_stay_with_preceding_cluster() {
         let mut fonts = FontSystem::new();

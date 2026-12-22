@@ -1020,6 +1020,32 @@ impl Scene {
             });
         })
     }
+    pub(super) fn expand_editor_click(&mut self, h: Handle, paragraph: bool) {
+        let Some(e) = self
+            .editor(h)
+            .filter(|e| e.is_selectable() && !e.composing())
+        else {
+            return;
+        };
+        let at = e.position();
+        let t = e.text();
+        let (a, b) = if e.is_password() {
+            (0, t.len())
+        } else if paragraph {
+            (
+                t[..at].rfind('\n').map_or(0, |i| i + 1),
+                t[at..].find('\n').map_or(t.len(), |i| at + i + 1),
+            )
+        } else if let Some((i, word)) = t
+            .split_word_bound_indices()
+            .find(|(i, w)| i + w.len() > at || i + w.len() == t.len())
+        {
+            (i, i + word.len())
+        } else {
+            return;
+        };
+        let _ = self.set_editor_selection(h, a, b);
+    }
     /// Place the caret from a physical point, including transformed fields.
     pub fn place_caret_at(&mut self, x: i32, y: i32, extend: bool) {
         let Some(h) = self.focused() else { return };

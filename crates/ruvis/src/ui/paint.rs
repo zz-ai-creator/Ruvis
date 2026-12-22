@@ -1747,6 +1747,7 @@ impl Scene {
                     focused == Some(cmd.node),
                     self.accent,
                     border,
+                    None,
                 );
                 if n.editor.as_ref().unwrap().resize != ResizeMode::None {
                     resize::paint_grip(n.layer.as_mut().unwrap(), self.scale, border);
@@ -2828,23 +2829,34 @@ impl Scene {
     }
 }
 
+/// Physical glyph (or solid rectangle), local clip and straight RGBA.
+pub(super) type FieldSink<'a> = dyn FnMut(Option<super::text::PhysicalGlyph>, [i32; 4], Color) + 'a;
 impl Fonts {
-    fn field(
+    pub(super) fn field(
         &mut self,
         node: &mut Node,
         scale: f32,
         focused: bool,
         accent: u32,
         _border: taffy::Rect<f32>,
+        mut sink: Option<&mut FieldSink<'_>>,
     ) {
         use unicode_segmentation::UnicodeSegmentation;
-        let layer = node.layer.as_mut().unwrap();
+        let direct = sink.is_some();
+        let [width, height] = if direct {
+            let [l, t, r, b] = node.local.unwrap().edges();
+            [(r - l) as u32, (b - t) as u32]
+        } else {
+            let p = node.layer.as_ref().unwrap();
+            [p.width(), p.height()]
+        };
+        let mut layer = node.layer.as_mut().filter(|_| !direct);
         let e = node.editor.as_mut().unwrap();
         let style = &node.text_style;
         let text = e.display();
         let [pl, pt, pr, pb] = e.padding(scale);
-        let right = layer.width() as f32 - pr;
-        let bottom = layer.height() as f32 - pb;
+        let right = width as f32 - pr;
+        let bottom = height as f32 - pb;
         let avail = (right - pl).max(1.);
         let (size, weight) = e.font();
         let line = style.line_height.unwrap_or_else(|| {
@@ -3057,7 +3069,13 @@ impl Fonts {
             anti_alias: false,
             ..Default::default()
         };
-        let mut rect = |layer: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Color| {
+        let mut rect = |sink: &mut Option<&mut FieldSink>,
+                        layer: &mut Option<&mut Pixmap>,
+                        x: f32,
+                        y: f32,
+                        w: f32,
+                        h: f32,
+                        c: Color| {
             let x0 = (left + x).max(pl);
             let y0 = (top + y).max(pt);
             let x1 = (left + x + w).min(right);
@@ -3066,8 +3084,17 @@ impl Fonts {
                 && y0 < y1
                 && let Some(r) = sk::Rect::from_ltrb(x0, y0, x1, y1)
             {
+                if let Some(emit) = sink {
+                    if let Some(px) = r.round() {
+                        emit(None, [px.left(), px.top(), px.right(), px.bottom()], c);
+                    }
+                    return;
+                }
                 paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
-                layer.fill_rect(r, &paint, Transform::identity(), None);
+                layer
+                    .as_mut()
+                    .unwrap()
+                    .fill_rect(r, &paint, Transform::identity(), None);
             }
         };
         let color = |ink| {
@@ -3077,7 +3104,8 @@ impl Fonts {
         // One translucent highlight above the actual panel or ancestor surface.
         for (x, y, end) in highlights {
             rect(
-                layer,
+                &mut sink,
+                &mut layer,
                 x,
                 y,
                 end - x,
@@ -3089,7 +3117,7 @@ impl Fonts {
             );
         }
         for (x, y, w, h, c) in marks {
-            rect(layer, x, y, w, h, c)
+            rect(&mut sink, &mut layer, x, y, w, h, c)
         }
         // Include the fractional origin in the glyph cache key. Applying
         // it after rasterization loses the subpixel phase of aligned text.
@@ -3105,7 +3133,8 @@ impl Fonts {
             node.lcd_layer = None;
         }
         #[cfg(windows)]
-        let lcd = if let Some((bg, radius)) = panel
+        let lcd = if !direct
+            && let Some((bg, radius)) = panel
             && (e.subpixel || e.is_password())
             && e.colors.selected.is_none_or(|c| alpha(c) == 255)
             && e.layout_padding
@@ -3121,7 +3150,7 @@ impl Fonts {
                 bottom.round() as i32,
             ) {
             let [l, t, r, b] = clip.edges();
-            let insets = [l, t, layer.width() as i32 - r, layer.height() as i32 - b];
+            let insets = [l, t, width as i32 - r, height as i32 - b];
             let radius = node.decoration.radii.into_iter().fold(radius, f32::max) * scale;
             let inside = insets
                 .into_iter()
@@ -3150,7 +3179,7 @@ impl Fonts {
                         node.lcd_layer = Some(glyphs);
                         e.lcd_clip = Some(clip);
                     } else {
-                        glyphs.paint_field(layer, clip, solid(bg, accent));
+                        glyphs.paint_field(layer.as_mut().unwrap(), clip, solid(bg, accent));
                     }
                     true
                 })
@@ -3159,7 +3188,30 @@ impl Fonts {
         };
         #[cfg(not(windows))]
         let lcd = false;
-        if !lcd {
+        let foreground = |row: usize, start: usize, end: usize, _: Option<Ink>| {
+            if !selection.is_empty() && selected(starts[row] + start, starts[row] + end) {
+                e.colors
+                    .selected
+                    .map(color)
+                    .unwrap_or(Color::rgb(255, 255, 255))
+            } else {
+                ink.map(color).unwrap_or(Color::rgb(32, 33, 57))
+            }
+        };
+        if let Some(emit) = &mut sink {
+            let bounds = [pl, pt, right, bottom].map(|v| v.round() as i32);
+            for run in aligned_runs(&buf, scale) {
+                for glyph in &run.glyphs {
+                    let mut g = glyph.physical((paint_left, run.line_y));
+                    g.y += (top + baseline_shift).round() as i32;
+                    emit(
+                        Some(g),
+                        bounds,
+                        foreground(run.line_i, glyph.start, glyph.end, glyph.ink),
+                    );
+                }
+            }
+        } else if !lcd {
             // Clip the actual strike, including overshoots, before walking its pixels.
             draw_aligned(
                 Some(
@@ -3171,19 +3223,11 @@ impl Fonts {
                 scale,
                 self.system.as_mut().unwrap(),
                 &mut self.cache,
-                |row, start, end, _| {
-                    if !selection.is_empty() && selected(starts[row] + start, starts[row] + end) {
-                        e.colors
-                            .selected
-                            .map(color)
-                            .unwrap_or(Color::rgb(255, 255, 255))
-                    } else {
-                        ink.map(color).unwrap_or(Color::rgb(32, 33, 57))
-                    }
-                },
+                foreground,
                 |x, y, w, h, c| {
                     rect(
-                        layer,
+                        &mut sink,
+                        &mut layer,
                         x as f32 - left,
                         y as f32 + baseline_shift,
                         w as f32,
@@ -3199,7 +3243,8 @@ impl Fonts {
             && (selection.is_empty() || !pre.is_empty())
         {
             rect(
-                layer,
+                &mut sink,
+                &mut layer,
                 caret_x - left,
                 cy,
                 scale.max(1.),

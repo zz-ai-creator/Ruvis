@@ -236,3 +236,7 @@ required-features = ["inspector"]
 [[example]]
 name = "live_inspector"
 required-features = ["inspector-live"]
+
+[[example]]
+name = "editor_matrix"
+required-features = ["ui"]

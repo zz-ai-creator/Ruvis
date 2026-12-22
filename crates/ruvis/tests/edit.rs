@@ -613,3 +613,67 @@ fn fractional_editor_origin_updates_cached_text_and_hint() {
         }
     }
 }
+
+#[test]
+fn word_and_paragraph_clicks() {
+    let mut s = Scene::new(300, 120, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(240.),
+                    height: length(100.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    s.text_area(h, "editor", "Alpha beta\nGamma").unwrap();
+    s.render().unwrap();
+    let t = std::time::Instant::now();
+    for expected in ["", "Alpha", "Alpha beta\n"] {
+        s.dispatch_at(Input::Down(19, 15), t);
+        s.dispatch_at(Input::Up(19, 15), t);
+        assert_eq!(s.editor(h).unwrap().selected(), expected);
+    }
+}
+
+#[test]
+fn holding_below_field_extends_selection() {
+    let mut s = Scene::new(300, 120, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(240.),
+                    height: length(90.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    s.text_area(h, "editor", &"words go here\n".repeat(40))
+        .unwrap();
+    s.set_editor_selection(h, 0, 0).unwrap();
+    s.render().unwrap();
+    let t = std::time::Instant::now();
+    s.dispatch_at(Input::Down(17, 15), t);
+    s.set_clock_time(Some(t));
+    s.pointer_move(50, 96);
+    s.place_caret_at(50, 96, true);
+    s.render().unwrap();
+    let n = s.editor(h).unwrap().selected().len();
+    assert!(n > 0);
+    assert_eq!(s.deadline(), Some(t + std::time::Duration::from_millis(16)));
+    s.tick(t + std::time::Duration::from_millis(50));
+    s.render().unwrap();
+    assert!(s.editor(h).unwrap().selected().len() > n);
+    s.dispatch(Input::Up(50, 96));
+    let n = s.editor(h).unwrap().selected().len();
+    s.tick(t + std::time::Duration::from_millis(100));
+    assert_eq!(s.editor(h).unwrap().selected().len(), n);
+}

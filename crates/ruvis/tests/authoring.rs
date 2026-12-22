@@ -257,3 +257,47 @@ fn bounded_document_repaint() {
     d.layout_window(0..0, 120., 2).unwrap();
     assert_eq!(d.cached_text(), (0, 0));
 }
+
+#[test]
+fn indexed_history_preserves_boundaries_and_objects() {
+    let mut d = Document::new(&"abcdef\n".repeat(130));
+    d.set_history_limit(3);
+    let end = Position(130, 0);
+    assert_eq!(d.byte_offset(end), Some(910));
+    let at = Position(64, 1);
+    d.object(at, 45, [10., 12.]).unwrap();
+    assert_eq!(d.position_at_byte(450), None);
+    assert_eq!(d.position_at_byte(913), Some(end));
+    d.replace(at..Position(64, 4), "x\ny", Format::default())
+        .unwrap();
+    assert_eq!(d.position_at_byte(913), Some(Position(131, 0)));
+    assert!(d.undo());
+    assert!(d.text(64).unwrap().contains('\u{fffc}'));
+    assert!(d.undo());
+    assert_eq!(d.position_at_byte(910), Some(end));
+    assert!(d.redo());
+    assert_eq!(d.byte_offset(end), Some(913));
+    assert_eq!(d.position_at_byte(914), None);
+}
+
+#[test]
+#[ignore = "release document latency probe"]
+fn hundred_thousand_rows() {
+    let text = "0123456789\n".repeat(100_000);
+    let mut d = Document::new(text.trim_end());
+    let mut at = Position(50000, 0);
+    let mut lat = Vec::new();
+    assert_eq!(d.layout(49980..50020, 640.).unwrap(), 40);
+    for i in 0..1000 {
+        let t = std::time::Instant::now();
+        at = d.replace(at..at, "a", Format::default()).unwrap();
+        assert_eq!(at, Position(50000, i + 1));
+        assert_eq!(d.layout(49980..50020, 640.).unwrap(), 1);
+        lat.push(t.elapsed().as_nanos());
+    }
+    lat.sort();
+    println!(
+        "edit+layout ns p50 {} p90 {} p99 {}",
+        lat[499], lat[899], lat[989]
+    );
+}

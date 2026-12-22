@@ -352,17 +352,20 @@ fn text_runs(
             });
         let [x0, y0, x1, y1] = bounds.map(f64::from);
         run.set_bounds(Rect { x0, y0, x1, y1 });
-        if !cells.is_empty() && cells.len() == lengths.len() {
+        let newline = part.ends_with('\n') && cells.len() + 1 == lengths.len();
+        if !cells.is_empty() && (cells.len() == lengths.len() || newline) {
             run.set_character_positions(
                 cells
                     .iter()
                     .map(|(_, r)| (r.edges()[0] - bounds[0]) as f32)
+                    .chain(newline.then_some((bounds[2] - bounds[0]) as f32))
                     .collect::<Vec<_>>(),
             );
             run.set_character_widths(
                 cells
                     .iter()
                     .map(|(_, r)| (r.edges()[2] - r.edges()[0]) as f32)
+                    .chain(newline.then_some(0.))
                     .collect::<Vec<_>>(),
             );
         }

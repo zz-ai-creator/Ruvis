@@ -1453,6 +1453,12 @@ impl Scene {
                 } else {
                     self.focus_control(h.filter(|v| self.eligible(*v)));
                     self.place_caret_at(x, y, false);
+                    if self.router.extent > 1
+                        && let Some(target) = h
+                        && self.focused() == h
+                    {
+                        self.expand_editor_click(target, self.router.extent == 3);
+                    }
                 }
                 self.capture_control(h.filter(|&v| self.activatable(v)));
             }

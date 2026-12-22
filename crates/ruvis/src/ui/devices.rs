@@ -1046,6 +1046,15 @@ impl Scene {
             self.selection_motion(p);
         } else if let Some(h) = self.grid_select_owner() {
             self.track_edge(Some(h), p);
+        } else if let Some(h) = self.captured().filter(|&h| {
+            self.focused() == Some(h) && self.editor(h).is_some_and(Editor::is_selectable)
+        }) {
+            let axis = usize::from(self.editor(h).unwrap().is_multiline());
+            let prev = self.devices.edge.filter(|v| v.0 == h);
+            self.devices.edge = self
+                .edge_speed(h, p)
+                .filter(|v| v[axis] != 0.)
+                .map(|_| (h, p, prev.map_or_else(|| self.clock_now(), |v| v.2)));
         }
         false
     }
@@ -1123,6 +1132,40 @@ impl Scene {
         };
         if self.edge_deadline().is_none_or(|v| now < v) {
             return false;
+        }
+        if let Some(e) = self.editor(h)
+            && self.drag_offer().is_none()
+        {
+            let axis = usize::from(e.is_multiline());
+            if self.captured() != Some(h)
+                || self.focused() != Some(h)
+                || !e.is_selectable()
+                || e.composing()
+            {
+                self.devices.edge = None;
+                return false;
+            }
+            let old = e.position();
+            let mut target = p;
+            let speed = self.edge_speed(h, p).map_or(0., |s| s[axis]);
+            if speed == 0. {
+                self.devices.edge = None;
+                return false;
+            }
+            let delta =
+                (speed * clock::since(now, t).as_secs_f64().min(0.1) * f64::from(self.scale))
+                    .round() as i32;
+            let bounds = self.nodes[&h.1].draw.unwrap().clip.edges();
+            target[axis] = (if speed > 0. {
+                bounds[axis + 2]
+            } else {
+                bounds[axis]
+            })
+            .saturating_add(delta);
+            self.place_caret_at(target[0], target[1], true);
+            let moved = self.editor(h).is_some_and(|e| e.position() != old);
+            self.devices.edge = moved.then_some((h, p, now));
+            return moved;
         }
         if !self
             .auto_scroll(h, p, clock::since(now, t))

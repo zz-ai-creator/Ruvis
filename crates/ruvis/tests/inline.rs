@@ -457,6 +457,14 @@ fn paragraph_runs_and_direction() {
     s.render().unwrap();
     assert_eq!(s.layout_bounds(a).unwrap().unwrap()[0], 32.);
     assert_eq!(s.layout_bounds(b).unwrap().unwrap()[0], 0.);
+    assert!(
+        s.set_inline_bidi(a, Some(InlineBidi::Override(InlineDirection::Auto)))
+            .is_err()
+    );
+    s.set_inline_bidi(a, Some(InlineBidi::Isolate(InlineDirection::Auto)))
+        .unwrap();
+    s.render().unwrap();
+    s.set_inline_bidi(a, None).unwrap();
     s.set_inline_direction(h, None).unwrap();
     s.render().unwrap();
     assert_eq!(s.layout_bounds(a).unwrap().unwrap()[0], 0.);
@@ -485,6 +493,13 @@ fn paragraph_runs_and_direction() {
         s.set_run_typography(t, vec![Typography::default()])
             .is_err()
     );
+    let english = RunParagraph {
+        language: Some("en".into()),
+        paragraph: None,
+    };
+    assert!(s.set_run_paragraphs(t, vec![english.clone()]).is_err());
+    s.set_run_paragraphs(t, vec![english; 3]).unwrap();
+    s.render().unwrap();
     s.set_text_runs(t, vec![run("AMMMM")]).unwrap();
     assert_eq!(width(&mut s), before);
     s.set_text_language(t, Some("zh-Hans")).unwrap();

@@ -40,6 +40,8 @@ type Listener = Box<dyn FnMut(Handle, &Gesture) -> bool>;
 #[derive(Default)]
 pub(super) struct Router {
     clicks: Option<DoubleClickSettings>,
+    pub(super) extent: u8,
+    third: Option<(Handle, Instant, i32, i32)>,
     resizing: Option<resize::Drag>,
     listeners: HashMap<Handle, (ListenerId, Listener)>,
     keys: HashMap<Handle, (ListenerId, KeyListener)>,
@@ -52,6 +54,7 @@ impl Scene {
     pub fn set_double_click_settings(&mut self, settings: Option<DoubleClickSettings>) {
         if self.router.clicks != settings {
             self.router.last = None;
+            self.router.third = None;
             self.router.clicks = settings;
         }
     }
@@ -243,6 +246,9 @@ impl Scene {
         }
         self.remove_gesture(h);
         self.router.keys.remove(&h);
+        if self.router.third.is_some_and(|v| v.0 == h) {
+            self.router.third = None;
+        }
         if self.router.last.is_some_and(|v| v.0 == h) {
             self.router.last = None
         }
@@ -312,6 +318,8 @@ impl Scene {
         }
         match event {
             Input::Down(x, y) => {
+                self.router.extent = 1;
+                let third = self.router.third.take();
                 self.router.resizing = self.start_resize(x, y);
                 if self.router.resizing.is_some() {
                     self.router.last = None;
@@ -347,7 +355,15 @@ impl Scene {
                         return true;
                     }
                     self.router.press = Some((h, x, y, None));
-                    if self.router.last.is_some_and(|(last, time, a, b)| {
+                    if third.is_some_and(|(last, time, a, b)| {
+                        let settings = self.double_click_settings();
+                        last == h
+                            && clock::since(now, time) <= settings.interval
+                            && x.abs_diff(a) <= settings.radius[0]
+                            && y.abs_diff(b) <= settings.radius[1]
+                    }) {
+                        self.router.extent = 3;
+                    } else if self.router.last.is_some_and(|(last, time, a, b)| {
                         let settings = self.double_click_settings();
                         last == h
                             && clock::since(now, time) <= settings.interval
@@ -355,7 +371,10 @@ impl Scene {
                             && y.abs_diff(b) <= settings.radius[1]
                     }) {
                         self.router.last = None;
-                        self.gesture(h, Gesture::Double(x, y));
+                        if !self.gesture(h, Gesture::Double(x, y)) && self.editor(h).is_some() {
+                            self.router.extent = 2;
+                            self.router.third = Some((h, now, x, y));
+                        }
                     } else {
                         self.router.last = Some((h, now, x, y))
                     }
@@ -380,6 +399,7 @@ impl Scene {
             Input::Cancel | Input::Blur | Input::Tab(_) => {
                 self.router.resizing = None;
                 self.router.bar = None;
+                self.router.third = None;
                 self.router.last = None;
                 if let Some((h, _, _, Some(_))) = self.router.press.take() {
                     self.gesture(h, Gesture::Cancel);

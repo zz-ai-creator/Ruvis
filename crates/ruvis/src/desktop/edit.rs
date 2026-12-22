@@ -23,7 +23,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 w.set_ime_allowed(enabled);
                 self.ime_allowed = enabled;
             }
-            if let Some([x, y, h]) = self.scene.caret_area() {
+            if enabled && let Some(rect) = self.scene.ime_anchor() {
+                let [x, y, r, b] = rect.edges();
+                w.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(x, y),
+                    winit::dpi::PhysicalSize::new((r - x) as u32, (b - y) as u32),
+                );
+            } else if enabled && let Some([x, y, h]) = self.scene.caret_area() {
                 w.set_ime_cursor_area(
                     winit::dpi::PhysicalPosition::new(x, y),
                     winit::dpi::PhysicalSize::new(1u32, h as u32),
