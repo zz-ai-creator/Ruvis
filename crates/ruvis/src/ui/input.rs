@@ -41,6 +41,8 @@ pub enum Role {
     Tooltip,
     /// Dialog container. Focus belongs to its controls.
     Dialog,
+    /// Urgent dialog requiring a response. Its controls own focus.
+    AlertDialog,
     /// A momentary action.
     Button,
     /// An on/off setting.
@@ -100,6 +102,7 @@ impl Role {
                 | Self::Alert
                 | Self::Tooltip
                 | Self::Dialog
+                | Self::AlertDialog
                 | Self::Label
                 | Self::Image
                 | Self::TabList
@@ -278,6 +281,7 @@ impl Scene {
                         | Role::Group
                         | Role::Separator
                         | Role::Dialog
+                        | Role::AlertDialog
                         | Role::Navigation
                         | Role::List
                         | Role::ListItem
@@ -337,7 +341,10 @@ impl Scene {
             }
             self.input.vertical.remove(&h);
             self.input.aria_pressed.remove(&h);
-            self.input.aria_modal.remove(&h);
+            // Changing dialog urgency preserves explicit modality.
+            if !matches!(role, Role::Dialog | Role::AlertDialog) {
+                self.input.aria_modal.remove(&h);
+            }
             self.input.backdrops.remove(&h);
         }
         self.input.controls.insert(h, (label, role));
@@ -656,6 +663,7 @@ impl Scene {
                     role,
                     Role::Group
                         | Role::Dialog
+                        | Role::AlertDialog
                         | Role::Navigation
                         | Role::List
                         | Role::ListItem
@@ -713,7 +721,12 @@ impl Scene {
     /// Set explicit dialog modality without changing the interaction scope.
     pub fn set_aria_modal(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
         self.check(h)?;
-        if value.is_some() && !matches!(self.input.controls.get(&h), Some((_, Role::Dialog))) {
+        if value.is_some()
+            && !matches!(
+                self.input.controls.get(&h),
+                Some((_, Role::Dialog | Role::AlertDialog))
+            )
+        {
             return Err(Error::Invalid);
         }
         let old = match value {

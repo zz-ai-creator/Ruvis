@@ -2365,6 +2365,15 @@ fn modal_viewport_tracks_dpi_and_nested_focus_boundaries() {
     s.render().unwrap();
     s.dispatch(Input::Focus(trigger));
     let (outer, dialog, first) = open(&mut s, trigger);
+    s.set_aria_modal(dialog, Some(true)).unwrap();
+    for role in [Role::AlertDialog, Role::Dialog] {
+        s.control(dialog, "Options", role).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.aria_modal(dialog), Some(true));
+        assert_eq!(s.focused(), Some(first));
+        assert!(!s.focus_eligible(trigger));
+        assert!(!s.focus_eligible(dialog));
+    }
     assert!(s.set_modal_backdrop(first, true).is_err());
     assert!(s.set_aria_modal(first, Some(true)).is_err());
     let second = s.append(dialog, at(20., 60., 90., 30.), panel()).unwrap();

@@ -52,6 +52,7 @@ overlay-tab = 1
 overlay-gap = 1
 backdrop-focus = 1
 tab-origin = 1
+alert-dialog = 1
 overlay-pixel-snap = 1
 clip-polygon = 1
 overlay-manual = 1
