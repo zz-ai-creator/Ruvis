@@ -214,7 +214,15 @@ impl Scene {
                         .matrix
                         .unwrap_or_else(|| n.affine.logical_matrix([0., 0., w, height], 1.));
                     let local = self.motions.geometry(h).map_or(base, |g| {
-                        motion::compose(g, Size { width: w, height }, 1., [0., 0.], base)
+                        let size = Size { width: w, height };
+                        motion::compose(
+                            motion::local_matrix(g, size, 1.),
+                            g,
+                            size,
+                            1.,
+                            [0., 0.],
+                            base,
+                        )
                     });
                     *world = world
                         .pre_translate(x + n.translate_fraction * w, y)

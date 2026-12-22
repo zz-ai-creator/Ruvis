@@ -869,3 +869,47 @@ fn positioned_foreground_text_tracks_transform_lifetime() {
     s.tick(start + Duration::from_millis(200));
     assert_eq!(stripes(&mut s), original);
 }
+
+#[test]
+fn held_identity_restores_static_snapping_and_text() {
+    let (mut s, h, start) = fixture();
+    s.append(
+        h,
+        Style {
+            position: Position::Absolute,
+            inset: Rect {
+                left: length(1.75),
+                top: length(0.75),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(37.),
+                height: length(18.),
+            },
+            ..Default::default()
+        },
+        Visual::Text("Text".into(), 13., 400, Ink::Rgb(0)),
+    )
+    .unwrap();
+    s.render().unwrap();
+    let before = s.pixels().to_vec();
+    let translation = |v| {
+        V::Transform(vec![MotionTransform::Translate([
+            MotionLength::px(v),
+            MotionLength::px(0.),
+        ])])
+    };
+    let id = s
+        .play_motion(
+            h,
+            &[track(P::Transform, translation(10.), translation(0.))],
+            timing(100),
+        )
+        .unwrap();
+    at(&mut s, start, 50);
+    assert_ne!(s.pixels(), before);
+    at(&mut s, start, 100);
+    assert!(s.sample_motion(id).is_some());
+    assert!(s.pixels() == before);
+}

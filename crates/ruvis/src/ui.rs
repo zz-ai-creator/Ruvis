@@ -1575,7 +1575,10 @@ impl Scene {
             .map(|id| &self.nodes[&id]);
         let affine = self.nodes[&key].affine;
         let matrix = self.nodes[&key].matrix;
-        let geometry = self.motions.geometry(Handle(self.id, key));
+        let geometry = self
+            .motions
+            .geometry(Handle(self.id, key))
+            .map(|g| (motion::local_matrix(g, l.size, s), g));
         // Translate paint and hit geometry together, without feeding the shift
         // into the next layout pass or forcing a transformed GPU subtree.
         let shift = self.nodes[&key].translate_fraction * l.size.width * s;
@@ -1584,7 +1587,9 @@ impl Scene {
         let transformed = p.is_some_and(|v| v.transformed)
             || affine != Affine::default()
             || matrix.is_some()
-            || geometry.is_some();
+            // A retained identity sample still owns its track, but needs
+            // neither outward rounding nor a transformed glyph surface.
+            || geometry.is_some_and(|(m,_)| !m.is_identity());
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
         let snap_viewport = !transformed || matches!(self.nodes[&key].visual, Visual::Picture(_));
@@ -1619,8 +1624,8 @@ impl Scene {
         } else {
             affine.matrix([left, top, right, bottom], s)
         };
-        let local_transform = geometry.map_or(base, |g| {
-            motion::compose(g, l.size, s, [left as f32, top as f32], base)
+        let local_transform = geometry.map_or(base, |(m, g)| {
+            motion::compose(m, g, l.size, s, [left as f32, top as f32], base)
         });
         let world = p
             .map_or(Transform::identity(), |p| p.world)

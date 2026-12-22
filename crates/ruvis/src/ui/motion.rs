@@ -1240,20 +1240,9 @@ impl Motions {
             .filter(|g| !g.is_empty())
     }
 }
-pub(super) fn compose(
-    g: &BTreeMap<P, V>,
-    size: Size<f32>,
-    s: f32,
-    [x, y]: [f32; 2],
-    base: Transform,
-) -> Transform {
+pub(super) fn local_matrix(g: &BTreeMap<P, V>, size: Size<f32>, s: f32) -> Transform {
     let resolve =
         |v: &[MotionLength; 2]| [v[0].resolve(size.width) * s, v[1].resolve(size.height) * s];
-    let [ox, oy] = if let Some(V::Position(v)) = g.get(&P::Origin) {
-        resolve(v)
-    } else {
-        [size.width * s * 0.5, size.height * s * 0.5]
-    };
     let mut m = Transform::identity();
     let translation = |v: &[MotionLength; 2]| {
         let [dx, dy] = resolve(v);
@@ -1287,6 +1276,23 @@ pub(super) fn compose(
             })
         }
     }
+    m
+}
+pub(super) fn compose(
+    m: Transform,
+    g: &BTreeMap<P, V>,
+    size: Size<f32>,
+    s: f32,
+    [x, y]: [f32; 2],
+    base: Transform,
+) -> Transform {
+    let resolve =
+        |v: &[MotionLength; 2]| [v[0].resolve(size.width) * s, v[1].resolve(size.height) * s];
+    let [ox, oy] = if let Some(V::Position(v)) = g.get(&P::Origin) {
+        resolve(v)
+    } else {
+        [size.width * s * 0.5, size.height * s * 0.5]
+    };
     let out = m
         .pre_translate(-x - ox, -y - oy)
         .post_translate(x + ox, y + oy);
