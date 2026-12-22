@@ -617,6 +617,18 @@ fn shadow_coverage(distance: f32, blur: f32) -> f32 {
         * (-x * x).exp();
     if distance < 0. { 1. - tail } else { tail }
 }
+// Estimate fwidth of the implicit circle over the same 2x2 fragment quad.
+fn conic_clip([x, y]: [f32; 2], [dx, dy]: [f32; 2], radius: f32, distance: f32) -> f32 {
+    let derivative =
+        |v: f32, z: f32| (2. * v + if z.floor() as i32 & 1 == 0 { 1. } else { -1. }).abs();
+    let gradient = derivative(dx, x) + derivative(dy, y);
+    if gradient > 0. {
+        coverage::edge((dx * dx + dy * dy - radius * radius) / gradient)
+    } else {
+        coverage::edge(distance)
+    }
+}
+
 // Signed distance to a rounded box, evaluated at pixel centers.
 pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
     distance_edges(b.edges().map(|v| v as f32), radii, x, y)
@@ -2662,6 +2674,19 @@ impl Scene {
                     stats.painted += 1;
                     continue;
                 }
+                // A background behind a transparent border is clipped to the
+                // outer contour. An exact disk has a single implicit conic,
+                // without the four separate corner mesh boundaries.
+                let [x0, y0, x1, y1] = local.edges();
+                let disk_clip = !transformed
+                    && stroke > 0.
+                    && radii == [radii[0]; 4]
+                    && (x1 - x0) as f32 == 2. * radii[0]
+                    && (y1 - y0) as f32 == 2. * radii[0]
+                    && n.border_colors.map_or_else(
+                        || n.decoration.border.is_some_and(|c| alpha(c) == 0),
+                        |cs| cs.iter().all(|c| alpha(*c) == 0),
+                    );
                 // Avoid double coverage at the silhouette by ending the fill
                 // on the centerline of the opaque stroke.
                 let concentric = !button
@@ -2811,7 +2836,12 @@ impl Scene {
                         }
                         let d = distance(local, radii, p.x, p.y);
                         let dst = &mut self.pixels[y as usize * stride + x as usize];
-                        let cover = if concentric {
+                        let cover = if disk_clip && d.abs() < 1. {
+                            let radius = radii[0];
+                            let dx = p.x - x0 as f32 - radius;
+                            let dy = p.y - y0 as f32 - radius;
+                            conic_clip([p.x, p.y], [dx, dy], radius, d)
+                        } else if concentric {
                             coverage::edge(d + stroke * 0.5)
                         } else if stroke == 0. {
                             coverage::path_cover(
@@ -2874,13 +2904,8 @@ impl Scene {
                             };
                             let dx = axis(p.x, x0, x1);
                             let dy = axis(p.y, y0, y1);
-                            let derivative = |v: f32, z: f32| {
-                                (2. * v + if z.floor() as i32 & 1 == 0 { 1. } else { -1. }).abs()
-                            };
-                            let gradient = derivative(dx, p.x) + derivative(dy, p.y);
-                            let outer = if dx != 0. && dy != 0. && gradient > 0. {
-                                let r = radius - stroke;
-                                coverage::edge((dx * dx + dy * dy - r * r) / gradient)
+                            let outer = if dx != 0. && dy != 0. {
+                                conic_clip([p.x, p.y], [dx, dy], radius - stroke, d + stroke)
                             } else {
                                 coverage::edge(d + stroke)
                             };
@@ -3944,6 +3969,55 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn transparent_border_clips_disk_background_without_changing_its_radius() {
+        use taffy::prelude::*;
+        for scale in [1., 2.] {
+            let side = (40. * scale) as u32;
+            let mut scene = Scene::new(side, side, scale).unwrap();
+            for width in [0., 1., 2.] {
+                let h = scene
+                    .append(
+                        scene.root(),
+                        Style {
+                            size: Size {
+                                width: length(40.),
+                                height: length(40.),
+                            },
+                            border: Rect {
+                                left: length(width),
+                                right: length(width),
+                                top: length(width),
+                                bottom: length(width),
+                            },
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgb(0), 20.),
+                    )
+                    .unwrap();
+                scene
+                    .set_decoration(
+                        h,
+                        Decoration {
+                            border: Some(Ink::Rgba(0)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                scene.render().unwrap();
+                // Chrome 159 D3D11, black on white, first row at the silhouette.
+                let (x, ref_gray) = match (side, width == 0.) {
+                    (40, true) => (13, 255),
+                    (40, false) => (13, 236),
+                    (_, true) => (31, 231),
+                    (_, false) => (31, 213),
+                };
+                assert!((scene.pixels()[x] & 255).abs_diff(ref_gray) <= 3);
+                scene.remove(h).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn rounded_shadow_preserves_filtered_edge_across_scales() {
         let bounds = Rect::new(0, 0, 400, 400).unwrap();
