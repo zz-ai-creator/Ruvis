@@ -2942,3 +2942,31 @@ fn initial_modeless_overlay_before_render() {
     assert_eq!(s.active_popup(), None);
     assert_eq!(s.focused(), None);
 }
+
+#[test]
+fn canceled_key_updates_modality_before_preview() {
+    let mut s = Scene::new(200, 100, 1.).unwrap();
+    s.dispatch(Input::Down(1, 1));
+    s.on_raw_input(|scene, event| {
+        if let RawInput::Key { event, .. } = event {
+            let expected = if event.key == "Shift" {
+                InputModality::Pointer
+            } else {
+                InputModality::Keyboard
+            };
+            assert_eq!(scene.last_input_modality(), Some(expected));
+        }
+        RawReply {
+            prevent_default: true,
+            capture: None,
+        }
+    });
+    for key in ["Shift", "Escape"] {
+        assert!(s.route_key(&KeyInput {
+            key: key.into(),
+            pressed: true,
+            ..Default::default()
+        }));
+    }
+    assert_eq!(s.last_input_modality(), Some(InputModality::Keyboard));
+}

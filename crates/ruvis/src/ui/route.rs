@@ -114,6 +114,18 @@ impl Scene {
         if (target != self.root() && !self.eligible(target)) || self.editor_composing(target) {
             return false;
         }
+        // Input origin is observable during preview even when the default is canceled.
+        if event.pressed
+            && !event.ctrl
+            && !event.meta
+            && !event.alt
+            && !matches!(
+                event.key.as_str(),
+                "" | "Shift" | "Control" | "Meta" | "Alt" | "AltGraph"
+            )
+        {
+            self.use_keyboard();
+        }
         if self.preview_key(target, event, code) {
             if !event.pressed && matches!(event.key.as_str(), "Space" | " ") {
                 self.cancel_space();
@@ -133,17 +145,6 @@ impl Scene {
             if self.hint_escape {
                 return true;
             }
-        }
-        if event.pressed
-            && !event.ctrl
-            && !event.meta
-            && !event.alt
-            && !matches!(
-                event.key.as_str(),
-                "" | "Shift" | "Control" | "Meta" | "Alt" | "AltGraph"
-            )
-        {
-            self.use_keyboard();
         }
         let mut id = Some(target.1);
         while let Some(k) = id {
