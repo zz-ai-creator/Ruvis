@@ -2727,6 +2727,8 @@ impl Scene {
             } else {
                 None
             };
+            let fractional_panel = coverage::Quad::fractional_translation(inverse)
+                && matches!(node.visual, Visual::Panel(..));
             let sample = |x: i32, y: i32, shadow: bool| {
                 let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
                 if !transformed {
@@ -2735,7 +2737,11 @@ impl Scene {
                 let mut p = world;
                 inverse.map_point(&mut p);
                 p.x -= phase;
-                if !shadow && !aa_rect && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y)) {
+                if !shadow
+                    && !aa_rect
+                    && !fractional_panel
+                    && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y))
+                {
                     return None;
                 }
                 for &(matrix, [l, t, r, b]) in &ancestors {
@@ -2773,7 +2779,17 @@ impl Scene {
                                 continue;
                             };
                             let (px, py) = (p.x, p.y);
-                            if distance(local, radii, px, py) < 0. {
+                            // Keep the shadow behind partial coverage of an opaque
+                            // translated silhouette, including the inner AA half.
+                            let inset = if fractional_panel
+                                && matches!(node.visual,Visual::Panel(ink,_) if alpha(ink)==255)
+                                && node.gradient.is_none()
+                            {
+                                -0.5
+                            } else {
+                                0.
+                            };
+                            if distance(local, radii, px, py) < inset {
                                 continue;
                             }
                             if let Some(mask) = &rect {
@@ -3342,9 +3358,23 @@ impl Scene {
                 && (n.has_editor() || matches!(n.visual, Visual::Text(..))))
             .then(std::time::Instant::now);
             #[cfg(windows)]
+            // A translated compositing surface keeps its glyph raster scale.
+            // Preserve horizontal subpixel phase and snap the baseline once.
+            let translated =
+                transformed && n.world.is_translate() && matches!(n.visual, Visual::Text(..)) && {
+                    let mut key = Some(cmd.node.1);
+                    while let Some(id) = key {
+                        if self.compositing_hints.contains(&Handle(self.id, id)) {
+                            break;
+                        }
+                        key = self.layout.parent(id);
+                    }
+                    key.is_some()
+                };
+            #[cfg(windows)]
             if pass.is_none()
                 && let Visual::Text(_, _, _, ink) = &n.visual
-                && !transformed
+                && (!transformed || translated)
                 && !n.has_editor()
                 && n.text_shadows.is_none()
                 && n.selected_text.is_none()
@@ -3355,13 +3385,18 @@ impl Scene {
                 // LCD masks require an opaque destination. A fractional
                 // opacity group composites its text against a later backdrop.
                 let grayscale = n.gray_foreground
-                    || groups.iter().any(|g| {
-                        g.backdrop
-                            .as_ref()
-                            .is_some_and(|(_, _, opacity)| *opacity < 1.)
-                    });
+                    || !translated
+                        && groups.iter().any(|g| {
+                            g.backdrop
+                                .as_ref()
+                                .is_some_and(|(_, _, opacity)| *opacity < 1.)
+                        });
                 // Retain the unsnapped text origin relative to the raster box.
-                let offset = n.lcd_offset(self.scale);
+                let mut offset = n.lcd_offset(self.scale);
+                if translated {
+                    let tx = n.world.tx + n.paint_shift;
+                    offset[0] += tx - tx.round();
+                }
                 if n.lcd_layer.as_ref().is_none_or(|cache| {
                     cache.grayscale != grayscale || cache.width != width || cache.offset != offset
                 }) {
@@ -3378,6 +3413,17 @@ impl Scene {
                     self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer;
                 }
                 if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {
+                    let (x, y) = if translated {
+                        let n = &self.nodes[&cmd.node.1];
+                        let snap = |v: f32| ((v + 0.5).floor() * self.scale).round() as i32;
+                        (
+                            snap(n.layout_bounds[0])
+                                .saturating_add((n.world.tx + n.paint_shift).round() as i32),
+                            snap(n.layout_bounds[1]).saturating_add(n.world.ty.round() as i32),
+                        )
+                    } else {
+                        (x, y)
+                    };
                     let touched = layer.paint(&mut self.pixels, stride, clip, [x + left, y + top]);
                     clear = pristine && !text_border && !touched;
                     stats.painted += 1;
