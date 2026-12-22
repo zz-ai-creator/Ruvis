@@ -53,3 +53,24 @@ annotated version tag at the pinned commit and verify its peeled remote SHA.
 Check each versioned docs.rs build and API page, report results and stop the
 watch. A docs failure requires investigation without moving the tag or
 republishing the version. Ordinary pushes cannot initiate publication.
+
+## Download a push build
+
+Open **Release platforms → Artifacts** for a push to main or a release
+branch. Each successful desktop job (Windows, Linux, macOS) and the browser
+job saves its tested debug `platform_probe` for 30 days. A single artifact
+does not certify other jobs. No GitHub Release or per-build tag is created.
+
+For example, `Ruvis-0.2.5.123-x86_64-pc-windows-msvc-0123456789ab-r2`
+identifies workflow run number 123, attempt 2. The number increases across
+branches and versions within this workflow and may have gaps. It does not
+change the Cargo version or executable resources. A partial retry can leave
+artifacts from different attempts. Check the full revision in `build.json`.
+
+After extracting the Actions ZIP, check `SHA256SUMS` against the payload.
+Run `platform_probe.exe` on Windows or extract `platform_probe.tar.gz`
+and run `./platform_probe` on Unix. Add `--window` for the window test.
+Open `probe.html` for the embedded browser fixture. The separate WASM is
+also included. Native probes use software rendering. Browser WebGL2 may
+use software acceleration. See `renderer.log` for actual results. These
+artifacts do not bundle Chrome, ANGLE libraries or a Rust SDK.

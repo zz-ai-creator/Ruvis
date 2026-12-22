@@ -1,0 +1,23 @@
+name: Archive verified probe
+description: Save the tested desktop or browser build without creating a release
+inputs:
+  platform:
+    description: desktop or web
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - id: stage
+      shell: bash
+      env:
+        PROBE: ${{ inputs.platform }}
+      run: python tools/platform/artifact.py
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.stage.outputs.name }}
+        path: target/probe-artifact/
+        if-no-files-found: error
+        retention-days: 30

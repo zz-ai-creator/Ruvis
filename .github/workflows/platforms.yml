@@ -80,6 +80,10 @@ jobs:
         with:
           name: ${{ matrix.os }}-${{ matrix.backend }}-${{ matrix.device || 'default' }}
           path: renderer.log
+      - if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && matrix.backend == 'desktop'
+        uses: ./.github/actions/probe-artifact
+        with:
+          platform: desktop
   gles-build:
     name: GLES compile and link (${{ matrix.os }})
     strategy:
@@ -123,6 +127,10 @@ jobs:
           name: browser
           path: renderer.log
 
+      - if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+        uses: ./.github/actions/probe-artifact
+        with:
+          platform: web
   settings:
     runs-on: ubuntu-latest
     timeout-minutes: 25
