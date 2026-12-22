@@ -2,7 +2,7 @@
 exclude = ["vendor/accesskit_windows"]
 resolver = "3"
 default-members = ["crates/ruvis"]
-members = ["crates/ruvis", "crates/ruvis-gles", "crates/ruvis-dwrite", "crates/ruvis-surface-win"]
+members = ["tools/ruvis-inspector", "crates/ruvis", "crates/ruvis-gles", "crates/ruvis-dwrite", "crates/ruvis-surface-win"]
 
 [workspace.package]
 version = "0.2.0"

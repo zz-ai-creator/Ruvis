@@ -33,6 +33,13 @@ jobs:
       - run: python tools/test_verify.py
       - run: python tools/platform/test_artifact.py
       - run: python tools/verify.py L3
+      - run: cargo clippy --locked -p ruvis-inspector --all-targets -- -D warnings
+      - run: cargo build --locked --release -p ruvis-inspector
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruvis-inspector-windows
+          path: target/release/ruvis-inspector.exe
+          if-no-files-found: error
       - if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -1,4 +1,4 @@
-//! An opt-in desktop scene. Pass the private credential to tools/inspector.py via stdin.
+//! An opt-in desktop scene. Pass the private credential to ruvis-inspector --stdin via stdin.
 use ruvis::{
     desktop,
     ui::{ImageCache, Ink, Role, Scene, Visual, taffy::prelude::*},
@@ -104,7 +104,19 @@ fn main() {
     if std::env::args().any(|a| a == "--capture") {
         scene.set_inspector_capture(true).unwrap();
     }
+    let framework = std::env::args().any(|a| a == "--framework");
+    let publish = move |scene: &mut Scene, changed: bool| {
+        if framework {
+            let id = scene.inspect_id(button).unwrap();
+            scene.set_inspector_provider("demo",Some(serde_json::json!({
+                "version":1,"capabilities":["components","elements","styles","computed","state","dependencies"],
+                "components":[{"id":"probe","name":"LiveProbe","nativeNodes":[id],"state":{"changed":changed},"dependencies":["changed → button.background"]}],
+                "elements":[{"id":"color","name":"Button","component":"probe","nativeNodes":[id],"styles":[{"radius":6}],"computed":{"background":if changed {"#7c399b"} else {"#1554b0"}}}]
+            }))).unwrap();
+        }
+    };
     let mut changed = false;
+    publish(&mut scene, changed);
     let activate = move |scene: &mut Scene, h| {
         if h == button {
             changed = !changed;
@@ -115,6 +127,7 @@ fn main() {
                     Visual::Panel(Ink::Rgb(color), 6.),
                 )])
                 .unwrap();
+            publish(scene, changed);
         }
     };
     let scale = std::env::args().find_map(|a| {

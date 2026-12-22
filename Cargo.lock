@@ -2385,6 +2385,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruvis-inspector"
+version = "0.1.0"
+dependencies = [
+ "ruvis",
+ "serde_json",
+]
+
+[[package]]
 name = "ruvis-surface-win"
 version = "0.1.2"
 dependencies = [
