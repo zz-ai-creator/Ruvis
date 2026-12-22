@@ -2359,3 +2359,53 @@ fn nested_conic_masks_rotate_in_local_space() {
         }
     }
 }
+
+#[test]
+fn translucent_rounded_face_cuts_a_smooth_hole_in_outer_shadows() {
+    for scale in [1usize, 2] {
+        let w = 64 * scale;
+        let mut scene = Scene::new(w as u32, w as u32, scale as f32).unwrap();
+        scene
+            .apply(vec![Change::Visual(scene.root(), panel(0xffffff))])
+            .unwrap();
+        let h = scene
+            .append(
+                scene.root(),
+                at(8., 8., 48., 48.),
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        scene
+            .set_decoration(
+                h,
+                Decoration {
+                    radii: [4.; 4],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene
+            .set_box_shadows(
+                h,
+                &[Shadow {
+                    spread: 2.,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        scene.render().unwrap();
+        let top = 8 * scale;
+        let px = |x: usize| scene.pixels()[top * w + x] & 255;
+        assert_eq!(px(top + 4 * scale), 255);
+        let row = (top..top + 4 * scale).map(px).collect::<Vec<_>>();
+        assert!(row.windows(2).all(|w| w[0] <= w[1]));
+        assert!(row.iter().filter(|&&c| c > 0 && c < 255).count() >= 2);
+        for x in top..top + 4 * scale {
+            assert_eq!(px(x), px(w - 1 - x));
+        }
+        scene.set_box_shadows(h, &[]).unwrap();
+        scene.render().unwrap();
+        assert!(scene.pixels().iter().all(|&p| p == 0xffffff));
+    }
+}

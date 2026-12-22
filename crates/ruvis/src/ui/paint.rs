@@ -2839,7 +2839,22 @@ impl Scene {
                             } else {
                                 0.
                             };
-                            if distance(local, radii, px, py) < inset {
+                            let edge_distance = distance(local, radii, px, py);
+                            // A translucent face exposes the inner edge of an outer
+                            // shadow. Use complementary coverage for the rounded cutout.
+                            let translucent = match node.visual {
+                                Visual::Empty => true,
+                                Visual::Panel(ink, _) => alpha(ink) < 255,
+                                _ => false,
+                            };
+                            let cutout = if translucent && radii != [0.; 4] {
+                                coverage::edge(-edge_distance)
+                            } else if edge_distance < inset {
+                                0.
+                            } else {
+                                1.
+                            };
+                            if cutout == 0. {
                                 continue;
                             }
                             if let Some(mask) = &rect {
@@ -2899,7 +2914,7 @@ impl Scene {
                                 &mut self.pixels[y as usize * stride + x as usize],
                                 sh.color,
                                 self.accent,
-                                a,
+                                a * cutout,
                             );
                         }
                     }
