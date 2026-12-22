@@ -686,6 +686,53 @@ mod tests {
     }
 
     #[test]
+    fn multiline_ranges_use_row_local_graphemes() {
+        let mut s = Scene::new(220, 160, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_area(h, "Notes", "a\u{301}\nbc").unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "App");
+        let ids = t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1
+            .children();
+        assert_eq!(ids.len(), 2);
+        let range = accesskit::TextSelection {
+            anchor: accesskit::TextPosition {
+                node: ids[1],
+                character_index: 1,
+            },
+            focus: accesskit::TextPosition {
+                node: ids[0],
+                character_index: 1,
+            },
+        };
+        let request = ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            action: Action::SetTextSelection,
+            data: Some(accesskit::ActionData::SetTextSelection(range)),
+        };
+        assert!(range_action(&mut s, &request));
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [5, 3]);
+        s.render().unwrap();
+        let next = tree(&s, "App");
+        assert_eq!(
+            next.nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1
+                .text_selection(),
+            Some(&range)
+        );
+        s.set_editor_selectable(h, false).unwrap();
+        assert!(!range_action(&mut s, &request));
+    }
+    #[test]
     fn accessible_graphemes_actions_live_and_privacy() {
         let mut s = Scene::new(180, 96, 1.).unwrap();
         let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();

@@ -1169,6 +1169,7 @@ impl GlyphCache {
         system: &FontSystem,
         key: CacheKey,
         color: Color,
+        y_clip: Option<std::ops::Range<i32>>,
         mut paint: impl FnMut(i32, i32, Color),
     ) {
         let Some(img) = self.get_image(system, key) else {
@@ -1180,7 +1181,21 @@ impl GlyphCache {
             return;
         }
         let channels = if img.content == Content::Mask { 1 } else { 4 };
-        for (i, px) in img.data.chunks_exact(channels).enumerate() {
+        let rows = if let Some(clip) = y_clip {
+            let row = |y: i32| y.saturating_add(p.top).clamp(0, p.height as i32) as usize;
+            row(clip.start)..row(clip.end)
+        } else {
+            0..p.height as usize
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let start = rows.start * stride;
+        for (offset, px) in img.data[start * channels..rows.end * stride * channels]
+            .chunks_exact(channels)
+            .enumerate()
+        {
+            let i = offset + start;
             let c = if channels == 1 {
                 Color::rgba(color.r(), color.g(), color.b(), px[0])
             } else {
@@ -1300,6 +1315,37 @@ mod tests {
         let bold = measure(Vec::new(), std::vec![(*b"wght", 850.)]);
         assert_ne!(base.1, bold.1);
         assert_ne!(base.0, bold.0);
+        let run = super::super::TextRun {
+            text: "AV".into(),
+            size: 32.,
+            weight: 400,
+            italic: false,
+            underline: false,
+            ink: super::super::Ink::Rgb(0),
+        };
+        let mixed = fonts.shape_runs(
+            Some(&super::super::Shaping {
+                per_run: std::vec![
+                    Default::default(),
+                    super::super::Typography {
+                        variations: std::vec![(*b"wght", 850.)],
+                        ..Default::default()
+                    }
+                ],
+                ..Default::default()
+            }),
+            "AVAV",
+            32.,
+            400,
+            &style,
+            None,
+            &[run.clone(), run],
+            1.,
+        );
+        assert_ne!(
+            mixed.lines[0].glyphs[0].font_id,
+            mixed.lines[0].glyphs[2].font_id
+        );
         let normal = fonts.shape("HHHH", 16., 400, &style, None);
         let tracking = super::super::Typography {
             letter_spacing: 1.5,
@@ -1383,6 +1429,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cjk_closing_marks_stay_with_preceding_cluster() {
+        let mut fonts = FontSystem::new();
+        let text = "\u{4e2d}\u{6587}\u{ff0c}\u{6392}\u{7248}\u{3002}";
+        let style = TextStyle {
+            wrap: true,
+            ..Default::default()
+        };
+        let shape = super::super::Shaping {
+            paragraph: Some(Default::default()),
+            language: Some(parley::style::Language::parse("zh-Hans").unwrap()),
+            ..Default::default()
+        };
+        let full = fonts.shape_runs(Some(&shape), text, 16., 400, &style, None, &[], 1.);
+        let width = full.lines[0].line_w * 0.4;
+        let b = fonts.shape_runs(Some(&shape), text, 16., 400, &style, Some(width), &[], 1.);
+        assert!(b.lines.len() > 1);
+        for line in &b.lines {
+            let start = line.clusters.iter().map(|c| c.start).min().unwrap();
+            assert!(!text[start..].starts_with(['\u{ff0c}', '\u{3002}']));
+        }
+    }
     #[test]
     fn hard_breaks_keep_empty_lines_and_valid_cluster_offsets() {
         let mut fonts = FontSystem::new();

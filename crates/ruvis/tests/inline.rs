@@ -355,6 +355,7 @@ fn preserved_separator_between_controls() {
 #[test]
 #[ignore = "Requires ANGLE beside the executable"]
 fn angle_inline_runs() {
+    transparent_run_atlas();
     let mut s = Scene::new(400, 240, 1.).unwrap();
     let h = s
         .append(
@@ -541,4 +542,63 @@ fn wrapped_selection_ime_and_privacy() {
         s.render().unwrap();
         assert_eq!(s.editor_lines(h).unwrap(), lines);
     }
+}
+
+#[cfg(all(windows, feature = "gles"))]
+fn transparent_run_atlas() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(420, 200, scale).unwrap();
+        let h = s.append(s.root(), fixed(180., 60.), label("")).unwrap();
+        let run = TextRun {
+            text: "Alpha".into(),
+            size: 20.,
+            weight: 400,
+            ink: Ink::Rgba(0xff004080),
+            italic: false,
+            underline: false,
+        };
+        s.set_text_runs(h, vec![run]).unwrap();
+        s.set_run_typography(
+            h,
+            vec![Typography {
+                letter_spacing: 1.,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        s.render().unwrap();
+        let cpu = s.pixels().to_vec();
+        assert!(cpu.iter().any(|p| *p != cpu[0]));
+        let stats = s.render_angle().unwrap();
+        assert!(stats.gpu_renderer.is_some());
+        let diff = s.pixels().iter().zip(&cpu).filter(|(a, b)| a != b).count();
+        println!("{:?} {scale} diff={diff}", stats.gpu_renderer);
+        assert_eq!(diff, 0);
+    }
+}
+
+#[test]
+fn auto_direction_mixed_controls_preserve_logical_tab() {
+    let mut s = Scene::new(500, 160, 1.).unwrap();
+    let parent = s
+        .append(s.root(), fixed(400., 100.), Visual::Empty)
+        .unwrap();
+    s.set_inline_context(parent, Some(InlineStyle::default()))
+        .unwrap();
+    s.set_inline_direction(parent, Some(InlineDirection::Auto))
+        .unwrap();
+    let text = s
+        .append(parent, Style::default(), label("\u{05d0}\u{05d1}"))
+        .unwrap();
+    let first = s.append(parent, fixed(20., 24.), Visual::Empty).unwrap();
+    let second = s.append(parent, fixed(35., 24.), Visual::Empty).unwrap();
+    s.control(first, "first", Role::Button).unwrap();
+    s.control(second, "second", Role::Button).unwrap();
+    s.render().unwrap();
+    let x = |h| s.layout_bounds(h).unwrap().unwrap()[0];
+    assert!(x(text) > x(first) && x(first) > x(second));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(first));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(second));
 }

@@ -649,7 +649,9 @@ pub(super) fn aligned_runs(buffer: &Buffer, scale: f32) -> impl Iterator<Item = 
         }
     })
 }
+#[allow(clippy::too_many_arguments)]
 fn draw_aligned(
+    y_clip: Option<std::ops::Range<i32>>,
     buffer: &Buffer,
     origin: impl Fn(usize, f32) -> (f32, f32),
     scale: f32,
@@ -678,6 +680,9 @@ fn draw_aligned(
                 font_system,
                 g.cache_key,
                 color(run.line_i, glyph.start, glyph.end, glyph.ink),
+                y_clip
+                    .as_ref()
+                    .map(|r| r.start.saturating_sub(g.y)..r.end.saturating_sub(g.y)),
                 |x, y, c| callback(x + g.x, y + g.y, 1, 1, c),
             );
         }
@@ -1126,6 +1131,7 @@ impl Fonts {
             )
                 .hash(&mut h);
             if let Some(t) = typography {
+                t.language.as_ref().map(|v| v.as_str()).hash(&mut h);
                 t.paragraph.is_some().hash(&mut h);
                 let p = t.paragraph.unwrap_or_default();
                 (
@@ -1327,6 +1333,7 @@ impl Fonts {
                     .as_ref()
                     .map(|_| std::mem::replace(&mut layer, Pixmap::new(width, height).unwrap()));
                 draw_aligned(
+                    None,
                     &buffer,
                     |line, y| node.text_origin(line, scale, y),
                     scale,
@@ -3153,7 +3160,12 @@ impl Fonts {
         #[cfg(not(windows))]
         let lcd = false;
         if !lcd {
+            // Clip the actual strike, including overshoots, before walking its pixels.
             draw_aligned(
+                Some(
+                    (pt - top - baseline_shift).floor() as i32
+                        ..(bottom - top - baseline_shift).ceil() as i32,
+                ),
                 &buf,
                 |_, y| (paint_left, y),
                 scale,

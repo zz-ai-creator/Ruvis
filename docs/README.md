@@ -20,6 +20,7 @@ Choose a guide by the part of the application you are building. Examples use the
 ## Geometry and text
 
 - [Inline layout and advanced typography](inline.md)
+- [Typography and editor geometry](text-editor.md)
 
 - [Layout, sizing and overflow](layout.md)
 - [Retained vector graphics](vectors.md)

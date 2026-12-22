@@ -152,31 +152,35 @@ pub(super) fn fragments(runs: &[TextRun], source: &str, part: &str) -> Vec<TextR
     out
 }
 pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::Rc<Shaping>> {
-    let mut s = n.typography.clone();
-    if let Some(style) = &mut s
-        && (!style.spans.is_empty() || !style.per_run.is_empty())
-    {
-        let offset = part.as_ptr() as usize - text.as_ptr() as usize;
-        let mut pos = 0;
-        let style = std::rc::Rc::make_mut(style);
-        let mut dst = 0;
-        for (i, r) in n.runs.iter().enumerate() {
-            let start = pos;
-            pos += r.text.len();
-            if pos > offset && start < offset + part.len() && pos > start {
-                if !style.spans.is_empty() {
-                    style.spans.swap(dst, i);
-                }
-                if !style.per_run.is_empty() {
-                    style.per_run.swap(dst, i);
-                }
-                dst += 1;
+    let style = n.typography.as_ref()?;
+    if style.spans.is_empty() && style.per_run.is_empty() {
+        return Some(style.clone());
+    }
+    let offset = part.as_ptr() as usize - text.as_ptr() as usize;
+    let mut pos = 0;
+    let mut out = Shaping {
+        paragraph: style.paragraph,
+        language: style.language,
+        typography: style.typography.clone(),
+        tab: style.tab,
+        underline: style.underline,
+        ..Default::default()
+    };
+    for (i, r) in n.runs.iter().enumerate() {
+        if pos >= offset + part.len() {
+            break;
+        }
+        pos += r.text.len();
+        if pos > offset && !r.text.is_empty() {
+            if let Some(ext) = style.spans.get(i) {
+                out.spans.push(ext.clone());
+            }
+            if let Some(t) = style.per_run.get(i) {
+                out.per_run.push(t.clone());
             }
         }
-        style.spans.truncate(dst);
-        style.per_run.truncate(dst);
     }
-    s
+    Some(std::rc::Rc::new(out))
 }
 impl Flow {
     pub(super) fn inline(

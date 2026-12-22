@@ -419,6 +419,12 @@ impl Scene {
         let mut text = String::new();
         let mut starts = Vec::with_capacity(items.len());
         for i in items.iter() {
+            if let (Some(r), Visual::Text(s, ..)) = (&i.text, &self.nodes[&i.key].visual)
+                && r.start > 0
+                && s.as_bytes()[r.start - 1] == b'\n'
+            {
+                text.push('\n');
+            }
             starts.push(text.len());
             if let (Some(r), Visual::Text(s, ..)) = (&i.text, &self.nodes[&i.key].visual)
                 && !r.is_empty()

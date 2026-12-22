@@ -243,11 +243,8 @@ impl Document {
             visible.start.saturating_sub(overscan)
                 ..visible.end.saturating_add(overscan).min(self.rows.len())
         };
-        let changed = keep
-            .clone()
-            .filter(|&i| self.rows[i].cache.as_ref().is_none_or(|c| c.0 != width))
-            .collect();
-        self.layout(keep, width)?;
+        let mut changed = Vec::new();
+        self.layout_changed(keep, width, |row| changed.push(row))?;
         Ok(changed)
     }
     /// Number of retained shapes and the UTF-8 source bytes they cover, excluding font resources.
@@ -259,6 +256,14 @@ impl Document {
     }
     /// Shape visible paragraphs, returning the number rebuilt at this width.
     pub fn layout(&mut self, visible: Range<usize>, width: f32) -> Result<usize, Error> {
+        self.layout_changed(visible, width, |_| {})
+    }
+    fn layout_changed(
+        &mut self,
+        visible: Range<usize>,
+        width: f32,
+        mut changed: impl FnMut(usize),
+    ) -> Result<usize, Error> {
         if visible.start > visible.end
             || visible.end > self.rows.len()
             || !width.is_finite()
@@ -273,7 +278,8 @@ impl Document {
         }
         self.window = visible.clone();
         let mut rebuilt = 0;
-        for p in &mut self.rows[visible] {
+        let first = visible.start;
+        for (index, p) in self.rows[visible].iter_mut().enumerate() {
             if p.cache.as_ref().is_some_and(|c| c.0 == width) {
                 continue;
             }
@@ -321,6 +327,7 @@ impl Document {
             let mut l = b.build(&p.text);
             l.break_all_lines(Some(width));
             p.cache = Some((width, l));
+            changed(first + index);
             rebuilt += 1;
         }
         Ok(rebuilt)

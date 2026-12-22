@@ -785,7 +785,7 @@ impl Graphics {
         let [r, g, b, a] = ink.to_be_bytes();
         fonts
             .cache
-            .with_pixels(system, key, Color::rgba(r, g, b, a), |x, y, c| {
+            .with_pixels(system, key, Color::rgba(r, g, b, a), None, |x, y, c| {
                 let i = (((y + p.top) * w + x - p.left) * 4) as usize;
                 let a = c.a();
                 let premul = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;

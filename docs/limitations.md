@@ -19,10 +19,10 @@ See [platform backends](platforms.md), [surfaces](surfaces.md), [shared textures
 
 ## Text, layout and accessibility
 
-- **Inline layout.** Independent boxes follow horizontal source order. Parley handles bidirectional text inside a text leaf. Cross-control bidirectional reordering, vertical writing, mixed floats and browser intrinsic minimum widths need separate verification. A multiline label reports a single node box.
-- **Typography.** Font variations apply at node level. Individual runs cannot select independent variable-font axes. Verify that the selected font contains the requested axes and features.
-- **Selection (CSS-22).** Enabling `set_selectable` on an editor returns `Error::Invalid`. The API targets ordinary text. Test editor drag selection, keyboard extension and copy separately in editable and read-only fields.
-- **Accessible geometry.** Wrapped editor text uses field bounds for the AccessKit text range. Scene grapheme rectangles and visual-line navigation do not establish per-line accuracy for assistive technology.
+- [Typography and editor geometry](text-editor.md) Opt in to inline direction. Verify vertical writing, mixed levels and floats separately.
+- Per-run axes depend on the selected face.
+- CSS-22 · Use `set_selectable` on labels and `set_editor_selectable` on editors.
+- AccessKit exposes visual rows. Verify partially clipped character geometry and screen readers independently.
 
 See [inline layout](inline.md), [editing](editor.md) and [accessibility](accessibility.md).
 

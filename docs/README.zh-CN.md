@@ -20,6 +20,7 @@
 ## 几何与文字
 
 - [行内布局与高级文字排版](inline.zh-CN.md)
+- [文字排版与编辑器](text-editor.zh-CN.md)
 
 - [布局、尺寸与溢出](layout.zh-CN.md)
 - [保留模式矢量绘图](vectors.zh-CN.md)

@@ -27,7 +27,7 @@ Call `set_run_styles` after `set_text_runs`. Supply one entry per run or an empt
 
 ## Boundaries and checks
 
-Atomic items follow horizontal source order. Parley handles bidi within individual labels. Cross-control bidi reordering, vertical writing, combined float and inline contexts and browser-specific minimum intrinsic widths remain outside the verified scope. Hosts own tag and selector mapping. A multiline label still reports one bounding box.
+[Typography and editor geometry](text-editor.md)
 
 Run `cargo test --locked -p ruvis --features ui --test inline`. Compare baselines, advances and pixels separately with matching platform fonts. Keep unbound host properties separate from successful native checks.
 
