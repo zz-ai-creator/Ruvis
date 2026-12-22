@@ -49,7 +49,12 @@ fn quad(out: &mut Vec<P>, a: P, b: P, c: P) -> Option<()> {
 
 // Each quadrant is a rational quadratic. Subdivide in angle until the
 // device-space error of dropping its weight is below a quarter pixel.
-fn arc(out: &mut Vec<P>, svg: kurbo::SvgArc, map: impl Fn(Point) -> P) -> Option<()> {
+fn arc(
+    curves: &mut Vec<[P; 3]>,
+    out: &mut Vec<P>,
+    svg: kurbo::SvgArc,
+    map: impl Fn(Point) -> P,
+) -> Option<()> {
     let Some(a) = kurbo::Arc::from_svg_arc(&svg) else {
         out.push(map(svg.to));
         return Some(());
@@ -63,37 +68,44 @@ fn arc(out: &mut Vec<P>, svg: kurbo::SvgArc, map: impl Fn(Point) -> P) -> Option
     let mut n = (a.sweep_angle.abs() / core::f64::consts::FRAC_PI_2)
         .ceil()
         .max(1.) as usize;
-    loop {
-        let step = a.sweep_angle / n as f64;
-        let w = (step * 0.5).cos();
-        let base = out.len();
-        let mut p = map(svg.from);
-        for i in 0..n {
-            let mid = eval(a.start_angle + step * (i as f64 + 0.5), w);
-            let end = if i + 1 == n {
-                map(svg.to)
-            } else {
-                eval(a.start_angle + step * (i + 1) as f64, 1.)
-            };
-            let err = |k: usize| p[k] - 2. * mid[k] + end[k];
-            if err(0).hypot(err(1)) * (1. - w) as f32 > (1. + w) as f32 {
-                break;
-            }
-            quad(out, p, mid, end)?;
-            if i + 1 == n {
-                return Some(());
-            }
-            p = end;
-        }
-        out.truncate(base);
+    // Bound the deviation of the initial conics before subdivision.
+    // Halving the span quarters the chord-error bound.
+    let initial = a.sweep_angle / n as f64;
+    let weight = (initial * 0.5).cos();
+    let mut bound = 0f32;
+    for i in 0..n {
+        let t = a.start_angle + initial * i as f64;
+        let left = eval(t, 1.);
+        let mid = eval(t + initial * 0.5, weight);
+        let right = eval(t + initial, 1.);
+        let err = |k: usize| left[k] - 2. * mid[k] + right[k];
+        bound = bound.max(err(0).hypot(err(1)) * ((1. - weight) / (4. * (1. + weight))) as f32);
+    }
+    while bound > 0.25 {
         if n >= 128 {
             return None;
         }
         n *= 2;
+        bound *= 0.25;
     }
+    let step = a.sweep_angle / n as f64;
+    let w = (step * 0.5).cos();
+    let mut p = map(svg.from);
+    for i in 0..n {
+        let mid = eval(a.start_angle + step * (i as f64 + 0.5), w);
+        let end = if i + 1 == n {
+            map(svg.to)
+        } else {
+            eval(a.start_angle + step * (i + 1) as f64, 1.)
+        };
+        quad(out, p, mid, end)?;
+        curves.push([p, mid, end]);
+        p = end;
+    }
+    Some(())
 }
 
-fn contours(d: &str, t: sk::Transform) -> Option<Vec<Vec<P>>> {
+fn contours(curves: &mut Vec<[P; 3]>, d: &str, t: sk::Transform) -> Option<Vec<Vec<P>>> {
     use svgtypes::PathSegment::*;
     let map = |p: Point| {
         let mut q = sk::Point::from_xy(p.x as f32, p.y as f32);
@@ -105,6 +117,7 @@ fn contours(d: &str, t: sk::Transform) -> Option<Vec<Vec<P>>> {
     let mut p = Point::ZERO;
     let mut start = p;
     let mut total = 0;
+    let mut only_arcs = true;
     for (i, seg) in svgtypes::PathParser::from(d).enumerate() {
         if i >= 512 {
             return None;
@@ -129,6 +142,9 @@ fn contours(d: &str, t: sk::Transform) -> Option<Vec<Vec<P>>> {
         if line.is_empty() {
             line.push(map(p))
         }
+        if !matches!(seg, EllipticalArc { .. } | ClosePath { .. }) {
+            only_arcs = false
+        }
         let before = line.len();
         p = match seg {
             ClosePath { .. } => {
@@ -148,6 +164,7 @@ fn contours(d: &str, t: sk::Transform) -> Option<Vec<Vec<P>>> {
             } => {
                 let to = at(x, y);
                 arc(
+                    curves,
                     &mut line,
                     kurbo::SvgArc {
                         from: p,
@@ -208,7 +225,61 @@ fn contours(d: &str, t: sk::Transform) -> Option<Vec<Vec<P>>> {
     if !line.is_empty() {
         paths.push(line)
     }
+    if !only_arcs {
+        curves.clear()
+    }
     Some(paths)
+}
+
+// On a closed convex chain the implicit quadratic u^2-v gives a signed
+// distance in pixels after normalization by its device-space gradient.
+fn convex(arcs: &[[P; 3]], dst: &mut sk::Pixmap, src: sk::PremultipliedColorU8) -> Option<()> {
+    if !(3..=64).contains(&arcs.len()) || dst.data().len() * arcs.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let sub = |a: P, b: P| [a[0] - b[0], a[1] - b[1]];
+    let cross = |a: P, b: P| a[0] * b[1] - a[1] * b[0];
+    let center = [0, 1].map(|k| arcs.iter().map(|q| q[0][k]).sum::<f32>() / arcs.len() as f32);
+    let mut edges = Vec::new();
+    for (i, &[a, b, c]) in arcs.iter().enumerate() {
+        let next = arcs[(i + 1) % arcs.len()];
+        if c != next[0] {
+            return None;
+        }
+        let ab = sub(b, a);
+        let ac = sub(c, a);
+        let det = cross(ab, ac);
+        if !det.is_normal() {
+            return None;
+        }
+        let sign = det.signum();
+        for q in arcs {
+            if cross(ab, sub(q[0], a)) * sign < 0. || cross(sub(c, b), sub(q[0], c)) * sign < 0. {
+                return None;
+            }
+        }
+        let v = [-ab[1] / det, ab[0] / det];
+        let u = [v[0] + 0.5 * ac[1] / det, v[1] - 0.5 * ac[0] / det];
+        edges.push((a, sub(a, center), sub(c, center), sign, u, v));
+    }
+    let w = dst.width() as usize;
+    for (i, pixel) in dst.pixels_mut().iter_mut().enumerate() {
+        let p = [(i % w) as f32 + 0.5, (i / w) as f32 + 0.5];
+        let ray = sub(p, center);
+        for &(a, l, r, sign, du, dv) in &edges {
+            if cross(l, ray) * sign < 0. || cross(ray, r) * sign < 0. {
+                continue;
+            }
+            let d = sub(p, a);
+            let dot = |k: P| d[0] * k[0] + d[1] * k[1];
+            let u = dot(du);
+            let g = [0, 1].map(|k| 2. * u * du[k] - dv[k]);
+            let coverage = (0.5 + (dot(dv) - u * u) / g[0].hypot(g[1])).clamp(0., 1.);
+            *pixel = paint::source_over_a8(*pixel, src, (coverage * 255.).round() as u8);
+            break;
+        }
+    }
+    Some(())
 }
 
 pub(super) fn render(
@@ -226,7 +297,14 @@ pub(super) fn render(
         return None;
     };
     let src = sk::ColorU8::from_rgba(c.red, c.green, c.blue, fill.opacity().to_u8()).premultiply();
-    let paths = contours(d, t.pre_concat(p.abs_transform()))?;
+    let mut curves = Vec::new();
+    let paths = contours(&mut curves, d, t.pre_concat(p.abs_transform()))?;
+    if paths.len() == 1
+        && paths[0].first() == paths[0].last()
+        && convex(&curves, dst, src).is_some()
+    {
+        return Some(());
+    }
     let refs: Vec<_> = paths.iter().map(Vec::as_slice).collect();
     let rule = match fill.rule() {
         usvg::FillRule::NonZero => sk::FillRule::Winding,
@@ -266,7 +344,28 @@ mod tests {
         let b = draw(r#"<path d="M10 5A5 5 0 1 0 0 5a5 5 0 0 0 10 0"/>"#).unwrap();
         assert_eq!(a.data(), b.data());
         assert_eq!(a.pixel(3, 3).unwrap().alpha(), 255);
-        assert!((1..255).contains(&a.pixel(0, 0).unwrap().alpha()));
+        assert_eq!(a.pixel(0, 0).unwrap().alpha(), 37);
+        assert_eq!(a.pixel(1, 0).unwrap().alpha(), 185);
+    }
+    #[test]
+    fn device_error_controls_quadratic_count() {
+        let d = "M10 5 A5 5 0 0 1 0 5 A5 5 0 0 1 10 5Z";
+        for (scale, expected) in [(0.6, 4), (2., 8), (5., 16)] {
+            let mut arcs = Vec::new();
+            contours(&mut arcs, d, sk::Transform::from_scale(scale, scale)).unwrap();
+            assert_eq!(arcs.len(), expected);
+        }
+    }
+    #[test]
+    fn mixed_contour_cannot_lose_straight_edges() {
+        let mut arcs = Vec::new();
+        contours(
+            &mut arcs,
+            "M1 0 A1 1 0 0 1 -1 0 L0 -2 Z",
+            sk::Transform::identity(),
+        )
+        .unwrap();
+        assert!(arcs.is_empty());
     }
     #[test]
     fn evenodd_and_group_transform() {
