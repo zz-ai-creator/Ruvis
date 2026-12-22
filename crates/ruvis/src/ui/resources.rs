@@ -85,7 +85,7 @@ impl Image {
         match self.0.as_ref() {
             Source::Bitmap(p) => [p.width() as f32, p.height() as f32],
             #[cfg(feature = "svg")]
-            Source::Vector(t) => [t.size().width(), t.size().height()],
+            Source::Vector(t, _) => [t.size().width(), t.size().height()],
         }
     }
     /// Decode a PNG, JPEG, static WebP or UTF-8 SVG.
@@ -192,7 +192,7 @@ impl ImageCache {
         let (entry, bytes) = match img.0.as_ref() {
             Source::Bitmap(p) => (CachedImage::Bitmap(img.clone()), p.data().len()),
             #[cfg(feature = "svg")]
-            Source::Vector(_) => (CachedImage::Vector(Arc::downgrade(&img.0)), 0),
+            Source::Vector(..) => (CachedImage::Vector(Arc::downgrade(&img.0)), 0),
         };
         if self.budget > 0 && bytes <= self.budget && key.len() <= 4096 {
             while self.used > self.budget - bytes || self.entries.len() >= 1024 {
@@ -264,5 +264,67 @@ impl Scene {
             self.invalidate_style(h);
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "svg")]
+pub(super) struct SvgViewport {
+    dimensions: [f32; 2],
+    alignment: [f32; 2],
+    slice: bool,
+}
+
+#[cfg(feature = "svg")]
+impl SvgViewport {
+    pub(super) fn parse(root: usvg::roxmltree::Node<'_, '_>) -> Option<Self> {
+        use svgtypes::Align::*;
+        let view = root
+            .attribute("viewBox")?
+            .parse::<svgtypes::ViewBox>()
+            .ok()?;
+        let aspect = root
+            .attribute("preserveAspectRatio")
+            .and_then(|a| a.parse::<svgtypes::AspectRatio>().ok())
+            .unwrap_or_default();
+        let alignment = match aspect.align {
+            None => return Option::None,
+            XMinYMin => [0., 0.],
+            XMinYMid => [0., 0.5],
+            XMinYMax => [0., 1.],
+            XMidYMin => [0.5, 0.],
+            XMidYMid => [0.5, 0.5],
+            XMidYMax => [0.5, 1.],
+            XMaxYMin => [1., 0.],
+            XMaxYMid => [1., 0.5],
+            XMaxYMax => [1., 1.],
+        };
+        let dimensions = [view.w as f32, view.h as f32];
+        dimensions
+            .iter()
+            .all(|n| n.is_finite() && *n > 0.)
+            .then_some(Self {
+                dimensions,
+                alignment,
+                slice: aspect.slice,
+            })
+    }
+    // usvg has already applied the intrinsic viewBox transform. Map that
+    // viewport to the concrete object size without applying the origin twice.
+    pub(super) fn mapping(&self, natural: [f32; 2], target: [f32; 2]) -> Transform {
+        let scale = |[w, h]: [f32; 2]| {
+            let x = w / self.dimensions[0];
+            let y = h / self.dimensions[1];
+            if self.slice { x.max(y) } else { x.min(y) }
+        };
+        let k = scale(target) / scale(natural);
+        let [ax, ay] = self.alignment;
+        Transform::from_row(
+            k,
+            0.,
+            0.,
+            k,
+            (target[0] - natural[0] * k) * ax,
+            (target[1] - natural[1] * k) * ay,
+        )
     }
 }

@@ -71,6 +71,8 @@ pub use callbacks::*;
 mod route;
 mod rows;
 pub use grid::{GridAxis, GridCell, GridRange, GridStyle, VirtualGrid};
+#[cfg(feature = "svg")]
+use resources::SvgViewport;
 pub use resources::{Canvas, ImageCache, ImageFit};
 pub use route::{Gesture, KeyInput};
 mod budgets;
@@ -178,14 +180,14 @@ impl PartialEq for Image {
 enum Source {
     Bitmap(Pixmap),
     #[cfg(feature = "svg")]
-    Vector(Box<usvg::Tree>),
+    Vector(Box<usvg::Tree>, Option<SvgViewport>),
 }
 impl Source {
     fn bitmap(&self) -> Option<&Pixmap> {
         match self {
             Self::Bitmap(p) => Some(p),
             #[cfg(feature = "svg")]
-            Self::Vector(_) => None,
+            Self::Vector(..) => None,
         }
     }
 }
@@ -218,9 +220,17 @@ impl Image {
     pub fn svg(data: &[u8]) -> Result<Self, Error> {
         let mut opts = usvg::Options::default();
         opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        usvg::Tree::from_data(data, &opts)
-            .map(|t| Self(Arc::new(Source::Vector(Box::new(t)))))
-            .map_err(|_| Error::Image)
+        let xml = usvg::roxmltree::Document::parse_with_options(
+            std::str::from_utf8(data).map_err(|_| Error::Image)?,
+            usvg::roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Error::Image)?;
+        let tree = usvg::Tree::from_xmltree(&xml, &opts).map_err(|_| Error::Image)?;
+        let viewport = SvgViewport::parse(xml.root_element());
+        Ok(Self(Arc::new(Source::Vector(Box::new(tree), viewport))))
     }
     /// This build lacks the required image format.
     #[cfg(not(feature = "svg"))]

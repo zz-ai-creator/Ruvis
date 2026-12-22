@@ -1412,30 +1412,28 @@ impl Fonts {
                     let transform = node
                         .fit
                         .mapping(cw, ch, natural, scale, node.image_position);
-                    // Snap fitted bitmap edges in logical space before raster scaling.
+                    // Snap fitted image edges in logical space before raster scaling.
                     // Preserve the constrained axis and subpixel strips that would collapse.
                     let mut transform = transform;
                     if node.surface_base.is_some() {
                         let [iw, ih] = image.intrinsic_size();
                         transform.sx *= natural[0] / iw;
                         transform.sy *= natural[1] / ih;
-                    } else if matches!(node.fit, ImageFit::Contain | ImageFit::ScaleDown)
-                        && let Some(bitmap) = image.0.bitmap()
-                    {
+                    } else if matches!(node.fit, ImageFit::Contain | ImageFit::ScaleDown) {
                         let snap =
-                            |origin: &mut f32, factor: &mut f32, pixels: u32, extent: f32| {
-                                let size = pixels as f32 * *factor;
+                            |origin: &mut f32, factor: &mut f32, pixels: f32, extent: f32| {
+                                let size = pixels * *factor;
                                 if size < extent - f32::EPSILON * extent {
                                     let start = (*origin / scale).round() * scale;
                                     let end = ((*origin + size) / scale).round() * scale;
                                     if end > start {
                                         *origin = start;
-                                        *factor = (end - start) / pixels as f32;
+                                        *factor = (end - start) / pixels;
                                     }
                                 }
                             };
-                        snap(&mut transform.tx, &mut transform.sx, bitmap.width(), cw);
-                        snap(&mut transform.ty, &mut transform.sy, bitmap.height(), ch);
+                        snap(&mut transform.tx, &mut transform.sx, natural[0], cw);
+                        snap(&mut transform.ty, &mut transform.sy, natural[1], ch);
                     }
                     match image.0.as_ref() {
                         Source::Bitmap(p)
@@ -1467,7 +1465,12 @@ impl Fonts {
                             None,
                         ),
                         #[cfg(feature = "svg")]
-                        Source::Vector(_) => {
+                        Source::Vector(_, viewport) => {
+                            if node.fit == ImageFit::Stretch
+                                && let Some(viewport) = viewport
+                            {
+                                transform = viewport.mapping(natural, [cw, ch]);
+                            }
                             primitives::images::draw_svg(image, transform, surface)
                         }
                     }

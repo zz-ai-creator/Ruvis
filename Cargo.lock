@@ -2348,6 +2348,7 @@ dependencies = [
  "ruvis-surface-win",
  "serde_json",
  "softbuffer",
+ "svgtypes",
  "swash",
  "taffy",
  "tiny-skia 0.12.0",

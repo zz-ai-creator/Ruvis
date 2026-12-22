@@ -48,7 +48,7 @@ fn svg(
     transform: Transform,
     supersample: bool,
 ) -> Option<Rc<Pixmap>> {
-    let Source::Vector(tree) = image.0.as_ref() else {
+    let Source::Vector(tree, _) = image.0.as_ref() else {
         return None;
     };
     let [w, h] = size;
@@ -106,7 +106,7 @@ fn svg(
 #[cfg(feature = "svg")]
 pub(in crate::ui) fn draw_svg(image: &Image, transform: Transform, dst: &mut Pixmap) {
     if dst.data().len() > BUDGET {
-        if let Source::Vector(t) = image.0.as_ref() {
+        if let Source::Vector(t, _) = image.0.as_ref() {
             raster_vector(t, transform, dst)
         }
     } else if let Some(layer) = svg(image, [dst.width(), dst.height()], transform, true) {
@@ -117,7 +117,7 @@ pub(in crate::ui) fn raster(image: &Image) -> Option<Pixels<'_>> {
     match image.0.as_ref() {
         Source::Bitmap(p) => Some(Pixels::Bitmap(p)),
         #[cfg(feature = "svg")]
-        Source::Vector(_) => {
+        Source::Vector(..) => {
             let size = image.intrinsic_size().map(|n| n.ceil() as u32);
             if u64::from(size[0]) * u64::from(size[1]) > 32_000_000 {
                 return None;
@@ -197,6 +197,38 @@ pub(in crate::ui) fn enlarge_bitmap(src: sk::PixmapRef<'_>, mut t: Transform, ds
     );
 }
 
+// Resolve coverage for each orthogonal fill before source-over. Resolving
+// the whole scene after supersampling changes shared subpixel edges.
+#[cfg(feature = "svg")]
+fn orthogonal_fills(group: &resvg::usvg::Group) -> bool {
+    use resvg::usvg::Node;
+    use tiny_skia::PathSegment::*;
+    group.children().iter().all(|node| match node {
+        Node::Group(g) => orthogonal_fills(g),
+        Node::Path(p) if p.stroke().is_none() => {
+            let t = p.abs_transform();
+            if t.kx != 0. || t.ky != 0. {
+                return false;
+            }
+            let mut start = tiny_skia::Point::default();
+            let mut prev = start;
+            for segment in p.data().segments() {
+                match segment {
+                    MoveTo(pt) if prev.x == start.x || prev.y == start.y => {
+                        start = pt;
+                        prev = pt;
+                    }
+                    LineTo(pt) if prev.x == pt.x || prev.y == pt.y => prev = pt,
+                    Close if prev.x == start.x || prev.y == start.y => prev = start,
+                    _ => return false,
+                }
+            }
+            prev.x == start.x || prev.y == start.y
+        }
+        _ => false,
+    })
+}
+
 // Integrate small vector layers over a finer grid. The scratch surface
 // is bounded to 4 MiB and discarded before caching the resolved layer.
 #[cfg(feature = "svg")]
@@ -207,7 +239,9 @@ pub(in crate::ui) fn raster_vector(
 ) {
     const GRID: u32 = 4;
     let (w, h) = (layer.width(), layer.height());
-    if u64::from(w) * u64::from(h) * u64::from(GRID * GRID) > 1024 * 1024 {
+    if u64::from(w) * u64::from(h) * u64::from(GRID * GRID) > 1024 * 1024
+        || orthogonal_fills(tree.root())
+    {
         resvg::render(tree, transform, &mut layer.as_mut());
         return;
     }
