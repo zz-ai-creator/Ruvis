@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tarfile
 import tomllib
+import tempfile
 
 
 def identity(version, number, attempt, target, sha):
@@ -39,6 +40,13 @@ def stage(source, dest, web, meta):
     (dest / "SHA256SUMS").write_text("".join(entries), encoding="ascii", newline="\n")
 
 
+def archive(source, web, meta, runner_temp):
+    # Cargo caches may restore any directory below target, including prior probes.
+    dest = Path(tempfile.mkdtemp(prefix="ruvis-", dir=runner_temp)) / "probe"
+    stage(source, dest, web, meta)
+    return dest.resolve()
+
+
 if __name__ == "__main__":
     env = os.environ
     web = env["PROBE"] == "web"
@@ -55,6 +63,8 @@ if __name__ == "__main__":
                 target=target, rustc=toolchain, profile="debug", example="platform_probe",
                 extra_features=[] if web else ["desktop"])
     root = Path("target")
-    stage((root / target if web else root) / "debug/examples", root / "probe-artifact", web, meta)
+    source = (root / target if web else root) / "debug/examples"
+    dest = archive(source, web, meta, env["RUNNER_TEMP"])
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
         print(f"name={name}", file=out)
+        print(f"path={dest}", file=out)

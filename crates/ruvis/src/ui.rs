@@ -22,6 +22,8 @@ use tiny_skia::Pixmap;
 mod contract;
 mod coverage;
 mod forms;
+#[cfg(feature = "inspector")]
+mod inspector;
 pub use contract::*;
 mod clock;
 mod motion;

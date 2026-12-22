@@ -215,7 +215,19 @@ impl Scene {
             self.preview_pointer(c, -1, Default::default());
         }
     }
-    fn raw_hit(&self, [x, y]: [f64; 2]) -> Option<Handle> {
+    #[cfg(feature = "inspector")]
+    pub(super) fn inspect_captures(&self) -> Vec<(u64, Handle)> {
+        let mut captures: Vec<_> = self
+            .preview
+            .active
+            .iter()
+            .filter_map(|(&id, pointer)| pointer.capture.map(|h| (id, h)))
+            .collect();
+        captures.sort_unstable_by_key(|entry| entry.0);
+        captures
+    }
+
+    pub(super) fn raw_hit(&self, [x, y]: [f64; 2]) -> Option<Handle> {
         self.hit_where(x.floor() as i32, y.floor() as i32, |h| {
             self.input_scope(h) && !self.hidden(h)
         })

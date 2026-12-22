@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ruvis Inspector</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#192943;font:14px system-ui,sans-serif}
+header,nav,.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{background:#132339;color:white;padding:16px 24px}header strong{font-size:18px}
+header span{color:#9db4cb}header label{margin-left:auto}
+button,select,.file{font:inherit;cursor:pointer;color:inherit;border:1px solid #cdd8e6;padding:6px 10px;border-radius:6px;background:white}
+.file{background:#294462;border-color:#55708d}.file:focus-within,button:focus-visible{outline:2px solid #00afaf}
+input[type=file]{position:absolute;width:1px;opacity:0}
+main{display:grid;grid-template-columns:minmax(200px,1fr) minmax(330px,2.5fr) minmax(280px,1.3fr);gap:14px;padding:18px}
+section{background:white;border:1px solid #dce3ec;border-radius:10px;min-width:0;padding:14px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;margin:0 0 14px;color:#52677e}
+#tree,pre{max-height:66vh;overflow:auto}#tree button{display:block;width:100%;text-align:left;border:0;white-space:nowrap;padding-block:8px}
+#tree button:hover,button[aria-pressed=true]{background:#e1f4f3;color:#006960}
+canvas{width:100%;display:block;margin:18px 0;cursor:crosshair;background:#f3f6fb}
+nav{gap:6px}pre{font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+small,output{color:#536a83}#error{color:#a52d28;padding-left:18px}
+@media(max-width:900px){main{grid-template-columns:1fr}#tree{max-height:185px}}
+</style>
+<header><strong>Ruvis Inspector</strong><span>Offline · Geometry</span>
+<label class="file">Open JSON<input id="file" type="file" accept=".json"></label></header>
+<div id="error" role="alert"></div>
+<main><section><h2 id="count">Scene</h2><div id="tree"></div></section>
+<section><div class="bar"><label>Frame <select id="frame"></select></label>
+<label><input type="checkbox" id="damage"> Damage</label><output id="size"></output></div>
+<canvas id="map" width="960" height="600" aria-label="Physical layout diagram"></canvas>
+<div class="bar"><output id="point">Hover to inspect · Click to select</output></div>
+<p><small>Box approximation · teal clip · dashed bounds · amber damage</small></p>
+<div id="stats"></div></section>
+<section><nav id="tabs"></nav><pre id="info"></pre></section></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), map=$("map"), ctx=map.getContext("2d");
+let data, frame, selected, nodes, buttons, mode="Node";
+const sample=/*FRAMES*/[];
+function show(){
+ const info={Node:{...nodes.get(selected),paint:frame.draw.findIndex(d=>d.id===selected),
+   geometry:frame.draw.find(d=>d.id===selected)??null},
+ Frame:{...frame.frame,notices:frame.notices,damage:frame.damage,regions:frame.regions,resources:frame.resources},
+ Events:{pointerCaptures:frame.pointerCaptures,focus:frame.focus,hover:frame.hover,capture:frame.capture,popup:frame.popup,events:frame.events},
+ Paint:frame.draw};
+ $("info").textContent=JSON.stringify(info[mode],null,2);
+ for(const b of $("tabs").children)b.setAttribute("aria-pressed",b.textContent===mode);
+}
+function paint(id){
+ const [w,h]=frame.size;
+ ctx.setTransform(map.width/w,0,0,map.height/h,0,0);ctx.clearRect(0,0,w,h);
+ function box([l,t,r,b],color,fill){
+   ctx.strokeStyle=color;ctx.fillStyle=fill;ctx.fillRect(l,t,r-l,b-t);ctx.strokeRect(l,t,r-l,b-t);
+ }
+ ctx.lineWidth=w/map.width;
+ for(const d of frame.draw)box(d.clip,"#92a9bf","#a6bdd32b");
+ if($("damage").checked)for(const rect of frame.regions)box(rect,"#d98b12","#ffbd313d");
+ const hit=frame.draw.find(d=>d.id===id);
+ if(hit){
+   ctx.lineWidth*=3;box(hit.clip,"#00847c","#00bcad30");
+   ctx.setLineDash([5,4]);ctx.lineWidth/=2;box(hit.bounds,"#162e59","transparent");ctx.setLineDash([]);
+ }
+}
+function select(id){
+ buttons.get(selected)?.setAttribute("aria-pressed",false);
+ selected=id;buttons.get(id)?.setAttribute("aria-pressed",true);paint(id);show();
+}
+function load(){
+ frame=data[$("frame").selectedIndex];nodes=new Map(frame.nodes.map(n=>[n.id,n]));
+ $("count").textContent="Scene · "+nodes.size;
+ $("size").textContent=frame.size.join(" × ")+" @ "+frame.scale+"×";
+ map.height=Math.max(1,Math.min(2400,Math.round(map.width*frame.size[1]/frame.size[0])));
+ const t=frame.frame.timingNs;
+ const ms=value=>value==null?"—":(value/1e6).toFixed(3)+" ms";
+ $("stats").textContent=frame.draw.length+" draws · "+frame.frame.painted+" painted · "+frame.events.length+" retained events";
+ const timing=document.createElement("p");
+ timing.textContent="Layout "+ms(t?.layout)+" · Paint "+ms(t?.paint)+" · Present "+ms(frame.frame.presentNs);
+ $("stats").append(timing);
+ const children=new Map();buttons=new Map();$("tree").replaceChildren();
+ for(const [i,n] of frame.nodes.entries()){
+   const b=document.createElement("button");b.textContent=(i+1)+"  "+n.kind+" "+(n.role??"");b.title=n.id;
+   b.style.paddingLeft=8+Math.min(n.depth,40)*13+"px";b.onclick=()=>select(n.id);
+   buttons.set(n.id,b);const parent=children.get(n.parent)??$("tree");
+   const group=document.createElement("div");parent.append(b,group);children.set(n.id,group);
+ }
+ select(nodes.has(selected)?selected:frame.capture??frame.focus??frame.nodes[0].id);
+}
+function openFrames(input){
+ const list=Array.isArray(input)?input:[input];
+ if(!list.length||!list.every(f=>f?.version===1&&f.size?.length===2&&f.size.every(x=>x>0&&Number.isFinite(x))
+   &&f.nodes?.length&&f.nodes.every(n=>typeof n.id==="string")&&Array.isArray(f.events)&&f.frame
+   &&Array.isArray(f.regions)&&Array.isArray(f.draw)&&f.draw.every(d=>d.clip?.length===4&&d.bounds?.length===4)))
+   throw Error("Expected a Ruvis Inspector v1 frame or array.");
+ data=list;$("frame").replaceChildren(...list.map((_,i)=>new Option(String(i+1))));load();
+}
+for(const name of ["Node","Frame","Events","Paint"]){
+ const b=document.createElement("button");b.textContent=name;b.onclick=()=>{mode=name;show()};$("tabs").append(b);
+}
+function locate(e){
+ const r=map.getBoundingClientRect(),x=Math.floor((e.clientX-r.left)*frame.size[0]/r.width),
+ y=Math.floor((e.clientY-r.top)*frame.size[1]/r.height);
+ const hit=frame.draw.findLast(({clip:[l,t,a,b]})=>x>=l&&x<a&&y>=t&&y<b);
+ $("point").textContent=x+", "+y+" px · "+(hit?.id??"—");return hit?.id;
+}
+map.onmousemove=e=>paint(locate(e));map.onmouseleave=()=>paint(selected);
+map.onclick=e=>{const id=locate(e);if(id)select(id)};
+$("frame").onchange=load;$("damage").onchange=()=>paint(selected);
+$("file").onchange=async e=>{
+ try{openFrames(JSON.parse(await e.target.files[0].text()));$("error").textContent=""}
+ catch(err){$("error").textContent=err.message}
+};
+if(sample.length)openFrames(sample);
+</script></html>
