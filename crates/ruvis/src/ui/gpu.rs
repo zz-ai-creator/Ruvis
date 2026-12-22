@@ -1383,6 +1383,10 @@ impl Graphics {
             && matches!(n.visual, Visual::Panel(..) | Visual::Empty)
             && n.editor.as_ref().is_some_and(|e| {
                 !e.subpixel
+                    // Selection and preedit can overlap antialiased ink. Preserve
+                    // the software layer's single quantization before compositing.
+                    && e.selected().is_empty()
+                    && !e.composing()
                     && !e.is_password()
                     && e.resize == ResizeMode::None
                     && e.font().0 * s.scale <= 128.
