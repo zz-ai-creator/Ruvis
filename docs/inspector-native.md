@@ -1,6 +1,6 @@
 # Native Inspector and framework providers
 
-[中文](inspector-native.zh-CN.md) · [Live protocol](inspector-live.md) · [Analysis](inspector-depth.md)
+[中文](inspector-native.zh-CN.md) · [Live protocol](inspector-live.md) · [Analysis](inspector-depth.md) · [Inspector developer tools and performance analysis](inspector-analysis.md)
 
 ## Architecture and implementation sequence
 

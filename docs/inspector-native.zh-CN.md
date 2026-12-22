@@ -1,6 +1,6 @@
 # Ruvis 原生 Inspector 与框架调试扩展
 
-[English](inspector-native.md) · [实时协议](inspector-live.zh-CN.md) · [深度诊断](inspector-depth.zh-CN.md)
+[English](inspector-native.md) · [实时协议](inspector-live.zh-CN.md) · [深度诊断](inspector-depth.zh-CN.md) · [Inspector 开发工具与性能分析](inspector-analysis.zh-CN.md)
 
 ## 架构与实施顺序
 
@@ -15,7 +15,7 @@
 |P2-7|帧、内存、事件分析|显示真实样本、保留空值|
 |P2-8|独立构建、自动化与宿主联验|原生应用、框架应用、多窗口与退出|
 
-应用继续拥有逻辑树和源信息，Ruvis 只提供原生句柄和可选的 JSON 扩展。独立工具通过本机授权连接读取数据。业务编辑、脚本执行和远程文件访问不属于调试协议。
+显式编辑授权与录制见[性能分析指南](inspector-analysis.zh-CN.md)。应用继续拥有逻辑树和源信息，Ruvis 只提供原生句柄和可选的 JSON 扩展。独立工具通过本机授权连接读取数据。业务编辑、脚本执行和远程文件访问不属于调试协议。
 
 ## 本地运行
 

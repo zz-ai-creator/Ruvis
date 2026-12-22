@@ -1,4 +1,5 @@
 """Windows real-window protocol check. Pass native client, demo executable and optionally --gles."""
+import ctypes
 import json
 from pathlib import Path
 import subprocess as sp
@@ -9,6 +10,15 @@ import time
 from test_live_inspector import user, wait, window
 
 
+def demo_window(pid):
+    hwnd = window(pid)
+    if not hwnd:
+        return None
+    title = ctypes.create_unicode_buffer(128)
+    user.GetWindowTextW(hwnd, title, len(title))
+    return hwnd if title.value == "Ruvis Live Probe" else None
+
+
 def run(client, demo, backend, directory, write):
     args = [demo, "--framework", *backend]
     if write:
@@ -16,7 +26,7 @@ def run(client, demo, backend, directory, write):
     with sp.Popen(args, stdout=sp.PIPE, encoding="utf-8") as app:
         try:
             key = app.stdout.readline()
-            hwnd = wait(lambda: window(app.pid))
+            hwnd = wait(lambda: demo_window(app.pid))
             def cli(*args):
                 return sp.run([client, *args], input=key, encoding="utf-8", stdout=sp.PIPE,
                               timeout=30, check=True).stdout
@@ -77,8 +87,13 @@ def run(client, demo, backend, directory, write):
                 image = directory / f"{write}-{page}.png"
                 cli("--open", trace, "--sample", "1", "--page", page, "--save", image)
                 assert image.read_bytes().startswith(b"\x89PNG")
-            user.PostMessageW(hwnd, 16, 0, 0)
-            assert app.wait(10) == 0
+            assert demo_window(app.pid) == hwnd
+            assert user.PostMessageW(hwnd, 16, 0, 0)
+            try:
+                assert app.wait(10) == 0
+            except sp.TimeoutExpired:
+                print("WM_CLOSE timeout, HWND alive", bool(user.IsWindow(hwnd)))
+                raise
         finally:
             if app.poll() is None:
                 app.kill()

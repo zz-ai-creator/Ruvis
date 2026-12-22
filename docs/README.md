@@ -12,6 +12,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Live Inspector and debugging protocol](inspector-live.md)
 - [Inspector analysis and automation](inspector-depth.md)
 - [Native Inspector and framework providers](inspector-native.md)
+- [Inspector developer tools and performance analysis](inspector-analysis.md)
 - [Application infrastructure](application.md)
 - [Document and graphics authoring](authoring.md)
 - [Embedding and capability discovery](integration.md)
