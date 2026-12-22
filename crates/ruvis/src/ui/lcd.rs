@@ -99,6 +99,7 @@ pub(super) struct Layer {
     pub width: Option<f32>,
     pub offset: [f32; 2],
     pub(super) opacity: u8,
+    pub(super) grayscale: bool,
     samples: Vec<(i32, i32, [u8; 3])>,
     colors: Vec<(usize, u32)>,
     rules: Vec<([i32; 4], [u8; 4])>,
@@ -280,19 +281,23 @@ impl Layer {
         fonts: &mut paint::Fonts,
         scale: f32,
         width: Option<f32>,
-        color: u32,
+        grayscale: bool,
         offset: [f32; 2],
         accent: u32,
     ) -> Option<Self> {
         if n.runs.iter().any(|r| paint::alpha(r.ink) != 255) {
             return None;
         }
+        let Visual::Text(_, _, _, ink) = &n.visual else {
+            return None;
+        };
+        let color = paint::solid(*ink, accent);
         let buffer = n.label_buffer(fonts, scale, width);
         Self::shape(
             None,
             fonts,
             &buffer,
-            n.gray_foreground,
+            grayscale,
             scale,
             accent,
             |row, y| {
@@ -394,6 +399,7 @@ impl Layer {
         }
         Some(Self {
             width: None,
+            grayscale,
             opacity: 255,
             samples,
             colors,
@@ -539,6 +545,7 @@ fn layer_reports_only_writes_inside_damage() {
     let mut layer = Layer {
         width: None,
         offset: [0.; 2],
+        grayscale: false,
         opacity: 255,
         samples: vec![(-1, 0, [255; 3])],
         colors: vec![(0, 0)],

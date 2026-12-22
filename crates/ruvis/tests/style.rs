@@ -808,3 +808,43 @@ fn translucent_border_integrates_the_inner_padding_arc() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn text_coverage_tracks_nested_group_opacity() {
+    for scale in [1, 2] {
+        let mut scene = Scene::new(160 * scale, 64 * scale, scale as f32).unwrap();
+        let group = scene
+            .append(
+                scene.root(),
+                at(0., 0., 150., 48.),
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        let label = scene
+            .append(
+                group,
+                at(0., 0., 130., 36.),
+                Visual::Text("Example".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        let stripes = |scene: &mut Scene| {
+            scene.render().unwrap();
+            assert!(scene.pixels().iter().any(|p| p & 255 < 240));
+            scene
+                .pixels()
+                .iter()
+                .filter(|&&p| p & 255 != (p >> 16) & 255)
+                .count()
+        };
+        let original = stripes(&mut scene);
+        assert!(original > 0);
+        scene.set_opacity(group, 0.7).unwrap();
+        assert_eq!(stripes(&mut scene), 0);
+        scene.set_opacity(label, 0.8).unwrap();
+        scene.set_opacity(group, 1.).unwrap();
+        assert_eq!(stripes(&mut scene), 0);
+        scene.set_opacity(label, 1.).unwrap();
+        assert_eq!(stripes(&mut scene), original);
+    }
+}

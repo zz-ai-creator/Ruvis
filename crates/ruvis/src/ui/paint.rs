@@ -3110,19 +3110,25 @@ impl Scene {
             {
                 let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
                 let width = n.label_width(self.scale);
-                let color = solid(*ink, self.accent);
+                // LCD masks require an opaque destination. A fractional
+                // opacity group composites its text against a later backdrop.
+                let grayscale = n.gray_foreground
+                    || groups.iter().any(|g| {
+                        g.backdrop
+                            .as_ref()
+                            .is_some_and(|(_, _, opacity)| *opacity < 1.)
+                    });
                 // Retain the unsnapped text origin relative to the raster box.
                 let offset = n.lcd_offset(self.scale);
-                if n.lcd_layer
-                    .as_ref()
-                    .is_none_or(|cache| cache.width != width || cache.offset != offset)
-                {
+                if n.lcd_layer.as_ref().is_none_or(|cache| {
+                    cache.grayscale != grayscale || cache.width != width || cache.offset != offset
+                }) {
                     let layer = lcd::Layer::build(
                         n,
                         &mut self.fonts,
                         self.scale,
                         width,
-                        color,
+                        grayscale,
                         offset,
                         self.accent,
                     );
