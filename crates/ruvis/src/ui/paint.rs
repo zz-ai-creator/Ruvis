@@ -1777,10 +1777,15 @@ impl Scene {
             // At LCD-preferred scales a vector viewport splits the paint
             // stream. Later opaque positioned backings can rasterize text
             // independently. An overlapping foreground joins its backing.
-            let mut splits = HashSet::new();
-            let mut foreground = HashSet::new();
-            let mut vectors = HashMap::new();
-            let mut labels = Vec::new();
+            #[derive(Default)]
+            struct Backing {
+                labels: Vec<Handle>,
+                leading: bool,
+                vector: Option<Rect>,
+                overlap: bool,
+            }
+            let mut streams: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+            let mut backings: HashMap<NodeId, Backing> = HashMap::new();
             for cmd in &self.list {
                 let n = &self.nodes[&cmd.node.1];
                 let text = matches!(n.visual, Visual::Text(..)) || n.has_editor();
@@ -1800,27 +1805,27 @@ impl Scene {
                     if self.compositing_hints.contains(&Handle(self.id, id)) {
                         if text {
                             next.insert(cmd.node);
-                            if let Some(bg) = backing {
-                                labels.push((cmd.node, bg));
-                            }
                         }
-                        if split {
-                            if let Some(bg) = backing {
-                                if bg == cmd.node.1 && splits.contains(&id) {
-                                    foreground.insert(bg);
-                                }
-                                if vector {
-                                    vectors.insert(bg, cmd.bounds);
-                                } else if n.positioned_paint
-                                    && vectors
-                                        .get(&bg)
-                                        .is_some_and(|r| r.intersection(cmd.bounds).is_some())
-                                {
-                                    foreground.insert(bg);
-                                }
+                        if let Some(bg) = backing {
+                            let chunk = backings.entry(bg).or_insert_with(|| {
+                                streams.entry(id).or_default().push(bg);
+                                Backing::default()
+                            });
+                            if text {
+                                chunk.labels.push(cmd.node);
                             }
                             if vector {
-                                splits.insert(id);
+                                chunk.leading |= chunk.labels.is_empty();
+                                chunk.vector = Some(cmd.bounds);
+                            } else if n.positioned_paint
+                                && bg != cmd.node.1
+                                && !chunk.labels.is_empty()
+                            {
+                                let backing_rect = chunk
+                                    .vector
+                                    .or_else(|| self.nodes[&bg].draw.map(|d| d.bounds));
+                                chunk.overlap |= backing_rect
+                                    .is_some_and(|r| r.intersection(cmd.bounds).is_some());
                             }
                         }
                         break;
@@ -1838,9 +1843,37 @@ impl Scene {
                     key = self.layout.parent(id);
                 }
             }
-            for (label, bg) in labels {
-                if foreground.contains(&bg) {
-                    next.remove(&label);
+            for stream in streams.values() {
+                let Some(first) = stream.iter().position(|k| backings[k].vector.is_some()) else {
+                    continue;
+                };
+                // A vector before the first glyph separates it from its opaque
+                // backing. Retain an already opaque leading run independently.
+                let mut opaque = backings[&stream[first]].leading;
+                let mut split_seen = false;
+                let mut prior_text = false;
+                for key in stream {
+                    let chunk = &backings[key];
+                    split_seen |= chunk.vector.is_some();
+                    if chunk.leading {
+                        opaque = false;
+                    } else {
+                        if chunk.overlap && split_seen {
+                            opaque = true;
+                        }
+                        if opaque {
+                            for label in &chunk.labels {
+                                next.remove(label);
+                            }
+                        }
+                    }
+                    if chunk.vector.is_some() {
+                        // A trailing viewport ends a backed text run. A leading
+                        // viewport leaves transparent foreground until an
+                        // overlapping paint separates it from earlier text.
+                        opaque = !chunk.leading || (chunk.overlap && prior_text);
+                    }
+                    prior_text |= !chunk.labels.is_empty();
                 }
             }
         }
