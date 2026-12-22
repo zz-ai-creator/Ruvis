@@ -1686,3 +1686,37 @@ fn angle_frames() -> impl FnMut(&mut Scene) {
         println!("{}", stats.gpu_renderer.unwrap());
     }
 }
+#[test]
+fn rounded_border_covers_inset_rings_without_background_bleed() {
+    let mut s = Scene::new(64, 24, 1.).unwrap();
+    let root = s
+        .append(s.root(), at(0., 0., 64., 24.), panel(0xffffff))
+        .unwrap();
+    let mut style = at(0., 0., 64., 24.);
+    style.border = Rect::length(1.);
+    let h = s.append(root, style, panel(0x0f6cbd)).unwrap();
+    let black = Ink::Rgb(0);
+    s.set_decoration(
+        h,
+        Decoration {
+            border: Some(black),
+            radii: [100.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_inset_shadows(h, &[(1., black), (2., Ink::Rgb(0xffffff))])
+        .unwrap();
+    s.render().unwrap();
+    // Chrome reference red channel across the silhouette and padding clip.
+    for (x, y, red) in [
+        (7, 0, 217),
+        (8, 0, 133),
+        (9, 1, 42),
+        (11, 1, 15),
+        (7, 2, 27),
+    ] {
+        let actual = ((s.pixels()[64 * y + x] >> 16) & 255) as u8;
+        assert!(actual.abs_diff(red) <= 2, "{x},{y}: {actual}");
+    }
+}

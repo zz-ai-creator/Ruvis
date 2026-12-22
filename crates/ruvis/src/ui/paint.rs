@@ -2463,10 +2463,39 @@ impl Scene {
                     stats.painted += 1;
                     continue;
                 }
+                // Avoid double coverage at the silhouette by ending the fill
+                // on the centerline of the opaque stroke.
+                let concentric = !button
+                    && !bevel
+                    && !single
+                    && !transformed
+                    && stroke >= 1.
+                    && widths == [stroke; 4]
+                    && radii == [radii[0]; 4]
+                    && radii[0] >= stroke
+                    && n.gradient.is_none()
+                    && n.border_colors.map_or_else(
+                        || n.decoration.border.is_some_and(|c| alpha(c) == 255),
+                        |cs| cs.iter().all(|c| alpha(*c) == 255),
+                    );
+                // Composite concentric inset rings before the border.
+                let rings = concentric
+                    && !n.inset_shadows.is_empty()
+                    && n.inset_shadows.iter().all(|s| {
+                        s.x == 0.
+                            && s.y == 0.
+                            && s.blur == 0.
+                            && s.spread >= 0.
+                            && s.spread * self.scale + stroke <= radii[0]
+                    });
+                if rings {
+                    inset = None;
+                }
                 // For a solid box with concentric edges, every pixel between
                 // the two corner bands has the same coverage on a scanline.
                 // Use the original edge equations for fractional strokes.
-                let band = if !transformed
+                let band = if !rings
+                    && !transformed
                     && !single
                     && alpha(ink) == 255
                     && n.gradient.is_none()
@@ -2583,7 +2612,9 @@ impl Scene {
                         }
                         let d = distance(local, radii, p.x, p.y);
                         let dst = &mut self.pixels[y as usize * stride + x as usize];
-                        let cover = if stroke == 0. {
+                        let cover = if concentric {
+                            coverage::edge(d + stroke * 0.5)
+                        } else if stroke == 0. {
                             coverage::path_cover(
                                 local.edges().map(|v| v as f32),
                                 radii,
@@ -2633,6 +2664,38 @@ impl Scene {
                             }
                         } else {
                             blend(dst, ink, self.accent, cover);
+                        }
+                        if rings {
+                            // The rounded padding clip uses the implicit circle gradient over a fragment quad.
+                            let [x0, y0, x1, y1] = local.edges();
+                            let radius = radii[0];
+                            let axis = |v: f32, l: i32, r: i32| {
+                                (v - (r as f32 - radius)).max(0.)
+                                    + (v - (l as f32 + radius)).min(0.)
+                            };
+                            let dx = axis(p.x, x0, x1);
+                            let dy = axis(p.y, y0, y1);
+                            let derivative = |v: f32, z: f32| {
+                                (2. * v + if z.floor() as i32 & 1 == 0 { 1. } else { -1. }).abs()
+                            };
+                            let gradient = derivative(dx, p.x) + derivative(dy, p.y);
+                            let outer = if dx != 0. && dy != 0. && gradient > 0. {
+                                let r = radius - stroke;
+                                coverage::edge((dx * dx + dy * dy - r * r) / gradient)
+                            } else {
+                                coverage::edge(d + stroke)
+                            };
+                            for shadow in n.inset_shadows.iter().rev() {
+                                let inside =
+                                    coverage::edge(d + stroke + shadow.spread * self.scale);
+                                if outer > inside {
+                                    blend_single(
+                                        dst,
+                                        premultiplied(shadow.color, accent, 1.),
+                                        outer - inside,
+                                    );
+                                }
+                            }
                         }
                         let edge = if d.abs() < 1. || (d + stroke).abs() < 1. {
                             ring.as_ref().and_then(|ring| ring.sample(p.x, p.y))
