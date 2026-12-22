@@ -1979,18 +1979,44 @@ impl Scene {
             Vec::new()
         };
         // Preserve allocation-free traversal for the default stacking order.
-        let sorted = (self.nodes[&key].ordered_children != 0).then(|| {
-            let mut children = self.layout.children(key).unwrap();
-            children.sort_by_key(|id| self.nodes[id].z_index);
+        let count = self.layout.child_count(key);
+        let start = self.navigation.len();
+        let mut ranges = Vec::new();
+        let order = (self.nodes[&key].ordered_children != 0 && count > 1).then(|| {
+            let mut children: Vec<_> = self
+                .layout
+                .children(key)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+                .collect();
+            children.sort_by_key(|&(_, id)| self.nodes[&id].z_index);
+            ranges.resize(count, start..start);
             children
         });
-        for i in 0..self.layout.child_count(key) {
-            let child = sorted
-                .as_ref()
-                .map_or_else(|| self.layout.child_at_index(key, i).unwrap(), |v| v[i]);
+        for i in 0..count {
+            let (source, child) = order.as_ref().map_or_else(
+                || (i, self.layout.child_at_index(key, i).unwrap()),
+                |v| v[i],
+            );
             if !overlays.contains(&child) && !self.top_layers.contains(&Handle(self.id, child)) {
+                let before = self.navigation.len();
                 clipped &= self.collect(child, x, y, child_clip);
+                if order.is_some() {
+                    ranges[source] = before..self.navigation.len();
+                }
             }
+        }
+        // A stacking change must not move the next Tab stop. Preserve each
+        // child's own filtered navigation sequence, including zero-area nodes.
+        if order.is_some() {
+            let tail = self.navigation.len();
+            self.navigation.reserve(tail - start);
+            for range in ranges {
+                self.navigation.extend_from_within(range);
+            }
+            self.navigation.copy_within(tail.., start);
+            self.navigation.truncate(tail);
         }
         for child in overlays {
             if self.top_layers.contains(&Handle(self.id, child)) {

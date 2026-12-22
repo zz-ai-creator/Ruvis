@@ -1029,7 +1029,7 @@ impl Scene {
         self.input.modality
     }
 
-    /// Focus the first enabled sequential descendant in display order.
+    /// Focus the first enabled sequential descendant in tree order.
     /// Returns None without changing focus when no candidate is available.
     pub fn focus_first_descendant(&mut self, root: Handle) -> Result<Option<Handle>, Error> {
         self.check(root)?;

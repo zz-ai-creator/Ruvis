@@ -848,3 +848,31 @@ fn text_coverage_tracks_nested_group_opacity() {
         assert_eq!(stripes(&mut scene), original);
     }
 }
+
+#[test]
+fn tab_order_survives_raising_focused_subtree() {
+    let mut s = Scene::new(80, 40, 1.).unwrap();
+    let group = s.append(s.root(), at(0., 0., 40., 40.), panel()).unwrap();
+    let a = s.append(group, at(0., 0., 40., 40.), panel()).unwrap();
+    let b = s.append(s.root(), at(0., 0., 40., 40.), panel()).unwrap();
+    let c = s.append(s.root(), at(40., 0., 40., 40.), panel()).unwrap();
+    for h in [a, b, c] {
+        s.control(h, "Entry", Role::Button).unwrap();
+    }
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(a));
+    s.set_z_index(group, 1).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(10, 10), Some(a));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(b));
+    s.set_z_index(group, 0).unwrap();
+    s.set_z_index(b, 1).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(10, 10), Some(b));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(c));
+    s.dispatch(Input::Tab(true));
+    assert_eq!(s.focused(), Some(b));
+}
