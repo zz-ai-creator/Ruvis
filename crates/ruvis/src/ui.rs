@@ -1242,7 +1242,9 @@ impl Scene {
                     {
                         n.runs.clear();
                         if let Some(shape) = &mut n.typography {
-                            std::rc::Rc::make_mut(shape).spans.clear();
+                            let style = std::rc::Rc::make_mut(shape);
+                            style.spans.clear();
+                            style.per_run.clear();
                         }
                     }
                     let previous_fringe = n.vector_fringe();

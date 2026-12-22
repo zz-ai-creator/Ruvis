@@ -239,3 +239,21 @@ fn curves_holes_and_degenerate_inputs() {
     assert!(Region::new(Vec::new()).unwrap().path().is_none());
     assert!(Region::new(vec![vec![[f32::NAN, 0.]; 3]]).is_err());
 }
+
+#[test]
+fn bounded_document_repaint() {
+    let mut d = Document::new(&"abc\n".repeat(100000));
+    assert_eq!(
+        d.layout_window(100..110, 120., 2).unwrap(),
+        (98..112).collect::<Vec<_>>()
+    );
+    assert_eq!(d.cached_text(), (14, 42));
+    assert_eq!(d.layout_window(101..111, 120., 2).unwrap(), [112]);
+    let at = Position(104, 1);
+    d.replace(at..at, "xyz", Format::default()).unwrap();
+    assert_eq!(d.layout_window(101..111, 120., 2).unwrap(), [104]);
+    assert_eq!(d.cached_text(), (14, 45));
+    assert!(d.layout_window(101..111, 120., 2).unwrap().is_empty());
+    d.layout_window(0..0, 120., 2).unwrap();
+    assert_eq!(d.cached_text(), (0, 0));
+}

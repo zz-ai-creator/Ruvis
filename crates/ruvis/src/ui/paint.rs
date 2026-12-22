@@ -2870,6 +2870,7 @@ impl Fonts {
             .collect();
         e.stops.clear();
         e.cells.clear();
+        e.row_offsets.clear();
         let expose = !e.is_password() && !e.composing();
         let selected = |start: usize, end: usize| {
             focused && !selection.is_empty() && selection.start < end && start < selection.end
@@ -2878,6 +2879,10 @@ impl Fonts {
         let mut marks = Vec::new();
         for run in buf.layout_runs() {
             let base = starts[run.line_i];
+            if expose {
+                e.row_offsets
+                    .push(base + run.clusters.iter().map(|c| c.start).min().unwrap_or(0));
+            }
             let y = run.line_top;
             if run.clusters.is_empty() {
                 e.stops.push((
@@ -2935,6 +2940,15 @@ impl Fonts {
                 }
             }
         }
+        #[cfg(feature = "accessibility")]
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(1);
+            e.extra_rows
+                .resize_with(e.row_offsets.len().saturating_sub(1), || {
+                    (3u64 << 62) | NEXT.fetch_add(1, Ordering::Relaxed) as u64
+                });
+        }
         e.stops
             .sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)));
         // Multiple font runs can contribute glyphs to the same grapheme.
@@ -2943,7 +2957,14 @@ impl Fonts {
             .map(|(i, _)| i)
             .chain([text.len()])
             .collect();
+        // At soft wraps prefer the downstream line for the insertion point.
+        if e.multi {
+            e.stops.reverse();
+        }
         e.stops.retain(|v| boundaries.remove(&v.0));
+        if e.multi {
+            e.stops.reverse();
+        }
         let pos = cursor.unwrap_or(pre.end);
         let (_, cx, cy) = e
             .stops

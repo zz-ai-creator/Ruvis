@@ -58,6 +58,14 @@ pub struct RunStyle {
     pub overline: bool,
 }
 impl Scene {
+    /// Supply a language tag for shaping and fallback. None restores automatic selection.
+    pub fn set_text_language(&mut self, h: Handle, tag: Option<&str>) -> Result<(), Error> {
+        let language = tag
+            .map(parley::style::Language::parse)
+            .transpose()
+            .map_err(|_| Error::Invalid)?;
+        self.update_shaping(h, |s| s.language = language)
+    }
     /// Set spacing and line breaking for a label or editor.
     pub fn set_paragraph_style(&mut self, h: Handle, value: ParagraphStyle) -> Result<(), Error> {
         if !value.word_spacing.is_finite() {
@@ -81,6 +89,8 @@ impl Scene {
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Shaping {
     pub paragraph: Option<ParagraphStyle>,
+    pub language: Option<parley::style::Language>,
+    pub per_run: Vec<Typography>,
     pub spans: Vec<RunStyle>,
     pub typography: Typography,
     pub tab: Option<TabSize>,
@@ -474,6 +484,22 @@ impl Scene {
     /// Set uniform text shaping options. The default restores font defaults.
     pub fn set_typography(&mut self, h: Handle, value: Typography) -> Result<(), Error> {
         self.check(h)?;
+        Self::validate_type(&value)?;
+        self.update_shaping(h, |s| s.typography = value)
+    }
+    /// Fully resolved shaping properties per source run, including empty runs.
+    /// Empty input restores paragraph defaults.
+    pub fn set_run_typography(&mut self, h: Handle, values: Vec<Typography>) -> Result<(), Error> {
+        self.check(h)?;
+        if !values.is_empty() && self.nodes[&h.1].runs.len() != values.len() {
+            return Err(Error::Invalid);
+        }
+        for v in &values {
+            Self::validate_type(v)?;
+        }
+        self.update_shaping(h, |s| s.per_run = values)
+    }
+    fn validate_type(value: &Typography) -> Result<(), Error> {
         let valid = |tag: &[u8; 4]| tag.iter().all(|b| (32..=126).contains(b));
         if !value.letter_spacing.is_finite()
             || value.features.iter().any(|(t, _)| !valid(t))
@@ -484,7 +510,7 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
-        self.update_shaping(h, |s| s.typography = value)
+        Ok(())
     }
     /// Set preserved tab stops. None restores the font engine default.
     pub fn set_tab_size(&mut self, h: Handle, value: Option<TabSize>) -> Result<(), Error> {

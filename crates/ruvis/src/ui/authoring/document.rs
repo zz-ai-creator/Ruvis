@@ -226,6 +226,37 @@ impl Document {
         }
         Ok(())
     }
+    /// Retain up to this many neighbouring paragraphs on each side of the viewport.
+    /// Returns rebuilt row indices, suitable for invalidating paragraph tiles.
+    pub fn layout_window(
+        &mut self,
+        visible: Range<usize>,
+        width: f32,
+        overscan: usize,
+    ) -> Result<Vec<usize>, Error> {
+        if visible.start > visible.end || visible.end > self.rows.len() {
+            return Err(Error::Invalid);
+        }
+        let keep = if visible.is_empty() {
+            visible
+        } else {
+            visible.start.saturating_sub(overscan)
+                ..visible.end.saturating_add(overscan).min(self.rows.len())
+        };
+        let changed = keep
+            .clone()
+            .filter(|&i| self.rows[i].cache.as_ref().is_none_or(|c| c.0 != width))
+            .collect();
+        self.layout(keep, width)?;
+        Ok(changed)
+    }
+    /// Number of retained shapes and the UTF-8 source bytes they cover, excluding font resources.
+    pub fn cached_text(&self) -> (usize, usize) {
+        self.rows[self.window.clone()]
+            .iter()
+            .filter(|p| p.cache.is_some())
+            .fold((0, 0), |(n, b), p| (n + 1, b + p.text.len()))
+    }
     /// Shape visible paragraphs, returning the number rebuilt at this width.
     pub fn layout(&mut self, visible: Range<usize>, width: f32) -> Result<usize, Error> {
         if visible.start > visible.end

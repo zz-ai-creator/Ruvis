@@ -517,6 +517,7 @@ impl FontSystem {
             use parley::setting::{FontFeature, FontVariation, Tag};
             let mut axes = Vec::new();
             if let Some(t) = typography {
+                b.push_default(StyleProperty::Locale(t.language));
                 let p = t.paragraph.unwrap_or_default();
                 b.push_default(StyleProperty::WordSpacing(p.word_spacing * scale));
                 b.push_default(StyleProperty::WordBreak(p.word_break));
@@ -577,6 +578,33 @@ impl FontSystem {
                 if let Some(stack) = families.get(i).filter(|v| !v.is_empty()) {
                     b.push(
                         StyleProperty::FontFamily(parley::FontFamily::from(stack.as_str())),
+                        start..end,
+                    );
+                }
+                if let Some(t) = typography.and_then(|s| s.per_run.get(i)) {
+                    b.push(
+                        StyleProperty::LetterSpacing(t.letter_spacing * scale),
+                        start..end,
+                    );
+                    let features = t
+                        .features
+                        .iter()
+                        .map(|(tag, v)| FontFeature::new(Tag::new(tag), *v))
+                        .collect::<Vec<_>>();
+                    b.push(
+                        StyleProperty::FontFeatures(parley::FontFeatures::List(features.into())),
+                        start..end,
+                    );
+                    let mut vars = t
+                        .variations
+                        .iter()
+                        .map(|(tag, v)| FontVariation::new(Tag::new(tag), *v))
+                        .collect::<Vec<_>>();
+                    if self.optical_sizing && !vars.iter().any(|v| v.tag == Tag::new(b"opsz")) {
+                        vars.push(FontVariation::new(Tag::new(b"opsz"), span.size));
+                    }
+                    b.push(
+                        StyleProperty::FontVariations(parley::FontVariations::List(vars.into())),
                         start..end,
                     );
                 }
@@ -1160,6 +1188,9 @@ impl GlyphCache {
             };
             if c.a() != 0 {
                 let a = ((u16::from(c.a()) * u16::from(color.a()) + 127) / 255) as u8;
+                if a == 0 {
+                    continue;
+                }
                 paint(
                     p.left + (i % stride) as i32,
                     (i / stride) as i32 - p.top,

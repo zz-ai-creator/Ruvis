@@ -147,6 +147,7 @@ pub struct Editor {
     font: Option<(f32, u16)>,
     pub(super) placeholder: Option<(String, Ink)>,
     read_only: bool,
+    no_selection: bool,
     password: bool,
     pub(super) subpixel: bool,
     #[cfg(windows)]
@@ -160,6 +161,9 @@ pub struct Editor {
     pub(super) multi: bool,
     pub(super) resize: ResizeMode,
     pub(super) user_size: resize::UserSize,
+    pub(crate) row_offsets: Vec<usize>,
+    #[cfg(feature = "accessibility")]
+    pub(crate) extra_rows: Vec<u64>,
     pub(super) cells: Vec<(usize, [f32; 3])>,
     pub(super) stops: Vec<(usize, f32, f32)>,
     pub(super) origin: [f32; 2],
@@ -225,6 +229,10 @@ impl Editor {
     /// Read-only editors remain focusable and selectable.
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+    /// Whether ranges may be selected. Caret motion remains available.
+    pub fn is_selectable(&self) -> bool {
+        !self.no_selection
     }
     pub(super) fn font(&self) -> (f32, u16) {
         self.font.unwrap_or((16., 400))
@@ -419,7 +427,7 @@ impl Editor {
             .last()
             .unwrap_or(0);
         self.typing = None;
-        self.state.mov(at, extend)
+        self.state.mov(at, extend && !self.no_selection)
     }
     fn replace(&mut self, range: Range<usize>, v: &str, next: Option<Typing>) {
         if range.is_empty() && v.is_empty() {
@@ -456,19 +464,20 @@ impl Editor {
     }
     fn blocks(&self, cmd: &Edit) -> bool {
         use Edit::*;
-        self.read_only
-            && matches!(
-                cmd,
-                Type(..)
-                    | Commit(..)
-                    | Paste(..)
-                    | Cut
-                    | Preedit(..)
-                    | Backspace
-                    | Delete
-                    | Undo
-                    | Redo
-            )
+        (self.no_selection && matches!(cmd, All | Cut))
+            || self.read_only
+                && matches!(
+                    cmd,
+                    Type(..)
+                        | Commit(..)
+                        | Paste(..)
+                        | Cut
+                        | Preedit(..)
+                        | Backspace
+                        | Delete
+                        | Undo
+                        | Redo
+                )
     }
     /// Apply one command. Preedit updates do not consume undo entries.
     pub fn apply(&mut self, cmd: Edit) {
@@ -492,6 +501,9 @@ impl Editor {
         if self.password || !self.navigate(&cmd) {
             self.apply_command(cmd);
         }
+        if self.no_selection {
+            self.state.anchor = self.state.pos;
+        }
         if before != (self.state.anchor, self.state.pos) {
             self.typing = None;
         }
@@ -506,6 +518,9 @@ impl Editor {
             }));
         }
         op(self);
+        if self.no_selection {
+            self.state.anchor = self.state.pos;
+        }
         if checkpoint
             && self
                 .pending
@@ -763,6 +778,30 @@ impl Scene {
         }
         Ok(())
     }
+    /// Disable ranges independently of focus and editing. Collapse at the active endpoint.
+    pub fn set_editor_selectable(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .and_then(|n| n.editor.as_mut())
+            .ok_or(Error::Invalid)?;
+        if e.is_selectable() != enabled {
+            e.no_selection = !enabled;
+            if !enabled {
+                if e.state.anchor != e.state.pos {
+                    e.composition = None;
+                }
+                e.state.anchor = e.state.pos;
+                if let Some(p) = &mut e.pending {
+                    p.state.anchor = p.state.pos;
+                }
+                e.typing = None;
+            }
+            self.refresh_field(h);
+        }
+        Ok(())
+    }
     /// Toggle read-only mode, retaining selection and history. Cancel stale preedit.
     pub fn set_editor_read_only(&mut self, h: Handle, read_only: bool) -> Result<(), Error> {
         self.check(h)?;
@@ -865,6 +904,7 @@ impl Scene {
         if let Some(n) = self.nodes.get_mut(&h.1) {
             if let Some(e) = n.editor.as_mut() {
                 e.cells.clear();
+                e.row_offsets.clear();
             }
             n.clear_layer();
             self.invalidate_control(Some(h));
@@ -884,7 +924,8 @@ impl Scene {
             .get_mut(&h.1)
             .and_then(|n| n.editor.as_mut())
             .ok_or(Error::Invalid)?;
-        if e.composing()
+        if (e.no_selection && anchor != caret)
+            || e.composing()
             || ![anchor, caret]
                 .into_iter()
                 .all(|i| selection::boundary(e.text(), i))
@@ -1059,9 +1100,45 @@ impl Scene {
         e.place(e.committed_offset(index), extend);
         self.refresh_field(h);
     }
+    /// Committed visual line ranges in UTF-8 bytes from the last paint.
+    /// Hard breaks belong to the preceding line. Suppressed during composition.
+    pub fn editor_lines(&self, h: Handle) -> Option<Vec<Range<usize>>> {
+        let e = self.editor(h)?;
+        if e.is_password()
+            || e.composing()
+            || e.row_offsets.is_empty()
+            || self.hidden(h)
+            || self.accessibility_hidden(h)
+            || !self.in_scope(h)
+        {
+            return None;
+        }
+        Some(
+            e.row_offsets
+                .iter()
+                .enumerate()
+                .map(|(i, &start)| {
+                    start..e.row_offsets.get(i + 1).copied().unwrap_or(e.text().len())
+                })
+                .collect(),
+        )
+    }
+    /// Return the visible portion of the candidate anchor in physical client coordinates.
+    pub fn ime_anchor(&self) -> Option<Rect> {
+        let h = self.focused()?;
+        let n = &self.nodes[&h.1];
+        let [x, y, height] = self.editor(h)?.caret;
+        let [l, t, _, _] = n.local?.edges();
+        composition::mapped(n.world, Rect::new(l + x, t + y, l + x + 1, t + y + height)?)?
+            .intersection(n.draw?.clip)
+    }
     /// Physical IME anchor of the focused editor after rendering.
     pub fn caret_area(&self) -> Option<[i32; 3]> {
         let h = self.focused()?;
+        if let Some(r) = self.ime_anchor() {
+            let [x, y, _, bottom] = r.edges();
+            return Some([x, y, bottom - y]);
+        }
         let [x, y, height] = self.editor(h)?.caret;
         let [l, t, r, b] = self.nodes[&h.1].draw?.clip.edges();
         let n = &self.nodes[&h.1];

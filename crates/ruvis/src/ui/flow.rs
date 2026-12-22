@@ -154,21 +154,27 @@ pub(super) fn fragments(runs: &[TextRun], source: &str, part: &str) -> Vec<TextR
 pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::Rc<Shaping>> {
     let mut s = n.typography.clone();
     if let Some(style) = &mut s
-        && !style.spans.is_empty()
+        && (!style.spans.is_empty() || !style.per_run.is_empty())
     {
         let offset = part.as_ptr() as usize - text.as_ptr() as usize;
         let mut pos = 0;
-        let spans = n
-            .runs
-            .iter()
-            .zip(&style.spans)
-            .filter_map(|(r, ext)| {
-                let start = pos;
-                pos += r.text.len();
-                (pos > offset && start < offset + part.len() && pos > start).then(|| ext.clone())
-            })
-            .collect();
-        std::rc::Rc::make_mut(style).spans = spans;
+        let style = std::rc::Rc::make_mut(style);
+        let mut dst = 0;
+        for (i, r) in n.runs.iter().enumerate() {
+            let start = pos;
+            pos += r.text.len();
+            if pos > offset && start < offset + part.len() && pos > start {
+                if !style.spans.is_empty() {
+                    style.spans.swap(dst, i);
+                }
+                if !style.per_run.is_empty() {
+                    style.per_run.swap(dst, i);
+                }
+                dst += 1;
+            }
+        }
+        style.spans.truncate(dst);
+        style.per_run.truncate(dst);
     }
     s
 }
@@ -197,6 +203,7 @@ impl Flow {
             exclusions: vec![],
             inline_style: None,
         };
+        let mut per_run = Vec::new();
         let mut spans = Vec::new();
         for (range, offset) in parts {
             if !f.offsets.is_empty() {
@@ -207,6 +214,7 @@ impl Flow {
                         ..*r
                     });
                     spans.push(RunStyle::default());
+                    per_run.push(Typography::default());
                 }
             }
             f.starts.push(range.start);
@@ -214,15 +222,21 @@ impl Flow {
             f.text.push_str(part);
             f.runs.extend(fragments(&n.runs, text, part));
             if let Some(style) = slice_styles(n, text, part) {
+                per_run.extend(style.per_run.iter().cloned());
                 spans.extend(style.spans.iter().cloned());
             }
             f.offsets.push(offset);
         }
         if let Some(s) = &n.typography
-            && !s.spans.is_empty()
+            && (!s.spans.is_empty() || !s.per_run.is_empty())
         {
             f.inline_style = Some(std::rc::Rc::new(Shaping {
-                spans,
+                spans: if s.spans.is_empty() { vec![] } else { spans },
+                per_run: if s.per_run.is_empty() {
+                    vec![]
+                } else {
+                    per_run
+                },
                 ..(**s).clone()
             }));
         }
@@ -305,15 +319,21 @@ impl Flow {
                     self.starts
                         .push(part.as_ptr() as usize - text.as_ptr() as usize);
                     if let Some(style) = slice_styles(node, text, part)
-                        && !style.spans.is_empty()
+                        && (!style.spans.is_empty() || !style.per_run.is_empty())
                     {
                         let shape = self.inline_style.get_or_insert_with(|| {
                             std::rc::Rc::new(Shaping {
                                 spans: Vec::new(),
+                                per_run: Vec::new(),
                                 ..(*style).clone()
                             })
                         });
-                        let dest = &mut std::rc::Rc::make_mut(shape).spans;
+                        let out = std::rc::Rc::make_mut(shape);
+                        if !style.per_run.is_empty() {
+                            out.per_run.resize(self.runs.len(), Typography::default());
+                            out.per_run.extend(style.per_run.iter().cloned());
+                        }
+                        let dest = &mut out.spans;
                         dest.resize(self.runs.len(), RunStyle::default());
                         dest.extend(style.spans.iter().cloned());
                     }

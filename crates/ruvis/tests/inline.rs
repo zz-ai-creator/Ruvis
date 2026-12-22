@@ -440,3 +440,105 @@ fn angle_inline_runs() {
         assert_eq!(count, 0);
     }
 }
+
+#[test]
+fn paragraph_runs_and_direction() {
+    let mut s = Scene::new(420, 220, 1.).unwrap();
+    let h = s
+        .append(s.root(), fixed(320., 100.), Visual::Empty)
+        .unwrap();
+    s.set_inline_context(h, Some(InlineStyle::default()))
+        .unwrap();
+    let a = s.append(h, fixed(24., 24.), Visual::Empty).unwrap();
+    let b = s.append(h, fixed(32., 24.), Visual::Empty).unwrap();
+    s.set_inline_direction(h, Some(InlineDirection::Rtl))
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(a).unwrap().unwrap()[0], 32.);
+    assert_eq!(s.layout_bounds(b).unwrap().unwrap()[0], 0.);
+    s.set_inline_direction(h, None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(a).unwrap().unwrap()[0], 0.);
+    let t = s.append(h, Style::default(), label("")).unwrap();
+    let run = |v: &str| TextRun {
+        text: v.into(),
+        size: 16.,
+        weight: 400,
+        ink: Ink::Rgb(0),
+        italic: false,
+        underline: false,
+    };
+    s.set_text_runs(t, vec![run("A"), run(""), run("MMMM")])
+        .unwrap();
+    let width = |s: &mut Scene| s.text_metrics(t, None).unwrap().width;
+    let before = width(&mut s);
+    let mut types = vec![Typography::default(); 3];
+    types[2].letter_spacing = 4.;
+    types[2].features.push((*b"kern", 0));
+    types[2].variations.push((*b"wght", 400.));
+    s.set_run_typography(t, types.clone()).unwrap();
+    assert!(width(&mut s) > before + 12.);
+    types[2].letter_spacing = f32::NAN;
+    assert!(s.set_run_typography(t, types).is_err());
+    assert!(
+        s.set_run_typography(t, vec![Typography::default()])
+            .is_err()
+    );
+    s.set_text_runs(t, vec![run("AMMMM")]).unwrap();
+    assert_eq!(width(&mut s), before);
+    s.set_text_language(t, Some("zh-Hans")).unwrap();
+    assert!(s.set_text_language(t, Some("!")).is_err());
+    s.set_text_runs(t, vec![run("中文，测试。"), run("世界！")])
+        .unwrap();
+    s.set_text_style(
+        t,
+        TextStyle {
+            wrap: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_paragraph_style(t, ParagraphStyle::default()).unwrap();
+    assert!(s.text_metrics(t, Some(40.)).unwrap().height > s.text_metrics(t, None).unwrap().height);
+    s.render().unwrap();
+}
+#[test]
+fn wrapped_selection_ime_and_privacy() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(480, 320, scale).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                fixed(84., 60.),
+                Visual::Panel(Ink::Rgb(0xffffff), 0.),
+            )
+            .unwrap();
+        s.text_area(h, "notes", "abc def ghi jkl mno pqr\nabc")
+            .unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        s.edit(Edit::All);
+        s.set_editor_selectable(h, false).unwrap();
+        assert!(s.editor(h).unwrap().selected().is_empty());
+        assert!(s.set_editor_selection(h, 0, 3).is_err());
+        s.edit(Edit::Left(true));
+        s.edit(Edit::All);
+        assert!(s.editor(h).unwrap().selected().is_empty());
+        s.set_editor_selectable(h, true).unwrap();
+        s.edit(Edit::End(false));
+        s.render().unwrap();
+        let lines = s.editor_lines(h).unwrap();
+        assert!(lines.len() > 2);
+        assert_eq!(lines.last().unwrap().end, s.editor(h).unwrap().text().len());
+        assert!(lines.windows(2).all(|pair| pair[0].end == pair[1].start));
+        s.edit(Edit::Preedit("\u{4e2d}".into(), Some((3, 3))));
+        s.render().unwrap();
+        assert!(s.editor_lines(h).is_none());
+        assert!(s.accessible_text_boxes(h).is_none());
+        let [l, t, r, b] = s.ime_anchor().unwrap().edges();
+        assert!(l >= 0 && t >= 0 && r <= (84. * scale) as i32 && b <= (60. * scale) as i32);
+        s.edit(Edit::Cancel);
+        s.render().unwrap();
+        assert_eq!(s.editor_lines(h).unwrap(), lines);
+    }
+}

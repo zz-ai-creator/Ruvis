@@ -53,6 +53,7 @@ pub(super) struct Formatting {
     contents: HashSet<NodeId>,
     sizes: HashMap<NodeId, SizeContainment>,
     lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
+    directions: HashMap<NodeId, InlineDirection>,
     baselines: HashMap<NodeId, f32>,
 }
 impl Formatting {
@@ -61,6 +62,7 @@ impl Formatting {
         self.contents.remove(&k);
         self.sizes.remove(&k);
         self.lines.remove(&k);
+        self.directions.remove(&k);
         self.baselines.remove(&k);
     }
 }
@@ -384,7 +386,75 @@ impl Scene {
     }
 }
 
+/// Base direction of inline fragments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineDirection {
+    /// Resolve from text.
+    Auto,
+    /// Left to right.
+    Ltr,
+    /// Right to left.
+    Rtl,
+}
+impl Scene {
+    /// Reorder visual fragments without moving nodes.
+    pub fn set_inline_direction(
+        &mut self,
+        h: Handle,
+        value: Option<InlineDirection>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if self.formatting.directions.get(&h.1).copied() != value {
+            if let Some(d) = value {
+                self.formatting.directions.insert(h.1, d);
+            } else {
+                self.formatting.directions.remove(&h.1);
+            }
+            self.formatting_changed(h)
+        }
+        Ok(())
+    }
+    fn reorder_inline(&self, items: &mut [Item], dir: InlineDirection) {
+        use unicode_bidi::{BidiInfo, Level};
+        let mut text = String::new();
+        let mut starts = Vec::with_capacity(items.len());
+        for i in items.iter() {
+            starts.push(text.len());
+            if let (Some(r), Visual::Text(s, ..)) = (&i.text, &self.nodes[&i.key].visual)
+                && !r.is_empty()
+            {
+                text.push_str(&s[r.clone()]);
+            } else {
+                text.push('\u{fffc}');
+            }
+        }
+        let info = BidiInfo::new(
+            &text,
+            match dir {
+                InlineDirection::Auto => None,
+                InlineDirection::Ltr => Some(Level::ltr()),
+                InlineDirection::Rtl => Some(Level::rtl()),
+            },
+        );
+        let mut base = 0;
+        for line in items.chunk_by_mut(|a, b| a.line == b.line) {
+            let levels: Vec<_> = starts[base..base + line.len()]
+                .iter()
+                .map(|&i| info.levels[i])
+                .collect();
+            let mut x = 0.;
+            for index in BidiInfo::reorder_visual(&levels) {
+                let i = &mut line[index];
+                i.x = x + i.left;
+                x += i.advance;
+            }
+            base += line.len();
+        }
+    }
+}
 struct Item {
+    advance: f32,
+    left: f32,
     key: NodeId,
     x: f32,
     ascent: f32,
@@ -494,6 +564,8 @@ impl Scene {
                             items.push(Item {
                                 key: c,
                                 x: pen,
+                                advance,
+                                left: 0.,
                                 ascent,
                                 width: advance,
                                 height,
@@ -545,6 +617,8 @@ impl Scene {
             items.push(Item {
                 key: c,
                 x: pen + margin.left,
+                advance,
+                left: margin.left,
                 ascent,
                 width,
                 height,
@@ -557,6 +631,9 @@ impl Scene {
         }
         if items.last().is_some_and(|i| i.line == lines.len()) {
             finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
+        }
+        if let Some(&d) = self.formatting.directions.get(&k) {
+            self.reorder_inline(&mut items, d);
         }
         for item in &mut items {
             let free = limit - lines[item.line].width;

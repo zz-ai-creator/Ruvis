@@ -230,35 +230,16 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
             if !e.is_password()
                 && !e.composing()
-                && let Some((rid, mut run, range)) = text_run(d.node, e, d.clip.edges())
+                && let Some((children, range)) = text_runs(scene, d.node, e, d.clip.edges())
             {
-                if let Some(boxes) = scene.accessible_text_boxes(d.node)
-                    && !boxes.is_empty()
-                    && boxes.len() == run.character_lengths().len()
-                    && boxes
-                        .iter()
-                        .all(|(_, r)| r.edges()[1] == boxes[0].1.edges()[1])
-                {
-                    let left = d.clip.edges()[0];
-                    run.set_character_positions(
-                        boxes
-                            .iter()
-                            .map(|(_, r)| (r.edges()[0] - left) as f32)
-                            .collect::<Vec<_>>(),
-                    );
-                    run.set_character_widths(
-                        boxes
-                            .iter()
-                            .map(|(_, r)| (r.edges()[2] - r.edges()[0]) as f32)
-                            .collect::<Vec<_>>(),
-                    );
+                for (id, run) in children {
+                    n.push_child(id);
+                    runs.push((id, run));
                 }
-                n.push_child(rid);
                 n.set_text_selection(range);
                 if !scene.control_state(d.node).is_ok_and(|s| s.disabled) {
                     n.add_action(Action::SetTextSelection);
                 }
-                runs.push((rid, run));
             }
             if let Some(hint) = e.placeholder() {
                 n.set_placeholder(hint);
@@ -324,28 +305,78 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
 fn run_id(h: crate::ui::Handle) -> accesskit::NodeId {
     accesskit::NodeId(h.access_id().0 ^ (1u64 << 63))
 }
-fn text_run(
+type AccessibleRuns = (Vec<(accesskit::NodeId, Node)>, accesskit::TextSelection);
+fn text_runs(
+    scene: &Scene,
     h: crate::ui::Handle,
     e: &crate::ui::Editor,
     edges: [i32; 4],
-) -> Option<(accesskit::NodeId, Node, accesskit::TextSelection)> {
+) -> Option<AccessibleRuns> {
     use unicode_segmentation::UnicodeSegmentation;
-    let id = run_id(h);
-    let mut run = Node::new(accesskit::Role::TextRun);
-    let [x0, y0, x1, y1] = edges.map(f64::from);
-    run.set_bounds(Rect { x0, y0, x1, y1 });
-    run.set_value(e.text());
-    let lengths = e
-        .text()
-        .graphemes(true)
-        .map(|g| u8::try_from(g.len()).ok())
-        .collect::<Option<Vec<_>>>()?;
-    run.set_character_lengths(lengths);
-    let [anchor, focus] = e.selection_offsets().map(|i| accesskit::TextPosition {
-        node: id,
-        character_index: e.text()[..i].graphemes(true).count(),
+    let ranges = scene
+        .editor_lines(h)
+        .unwrap_or_else(|| std::iter::once(0..e.text().len()).collect());
+    let boxes = scene.accessible_text_boxes(h).unwrap_or_default();
+    let mut rows = Vec::new();
+    let mut rest = boxes.as_slice();
+    for (i, r) in ranges.iter().enumerate() {
+        let id = if i == 0 {
+            run_id(h)
+        } else {
+            accesskit::NodeId(*e.extra_rows.get(i - 1)?)
+        };
+        let mut run = Node::new(accesskit::Role::TextRun);
+        let part = &e.text()[r.clone()];
+        run.set_value(part);
+        let lengths = part
+            .graphemes(true)
+            .map(|g| u8::try_from(g.len()).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let (cells, next) = rest.split_at(rest.partition_point(|c| c.0 < r.end));
+        rest = next;
+        let bounds = cells
+            .iter()
+            .map(|c| c.1.edges())
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+            .unwrap_or(if ranges.len() == 1 {
+                edges
+            } else {
+                [edges[0], edges[1], edges[0], edges[1]]
+            });
+        let [x0, y0, x1, y1] = bounds.map(f64::from);
+        run.set_bounds(Rect { x0, y0, x1, y1 });
+        if !cells.is_empty() && cells.len() == lengths.len() {
+            run.set_character_positions(
+                cells
+                    .iter()
+                    .map(|(_, r)| (r.edges()[0] - bounds[0]) as f32)
+                    .collect::<Vec<_>>(),
+            );
+            run.set_character_widths(
+                cells
+                    .iter()
+                    .map(|(_, r)| (r.edges()[2] - r.edges()[0]) as f32)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        run.set_character_lengths(lengths);
+        rows.push((id, run));
+    }
+    let [anchor, focus] = e.selection_offsets().map(|at| {
+        let row = ranges.partition_point(|r| r.start <= at).saturating_sub(1);
+        accesskit::TextPosition {
+            node: rows[row].0,
+            character_index: e.text()[ranges[row].start..at].graphemes(true).count(),
+        }
     });
-    Some((id, run, accesskit::TextSelection { anchor, focus }))
+    Some((rows, accesskit::TextSelection { anchor, focus }))
 }
 pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
     use unicode_segmentation::UnicodeSegmentation;
@@ -416,15 +447,26 @@ pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
         return false;
     };
     let byte = |pos: accesskit::TextPosition| {
-        if pos.node == run_id(h) {
-            e.text()
-                .grapheme_indices(true)
-                .map(|v| v.0)
-                .chain([e.text().len()])
-                .nth(pos.character_index)
+        let row = if pos.node == run_id(h) {
+            0
         } else {
-            None
-        }
+            1 + e.extra_rows.iter().position(|id| *id == pos.node.0)?
+        };
+        let start = if row == 0 {
+            0
+        } else {
+            *e.row_offsets.get(row)?
+        };
+        let end = e
+            .row_offsets
+            .get(row + 1)
+            .copied()
+            .unwrap_or(e.text().len());
+        e.text()[start..end]
+            .grapheme_indices(true)
+            .map(|v| start + v.0)
+            .chain([end])
+            .nth(pos.character_index)
     };
     let (Some(a), Some(b)) = (byte(s.anchor), byte(s.focus)) else {
         return false;

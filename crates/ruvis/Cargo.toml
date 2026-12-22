@@ -49,7 +49,11 @@ top-layer = 1
 display-contents = 1
 size-containment = 1
 paragraph-style = 1
+text-language = 1
 run-styles = 1
+run-typography = 1
+inline-direction = 1
+editor-selectable = 1
 editor-typography = 1
 text-background = 1
 event-coordinates = 1
@@ -83,7 +87,7 @@ texture-d3d11 = ["texture", "gles", "ruvis-gles/texture-d3d11"]
 webgl2 = ["ui", "dep:ruvis-gles"]
 gles = ["desktop", "dep:ruvis-gles"]
 ui = ["ui-core", "svg", "png", "jpeg", "webp"]
-ui-core = ["dep:ruvis-dwrite", "dep:tiny-skia", "dep:taffy", "dep:parley", "dep:fontique", "dep:swash", "dep:read-fonts", "dep:unicode-segmentation"]
+ui-core = ["dep:unicode-bidi", "dep:ruvis-dwrite", "dep:tiny-skia", "dep:taffy", "dep:parley", "dep:fontique", "dep:swash", "dep:read-fonts", "dep:unicode-segmentation"]
 svg = ["ui-core", "dep:resvg"]
 png = ["ui-core", "tiny-skia/png-format"]
 jpeg = ["ui-core", "dep:image", "image/jpeg"]
@@ -125,6 +129,7 @@ unicode-segmentation = { version = "1.14", optional = true }
 accesskit = { version = "0.25.2", optional = true }
 taffy = { version = "0.16.1", optional = true, features = ["block_layout", "float_layout", "flexbox_balance"] }
 resvg = { version = "0.49", optional = true, default-features = false }
+unicode-bidi = { version = "0.3.18", optional = true }
 parley = { version = "0.14", optional = true }
 read-fonts = { version = "0.47", optional = true, default-features = false }
 swash = { version = "0.2", optional = true }
