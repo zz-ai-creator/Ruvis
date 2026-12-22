@@ -7,6 +7,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
     ("inspector-live", 1),
+    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+    ("inspector-depth", 1),
     #[cfg(feature = "inspector")]
     ("inspector", 1),
     #[cfg(feature = "authoring")]

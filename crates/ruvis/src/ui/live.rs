@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod depth;
 const LIMIT: usize = 180;
 const TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -18,7 +19,7 @@ pub(super) struct Live {
     listener: Option<(TcpListener, String)>,
     closed: Arc<AtomicBool>,
     address: SocketAddr,
-    active: bool,
+    pub(super) active: bool,
     previous_timing: bool,
     events: VecDeque<Value>,
     event_seq: u64,
@@ -30,6 +31,7 @@ pub(super) struct Live {
     frames: VecDeque<Value>,
     seq: u64,
     images: Option<usize>,
+    pub(super) depth: depth::Depth,
 }
 
 impl Drop for Live {
@@ -94,6 +96,7 @@ fn connection(
             json!({"version":1,"error":"unauthorized"}),
         );
     }
+    let mut baseline = depth::Baseline::default();
     let mut request = json!({"op":"hello","version":1});
     loop {
         if closed.load(Ordering::Acquire) {
@@ -101,19 +104,45 @@ fn connection(
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let session = closed.clone();
+        let delta = request["op"] == "delta";
+        let since = request["since"].as_u64();
+        if delta {
+            request["op"] = json!("snapshot");
+        }
         if !wake.inspect(move |scene| {
             if session.load(Ordering::Acquire) {
                 return false;
             }
-            let (reply, redraw) = scene.live_request(&request);
-            let _ = tx.send(reply);
+            let start = Instant::now();
+            let (mut reply, redraw) = scene.live_request(&request);
+            if delta && reply.get("result").is_some() {
+                reply["result"]["snapshotUs"] = json!(start.elapsed().as_micros());
+            }
+            let pixels = if request["op"] == "pixels"
+                && request["version"] == 1
+                && scene.capture_allowed()
+            {
+                scene.live.as_mut().and_then(|l| l.depth.image.take())
+            } else {
+                None
+            };
+            let _ = tx.send((reply, pixels));
             redraw
         }) {
             return Ok(());
         }
-        let Ok(reply) = rx.recv_timeout(TIMEOUT) else {
+        let Ok((mut reply, pixels)) = rx.recv_timeout(TIMEOUT) else {
             return Ok(());
         };
+        if closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if delta && reply.get("result").is_some() {
+            reply["result"] = baseline.diff(reply["result"].take(), since);
+        }
+        if let Some(image) = pixels {
+            reply = json!({"version":1,"result":image.encode()});
+        }
         if closed.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -190,6 +219,7 @@ impl Scene {
             frames: VecDeque::new(),
             seq: 0,
             images: None,
+            depth: Default::default(),
         }));
         Ok(credential)
     }
@@ -197,7 +227,8 @@ impl Scene {
     /// Supply the byte count of an application-owned decoded image cache.
     pub fn set_inspector_images(&mut self, cache: Option<&ImageCache>) {
         if let Some(l) = self.live.as_mut() {
-            l.images = cache.map(ImageCache::bytes)
+            l.images = cache.map(ImageCache::bytes);
+            l.depth.revision += 1;
         }
     }
 
@@ -215,6 +246,7 @@ impl Scene {
         l.active = false;
         l.follow = false;
         l.frames.clear();
+        l.depth.disconnect();
         self.render_timing = l.previous_timing;
         l.events.clear();
         self.highlight(None)
@@ -281,12 +313,14 @@ impl Scene {
         let images = l.images;
         let elapsed = now.saturating_duration_since(l.start).as_micros();
         #[cfg(any(feature = "gles", feature = "webgl2"))]
-        let gpu = Some((
-            frame.gpu_resident_bytes,
-            frame.gpu_atlas_bytes,
-            frame.gpu_upload_bytes,
-            frame.gpu_readback_bytes,
-        ));
+        let gpu = frame.gpu_renderer.as_ref().map(|_| {
+            (
+                frame.gpu_resident_bytes,
+                frame.gpu_atlas_bytes,
+                frame.gpu_upload_bytes,
+                frame.gpu_readback_bytes,
+            )
+        });
         #[cfg(not(any(feature = "gles", feature = "webgl2")))]
         let gpu: Option<(usize, usize, usize, usize)> = None;
         let sample = json!({"us":elapsed,"layout":frame.layout_time.as_micros(),"paint":frame.paint_time.as_micros(),
@@ -295,6 +329,8 @@ impl Scene {
             "gpuBytes":gpu.map(|v|v.0),"atlasBytes":gpu.map(|v|v.1),"uploadBytes":gpu.map(|v|v.2),
             "readbackBytes":gpu.map(|v|v.3),"focus":self.focused().map(id),"capture":self.captured().map(id),
             "highlight":self.live.as_ref().and_then(|l|l.selected).map(id)});
+        let mut sample = sample;
+        self.inspect_depth_sample(frame, &mut sample);
         let l = self.live.as_mut().unwrap();
         l.seq += 1;
         if l.frames.len() == LIMIT {
@@ -316,11 +352,12 @@ impl Scene {
             Some("hello") => {
                 let l = self.live.as_mut().unwrap();
                 l.active = true;
+                l.depth.last_event = l.event_seq;
 
                 l.previous_timing = self.render_timing;
 
                 self.set_render_timing(true);
-                json!({"history":LIMIT,"units":"physical","ops":["snapshot","timeline","pick","highlight","follow","clear"]})
+                json!({"depth":1,"history":LIMIT,"units":"physical","ops":["snapshot","timeline","pick","highlight","follow","clear","delta","locate","capture","pixels"]})
             }
             Some("snapshot") => {
                 let Some(mut data) = l.last.as_ref().and_then(|stats| self.inspect(stats, None))
@@ -336,10 +373,31 @@ impl Scene {
                 data["selection"] = json!(l.selected.map(id));
                 data["serial"] = json!(l.seq);
                 data["diagnostics"] = diagnose(&data);
+                self.inspect_enrich(&mut data);
                 data
             }
             Some("timeline") => {
-                json!({"frames":l.frames,"eventSerial":l.event_seq,"serial":l.seq,"nowUs":l.start.elapsed().as_micros()})
+                if let Some(since) = request["after"].as_u64() {
+                    let frames: Vec<_> = l
+                        .frames
+                        .iter()
+                        .filter(|f| f["serial"].as_u64().is_some_and(|v| v > since))
+                        .collect();
+                    return (
+                        json!({"version":1,"result":{"frames":frames,"eventSerial":l.event_seq,"metadataSerial":l.depth.revision,"serial":l.seq,"nowUs":l.start.elapsed().as_micros()}}),
+                        false,
+                    );
+                }
+                json!({"frames":l.frames,"eventSerial":l.event_seq,"metadataSerial":l.depth.revision,"serial":l.seq,"nowUs":l.start.elapsed().as_micros()})
+            }
+            Some("locate") => self.inspect_locate(request),
+            Some("capture") => return self.inspect_arm(request),
+            Some("pixels") => {
+                return error(if l.depth.pending.is_some() {
+                    "pending"
+                } else {
+                    "noCapture"
+                });
             }
             Some("pick") => {
                 let coord = |v: &Value| i32::try_from(v.as_i64()?).ok();

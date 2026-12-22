@@ -43,7 +43,7 @@ python tools/inspector.py
 {"version":1,"op":"clear"}
 ~~~
 
-直接连接 127.0.0.1 的 PORT，先发送 **{"version":1,"op":"hello","token":"TOKEN"}** 获取操作清单。响应包含 version 1 和 result 或 error。UTF-8 请求连同 LF 最多 4096 字节。格式错误或单行读取超时 8 秒会断开连接。本机明文协议，凭据和报告均需保护。没有远程执行、修改业务数据或导出像素的命令。
+直接连接 127.0.0.1 的 PORT，先发送 **{"version":1,"op":"hello","token":"TOKEN"}** 获取操作清单。响应包含 version 1 和 result 或 error。UTF-8 请求连同 LF 最多 4096 字节。格式错误或单行读取超时 8 秒会断开连接。本机明文协议，凭据和报告均需保护。不支持远程执行或修改业务数据。导出像素需要[宿主单独授权](inspector-depth.zh-CN.md)。
 
 - pick 使用客户区物理像素，返回字符串 ID 或 null。highlight 需替换成实际返回的 ID。过期或无绘制记录返回 notDrawn。快照或拾取返回 pending 时等呈现后再试。
 - snapshot 在离线报告上增加 selection、serial、diagnostics 和最多 256 条 liveEvents。seq 缺口表示记录被淘汰。宿主记录独立保留。capture 和 pointerCapture 可以显示同帧内的捕获变化。省略文本、密码、剪贴板内容和标签。坐标和角色仍可能暴露操作习惯。

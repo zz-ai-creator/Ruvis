@@ -1137,6 +1137,8 @@ impl Scene {
         }
         self.layout.remove(h.1).unwrap();
         self.lifecycle[1] = self.lifecycle[1].wrapping_add(1);
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        self.inspect_forget(h);
         self.record(Event::Dispose(h));
         if closed && let Some(f) = &mut self.popup_events.closed {
             f(h, reason);
@@ -2062,6 +2064,13 @@ impl Scene {
                                     |known, available| {
                                         let n = self.nodes.get_mut(&key).unwrap();
                                         n.measures += 1;
+                                        #[cfg(all(
+                                            feature = "inspector-live",
+                                            not(target_arch = "wasm32")
+                                        ))]
+                                        if let Some(l) = self.live.as_mut().filter(|l| l.active) {
+                                            l.depth.work(Handle(self.id, key), 1, 0);
+                                        }
                                         stats.measurements += 1;
                                         if let Visual::Text(text, size, weight, _) = &n.visual
                                             && (n.typography.is_some()

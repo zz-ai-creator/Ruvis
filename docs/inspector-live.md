@@ -43,7 +43,7 @@ Use **python tools/inspector.py snapshot > frame.json**, **pick 60 120**, **time
 {"version":1,"op":"clear"}
 ~~~
 
-Direct clients connect to 127.0.0.1 on PORT and first send **{"version":1,"op":"hello","token":"TOKEN"}**. The result lists supported operations. Every reply has version 1 and either result or error. Use UTF-8, LF and at most 4096 request bytes including LF. Malformed input or an eight-second read timeout ends the connection. The transport is local plaintext. Treat credentials and reports as sensitive. No remote execution, business data mutation or pixel export is provided.
+Direct clients connect to 127.0.0.1 on PORT and first send **{"version":1,"op":"hello","token":"TOKEN"}**. The result lists supported operations. Every reply has version 1 and either result or error. Use UTF-8, LF and at most 4096 request bytes including LF. Malformed input or an eight-second read timeout ends the connection. The transport is local plaintext. Treat credentials and reports as sensitive. There is no remote execution or business data mutation. Pixel export requires [separate application permission](inspector-depth.md).
 
 * Pick uses physical client pixels and returns a string ID or null. Use the actual returned ID for highlight. Unknown or retired drawings return notDrawn. Pending snapshots or picks return pending. Retry after presentation.
 * Snapshot extends the offline report with selection, serial, diagnostics and up to 256 liveEvents. Event seq gaps indicate eviction. Host events remain separate. Capture and pointerCapture track transitions even within one frame. Coordinates and roles can reveal interaction patterns. Text, passwords, clipboard values and labels are omitted.

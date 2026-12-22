@@ -5,6 +5,8 @@ import json
 import os
 import socket
 import sys
+import time
+from inspector_depth import Replica, analyze, flame, query, capture, compare, retry
 from contextlib import ExitStack
 
 
@@ -15,7 +17,7 @@ class Client(ExitStack):
         try:
             self.sock = self.enter_context(socket.create_connection(("127.0.0.1", int(port)), 10))
             self.reader = self.enter_context(self.sock.makefile("rb"))
-            self.ask("hello", token=token)
+            self.info = self.ask("hello", token=token)
         except BaseException:
             self.close()
             raise
@@ -73,11 +75,17 @@ class App:
         self.resources.pack(fill="x")
         tabs = ttk.Notebook(right)
         tabs.pack(fill="both", expand=True, pady=6)
+        self.replica = Replica()
+        self.profile = {}
+        self.frames = []
+        self.after = 0
         self.views = []
-        for name in ("Layout", "Events", "Frame", "Diagnostics"):
+        for name in ("Layout", "Events", "Frame", "Diagnostics", "Analysis"):
             box = tk.Text(tabs, width=58, height=18, wrap="word", padx=8, pady=8)
             tabs.add(box, text=name)
             self.views.append(box)
+        self.flame = tk.Canvas(tabs, bg="#10243b", highlightthickness=0)
+        tabs.add(self.flame, text="Slowest (µs)")
         self.version = self.shape = self.data = self.current = None
         self.poll()
 
@@ -123,7 +131,7 @@ class App:
         events = {k: d[k] for k in ("focus", "hover", "capture", "pointerCaptures")}
         events["recentFirst"] = d["liveEvents"][::-1]
         frame = {k: d[k] for k in ("size", "scale", "frame", "resources", "damage")}
-        for box, value in zip(self.views, (layout, events, frame, [d["notices"], d["diagnostics"]])):
+        for box, value in zip(self.views, (layout, events, frame, [d["notices"], d["diagnostics"]], self.profile)):
             pos = box.yview()[0]
             box.configure(state="normal")
             box.delete("1.0", "end")
@@ -145,6 +153,8 @@ class App:
             for k, parent, label in shape:
                 self.tree.insert(parent, "end", iid=k, text=label, open=True)
             self.shape = shape
+        if self.current not in self.nodes:
+            self.current = None
         self.current = data["selection"] or self.current
         if self.current in self.nodes:
             self.tree.selection_set(self.current)
@@ -153,16 +163,25 @@ class App:
 
     def poll(self):
         try:
-            t = self.client.ask("timeline")
-            frames = t["frames"]
+            depth = self.client.info.get("depth") == 1
+            t = self.client.ask("timeline", after=self.after) if depth else self.client.ask("timeline")
+            self.after = t["serial"]
+            self.frames = (self.frames+t["frames"])[-self.client.info["history"]:] if depth else t["frames"]
+            frames = self.frames
             recent = [f["us"] for f in frames if t["nowUs"] - f["us"] <= 1000000]
             fps = (len(recent)-1)*1e6/max(1, recent[-1]-recent[0]) if len(recent)>1 else 0
             self.status.configure(text=f'{fps:.1f} FPS    ·    {len(frames)} frames    ·    times in ms')
             self.graph(self.chart, frames, ["layout", "paint", "present"], 1000)
             self.graph(self.resources, frames, [self.metric.get()], 1)
-            version = (t["serial"], t["eventSerial"])
+            version = (t["serial"], t["eventSerial"], t.get("metadataSerial"))
+            if depth:
+                worst = max(frames, key=lambda f: f["present"] or 0, default=None)
+                flame(self.flame, worst)
             if version != self.version:
-                self.refresh(self.client.ask("snapshot"))
+                if depth:
+                    self.profile = analyze(frames)
+                    self.profile["slowestFrame"] = worst
+                self.refresh(self.replica.read(self.client) if depth else self.client.ask("snapshot"))
                 self.version = version
         except (OSError, RuntimeError) as exc:
             self.status.configure(text=str(exc))
@@ -171,14 +190,80 @@ class App:
         self.root.after(300, self.poll)
 
 
+def automate(client, args):
+    if args.op == "capture":
+        from PIL import Image
+        image, info = capture(client, args.node)
+        scale = format(info["scale"], "g")
+        def path(pattern):
+            return pattern.replace("{scale}", scale)
+        if args.reference:
+            if args.output and os.path.normcase(os.path.realpath(path(args.reference))) == os.path.normcase(os.path.realpath(path(args.output))):
+                raise ValueError("refusing to overwrite baseline")
+            with Image.open(path(args.reference)) as ref:
+                info["comparison"] = compare(image, ref)
+        if args.output:
+            with open(path(args.output), "xb") as out:
+                image.save(out, format="PNG")
+        print(json.dumps(info))
+        return info.get("comparison", {}).get("exact", True)
+    if args.op == "report":
+        time.sleep(args.seconds)
+        if client.info.get("depth") != 1:
+            raise RuntimeError("inspector-depth unavailable")
+        frames = client.ask("timeline")["frames"]
+        result = analyze(frames, args.budget)
+        result["frames"] = frames
+        result["diagnostics"] = retry(client, "snapshot")["diagnostics"]
+        print(json.dumps(result))
+        return True
+    matches = query(retry(client, "snapshot"), json.loads(args.where))
+    passed = args.count is None or len(matches) == args.count
+    print(json.dumps(dict(count=len(matches), matches=matches, passed=passed)))
+    return passed
+
+
+def sessions():
+    # No credentials appear in responses. Each name owns its own delta revision.
+    with ExitStack() as stack:
+        specs = json.loads(os.environ["RUVIS_INSPECTORS"])
+        clients = {name: stack.enter_context(Client(secret)) for name, secret in specs.items()}
+        for line in sys.stdin:
+            req = json.loads(line)
+            name = req.pop("window")
+            if name not in clients:
+                reply = dict(version=1, error="unknownWindow")
+            else:
+                reply = clients[name].exchange(req)
+            print(json.dumps(dict(window=name, **reply)), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("op", nargs="?", default="window",
-                        choices=["window", "stream", "snapshot", "pick", "timeline"])
+                        choices=["window", "stream", "snapshot", "pick", "timeline",
+                                 "query", "assert", "capture", "sessions", "report"])
+    parser.add_argument("--where", default="{}")
+    parser.add_argument("--count", type=int)
+    parser.add_argument("--seconds", type=float, default=1.)
+    parser.add_argument("--budget", type=int, default=16667)
+    parser.add_argument("--node")
+    parser.add_argument("--reference")
+    parser.add_argument("--output")
     parser.add_argument("point", type=int, nargs="*")
     args = parser.parse_args()
     if len(args.point) != (2 if args.op == "pick" else 0):
         parser.error("only pick takes coordinates (x y)")
+    if args.op == "sessions":
+        return sessions()
+    if args.op == "assert" and args.count is None:
+        parser.error("assert requires --count")
+    if args.op == "report" and not (0 <= args.seconds <= 6 and args.budget > 0):
+        parser.error("expected 0..6 seconds and positive microsecond budget")
+    if args.op == "capture" and not (args.output or args.reference):
+        parser.error("capture requires --output or --reference")
+    if args.output and args.reference and os.path.realpath(args.output) == os.path.realpath(args.reference):
+        parser.error("use a separate output image")
     credential = os.getenv("RUVIS_INSPECTOR") or (
         getpass.getpass("PORT:TOKEN ") if sys.stdin.isatty() else sys.stdin.readline())
     with Client(credential) as client:
@@ -187,6 +272,9 @@ def main():
             root = tk.Tk()
             App(root, client)
             root.mainloop()
+        elif args.op in ("query", "assert", "report", "capture"):
+            if not automate(client, args):
+                raise SystemExit(1)
         elif args.op == "stream":
             for line in sys.stdin:
                 print(json.dumps(client.exchange(json.loads(line))), flush=True)

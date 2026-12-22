@@ -10,6 +10,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Scene ownership and frame lifecycle](architecture.md)
 - [Inspector and frame diagnostics](inspector.md)
 - [Live Inspector and debugging protocol](inspector-live.md)
+- [Inspector analysis and automation](inspector-depth.md)
 - [Application infrastructure](application.md)
 - [Document and graphics authoring](authoring.md)
 - [Embedding and capability discovery](integration.md)

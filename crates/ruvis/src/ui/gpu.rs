@@ -376,16 +376,19 @@ impl Slot {
                         gpu.driver.end_timer();
                     }
                     let mut stats = result?;
+                    stats.device_ns = previous;
+                    let readback = scene.readback;
+                    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+                    let readback = readback || scene.inspect_capture_pending();
+                    if readback {
+                        gpu.driver.read_rgb(&mut scene.pixels)?;
+                        stats.gpu_readback_bytes = scene.pixels.len() * 4;
+                    }
                     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
                     if let Some(edges) = scene.inspect_outline() {
                         for edge in edges {
                             gpu.driver.clear(edge, [0., 202. / 255., 1., 1.]);
                         }
-                    }
-                    stats.device_ns = previous;
-                    if scene.readback {
-                        gpu.driver.read_rgb(&mut scene.pixels)?;
-                        stats.gpu_readback_bytes = scene.pixels.len() * 4;
                     }
                     #[cfg(test)]
                     if self.fail_swaps > 0 {
@@ -1815,6 +1818,8 @@ impl Backend for Graphics {
                     && (direct || base.is_none() || cmd.node.1 != s.root)
                 {
                     self.live_bytes = bytes;
+                    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+                    let before = stats.gpu_upload_bytes;
                     self.visual(
                         s,
                         cmd,
@@ -1823,6 +1828,12 @@ impl Backend for Graphics {
                         single,
                         stats,
                     )?;
+                    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+                    if stats.gpu_upload_bytes > before
+                        && let Some(l) = s.live.as_mut().filter(|l| l.active)
+                    {
+                        l.depth.work(cmd.node, 0, stats.gpu_upload_bytes - before);
+                    }
                     #[cfg(all(windows, feature = "texture-d3d11"))]
                     if let Some(t) = s.textures.get(&cmd.node)
                         && let Some(layout) = s.surface_layout(cmd.node)

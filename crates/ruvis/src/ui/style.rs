@@ -349,6 +349,10 @@ impl Scene {
         }
     }
     pub(super) fn invalidate_style(&mut self, h: Handle) {
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        self.live_event(
+            |_| serde_json::json!({"kind":"invalidateStyle","node":super::inspector::id(h)}),
+        );
         self.wake_branch(h.1);
         self.dirty = true;
         self.invalidate_paint(h);
@@ -356,6 +360,10 @@ impl Scene {
     // Keep any pending layout work. The node's layout inputs, clip,
     // stacking order and effect extents must all be unchanged.
     pub(super) fn invalidate_paint(&mut self, h: Handle) {
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        self.live_event(
+            |_| serde_json::json!({"kind":"invalidatePaint","node":super::inspector::id(h)}),
+        );
         let n = self.nodes.get_mut(&h.1).unwrap();
         n.clear_layer();
         for r in [n.shadow_clip, n.draw.map(|d| d.clip)]

@@ -98,23 +98,40 @@ fn main() {
     let cache = ImageCache::new(1024);
     println!("{}", scene.start_inspector().unwrap());
     scene.set_inspector_images(Some(&cache));
+    scene
+        .set_inspector_source(button, Some(("demo/Probe", "Button", 1, 1)))
+        .unwrap();
+    if std::env::args().any(|a| a == "--capture") {
+        scene.set_inspector_capture(true).unwrap();
+    }
     let mut changed = false;
-    desktop::run_interactive(
-        "Ruvis Live Probe",
-        scene,
-        move |scene, h| {
-            if h == button {
-                changed = !changed;
-                let color = if changed { 0x7c399b } else { 0x1554b0 };
-                scene
-                    .apply(vec![ruvis::ui::Change::Visual(
-                        button,
-                        Visual::Panel(Ink::Rgb(color), 6.),
-                    )])
-                    .unwrap();
-            }
-        },
-        |_, _, _| {},
-    )
-    .unwrap()
+    let activate = move |scene: &mut Scene, h| {
+        if h == button {
+            changed = !changed;
+            let color = if changed { 0x7c399b } else { 0x1554b0 };
+            scene
+                .apply(vec![ruvis::ui::Change::Visual(
+                    button,
+                    Visual::Panel(Ink::Rgb(color), 6.),
+                )])
+                .unwrap();
+        }
+    };
+    let scale = std::env::args().find_map(|a| {
+        a.strip_prefix("--scale=")
+            .map(|value| value.parse::<f32>().unwrap())
+    });
+    if let Some(scale) = scale {
+        desktop::run_with_frame_at_scale(
+            "Ruvis Live Probe",
+            scene,
+            scale,
+            activate,
+            |_| {},
+            |_, _, _| {},
+        )
+        .unwrap()
+    } else {
+        desktop::run_interactive("Ruvis Live Probe", scene, activate, |_, _, _| {}).unwrap()
+    }
 }
