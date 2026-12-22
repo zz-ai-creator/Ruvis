@@ -1746,10 +1746,29 @@ impl Scene {
                 id = self.layout.parent(k);
             }
         }
-        if sources.is_empty() && self.foreground_text.is_empty() {
+        if sources.is_empty()
+            && self.foreground_text.is_empty()
+            && self.compositing_hints.is_empty()
+        {
             return;
         }
         let mut next = HashSet::new();
+        if !self.compositing_hints.is_empty() {
+            for cmd in &self.list {
+                let n = &self.nodes[&cmd.node.1];
+                if !matches!(n.visual, Visual::Text(..)) && !n.has_editor() {
+                    continue;
+                }
+                let mut key = Some(cmd.node.1);
+                while let Some(id) = key {
+                    if self.compositing_hints.contains(&Handle(self.id, id)) {
+                        next.insert(cmd.node);
+                        break;
+                    }
+                    key = self.layout.parent(id);
+                }
+            }
+        }
         if !sources.is_empty() {
             let mut active = HashMap::new();
             for cmd in &self.list {
@@ -1785,6 +1804,9 @@ impl Scene {
         for h in self.foreground_text.symmetric_difference(&next) {
             if let Some(n) = self.nodes.get_mut(&h.1) {
                 n.gray_foreground = next.contains(h);
+                if n.has_editor() {
+                    n.clear_layer();
+                }
                 n.lcd_layer = None;
                 if let Some(draw) = n.draw {
                     self.damage.invalidate(draw.clip);
@@ -3927,7 +3949,9 @@ impl Fonts {
                     Some(clip),
                     self,
                     &buf,
-                    (e.deferred_lcd && e.grayscale_layer) || ink.is_some_and(|v| alpha(v) < 255),
+                    node.gray_foreground
+                        || (e.deferred_lcd && e.grayscale_layer)
+                        || ink.is_some_and(|v| alpha(v) < 255),
                     scale,
                     accent,
                     |_, y| (paint_left, y.round() + top + baseline_shift - phase),

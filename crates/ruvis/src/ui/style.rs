@@ -772,6 +772,27 @@ impl Scene {
         }
         Ok(())
     }
+    /// Mark this subtree as intended for independent compositing.
+    /// On Windows its text uses grayscale antialiasing while any ancestor
+    /// or the node itself carries the hint. No offscreen surface is forced.
+    /// Other platforms validate the handle without changing rasterization.
+    pub fn set_compositing_hint(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        #[cfg(windows)]
+        {
+            let changed = if enabled {
+                self.compositing_hints.insert(h)
+            } else {
+                self.compositing_hints.remove(&h)
+            };
+            if changed {
+                self.invalidate_paint(h);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = enabled;
+        Ok(())
+    }
     /// Change panel decoration without changing layout.
     pub fn set_decoration(&mut self, h: Handle, value: Decoration) -> Result<(), Error> {
         self.check(h)?;

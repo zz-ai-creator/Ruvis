@@ -843,6 +843,8 @@ pub struct Scene {
     #[cfg(all(windows, feature = "text-input"))]
     overlay_start: Option<(usize, Rect)>,
     #[cfg(windows)]
+    compositing_hints: std::collections::HashSet<Handle>,
+    #[cfg(windows)]
     foreground_text: std::collections::HashSet<Handle>,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_editors: Vec<usize>,
@@ -953,6 +955,8 @@ impl Scene {
             nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_start: None,
+            #[cfg(windows)]
+            compositing_hints: Default::default(),
             #[cfg(windows)]
             foreground_text: Default::default(),
             #[cfg(all(windows, feature = "text-input"))]
@@ -1177,6 +1181,8 @@ impl Scene {
         self.mask_stacks.remove(&h);
         self.precise.remove(&h);
         self.relative.remove(&h);
+        #[cfg(windows)]
+        self.compositing_hints.remove(&h);
         self.top_layers.retain(|&k| k != h);
         if self.effects.remove(&h).is_some() {
             self.invalidate_layers();

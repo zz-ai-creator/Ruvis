@@ -2020,3 +2020,55 @@ fn wide_semicircle_tracks_chord_at_both_sides_of_tangent() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn compositing_hint_is_scoped_nested_and_reversible() {
+    let mut s = Scene::new(240, 40, 1.).unwrap();
+    let mut pairs = Vec::new();
+    for x in [0., 120.] {
+        let h = s
+            .append(s.root(), at(x, 0., 120., 40.), panel(0xffffff))
+            .unwrap();
+        let text = s
+            .append(
+                h,
+                at(0., 0., 100., 32.),
+                Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        pairs.push((h, text));
+    }
+    let (h, t) = pairs[0];
+    let stripes = |s: &Scene, start: usize| {
+        s.pixels()
+            .chunks_exact(240)
+            .flat_map(|row| &row[start..start + 120])
+            .filter(|&&px| px & 255 != (px >> 16) & 255)
+            .count()
+    };
+    s.render().unwrap();
+    let old = s.pixels().to_vec();
+    let count = stripes(&s, 120);
+    assert!(count > 0);
+    let bounds = s.bounds(t);
+    s.set_compositing_hint(h, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.bounds(t), bounds);
+    assert_eq!(stripes(&s, 0), 0);
+    assert_eq!(stripes(&s, 120), count);
+    s.set_compositing_hint(h, true).unwrap();
+    assert!(s.render().unwrap().damage.is_none());
+    s.set_compositing_hint(t, true).unwrap();
+    s.set_compositing_hint(h, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(stripes(&s, 0), 0);
+    s.set_compositing_hint(t, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels(), old);
+    s.set_compositing_hint(h, true).unwrap();
+    s.remove(h).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.set_compositing_hint(h, false), Err(Error::Stale));
+    assert_eq!(stripes(&s, 120), count);
+}
