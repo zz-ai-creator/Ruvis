@@ -812,6 +812,8 @@ pub struct Scene {
     root: NodeId,
     layout: TaffyTree<()>,
     nodes: HashMap<NodeId, Node>,
+    #[cfg(all(windows, feature = "text-input"))]
+    overlay_start: Option<usize>,
     list: Vec<Draw>,
     navigation: Vec<Handle>,
     width: u32,
@@ -916,6 +918,8 @@ impl Scene {
             root,
             layout,
             nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
+            #[cfg(all(windows, feature = "text-input"))]
+            overlay_start: None,
             list: Vec::new(),
             navigation: Vec::new(),
             width: 0,
@@ -2355,6 +2359,8 @@ impl Scene {
             stats.layout_time = t.elapsed();
         }
         self.notify_scroll();
+        #[cfg(all(windows, feature = "text-input"))]
+        self.refresh_caret_overlay(layout_changed);
         if (self.native_effects
             || !self.effects.is_empty()
             || !self.precise.is_empty()

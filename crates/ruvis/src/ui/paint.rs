@@ -1622,6 +1622,45 @@ impl Scene {
     }
     #[cfg(windows)]
     #[cfg(feature = "text-input")]
+    pub(super) fn refresh_caret_overlay(&mut self, layout_changed: bool) {
+        // A blinking caret is composited independently. An outline painted
+        // over its subtree starts a transparent foreground paint group,
+        // even when the outline ink itself has zero alpha.
+        let start = self.focused().and_then(|h| {
+            let e = self.editor(h)?;
+            if e.is_read_only() || !e.selected().is_empty() {
+                return None;
+            }
+            let clip = self.nodes[&h.1].draw?.clip;
+            let mut id = Some(h.1);
+            while let Some(k) = id {
+                let n = &self.nodes[&k];
+                if n.outer_outline.is_some()
+                    && n.draw
+                        .is_some_and(|d| d.bounds.intersection(clip).is_some())
+                {
+                    return Some(n.end);
+                }
+                id = self.layout.parent(k);
+            }
+            None
+        });
+        if self.overlay_start == start && (!layout_changed || start.is_none()) {
+            return;
+        }
+        self.overlay_start = start;
+        for (i, cmd) in self.list.iter().enumerate() {
+            let n = &self.nodes[&cmd.node.1];
+            if let Some(e) = &n.editor
+                && e.deferred_lcd
+                && e.grayscale_layer != start.is_some_and(|s| i >= s)
+                && let Some(area) = cmd.clip.intersection(cmd.bounds)
+            {
+                self.damage.invalidate(area);
+            }
+        }
+    }
+    #[cfg(all(windows, feature = "text-input"))]
     fn can_defer_editor_lcd(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];
         if !n
@@ -2812,6 +2851,17 @@ impl Scene {
                 clear = pristine && panel.is_none() && !self.nodes[&cmd.node.1].has_editor();
                 continue;
             };
+            // Recheck on paint for editors returning from a culled subtree.
+            #[cfg(all(windows, feature = "text-input"))]
+            if self.nodes[&cmd.node.1].has_editor() {
+                let gray = self.overlay_start.is_some_and(|s| index >= s);
+                let node = self.nodes.get_mut(&cmd.node.1).unwrap();
+                let e = node.editor.as_mut().unwrap();
+                if e.grayscale_layer != gray {
+                    e.grayscale_layer = gray;
+                    node.layer = None;
+                }
+            }
             let density = self.prepare_layer(cmd, local, transformed, focused, stats, true)?;
             stats.painted += 1;
             let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
@@ -3436,7 +3486,7 @@ impl Fonts {
                     Some(clip),
                     self,
                     &buf,
-                    ink.is_some_and(|v| alpha(v) < 255),
+                    (e.deferred_lcd && e.grayscale_layer) || ink.is_some_and(|v| alpha(v) < 255),
                     scale,
                     accent,
                     |_, y| (paint_left, y.round() + top + baseline_shift - phase),

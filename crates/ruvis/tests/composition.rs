@@ -1720,3 +1720,60 @@ fn rounded_border_covers_inset_rings_without_background_bleed() {
         assert!(actual.abs_diff(red) <= 2, "{x},{y}: {actual}");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn transparent_editor_recovers_lcd_after_caret_overlay() {
+    let mut s = Scene::new(320, 40, 1.).unwrap();
+    let root = s
+        .append(s.root(), at(0., 0., 320., 40.), panel(0xffffff))
+        .unwrap();
+    let mut fields = Vec::new();
+    for x in [0., 160.] {
+        let owner = s
+            .append(root, at(x, 0., 150., 36.), panel(0xffffff))
+            .unwrap();
+        let h = s
+            .append(
+                owner,
+                at(4., 4., 140., 28.),
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        s.text_field(h, "Field", "Read only").unwrap();
+        s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
+        s.set_editor_layout_padding(h, true).unwrap();
+        s.set_editor_subpixel(h, true).unwrap();
+        s.set_focus_ring(h, false).unwrap();
+        fields.push((owner, h));
+    }
+    let right = |s: &Scene| {
+        s.pixels()
+            .chunks_exact(320)
+            .flat_map(|r| r[164..304].iter().copied())
+            .collect::<Vec<_>>()
+    };
+    let lcd = |p: &[u32]| p.iter().any(|c| c & 255 != (c >> 8) & 255);
+    s.render().unwrap();
+    let before = right(&s);
+    assert!(lcd(&before));
+    let (owner, h) = fields[0];
+    s.focus_preserving_modality(h).unwrap();
+    s.render().unwrap();
+    assert_eq!(right(&s), before);
+    s.set_outer_outline(owner, Some((2., Ink::Rgba(0))))
+        .unwrap();
+    s.render().unwrap();
+    let gray = right(&s);
+    assert!(!lcd(&gray));
+    assert!(gray.iter().any(|c| c & 255 < 128));
+    s.set_editor_read_only(h, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(right(&s), before);
+    s.set_editor_read_only(h, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(right(&s), gray);
+    s.blur_if_focused(h).unwrap();
+    s.render().unwrap();
+    assert_eq!(right(&s), before);
+}

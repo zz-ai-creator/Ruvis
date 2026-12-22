@@ -186,6 +186,8 @@ pub struct Editor {
     #[cfg(windows)]
     pub(super) deferred_lcd: bool,
     #[cfg(windows)]
+    pub(super) grayscale_layer: bool,
+    #[cfg(windows)]
     pub(super) lcd_clip: Option<crate::Rect>,
     pub(super) layout_padding: bool,
     pub(super) stretched: bool,
