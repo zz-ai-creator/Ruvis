@@ -1635,25 +1635,158 @@ impl Scene {
             let mut id = Some(h.1);
             while let Some(k) = id {
                 let n = &self.nodes[&k];
-                if n.outer_outline.is_some()
-                    && n.draw
-                        .is_some_and(|d| d.bounds.intersection(clip).is_some())
+                if let Some((width, _)) = n.outer_outline
+                    && let Some(draw) = n.draw
+                    && draw.bounds.intersection(clip).is_some()
                 {
-                    return Some(n.end);
+                    let margin = ((width + n.outline_offset) * self.scale).ceil() as i32;
+                    let [x, y, r, b] = draw.bounds.edges();
+                    let bounds = Rect::new(
+                        x.saturating_sub(margin),
+                        y.saturating_sub(margin),
+                        r.saturating_add(margin),
+                        b.saturating_add(margin),
+                    )?;
+                    return Some((n.end, bounds));
                 }
                 id = self.layout.parent(k);
             }
             None
         });
-        if self.overlay_start == start && (!layout_changed || start.is_none()) {
+        if self.overlay_start == start
+            && (start.is_none() || (!layout_changed && self.damage.pending().is_none()))
+        {
             return;
         }
         self.overlay_start = start;
+        self.overlay_editors.clear();
+        // Track the largest continuous opaque backing independently from
+        // paint bounds. A smaller disjoint fill cannot extend that backing.
+        struct Group {
+            bounds: Rect,
+            opaque: f64,
+            lcd: Option<bool>,
+        }
+        let mut groups = Vec::new();
+        if let Some((_, bounds)) = start {
+            groups.push(Group {
+                bounds,
+                opaque: 0.,
+                lcd: None,
+            });
+        }
+        let area = |rect: Rect| {
+            let [l, t, r, b] = rect.edges();
+            (r as f64 - l as f64) * (b as f64 - t as f64)
+        };
+        // PendingLayer::CanMerge uses logical area and a DPR-squared
+        // tolerance. The rectangles here are already in physical pixels.
+        let budget = 10000. * f64::from(self.scale).powi(4);
+        // WidgetBase::ComputeLCDTextPreference prefers compositing at high DPI.
+        let prefer_lcd = self.scale < 1.5;
         for (i, cmd) in self.list.iter().enumerate() {
             let n = &self.nodes[&cmd.node.1];
-            if let Some(e) = &n.editor
-                && e.deferred_lcd
-                && e.grayscale_layer != start.is_some_and(|s| i >= s)
+            let Some(e) = &n.editor else { continue };
+            let mut gray = false;
+            if start.is_some_and(|(s, _)| i >= s)
+                && let Some(clip) = cmd.bounds.intersection(cmd.clip)
+            {
+                let parent = self
+                    .layout
+                    .parent(cmd.node.1)
+                    .and_then(|k| self.nodes.get(&k));
+                let backing = parent.filter(|p| {
+                    matches!(p.visual, Visual::Panel(_, _))
+                        && !p.transformed
+                        && p.draw
+                            .is_some_and(|d| d.bounds.intersection(clip) == Some(clip))
+                });
+                let guest = backing
+                    .and_then(|p| p.draw)
+                    .and_then(|d| d.bounds.intersection(d.clip))
+                    .unwrap_or(clip);
+                let opaque = backing.is_some_and(|p| {
+                    matches!(p.visual,Visual::Panel(c,_) if alpha(c)==255)
+                        && p.opacity == 1.
+                        && p.gradient.is_none()
+                });
+                for g in groups.iter_mut().rev() {
+                    let merged = g.bounds.bounding_box(guest);
+                    if area(merged) - area(g.bounds) - area(guest) > budget {
+                        continue;
+                    }
+                    g.bounds = merged;
+                    let covered = opaque && area(guest) > g.opaque;
+                    if covered {
+                        g.opaque = area(guest);
+                    }
+                    if prefer_lcd && g.lcd == Some(true) && !covered {
+                        // Splitting the glyphs from the background protects
+                        // earlier LCD text. Only the ink run joins the new layer.
+                        let mut bounds = clip;
+                        if !e.multi && !e.is_password() && !e.composing() {
+                            let text = if e.text().is_empty() {
+                                e.placeholder.as_ref().map_or("", |v| v.0.as_str())
+                            } else {
+                                e.text()
+                            };
+                            let (size, weight) = e.font();
+                            let [l, t, r, b] = cmd.bounds.edges();
+                            let [pl, pt, pr, pb] = e.padding(self.scale);
+                            let buf = self.fonts.styled_runs(
+                                &n.typography,
+                                text,
+                                size * self.scale,
+                                weight,
+                                &n.text_style,
+                                None,
+                                &[],
+                                self.scale,
+                            );
+                            if let Some(run) = buf.layout_runs().next() {
+                                let w = run.line_w;
+                                let h = n
+                                    .text_style
+                                    .line_height
+                                    .map_or(run.line_height, |h| h * self.scale);
+                                let x = l as f32
+                                    + pl
+                                    + Editor::offset(
+                                        n.text_style.align,
+                                        (r - l) as f32 - pl - pr,
+                                        w,
+                                    )
+                                    - e.scroll;
+                                let y = t as f32 + pt + ((b - t) as f32 - pt - pb - h) * 0.5;
+                                if let Some(rect) = Rect::new(
+                                    x.floor() as i32,
+                                    y.floor() as i32,
+                                    (x + w).ceil() as i32,
+                                    (y + h).ceil() as i32,
+                                )
+                                .and_then(|v| v.intersection(clip))
+                                {
+                                    bounds = rect;
+                                }
+                            }
+                        }
+                        groups.push(Group {
+                            bounds,
+                            opaque: 0.,
+                            lcd: Some(false),
+                        });
+                        gray = true;
+                    } else {
+                        gray = !*g.lcd.get_or_insert(prefer_lcd && covered);
+                    }
+                    if gray {
+                        self.overlay_editors.push(i);
+                    }
+                    break;
+                }
+            }
+            if e.deferred_lcd
+                && e.grayscale_layer != gray
                 && let Some(area) = cmd.clip.intersection(cmd.bounds)
             {
                 self.damage.invalidate(area);
@@ -2854,7 +2987,7 @@ impl Scene {
             // Recheck on paint for editors returning from a culled subtree.
             #[cfg(all(windows, feature = "text-input"))]
             if self.nodes[&cmd.node.1].has_editor() {
-                let gray = self.overlay_start.is_some_and(|s| index >= s);
+                let gray = self.overlay_editors.binary_search(&index).is_ok();
                 let node = self.nodes.get_mut(&cmd.node.1).unwrap();
                 let e = node.editor.as_mut().unwrap();
                 if e.grayscale_layer != gray {

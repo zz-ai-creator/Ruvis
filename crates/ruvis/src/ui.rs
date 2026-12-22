@@ -813,7 +813,9 @@ pub struct Scene {
     layout: TaffyTree<()>,
     nodes: HashMap<NodeId, Node>,
     #[cfg(all(windows, feature = "text-input"))]
-    overlay_start: Option<usize>,
+    overlay_start: Option<(usize, Rect)>,
+    #[cfg(all(windows, feature = "text-input"))]
+    overlay_editors: Vec<usize>,
     list: Vec<Draw>,
     navigation: Vec<Handle>,
     width: u32,
@@ -920,6 +922,8 @@ impl Scene {
             nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_start: None,
+            #[cfg(all(windows, feature = "text-input"))]
+            overlay_editors: Vec::new(),
             list: Vec::new(),
             navigation: Vec::new(),
             width: 0,

@@ -1730,9 +1730,7 @@ fn transparent_editor_recovers_lcd_after_caret_overlay() {
         .unwrap();
     let mut fields = Vec::new();
     for x in [0., 160.] {
-        let owner = s
-            .append(root, at(x, 0., 150., 36.), panel(0xffffff))
-            .unwrap();
+        let owner = s.append(root, at(x, 0., 150., 36.), Visual::Empty).unwrap();
         let h = s
             .append(
                 owner,
@@ -1767,6 +1765,14 @@ fn transparent_editor_recovers_lcd_after_caret_overlay() {
     let gray = right(&s);
     assert!(!lcd(&gray));
     assert!(gray.iter().any(|c| c & 255 < 128));
+    s.apply(vec![Change::Visual(fields[1].0, panel(0xffffff))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(right(&s), before);
+    s.apply(vec![Change::Visual(fields[1].0, Visual::Empty)])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(right(&s), gray);
     s.set_editor_read_only(h, true).unwrap();
     s.render().unwrap();
     assert_eq!(right(&s), before);
@@ -1776,4 +1782,61 @@ fn transparent_editor_recovers_lcd_after_caret_overlay() {
     s.blur_if_focused(h).unwrap();
     s.render().unwrap();
     assert_eq!(right(&s), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn caret_groups_preserve_first_opaque_backing_at_low_density() {
+    // Chrome, four equal white panels and transparent single-line fields.
+    for (z, expected) in [
+        (1, [true, true, false, false]),
+        (2, [true, false, false, false]),
+    ] {
+        let mut s = Scene::new(720 * z, 48 * z, z as f32).unwrap();
+        let root = s
+            .append(s.root(), at(0., 0., 720., 48.), panel(0xffffff))
+            .unwrap();
+        let mut fields = vec![];
+        for i in 0..4 {
+            let panel = s
+                .append(
+                    root,
+                    at(4. + 168. * i as f32, 4., 160., 32.),
+                    panel(0xffffff),
+                )
+                .unwrap();
+            let h = s
+                .append(
+                    panel,
+                    at(0., 0., 160., 32.),
+                    Visual::Panel(Ink::Rgba(0), 0.),
+                )
+                .unwrap();
+            s.text_field(h, "Field", "Read only").unwrap();
+            s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
+            s.set_editor_layout_padding(h, true).unwrap();
+            s.set_editor_subpixel(h, true).unwrap();
+            s.set_focus_ring(h, false).unwrap();
+            fields.push((panel, h));
+        }
+        s.render().unwrap();
+        s.focus_preserving_modality(fields[0].1).unwrap();
+        s.set_outer_outline(fields[0].0, Some((2., Ink::Rgba(0))))
+            .unwrap();
+        s.render().unwrap();
+        let z = z as usize;
+        for (i, lcd) in expected.into_iter().enumerate() {
+            let x = (4 + 168 * i) * z;
+            let pixels = s
+                .pixels()
+                .chunks_exact(720 * z)
+                .flat_map(|row| &row[x..x + 160 * z]);
+            assert!(pixels.clone().any(|p| p & 255 < 128));
+            assert_eq!(
+                pixels.into_iter().any(|p| p & 255 != (p >> 8) & 255),
+                lcd,
+                "{i} at {z}x"
+            );
+        }
+    }
 }
