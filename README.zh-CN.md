@@ -45,7 +45,7 @@
 | [布局](docs/layout.zh-CN.md)与[样式](docs/style-api.zh-CN.md) | Flexbox、Grid、块布局、浮动、尺寸约束、圆角边框、渐变、阴影、裁剪 |
 | [动画](docs/motion.zh-CN.md)与[合成](docs/application.zh-CN.md) | 关键帧、弹簧、过渡、透明度遮罩、模糊、颜色矩阵与混合模式。Scene 图层滤镜需要软件渲染。 |
 | [列表](docs/lists.zh-CN.md)与[表格](docs/grid.zh-CN.md) | 惯性滚动、吸附、嵌套滚动、单元格复用、可变行高列宽、冻结行列 |
-| [文字](docs/text.zh-CN.md)与[编辑](docs/editor.zh-CN.md) | Unicode 排版、字体回退、选区、撤销与重做、单行及多行编辑、输入法预编辑 |
+| [文字](docs/text.zh-CN.md)与[编辑](docs/editor.zh-CN.md) · [文字引擎与大规模文档编辑](docs/text-engine.zh-CN.md) | Unicode 排版、字体回退、选区、撤销与重做、单行及多行编辑、输入法预编辑 |
 | [专业创作](docs/authoring.zh-CN.md) · 可选 | 富文本段落、双向光标导航、可变字体、可见段落排版、路径运算、压感笔迹、图像金字塔 |
 | [图像](docs/images.zh-CN.md)与[输出](docs/authoring.zh-CN.md) | PNG、JPEG、SVG、WebP。可选 GIF、APNG、动画 WebP、静态 AVIF、ICC 转换、矢量 SVG 路径、光栅页面导出和打印回调。 |
 | [输入](docs/devices.zh-CN.md)与[无障碍](docs/accessibility.zh-CN.md) | 键盘、鼠标、触摸、数位笔、手势、拖放、剪贴板、焦点、语义角色与 AccessKit |

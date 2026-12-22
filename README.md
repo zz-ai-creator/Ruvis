@@ -45,7 +45,7 @@ All six images are 880 × 566 software renders. [Reproduce the gallery](docs/sho
 | [Layout](docs/layout.md) and [styling](docs/style-api.md) | Flexbox, grid, block and float layouts, constraints, rounded borders, gradients, shadows and clipping |
 | [Motion](docs/motion.md) and [compositing](docs/application.md) | Keyframes, springs, transitions, alpha masks, blur, color matrices and blending. Scene layer filters require software rendering. |
 | [Lists](docs/lists.md) and [grids](docs/grid.md) | Inertial scrolling, snapping, nested scrolling, recycled cells, variable tracks and frozen rows |
-| [Text](docs/text.md) and [editing](docs/editor.md) | Unicode shaping, fallback fonts, selection, undo, redo, single-line and multiline editing, IME composition |
+| [Text](docs/text.md) and [editing](docs/editor.md) · [Text engine and document editing](docs/text-engine.md) | Unicode shaping, fallback fonts, selection, undo, redo, single-line and multiline editing, IME composition |
 | [Authoring](docs/authoring.md) · optional | Styled paragraphs, bidirectional navigation, font axes, visible-paragraph layout, path operations, pen strokes and image pyramids |
 | [Images](docs/images.md) and [output](docs/authoring.md) | PNG, JPEG, SVG and WebP. Optional GIF, APNG, animated WebP and still AVIF. ICC conversion, vector SVG paths, raster page export and a print callback. |
 | [Input](docs/devices.md) and [accessibility](docs/accessibility.md) | Keyboard, mouse, touch, pen, gestures, drag and drop, clipboard, focus, semantic roles and AccessKit |
