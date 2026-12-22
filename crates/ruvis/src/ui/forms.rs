@@ -3,6 +3,33 @@ use super::*;
 use std::time::Duration;
 use tiny_skia as sk;
 
+/// Native indicator pixels independent of a control's accessible role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeIndicator {
+    /// A mixed mark takes precedence over the checked mark.
+    Checkbox {
+        /// Show a check mark when not mixed.
+        checked: bool,
+        /// Display the indeterminate mark.
+        mixed: bool,
+    },
+    /// A circular option indicator.
+    Radio {
+        /// Draw the selected dot.
+        checked: bool,
+    },
+}
+
+impl NativeIndicator {
+    pub(super) fn paint_role(self) -> Role {
+        match self {
+            Self::Checkbox { mixed: true, .. } => Role::CheckboxMixed,
+            Self::Checkbox { checked, .. } => Role::Checkbox(checked),
+            Self::Radio { checked } => Role::Radio(checked),
+        }
+    }
+}
+
 pub(super) struct Progress {
     pub value: Option<f64>,
     pub max: f64,
@@ -31,21 +58,42 @@ impl Scene {
         Ok(())
     }
 
-    /// Use the system-style indicator on an empty or panel control.
+    /// Set an explicit indicator on a registered empty or panel control, even
+    /// while hidden. This changes only painting. The caller owns the check state.
+    /// Passing None disables native painting without changing semantics.
+    pub fn set_native_indicator(
+        &mut self,
+        h: Handle,
+        indicator: Option<NativeIndicator>,
+    ) -> Result<(), Error> {
+        self.configure_native(h, indicator.is_some(), indicator)
+    }
+
+    /// Use the registered role for native painting, replacing any explicit indicator.
     pub fn set_native_appearance(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.configure_native(h, enabled, None)
+    }
+
+    fn configure_native(
+        &mut self,
+        h: Handle,
+        enabled: bool,
+        indicator: Option<NativeIndicator>,
+    ) -> Result<(), Error> {
         self.check(h)?;
         if enabled
             && (!self
                 .input
                 .controls
                 .get(&h)
-                .is_some_and(|(_, r)| r.has_native_paint())
+                .is_some_and(|(_, r)| indicator.is_some() || r.has_native_paint())
                 || !matches!(self.nodes[&h.1].visual, Visual::Empty | Visual::Panel(..)))
         {
             return Err(Error::Invalid);
         }
         let node = self.nodes.get_mut(&h.1).unwrap();
-        if node.native != enabled {
+        if node.native != enabled || node.native_indicator != indicator {
+            node.native_indicator = indicator;
             node.clear_layer();
             node.native = enabled;
             self.dirty = true;
@@ -99,7 +147,7 @@ impl Scene {
         let Some(p) = n.progress.as_ref() else {
             return Ok(());
         };
-        if !n.native || p.value.is_some() {
+        if !n.native || n.native_indicator.is_some() || p.value.is_some() {
             if let Some(id) = p.clock {
                 self.stop(id);
                 self.nodes

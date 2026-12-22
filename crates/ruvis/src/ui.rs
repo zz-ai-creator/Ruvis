@@ -22,6 +22,7 @@ use tiny_skia::Pixmap;
 mod contract;
 mod coverage;
 mod forms;
+pub use forms::NativeIndicator;
 #[cfg(feature = "inspector")]
 mod inspector;
 #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
@@ -516,6 +517,7 @@ struct Node {
     disabled: bool,
     accessibility_hidden: bool,
     native: bool,
+    native_indicator: Option<NativeIndicator>,
     themed_button: bool,
     indicator: Option<Ink>,
     progress: Option<Box<forms::Progress>>,
@@ -742,6 +744,7 @@ impl Node {
             disabled: false,
             accessibility_hidden: false,
             native: false,
+            native_indicator: None,
             themed_button: false,
             indicator: None,
             progress: None,

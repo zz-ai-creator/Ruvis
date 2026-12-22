@@ -314,7 +314,7 @@ impl Scene {
         }
         if self.nodes[&h.1].native && self.semantics(h).is_none_or(|(_, old)| *old != role) {
             self.invalidate_control(Some(h));
-            if !role.has_native_paint() {
+            if !role.has_native_paint() && self.nodes[&h.1].native_indicator.is_none() {
                 self.set_native_appearance(h, false)?;
             }
         }

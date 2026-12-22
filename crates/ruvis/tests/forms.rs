@@ -229,3 +229,65 @@ fn disabled_button_solid_rim_keeps_its_border_color() {
         }
     }
 }
+
+#[test]
+fn indicator_pixels_are_independent_of_role_and_visibility() {
+    use NativeIndicator::{Checkbox, Radio};
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(64, 64, scale).unwrap();
+        let h = add(&mut s, "Choice", Role::Switch(false), 16., 16.);
+        s.render().unwrap();
+        let empty = s.pixels().to_vec();
+        for (role, indicator) in [
+            (
+                Role::Checkbox(false),
+                Checkbox {
+                    checked: false,
+                    mixed: false,
+                },
+            ),
+            (
+                Role::Checkbox(true),
+                Checkbox {
+                    checked: true,
+                    mixed: false,
+                },
+            ),
+            (
+                Role::CheckboxMixed,
+                Checkbox {
+                    checked: true,
+                    mixed: true,
+                },
+            ),
+            (Role::Radio(false), Radio { checked: false }),
+            (Role::Radio(true), Radio { checked: true }),
+        ] {
+            s.control(h, "Choice", role).unwrap();
+            s.set_native_appearance(h, true).unwrap();
+            s.render().unwrap();
+            let expected = s.pixels().to_vec();
+            assert_ne!(expected, empty);
+            s.set_visibility(h, Some(false)).unwrap();
+            s.control(h, "Choice", Role::Switch(false)).unwrap();
+            s.set_native_indicator(h, Some(indicator)).unwrap();
+            assert_eq!(s.semantics(h), None);
+            s.render().unwrap();
+            assert_eq!(s.pixels(), empty);
+            s.set_visibility(h, None).unwrap();
+            for checked in [false, true] {
+                s.control(h, "Choice", Role::Switch(checked)).unwrap();
+                s.render().unwrap();
+                assert_eq!(s.pixels(), expected);
+                assert_eq!(s.semantics(h), Some(("Choice", &Role::Switch(checked))));
+            }
+            assert!(s.set_native_appearance(h, true).is_err());
+            s.set_native_indicator(h, None).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.pixels(), empty);
+            assert_eq!(s.semantics(h), Some(("Choice", &Role::Switch(true))));
+        }
+        s.remove(h).unwrap();
+        assert!(s.set_native_indicator(h, None).is_err());
+    }
+}

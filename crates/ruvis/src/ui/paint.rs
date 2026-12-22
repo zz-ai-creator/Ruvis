@@ -1883,7 +1883,10 @@ impl Scene {
         }
         let native = if self.nodes[&cmd.node.1].native {
             Some((
-                self.semantics(cmd.node).ok_or(Error::Invalid)?.1.clone(),
+                match self.nodes[&cmd.node.1].native_indicator {
+                    Some(indicator) => indicator.paint_role(),
+                    None => self.semantics(cmd.node).ok_or(Error::Invalid)?.1.clone(),
+                },
                 ControlState {
                     hover: self.input.native_hover == Some(cmd.node),
                     ..self.control_state(cmd.node)?
