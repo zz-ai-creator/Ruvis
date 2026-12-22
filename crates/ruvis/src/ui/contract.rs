@@ -5,6 +5,8 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
+    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+    ("inspector-live", 1),
     #[cfg(feature = "inspector")]
     ("inspector", 1),
     #[cfg(feature = "authoring")]
@@ -281,6 +283,13 @@ impl Scene {
         self.trace.records.drain(..)
     }
     pub(super) fn record(&mut self, event: Event) {
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        self.live_event(|seq| {
+            super::inspector::record(&Record {
+                sequence: seq,
+                event,
+            })
+        });
         let t = &mut self.trace;
         if t.capacity == 0 {
             return;
@@ -295,6 +304,10 @@ impl Scene {
         });
     }
     pub(super) fn tracing(&self) -> bool {
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        if self.live_active() {
+            return true;
+        }
         self.trace.capacity != 0
     }
     /// Read visible state after render. Returns None while geometry or paint is pending.

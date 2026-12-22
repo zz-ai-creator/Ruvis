@@ -1085,6 +1085,10 @@ impl Scene {
         if self.input.capture != h {
             self.invalidate_control(self.input.capture);
             self.input.capture = h;
+            #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+            self.live_event(
+                |_| serde_json::json!({"kind":"capture","node":h.map(super::inspector::id)}),
+            );
             self.invalidate_control(h);
         }
     }

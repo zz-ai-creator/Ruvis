@@ -3,11 +3,11 @@ use serde_json::{Value, json};
 use std::format;
 use taffy::TraversePartialTree;
 
-fn id(h: Handle) -> String {
+pub(super) fn id(h: Handle) -> String {
     format!("{}:{}", h.0, u64::from(h.1))
 }
 
-fn record(r: &Record) -> Value {
+pub(super) fn record(r: &Record) -> Value {
     use Event::*;
     let (kind, node, detail) = match r.event {
         Mount(h) => ("mount", Some(h), Value::Null),
@@ -84,7 +84,7 @@ impl Scene {
             });
             nodes.push(json!({"id":id(h),"parent":parent.map(id),"depth":depth,"kind":kind,
                 "role":self.semantics(h).map(|(_,role)|format!("{role:?}")),
-                "box":layout,"scrollY":self.scroll_range(h),"visible":!self.hidden(h),"disabled":n.disabled,
+                "box":layout,"scrollX":self.horizontal_range(h),"scrollY":self.scroll_range(h),"visible":!self.hidden(h),"disabled":n.disabled,
                 "pointer":!n.pointer_excluded,"z":n.z_index,"opacity":n.opacity,
                 "transformed":n.transformed,"effect":self.effects.contains_key(&h),
                 "clipChildren":n.clip_children,"rasterBytes":n.layer_bytes(),"measurements":n.measures}));

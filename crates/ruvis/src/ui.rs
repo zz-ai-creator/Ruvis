@@ -24,6 +24,8 @@ mod coverage;
 mod forms;
 #[cfg(feature = "inspector")]
 mod inspector;
+#[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+mod live;
 pub use contract::*;
 mod clock;
 mod motion;
@@ -285,6 +287,7 @@ pub struct Draw {
     pub clip: Rect,
 }
 /// Work performed in the most recent frame.
+#[cfg_attr(feature = "inspector-live", derive(Clone))]
 #[derive(Default, Debug)]
 pub struct Stats {
     /// Queue to draw entry, excluding frame work.
@@ -738,6 +741,8 @@ pub struct Scene {
     router: route::Router,
     environment: environment::State,
     appearance: Appearance,
+    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+    live: Option<Box<live::Live>>,
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
     mask_stacks: HashMap<Handle, Vec<(MaskComposite, PreciseFill)>>,
@@ -839,6 +844,8 @@ impl Scene {
             textures: Default::default(),
             surfaces: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+            live: None,
             trace: Default::default(),
             environment: Default::default(),
             appearance: Default::default(),

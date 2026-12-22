@@ -9,6 +9,7 @@
 - [第一个场景](start.zh-CN.md)
 - [场景所有权与帧生命周期](architecture.zh-CN.md)
 - [Inspector 与统一诊断接口](inspector.zh-CN.md)
+- [实时 Inspector 与统一调试协议](inspector-live.zh-CN.md)
 - [通用应用基础设施](application.zh-CN.md)
 - [文档编辑与图形创作](authoring.zh-CN.md)
 - [宿主集成与能力查询](integration.zh-CN.md)

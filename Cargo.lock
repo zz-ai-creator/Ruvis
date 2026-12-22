@@ -2335,6 +2335,7 @@ dependencies = [
  "avif-rust",
  "clipboard-win",
  "fontique",
+ "getrandom",
  "i_overlay",
  "image",
  "moxcms",

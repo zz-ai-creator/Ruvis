@@ -71,6 +71,7 @@ default-target = "x86_64-pc-windows-msvc"
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 
 [features]
+inspector-live = ["inspector", "window", "dep:getrandom"]
 inspector = ["ui-core", "dep:serde_json"]
 complex-scripts = ["ui", "parley/complex-scripts"]
 authoring = ["ui", "dep:i_overlay", "dep:moxcms"]
@@ -107,6 +108,9 @@ ruvis-gles = { path = "../ruvis-gles", version = "=0.2.2", optional = true }
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 # Resolve system Fontconfig at runtime for cross builds without a host sysroot.
 fontique = { version = "0.14", optional = true, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = { version = "0.4", optional = true }
 
 [dependencies]
 serde_json = { version = "1", optional = true }
@@ -220,3 +224,7 @@ required-features = ["desktop"]
 [[example]]
 name = "inspector"
 required-features = ["inspector"]
+
+[[example]]
+name = "live_inspector"
+required-features = ["inspector-live"]

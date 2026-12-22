@@ -135,6 +135,10 @@ impl Scene {
         self.preview.hook.is_some()
     }
     fn emit_raw(&mut self, event: RawInput) -> RawReply {
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        if let RawInput::Capture { id, target, gained } = &event {
+            self.live_event(|_|serde_json::json!({"kind":"pointerCapture","node":super::inspector::id(*target),"pointer":id.to_string(),"gained":gained}));
+        }
         let Some(mut hook) = self.preview.hook.take() else {
             return RawReply::default();
         };

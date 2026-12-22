@@ -376,6 +376,12 @@ impl Slot {
                         gpu.driver.end_timer();
                     }
                     let mut stats = result?;
+                    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+                    if let Some(edges) = scene.inspect_outline() {
+                        for edge in edges {
+                            gpu.driver.clear(edge, [0., 202. / 255., 1., 1.]);
+                        }
+                    }
                     stats.device_ns = previous;
                     if scene.readback {
                         gpu.driver.read_rgb(&mut scene.pixels)?;

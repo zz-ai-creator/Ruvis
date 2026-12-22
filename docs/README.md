@@ -9,6 +9,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Your first scene](start.md)
 - [Scene ownership and frame lifecycle](architecture.md)
 - [Inspector and frame diagnostics](inspector.md)
+- [Live Inspector and debugging protocol](inspector-live.md)
 - [Application infrastructure](application.md)
 - [Document and graphics authoring](authoring.md)
 - [Embedding and capability discovery](integration.md)

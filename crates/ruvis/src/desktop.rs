@@ -48,6 +48,8 @@ impl From<platform_access::Event> for Message {
 #[cfg(all(windows, feature = "gles"))]
 mod startup;
 enum Message {
+    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+    Inspect(Box<dyn FnOnce(&mut Scene) -> bool + Send>),
     #[cfg(all(windows, feature = "gles"))]
     AngleReady(Option<crate::ui::PreparedDisplay>),
     Pick(picker::Job),
@@ -73,6 +75,13 @@ enum Message {
 #[derive(Clone)]
 pub struct Wake(EventLoopProxy<Message>, Option<usize>);
 impl Wake {
+    #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+    pub(crate) fn inspect(
+        &self,
+        request: impl FnOnce(&mut Scene) -> bool + Send + 'static,
+    ) -> bool {
+        self.send(Message::Inspect(Box::new(request)))
+    }
     /// Schedule a redraw so the frame callback can drain external updates.
     pub fn request_redraw(&self) -> bool {
         self.send(Message::RequestRedraw)
@@ -564,6 +573,12 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
             window.pre_present_notify();
             let swap = Instant::now();
+            #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+            let outline = self.scene.inspect_outline();
+            #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+            if outline.is_some() {
+                self.presentation.invalidate();
+            }
             let result = if self
                 .presentation
                 .partial(buffer.age(), !stats.regions.is_empty())
@@ -601,6 +616,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 buffer.present_with_damage(&rects)
             } else {
                 buffer.copy_from_slice(self.scene.pixels());
+                #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+                if let Some(edges) = outline {
+                    for [left, top, right, bottom] in edges {
+                        for y in top..bottom {
+                            let start = y as usize * w.get() as usize;
+                            buffer[start + left as usize..start + right as usize].fill(0x00caff);
+                        }
+                    }
+                }
                 buffer.present()
             };
             result.map_err(|e| e.to_string())?;
@@ -617,6 +641,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 }
             }
             self.presentation.presented();
+            #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+            if outline.is_some() {
+                self.presentation.invalidate();
+            }
             stats
         };
         #[cfg(all(
@@ -638,6 +666,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         #[cfg(windows)]
         self.targets.sync(&self.scene, window, &self.wake)?;
         self.sync_ime();
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        self.scene.inspect_presented(&stats, &self.wake, end);
         (self.callback)(&self.scene, &stats, &self.wake);
         Ok(())
     }
@@ -739,6 +769,14 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     }
     fn user_event(&mut self, e: &ActiveEventLoop, msg: Message) {
         match msg {
+            #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+            Message::Inspect(request) => {
+                if request(&mut self.scene)
+                    && let Some(w) = &self.window
+                {
+                    w.request_redraw();
+                }
+            }
             #[cfg(all(windows, feature = "gles"))]
             Message::AngleReady(prepared) => {
                 self.startup
@@ -879,6 +917,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
             _ => None,
         };
         self.scene.set_event_screen_origin(origin);
+        #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
+        if matches!(
+            event,
+            WindowEvent::CursorMoved { .. } | WindowEvent::CursorLeft { .. }
+        ) && self.scene.inspect_motion(self.cursor_exact)
+            && let Some(w) = &self.window
+        {
+            w.request_redraw();
+        }
         self.dispatch_event(e, event);
         self.scene.set_event_screen_origin(None);
     }
