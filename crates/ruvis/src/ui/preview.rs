@@ -204,6 +204,17 @@ impl Scene {
     pub(super) fn raw_owner(&self, h: Handle) -> bool {
         self.preview.active.values().any(|v| v.capture == Some(h))
     }
+    pub(super) fn release_inert_captures(&mut self) {
+        while let Some(h) = self
+            .preview
+            .active
+            .values()
+            .filter_map(|v| v.capture)
+            .find(|&h| self.inert_subtree(h))
+        {
+            self.release_raw_owner(h);
+        }
+    }
     pub(super) fn release_raw_owner(&mut self, h: Handle) {
         while let Some((&id, _)) = self
             .preview

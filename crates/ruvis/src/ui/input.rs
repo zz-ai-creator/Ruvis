@@ -241,6 +241,7 @@ pub(super) struct Interaction {
     focusable_disabled: std::collections::HashSet<Handle>,
     focus_override: HashMap<Handle, bool>,
     no_keyboard_activation: std::collections::HashSet<Handle>,
+    inert: std::collections::HashSet<Handle>,
     skip_tab: std::collections::HashSet<Handle>,
     pointer_click: std::collections::HashSet<Handle>,
     pub(super) controls: HashMap<Handle, (String, Role)>,
@@ -396,6 +397,53 @@ impl Scene {
         }
         Ok(())
     }
+    /// Exclude this layout subtree from user input and accessibility without
+    /// changing its layout, paint, or registered roles. Clearing a local flag
+    /// cannot override an inert ancestor and does not restore previous focus.
+    pub fn set_inert(&mut self, h: Handle, inert: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let changed = if inert {
+            self.input.inert.insert(h)
+        } else {
+            self.input.inert.remove(&h)
+        };
+        if !changed {
+            return Ok(());
+        }
+        if inert {
+            if self.focused().is_some_and(|v| self.inert_subtree(v)) {
+                self.focus_control(None);
+            }
+            if [self.captured(), self.input.pressed_node]
+                .into_iter()
+                .flatten()
+                .any(|v| self.inert_subtree(v))
+            {
+                self.cancel_pointer_press();
+            }
+            self.release_inert_captures();
+            self.reconcile_devices();
+        }
+        self.sync_native_hover();
+        self.record(Event::Semantics(h));
+        Ok(())
+    }
+    pub(super) fn inert_subtree(&self, h: Handle) -> bool {
+        if self.input.inert.is_empty() {
+            return false;
+        }
+        if self.check(h).is_err() {
+            return true;
+        }
+        let mut node = Some(h.1);
+        while let Some(k) = node {
+            if self.input.inert.contains(&Handle(self.id, k)) {
+                return true;
+            }
+            node = self.layout.parent(k);
+        }
+        false
+    }
     /// True for invalid handles and nodes hidden by their own or an ancestor's flag.
     pub fn accessibility_hidden(&self, h: Handle) -> bool {
         if self.hidden(h) {
@@ -403,7 +451,8 @@ impl Scene {
         }
         let mut id = Some(h.1);
         while let Some(k) = id {
-            if self.nodes[&k].accessibility_hidden {
+            if self.nodes[&k].accessibility_hidden || self.input.inert.contains(&Handle(self.id, k))
+            {
                 return true;
             }
             id = self.layout.parent(k);
@@ -1137,6 +1186,7 @@ impl Scene {
         self.input
             .labels
             .retain(|label, target| *label != h && *target != h);
+        self.input.inert.remove(&h);
         self.input.required.remove(&h);
         self.input.native_controls.remove(&h);
         self.input.descriptions.remove(&h);

@@ -572,6 +572,9 @@ impl Scene {
         }
     }
     pub(crate) fn in_scope(&self, h: Handle) -> bool {
+        if self.inert_subtree(h) {
+            return false;
+        }
         if self.in_hint(h) {
             return true;
         }

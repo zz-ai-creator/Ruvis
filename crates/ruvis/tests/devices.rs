@@ -1515,3 +1515,79 @@ fn source_modifiers_sample_release_and_retain_last_on_cancel() {
         );
     }
 }
+
+#[test]
+fn inert_subtree_retains_paint_and_revokes_only_its_own_input() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let back = button(&mut s, 0.);
+    let parent = node(&mut s, 0., Visual::Empty);
+    let h = s
+        .append(
+            parent,
+            Style {
+                size: Size {
+                    width: length(100.),
+                    height: length(32.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0x226688), 0.),
+        )
+        .unwrap();
+    s.control(h, "Front", Role::Button).unwrap();
+    s.set_inert(parent, true).unwrap();
+    assert!(!s.focus_eligible(h));
+    s.render().unwrap();
+    let frame = s.pixels().to_vec();
+    let bounds = s.bounds(h).unwrap();
+    assert!(s.accessibility_hidden(h));
+    assert!(s.semantics(h).is_some());
+    assert_eq!(s.hit_test(5, 5), Some(back));
+    assert_eq!(s.focus_preserving_modality(h), Err(Error::Invalid));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(back));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(back));
+    s.set_inert(h, true).unwrap();
+    s.set_inert(parent, false).unwrap();
+    assert!(!s.focus_eligible(h));
+    s.set_inert(h, false).unwrap();
+    assert_eq!(s.focused(), Some(back));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(h));
+    s.blur_if_focused(h).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels(), frame);
+    assert_eq!(s.bounds(h).unwrap(), bounds);
+    assert!(!s.accessibility_hidden(h));
+    s.dispatch(Input::Down(5, 5));
+    assert_eq!(s.captured(), Some(h));
+    s.on_raw_input(|_, _| RawReply::default());
+    for (id, target) in [(1, h), (2, back)] {
+        s.preview_pointer(
+            Contact {
+                id,
+                phase: PointerPhase::Start,
+                position: [5., 5.],
+                device: PointerDevice::Touch,
+                pressure: None,
+                tilt: None,
+            },
+            0,
+            Default::default(),
+        );
+        s.set_pointer_capture(id, Some(target)).unwrap();
+    }
+    s.set_inert(parent, true).unwrap();
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.captured(), None);
+    assert_eq!(s.pointer_capture(1), None);
+    assert_eq!(s.pointer_capture(2), Some(back));
+    assert_eq!(s.hovered_node(), Some(back));
+    assert_eq!(s.dispatch(Input::Up(5, 5)), None);
+    s.set_inert(parent, false).unwrap();
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.hit_test(5, 5), Some(h));
+    s.remove(parent).unwrap();
+    assert_eq!(s.set_inert(h, true), Err(Error::Stale));
+}
