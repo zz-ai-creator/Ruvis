@@ -677,3 +677,80 @@ fn holding_below_field_extends_selection() {
     s.tick(t + std::time::Duration::from_millis(100));
     assert_eq!(s.editor(h).unwrap().selected().len(), n);
 }
+
+fn page(text: &str, window: bool, scale: f32) -> (Scene, ruvis::ui::Handle) {
+    let mut s = Scene::new(440, 260, scale).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(210.),
+                    height: length(110.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    s.text_area(h, "page", text).unwrap();
+    s.set_editor_window(h, window).unwrap();
+    s.dispatch(Input::Focus(h));
+    (s, h)
+}
+#[test]
+fn viewport_matches_full_at_global_offsets() {
+    let line = "中文👩‍💻e\u{301} abc\n";
+    let text = line.repeat(101);
+    for scale in [1., 1.25, 2.] {
+        let (mut a, h) = page(&text, false, scale);
+        let (mut b, k) = page(&text, true, scale);
+        let compare = |a: &mut Scene, b: &mut Scene| {
+            a.render().unwrap();
+            b.render().unwrap();
+            assert_eq!(a.editor(h).unwrap().text(), b.editor(k).unwrap().text());
+            assert_eq!(
+                a.editor(h).unwrap().selection_offsets(),
+                b.editor(k).unwrap().selection_offsets()
+            );
+            assert_eq!(a.caret_area(), b.caret_area());
+            assert!(
+                a.pixels() == b.pixels(),
+                "{} differing pixels",
+                a.pixels()
+                    .iter()
+                    .zip(b.pixels())
+                    .filter(|(x, y)| x != y)
+                    .count()
+            );
+        };
+        compare(&mut a, &mut b);
+        for n in [0, 1, 30, 31, 29, 90, 0, 50] {
+            let p = n * line.len();
+            a.set_editor_selection(h, p + 6, p).unwrap();
+            b.set_editor_selection(k, p + 6, p).unwrap();
+            compare(&mut a, &mut b);
+            let rows = b.editor_lines(k).unwrap();
+            assert!(rows.len() < 30 && rows.iter().any(|r| r.contains(&p)));
+        }
+        for cmd in [
+            Preedit("文字".into(), Some((3, 3))),
+            Cancel,
+            Commit("X\nY".into()),
+            Type("abc".into()),
+            Backspace,
+            Undo,
+            Redo,
+            All,
+            Type("one".into()),
+            Undo,
+        ] {
+            a.edit(cmd.clone());
+            b.edit(cmd);
+            compare(&mut a, &mut b);
+        }
+        b.set_editor_window(k, false).unwrap();
+        compare(&mut a, &mut b);
+        assert_eq!(a.editor_lines(h), b.editor_lines(k));
+    }
+}

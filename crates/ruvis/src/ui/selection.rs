@@ -12,7 +12,10 @@ pub(super) struct Selection {
     last: Option<(Handle, clock::Instant, [i32; 2], u8)>,
 }
 pub(super) fn boundary(s: &str, i: usize) -> bool {
-    i == s.len() || s.grapheme_indices(true).any(|(k, _)| k == i)
+    s.is_char_boundary(i)
+        && unicode_segmentation::GraphemeCursor::new(i, s.len(), true)
+            .is_boundary(s, 0)
+            .unwrap_or(false)
 }
 impl Scene {
     /// Whether a pointer is extending a plain-text selection.

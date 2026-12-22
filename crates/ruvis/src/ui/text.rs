@@ -20,6 +20,7 @@ pub(super) struct PhysicalGlyph {
     pub x: i32,
     pub y: i32,
 }
+#[derive(Clone)]
 pub(super) struct Glyph {
     pub ink: Option<super::Ink>,
     pub start: usize,
@@ -54,6 +55,7 @@ impl Glyph {
         }
     }
 }
+#[derive(Clone)]
 pub(super) struct Cluster {
     pub start: usize,
     pub end: usize,
@@ -61,6 +63,7 @@ pub(super) struct Cluster {
     pub w: f32,
     pub rtl: bool,
 }
+#[derive(Clone)]
 pub(super) struct Underline {
     pub solid: bool,
     pub ink: super::Ink,
@@ -87,6 +90,7 @@ impl Underline {
         ]
     }
 }
+#[derive(Clone)]
 pub(super) struct Line {
     pub underlines: Vec<Underline>,
     pub max_ascent: f32,
@@ -98,6 +102,7 @@ pub(super) struct Line {
     pub glyphs: Vec<Glyph>,
     pub clusters: Vec<Cluster>,
 }
+#[derive(Clone)]
 pub(super) struct Buffer {
     pub lines: Vec<Line>,
 }

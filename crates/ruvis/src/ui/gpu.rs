@@ -571,7 +571,11 @@ impl Mirrors {
         self.entries.push_back((key, data));
     }
 }
+#[cfg(any(windows, target_arch = "wasm32"))]
+type FieldOp = (Option<super::text::PhysicalGlyph>, [i32; 4], Color);
 struct Graphics {
+    #[cfg(any(windows, target_arch = "wasm32"))]
+    field_ops: Vec<FieldOp>,
     inset_key: Option<(Instance, Instance, f32, bool)>,
     multiscale: bool,
     effect_pixels: Vec<u32>,
@@ -627,6 +631,8 @@ impl Graphics {
             live_bytes: 0,
             inset_key: None,
             multiscale: false,
+            #[cfg(any(windows, target_arch = "wasm32"))]
+            field_ops: Vec::new(),
             effect_pixels: Vec::new(),
         })
     }
@@ -1394,7 +1400,7 @@ impl Graphics {
         {
             let focused = s.focused() == Some(cmd.node);
             let border = s.layout.layout(cmd.node.1).unwrap().border;
-            let mut ops = Vec::new();
+            let mut ops = std::mem::take(&mut self.field_ops);
             s.fonts.field(
                 s.nodes.get_mut(&cmd.node.1).unwrap(),
                 s.scale,
@@ -1403,7 +1409,7 @@ impl Graphics {
                 border,
                 Some(&mut |glyph, bounds, c| ops.push((glyph, bounds, c))),
             );
-            for (glyph, [l, t, r, b], c) in ops {
+            for (glyph, [l, t, r, b], c) in ops.drain(..) {
                 let Some(area) =
                     Rect::new(x + l, y + t, x + r, y + b).and_then(|r| r.intersection(clip))
                 else {
@@ -1425,6 +1431,9 @@ impl Graphics {
                     q[3] = q[2];
                     self.driver.add(q);
                 }
+            }
+            if ops.capacity() <= 16384 {
+                self.field_ops = ops;
             }
             return Ok(());
         }
@@ -2699,6 +2708,8 @@ impl WebGlRenderer {
                 live_bytes: 0,
                 inset_key: None,
                 multiscale: false,
+                #[cfg(any(windows, target_arch = "wasm32"))]
+                field_ops: Vec::new(),
                 effect_pixels: Vec::new(),
             },
             None,
@@ -2782,6 +2793,8 @@ impl AngleRenderer {
                 live_bytes: 0,
                 inset_key: None,
                 multiscale: false,
+                #[cfg(any(windows, target_arch = "wasm32"))]
+                field_ops: Vec::new(),
                 effect_pixels: Vec::new(),
             },
             token: NEXT.fetch_add(1, Ordering::Relaxed),

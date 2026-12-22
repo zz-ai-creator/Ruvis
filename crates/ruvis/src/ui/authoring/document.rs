@@ -331,11 +331,7 @@ impl Document {
         }
         for Position(i, b) in [r.start, r.end] {
             let t = self.text(i).ok_or(Error::Invalid)?;
-            if !t.is_char_boundary(b)
-                || !unicode_segmentation::GraphemeCursor::new(b, t.len(), true)
-                    .is_boundary(t, 0)
-                    .unwrap_or(false)
-            {
+            if !super::super::selection::boundary(t, b) {
                 return Err(Error::Invalid);
             }
         }

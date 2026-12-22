@@ -43,7 +43,7 @@ pub enum Edit {
 }
 #[derive(Default, Clone)]
 struct State {
-    text: String,
+    text: Shared<String>,
     anchor: usize,
     pos: usize,
 }
@@ -139,9 +139,72 @@ impl Scene {
         Ok(())
     }
 }
+// LF positions either side of an edit gap. Suffix distances are measured
+// backwards from EOF, so typing without crossing a line never shifts the tail.
+#[derive(Default)]
+pub(super) struct RowIndex {
+    ready: bool,
+    pub(super) first: usize,
+    before: Vec<usize>,
+    after: Vec<usize>,
+}
+impl RowIndex {
+    fn patch(&mut self, len: usize, r: Range<usize>, v: &str) {
+        if !self.ready {
+            return;
+        }
+        while let Some(&p) = self.before.last().filter(|&&p| p >= r.start) {
+            self.after.push(len - p);
+            self.before.pop();
+        }
+        while let Some(&d) = self.after.last().filter(|&&d| len - d < r.start) {
+            self.before.push(len - d);
+            self.after.pop();
+        }
+        while self.after.last().is_some_and(|d| len - d < r.end) {
+            self.after.pop();
+        }
+        self.before
+            .extend(v.match_indices('\n').map(|(i, _)| i + r.start));
+    }
+    fn around(&mut self, text: &str, focus: Range<usize>, n: usize) -> Range<usize> {
+        let len = text.len();
+        if !self.ready {
+            for (p, _) in text.match_indices('\n') {
+                if p < focus.start {
+                    self.before.push(p)
+                } else {
+                    self.after.push(len - p)
+                }
+            }
+            self.after.reverse();
+            self.ready = true;
+        }
+        let rank = |p| {
+            self.before.partition_point(|&i| i < p) + self.after.len()
+                - self.after.partition_point(|&d| len - d >= p)
+        };
+        let at = |i| {
+            self.before.get(i).copied().or_else(|| {
+                self.after
+                    .get((self.after.len() + self.before.len()).checked_sub(i + 1)?)
+                    .map(|d| len - d)
+            })
+        };
+        self.first = rank(focus.start).saturating_sub(n);
+        let start = rank(focus.start)
+            .checked_sub(n + 1)
+            .and_then(at)
+            .map_or(0, |p| p + 1);
+        let end = at(rank(focus.end) + n).unwrap_or(len);
+        start..end
+    }
+}
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
+    pub(super) window: Option<Box<RowIndex>>,
+    pub(super) painted: Range<usize>,
     pub(super) colors: EditorColors,
     pub(super) ink: Option<Ink>,
     font: Option<(f32, u16)>,
@@ -198,6 +261,30 @@ fn masked_len(text: &str) -> usize {
 }
 
 impl Editor {
+    pub(super) fn view(&mut self, count: usize) -> (Shared<String>, Range<usize>) {
+        if self.password {
+            let text = self.display();
+            let end = text.len();
+            return (Shared::new(text), 0..end);
+        }
+        let text = &self.state.text;
+        let focus = if self.composing() {
+            self.state.range()
+        } else {
+            self.position()..self.position()
+        };
+        let range = self.window.as_mut().map_or(0..text.len(), |rows| {
+            rows.around(text, focus.clone(), count)
+        });
+        if let Some((v, _)) = &self.composition {
+            let mut result = String::from(&text[range.start..focus.start]);
+            result.push_str(v);
+            result.push_str(&text[focus.end..range.end]);
+            let end = result.len();
+            return (Shared::new(result), range.start..range.start + end);
+        }
+        (text.clone(), range)
+    }
     /// Whether display, clipboard and accessibility are protected.
     pub fn is_password(&self) -> bool {
         self.password
@@ -267,7 +354,7 @@ impl Editor {
             resize: ResizeMode::Both,
             ..Default::default()
         };
-        e.state.text = lines(value);
+        e.state.text = Shared::new(lines(value));
         e.state.mov(e.state.text.len(), false);
         e
     }
@@ -330,7 +417,7 @@ impl Editor {
         let pos = text.len();
         Self {
             state: State {
-                text,
+                text: Shared::new(text),
                 pos,
                 anchor: pos,
             },
@@ -374,7 +461,7 @@ impl Editor {
             };
             return MASK.repeat(visible);
         }
-        let mut s = self.state.text.clone();
+        let mut s = self.text().to_owned();
         if let Some((v, _)) = &self.composition {
             s.replace_range(self.state.range(), v)
         }
@@ -418,14 +505,17 @@ impl Editor {
         if self.composition.take().is_some() {
             self.stops.clear();
         }
-        let at = self
-            .text()
-            .grapheme_indices(true)
-            .map(|(j, _)| j)
-            .chain([self.text().len()])
-            .take_while(|j| *j <= i)
-            .last()
-            .unwrap_or(0);
+        let text = self.text();
+        let i = text.floor_char_boundary(i.min(text.len()));
+        let at = if selection::boundary(text, i) {
+            i
+        } else {
+            unicode_segmentation::GraphemeCursor::new(i, text.len(), true)
+                .prev_boundary(text, 0)
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+        };
         self.typing = None;
         self.state.mov(at, extend && !self.no_selection)
     }
@@ -453,13 +543,20 @@ impl Editor {
         self.typing = next;
         self.redo.clear();
         let pos = range.start + v.len();
-        self.state.text.replace_range(range, v);
-        let pos = self
-            .text()
-            .grapheme_indices(true)
-            .map(|(i, _)| i)
-            .find(|i| *i >= pos)
-            .unwrap_or(self.text().len());
+        if let Some(rows) = &mut self.window {
+            rows.patch(self.state.text.len(), range.clone(), v);
+        }
+        Shared::make_mut(&mut self.state.text).replace_range(range, v);
+        let text = self.text();
+        let pos = if selection::boundary(text, pos) {
+            pos
+        } else {
+            unicode_segmentation::GraphemeCursor::new(pos, text.len(), true)
+                .next_boundary(text, 0)
+                .ok()
+                .flatten()
+                .unwrap_or(text.len())
+        };
         self.state.mov(pos, false)
     }
     fn blocks(&self, cmd: &Edit) -> bool {
@@ -541,6 +638,9 @@ impl Editor {
         }
         if !matches!(cmd, Edit::Cancel | Edit::All) {
             self.stops.clear()
+        }
+        if matches!(cmd, Undo | Redo) && self.window.is_some() {
+            self.window = Some(Default::default());
         }
         let s = &mut self.state;
         let r = s.range();
@@ -652,8 +752,11 @@ impl Editor {
             return false;
         }
         self.stops.clear();
+        if self.window.is_some() {
+            self.window = Some(Default::default());
+        }
         match pending {
-            Some(old) if old.state.text == value => {
+            Some(old) if *old.state.text == value => {
                 self.state = old.state;
                 self.typing = old.typing;
                 self.undo = old.undo;
@@ -662,11 +765,11 @@ impl Editor {
             Some(_) => {
                 self.state.anchor = map_position(self.text(), &value, self.state.anchor);
                 self.state.pos = map_position(self.text(), &value, self.state.pos);
-                self.state.text = value;
+                self.state.text = Shared::new(value);
             }
             None => {
                 self.state.mov(value.len(), false);
-                self.state.text = value;
+                self.state.text = Shared::new(value);
                 self.typing = None;
                 self.undo.clear();
                 self.redo.clear();
@@ -895,6 +998,25 @@ impl Scene {
         }
         Ok(())
     }
+    /// Opt a multiline field into viewport-only line geometry. The committed
+    /// string and selection keep global UTF-8 offsets. Disabling restores full layout.
+    pub fn set_editor_window(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .and_then(|n| n.editor.as_mut())
+            .filter(|e| e.multi)
+            .ok_or(Error::Invalid)?;
+        if e.window.is_some() != enabled {
+            e.window = enabled.then(Default::default);
+            e.stops.clear();
+            e.painted = 0..0;
+            e.scroll = 0.;
+            self.refresh_field(h);
+        }
+        Ok(())
+    }
     /// Read the state of a mounted editor.
     pub fn editor(&self, h: Handle) -> Option<&Editor> {
         self.check(h).ok()?;
@@ -975,9 +1097,9 @@ impl Scene {
         } else {
             let compare = after.is_some() || self.tracing();
             let e = self.nodes.get_mut(&h.1).unwrap().editor.as_mut().unwrap();
-            let before = compare.then(|| e.text().to_owned());
+            let before = compare.then(|| e.state.text.clone());
             apply(e, cmd);
-            let changed = before.is_some_and(|v| v != e.text());
+            let changed = before.is_some_and(|v| v != e.state.text);
             if changed && self.tracing() {
                 self.record(Event::Edited(h));
             }
@@ -1127,6 +1249,7 @@ impl Scene {
         self.refresh_field(h);
     }
     /// Committed visual line ranges in UTF-8 bytes from the last paint.
+    /// Window mode returns only materialized lines, including overscan.
     /// Hard breaks belong to the preceding line. Suppressed during composition.
     pub fn editor_lines(&self, h: Handle) -> Option<Vec<Range<usize>>> {
         let e = self.editor(h)?;
@@ -1144,7 +1267,7 @@ impl Scene {
                 .iter()
                 .enumerate()
                 .map(|(i, &start)| {
-                    start..e.row_offsets.get(i + 1).copied().unwrap_or(e.text().len())
+                    start..e.row_offsets.get(i + 1).copied().unwrap_or(e.painted.end)
                 })
                 .collect(),
         )

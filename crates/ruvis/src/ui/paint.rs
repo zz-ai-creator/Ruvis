@@ -2853,7 +2853,7 @@ impl Fonts {
         let mut layer = node.layer.as_mut().filter(|_| !direct);
         let e = node.editor.as_mut().unwrap();
         let style = &node.text_style;
-        let text = e.display();
+
         let [pl, pt, pr, pb] = e.padding(scale);
         let right = width as f32 - pr;
         let bottom = height as f32 - pb;
@@ -2865,6 +2865,22 @@ impl Fonts {
                 .next()
                 .map_or(size, |run| run.line_height)
         }) * scale;
+        let overscan = (((bottom - pt) / line).ceil() as usize)
+            .saturating_add(3)
+            .min(1 << 20);
+        let (source, view) = e.view(overscan);
+        let base_offset = view.start;
+        let text = if e.composing() || e.is_password() {
+            source.as_str()
+        } else {
+            &source[view.clone()]
+        };
+        let empty = source.is_empty();
+        // Rebase the baseline and the scroll translation separately. Rounding
+        // after dropping a fractional row origin changes the strike position.
+        let phase = e.window.as_ref().map_or(0., |rows| {
+            (rows.first as f64 * f64::from(line)).fract() as f32
+        });
         e.painted_line_height = line;
         let field_style = TextStyle {
             align: style.align,
@@ -2875,7 +2891,7 @@ impl Fonts {
         };
         let buf = self.styled_runs(
             &node.typography,
-            &text,
+            text,
             size * scale,
             weight,
             &field_style,
@@ -2884,9 +2900,24 @@ impl Fonts {
             scale,
         );
         let (cursor, selection, pre) = e.geometry();
-        let starts: Vec<_> = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        let starts: Vec<_> = std::iter::once(base_offset)
+            .chain(text.match_indices('\n').map(|(i, _)| base_offset + i + 1))
             .collect();
+        if e.window.is_some() && view.start != e.painted.start {
+            if let Some((_, _, y)) = e.stops.iter().find(|v| v.0 == view.start) {
+                e.scroll = (e.scroll - y).max(0.);
+            } else if let Some(row) = buf
+                .layout_runs()
+                .find(|r| starts[r.line_i] == e.painted.start)
+            {
+                e.scroll += row.line_top;
+            } else if view.start < e.painted.start {
+                e.scroll = f32::MAX;
+            } else {
+                e.scroll = 0.;
+            }
+        }
+        e.painted = view;
         e.stops.clear();
         e.cells.clear();
         e.row_offsets.clear();
@@ -2917,7 +2948,7 @@ impl Fonts {
             for g in &run.clusters {
                 let start = base + g.start;
                 let end = base + g.end;
-                let cluster = &text[start..end];
+                let cluster = &text[start - base_offset..end - base_offset];
                 let count = cluster.graphemes(true).count().max(1);
                 for (i, k) in cluster
                     .grapheme_indices(true)
@@ -2973,8 +3004,8 @@ impl Fonts {
         // Multiple font runs can contribute glyphs to the same grapheme.
         let mut boundaries: std::collections::HashSet<_> = text
             .grapheme_indices(true)
-            .map(|(i, _)| i)
-            .chain([text.len()])
+            .map(|(i, _)| i + base_offset)
+            .chain([text.len() + base_offset])
             .collect();
         // At soft wraps prefer the downstream line for the insertion point.
         if e.multi {
@@ -3007,7 +3038,7 @@ impl Fonts {
         };
         // Shape hints separately after computing real caret stops, scroll and
         // selection. A hint never becomes editable text or an IME anchor.
-        let (buf, paint_left, ink) = if text.is_empty()
+        let (buf, paint_left, ink) = if empty
             && !e.composing()
             && let Some((hint, color)) = &e.placeholder
         {
@@ -3058,6 +3089,12 @@ impl Fonts {
                     (baseline * scale).round() - top - run.line_y
                 })
         };
+        let mut buf = buf;
+        if phase != 0. {
+            for row in &mut Rc::make_mut(&mut buf).lines {
+                row.line_top += phase;
+            }
+        }
         e.origin = [left, top];
         let caret_x = (left + cx).min((right - scale.max(1.)).max(pl));
         e.caret = [
@@ -3141,7 +3178,7 @@ impl Fonts {
             && (alpha(bg) == 255 || e.deferred_lcd)
             && node.gradient.is_none()
             && !node.transformed
-            && (ink.is_none_or(|v| alpha(v) == 255) || text.is_empty())
+            && (ink.is_none_or(|v| alpha(v) == 255) || empty)
             && let Some(clip) = Rect::new(
                 // Clip at snapped padding edges, independent of glyph phase.
                 (pl - e.phase[0] * scale).round() as i32,
@@ -3164,7 +3201,7 @@ impl Fonts {
                     ink.is_some_and(|v| alpha(v) < 255),
                     scale,
                     accent,
-                    |_, y| (paint_left, y.round() + top + baseline_shift),
+                    |_, y| (paint_left, (y).round() + top + baseline_shift - phase),
                     |row, glyph| {
                         if selected(starts[row] + glyph.start, starts[row] + glyph.end) {
                             e.colors.selected.map_or(0xffffff, |v| solid(v, accent))
@@ -3203,7 +3240,7 @@ impl Fonts {
             for run in aligned_runs(&buf, scale) {
                 for glyph in &run.glyphs {
                     let mut g = glyph.physical((paint_left, run.line_y));
-                    g.y += (top + baseline_shift).round() as i32;
+                    g.y += (top + baseline_shift - phase).round() as i32;
                     emit(
                         Some(g),
                         bounds,
@@ -3215,8 +3252,8 @@ impl Fonts {
             // Clip the actual strike, including overshoots, before walking its pixels.
             draw_aligned(
                 Some(
-                    (pt - top - baseline_shift).floor() as i32
-                        ..(bottom - top - baseline_shift).ceil() as i32,
+                    (pt - top - baseline_shift + phase).floor() as i32
+                        ..(bottom - top - baseline_shift + phase).ceil() as i32,
                 ),
                 &buf,
                 |_, y| (paint_left, y),
@@ -3229,7 +3266,7 @@ impl Fonts {
                         &mut sink,
                         &mut layer,
                         x as f32 - left,
-                        y as f32 + baseline_shift,
+                        y as f32 + baseline_shift - phase,
                         w as f32,
                         h as f32,
                         c,
