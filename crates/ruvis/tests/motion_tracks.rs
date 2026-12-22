@@ -913,3 +913,50 @@ fn held_identity_restores_static_snapping_and_text() {
     assert!(s.sample_motion(id).is_some());
     assert!(s.pixels() == before);
 }
+
+#[test]
+fn animated_field_filters_premultiplied_texels_before_composition() {
+    let (mut s, h, t) = fixture();
+    s.apply(vec![
+        Change::Visual(s.root(), Visual::Panel(Ink::Rgb(0xffffff), 0.)),
+        Change::Visual(h, Visual::Empty),
+    ])
+    .unwrap();
+    let fill = PreciseFill {
+        field: Field::Linear {
+            start: [0., 0.],
+            end: [0., 1.],
+        },
+        stops: vec![(0.5, [0., 0., 1., 1.]), (0.5, [1., 0., 0., 0.])],
+        repeat: false,
+    };
+    s.set_precise_layers(
+        h,
+        Some(PreciseLayers {
+            backgrounds: vec![fill],
+            mask: None,
+        }),
+    )
+    .unwrap();
+    s.play_motion(
+        h,
+        &[track(
+            P::Rotate,
+            V::Scalar(0.),
+            V::Scalar(std::f32::consts::FRAC_PI_2),
+        )],
+        timing(1000),
+    )
+    .unwrap();
+    at(&mut s, t, 0);
+    assert_eq!(s.pixels()[9 * 160 + 19], 0xff);
+    at(&mut s, t, 500);
+    // The inverse rotation maps the sample onto the shared edge. No
+    // transparent red may bleed into the filtered blue texel.
+    let c = s.pixels()[9 * 160 + 19];
+    assert_eq!(c & 255, 255);
+    assert_eq!(c >> 16, (c >> 8) & 255);
+    assert!((127..=128).contains(&(c >> 16)));
+    at(&mut s, t, 1000);
+    assert_eq!(s.pixels()[9 * 160 + 19], 0xffffff);
+}

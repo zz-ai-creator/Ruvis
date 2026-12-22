@@ -1,4 +1,5 @@
 use super::*;
+mod surfaces;
 use tiny_skia as sk;
 /// Pattern along the outline centerline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +210,12 @@ impl Scene {
         let len = w as usize * h as usize;
         if depth >= 4 || len > 8_388_608 / (usize::from(depth) + 1) {
             return Err(Error::Surface);
+        }
+        if self.motions.geometry(cmd.node).is_some()
+            && self.has_field_viewport(cmd.node)
+            && self.paint_field_surface(commands, first, rect, stats, depth)
+        {
+            return Ok(());
         }
         let stride = self.width as usize;
         let offset =
