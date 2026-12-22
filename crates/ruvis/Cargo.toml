@@ -244,3 +244,7 @@ required-features = ["inspector-live"]
 [[example]]
 name = "editor_matrix"
 required-features = ["ui", "large-editor"]
+
+[[example]]
+name = "primitive_parity"
+required-features = ["ui"]
