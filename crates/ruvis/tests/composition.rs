@@ -2072,3 +2072,56 @@ fn compositing_hint_is_scoped_nested_and_reversible() {
     assert_eq!(s.set_compositing_hint(h, false), Err(Error::Stale));
     assert_eq!(stripes(&s, 120), count);
 }
+
+#[cfg(all(windows, feature = "svg"))]
+#[test]
+fn hinted_vector_splits_only_opaque_positioned_foreground() {
+    let mut s = Scene::new(240, 80, 1.).unwrap();
+    let root = s.root();
+    s.set_compositing_hint(root, true).unwrap();
+    let mut rows = Vec::new();
+    for y in [0., 40.] {
+        let row = s
+            .append(root, at(0., y, 240., 40.), panel(0xffffff))
+            .unwrap();
+        s.set_positioned_paint(row, true).unwrap();
+        s.append(
+            row,
+            at(0., 0., 120., 32.),
+            Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        rows.push(row);
+    }
+    let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#).unwrap();
+    let icon = s
+        .append(rows[0], at(160., 0., 20., 20.), Visual::Picture(image))
+        .unwrap();
+    let lcd = |s: &Scene, i: usize| {
+        s.pixels()
+            .chunks_exact(240)
+            .skip(40 * i)
+            .take(40)
+            .flat_map(|row| &row[..120])
+            .any(|&px| px & 255 != (px >> 16) & 255)
+    };
+    s.render().unwrap();
+    assert!(!lcd(&s, 0) && lcd(&s, 1));
+    let overlay = s
+        .append(rows[0], at(155., 0., 30., 30.), panel(0xffffff))
+        .unwrap();
+    s.set_positioned_paint(overlay, true).unwrap();
+    s.render().unwrap();
+    assert!(!lcd(&s, 0));
+    // A translucent foreground shares the row's backing instead.
+    s.apply(vec![Change::Visual(
+        overlay,
+        Visual::Panel(Ink::Rgba(0x80808080), 0.),
+    )])
+    .unwrap();
+    s.render().unwrap();
+    assert!(lcd(&s, 0));
+    s.remove(icon).unwrap();
+    s.render().unwrap();
+    assert!(!lcd(&s, 0) && !lcd(&s, 1));
+}

@@ -545,6 +545,26 @@ impl ShadowProfile {
             edge: extent - pad,
         })
     }
+    // Signed distances to the nearest vertical and horizontal edges.
+    // Convolve the rectangle, then subtract the missing quarter-circle
+    // corner in strips. The caller bounds the radius to one sigma.
+    fn corner(&self, x: f32, y: f32, radius: f32) -> f32 {
+        let (x, y) = (x.max(y), x.min(y));
+        let cx = self.coverage(x);
+        if cx == 0. || self.coverage(y + radius) == 1. {
+            return cx;
+        }
+        let mut last = self.coverage(y);
+        let mut sum = cx * last;
+        for i in 1..=4 {
+            let next = self.coverage(y + radius * i as f32 / 4.);
+            let t = 1. - (i as f32 - 0.5) / 4.;
+            let inset = radius * (1. - (1. - t * t).sqrt());
+            sum -= (last - next) * (cx - self.coverage(x + inset));
+            last = next;
+        }
+        sum.max(0.)
+    }
     fn coverage(&self, d: f32) -> f32 {
         Self::linear(
             &self.samples,
@@ -1754,18 +1774,73 @@ impl Scene {
         }
         let mut next = HashSet::new();
         if !self.compositing_hints.is_empty() {
+            // At LCD-preferred scales a vector viewport splits the paint
+            // stream. Later opaque positioned backings can rasterize text
+            // independently. An overlapping foreground joins its backing.
+            let mut splits = HashSet::new();
+            let mut foreground = HashSet::new();
+            let mut vectors = HashMap::new();
+            let mut labels = Vec::new();
             for cmd in &self.list {
                 let n = &self.nodes[&cmd.node.1];
-                if !matches!(n.visual, Visual::Text(..)) && !n.has_editor() {
+                let text = matches!(n.visual, Visual::Text(..)) || n.has_editor();
+                let vector = match &n.visual {
+                    Visual::Vector(_) => true,
+                    #[cfg(feature = "svg")]
+                    Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
+                    _ => false,
+                };
+                let split = self.scale < 1.5;
+                if !text && !(split && (vector || n.positioned_paint)) {
                     continue;
                 }
                 let mut key = Some(cmd.node.1);
+                let mut backing = None;
                 while let Some(id) = key {
                     if self.compositing_hints.contains(&Handle(self.id, id)) {
-                        next.insert(cmd.node);
+                        if text {
+                            next.insert(cmd.node);
+                            if let Some(bg) = backing {
+                                labels.push((cmd.node, bg));
+                            }
+                        }
+                        if split {
+                            if let Some(bg) = backing {
+                                if bg == cmd.node.1 && splits.contains(&id) {
+                                    foreground.insert(bg);
+                                }
+                                if vector {
+                                    vectors.insert(bg, cmd.bounds);
+                                } else if n.positioned_paint
+                                    && vectors
+                                        .get(&bg)
+                                        .is_some_and(|r| r.intersection(cmd.bounds).is_some())
+                                {
+                                    foreground.insert(bg);
+                                }
+                            }
+                            if vector {
+                                splits.insert(id);
+                            }
+                        }
                         break;
                     }
+                    let parent = &self.nodes[&id];
+                    if split
+                        && backing.is_none()
+                        && parent.positioned_paint
+                        && matches!(parent.visual,Visual::Panel(ink,_) if alpha(ink)==255)
+                        && parent.opacity == 1.
+                        && parent.gradient.is_none()
+                    {
+                        backing = Some(id);
+                    }
                     key = self.layout.parent(id);
+                }
+            }
+            for (label, bg) in labels {
+                if foreground.contains(&bg) {
+                    next.remove(&label);
                 }
             }
         }
@@ -2739,7 +2814,19 @@ impl Scene {
                             } else {
                                 profile.as_ref().map_or_else(
                                     || shadow_coverage(d, sh.blur * self.scale),
-                                    |p| p.coverage(d),
+                                    |profile| {
+                                        if radii[0] <= blur * 0.5 && spread == 0. {
+                                            let x = px - sh.x * self.scale;
+                                            let y = py - sh.y * self.scale;
+                                            profile.corner(
+                                                (a - x).max(x - c),
+                                                (b - y).max(y - e),
+                                                radii[0],
+                                            )
+                                        } else {
+                                            profile.coverage(d)
+                                        }
+                                    },
                                 )
                             };
                             blend(
@@ -4324,6 +4411,13 @@ mod tests {
         for (scale, alpha) in [(1., 26.), (2., 27.)] {
             let profile = ShadowProfile::new(bounds, [4. * scale; 4], 16. * scale).unwrap();
             assert_eq!((36. * profile.coverage(0.5 - 5. * scale)).round(), alpha);
+            let corner = profile.corner(0., 0., 4. * scale);
+            assert!(corner > 0.20 && corner < profile.coverage(0.).powi(2));
+            assert_eq!(
+                profile.corner(2., -3., 4. * scale),
+                profile.corner(-3., 2., 4. * scale)
+            );
+            assert_eq!(profile.corner(2., -100., 4. * scale), profile.coverage(2.));
             let line: Vec<_> = (-100..100).map(|i| profile.coverage(i as f32)).collect();
             assert!(line.windows(2).all(|v| v[0] >= v[1]));
             assert_eq!((line[0], line[199]), (1., 0.));
