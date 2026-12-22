@@ -215,6 +215,7 @@ pub enum TabBoundary {
 pub(super) struct Interaction {
     boundary: TabBoundary,
     tab_exit: Option<bool>,
+    tab_origin: Option<Handle>,
     pointer: Option<(i32, i32)>,
     pub(super) native_hover: Option<Handle>,
     pub(super) native_controls: std::collections::HashSet<Handle>,
@@ -1170,6 +1171,7 @@ impl Scene {
             self.invalidate_control(self.input.focus);
             self.input.space = None;
             if h.is_some() {
+                self.input.tab_origin = None;
                 self.input.unfocused_modal = None;
             }
             self.input.focus = h;
@@ -1214,6 +1216,9 @@ impl Scene {
         self.input.vertical.remove(&h);
         self.input.aria_pressed.remove(&h);
         self.input.aria_modal.remove(&h);
+        if self.input.tab_origin == Some(h) {
+            self.input.tab_origin = None;
+        }
         self.input.backdrops.remove(&h);
         if self.input.unfocused_modal == Some(h) {
             self.input.unfocused_modal = None;
@@ -1452,6 +1457,9 @@ impl Scene {
         modifiers: ActivationModifiers,
         escape: bool,
     ) -> Option<Handle> {
+        if matches!(event, Input::Blur | Input::Down(..)) {
+            self.input.tab_origin = None;
+        }
         if matches!(event, Input::Blur) {
             self.cancel_raw_pointers();
         }
@@ -1525,6 +1533,35 @@ impl Scene {
         }
         action
     }
+    /// Set a one-shot sequential navigation origin without moving focus.
+    /// With no focused control, Tab starts after this subtree and reverse Tab
+    /// includes its last candidate. None clears the origin. An absent subtree
+    /// falls back to the usual boundary. Focus, pointer down and blur reset it.
+    pub fn set_tab_origin_after(&mut self, root: Option<Handle>) -> Result<(), Error> {
+        if let Some(h) = root {
+            self.check(h)?;
+        }
+        self.input.tab_origin = root.filter(|_| self.focused().is_none());
+        Ok(())
+    }
+
+    fn take_tab_gap(&mut self) -> Option<usize> {
+        let root = self.input.tab_origin.take()?;
+        self.navigation
+            .iter()
+            .rposition(|h| {
+                let mut key = Some(h.1);
+                while let Some(k) = key {
+                    if k == root.1 {
+                        return true;
+                    }
+                    key = self.layout.parent(k);
+                }
+                false
+            })
+            .map(|i| i + 1)
+    }
+
     /// Set the scene policy. Modal focus scopes always cycle.
     pub fn set_tab_boundary(&mut self, boundary: TabBoundary) {
         self.input.boundary = boundary;
@@ -1626,15 +1663,30 @@ impl Scene {
                     .navigation
                     .iter()
                     .position(|&h| Some(h) == self.focused());
-                let start = current.unwrap_or(if reverse { 0 } else { n.saturating_sub(1) });
+                let gap = self.take_tab_gap();
+                let start = current.unwrap_or_else(|| {
+                    let edge = gap.unwrap_or(n);
+                    if reverse {
+                        edge
+                    } else {
+                        edge.saturating_sub(1)
+                    }
+                });
                 self.input.tab_exit = None;
                 let policy = if self.popup.iter().any(|p| p.modal) {
                     TabBoundary::Cycle
                 } else {
                     self.input.boundary
                 };
-                let count = match (current, policy) {
-                    (Some(i), TabBoundary::Stop | TabBoundary::Exit) => {
+                let count = match (current, gap, policy) {
+                    (None, Some(edge), TabBoundary::Stop | TabBoundary::Exit) => {
+                        if reverse {
+                            edge
+                        } else {
+                            n - edge
+                        }
+                    }
+                    (Some(i), _, TabBoundary::Stop | TabBoundary::Exit) => {
                         if reverse {
                             i
                         } else {

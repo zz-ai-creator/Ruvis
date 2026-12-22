@@ -3215,3 +3215,39 @@ fn nested_backdrop_can_clear_without_leaking_modal_focus() {
     s.dispatch_escape();
     assert_eq!(s.focused(), Some(trigger));
 }
+
+#[test]
+fn sequential_origin_tracks_the_gap_without_focusing_the_anchor() {
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let button = |s: &mut Scene, parent, x, name: &str| {
+        let h = s.append(parent, at(x, 0., 50., 24.), panel()).unwrap();
+        s.control(h, name, Role::Button).unwrap();
+        h
+    };
+
+    let root = s.root();
+    let group = s.append(root, at(0., 0., 120., 32.), panel()).unwrap();
+    let open = button(&mut s, group, 0., "Open");
+    let more = button(&mut s, group, 60., "More");
+    let allow = button(&mut s, root, 140., "Allow");
+    s.render().unwrap();
+    s.set_tab_boundary(TabBoundary::Exit);
+    for (rev, h) in [(false, allow), (true, more)] {
+        s.set_tab_origin_after(Some(group)).unwrap();
+        assert_eq!(s.focused(), None);
+        s.dispatch(Input::Tab(rev));
+        assert_eq!(s.focused(), Some(h));
+        s.blur_if_focused(h).unwrap();
+    }
+    s.set_tab_origin_after(Some(allow)).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.take_tab_exit(), Some(false));
+    assert_eq!(s.focused(), None);
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(open));
+    s.blur_if_focused(open).unwrap();
+    s.set_tab_origin_after(Some(group)).unwrap();
+    s.set_tab_origin_after(None).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(open));
+}
