@@ -35,7 +35,11 @@ impl Scene {
     pub fn set_native_appearance(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         if enabled
-            && (!self.semantics(h).is_some_and(|(_, r)| r.has_native_paint())
+            && (!self
+                .input
+                .controls
+                .get(&h)
+                .is_some_and(|(_, r)| r.has_native_paint())
                 || !matches!(self.nodes[&h.1].visual, Visual::Empty | Visual::Panel(..)))
         {
             return Err(Error::Invalid);
@@ -62,7 +66,7 @@ impl Scene {
         if !max.is_finite()
             || max <= 0.
             || value.is_some_and(|v| !v.is_finite())
-            || !matches!(self.semantics(h), Some((_, Role::ProgressBar)))
+            || !matches!(self.input.controls.get(&h), Some((_, Role::ProgressBar)))
         {
             return Err(Error::Invalid);
         }

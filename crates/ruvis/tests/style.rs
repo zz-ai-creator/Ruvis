@@ -688,3 +688,52 @@ fn separate_border_paint_keeps_centerline_coverage_and_resets() {
         assert!(scene.set_separate_border_paint(h, true).is_err());
     }
 }
+
+#[test]
+fn hidden_subtree_accepts_registered_appearance_without_exposing_semantics() {
+    let mut s = Scene::new(96, 64, 1.).unwrap();
+    let parent = s
+        .append(
+            s.root(),
+            Style {
+                display: Display::None,
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    for role in [
+        Role::Checkbox(true),
+        Role::CheckboxMixed,
+        Role::Radio(false),
+        Role::ProgressBar,
+    ] {
+        let h = s
+            .append(parent, at(0., 0., 16., 16.), Visual::Empty)
+            .unwrap();
+        assert!(s.set_native_appearance(h, true).is_err());
+        s.control(h, "Field", role.clone()).unwrap();
+        s.set_native_appearance(h, true).unwrap();
+        assert_eq!(
+            s.set_progress(h, Some(1.), 2.).is_ok(),
+            role == Role::ProgressBar
+        );
+        s.render().unwrap();
+        assert_eq!(s.semantics(h), None);
+        assert_eq!(s.hit_test(8, 8), None);
+        layout(&mut s, parent, at(0., 0., 48., 32.));
+        s.render().unwrap();
+        assert_eq!(s.semantics(h), Some(("Field", &role)));
+        assert!(s.bounds(h).unwrap().is_some());
+        s.remove(h).unwrap();
+        assert!(s.set_native_appearance(h, true).is_err());
+        layout(
+            &mut s,
+            parent,
+            Style {
+                display: Display::None,
+                ..Default::default()
+            },
+        );
+    }
+}
