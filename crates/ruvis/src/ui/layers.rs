@@ -258,7 +258,14 @@ impl Scene {
                 (point.y - y0 as f32) / size[1],
             )
         };
-        if !style.backgrounds.is_empty() || precise.is_some_and(|v| !v.backgrounds.is_empty()) {
+        let relative = self
+            .relative
+            .get(&cmd.node)
+            .map(|f| f.resolve(local, self.scale));
+        if !style.backgrounds.is_empty()
+            || relative.is_some()
+            || precise.is_some_and(|v| !v.backgrounds.is_empty())
+        {
             let mut bg = Pixmap::new(w, h).ok_or(Error::Surface)?;
             for (i, p) in bg.pixels_mut().iter_mut().enumerate() {
                 // The compositing surface may include overflowing children or ink.
@@ -289,11 +296,13 @@ impl Scene {
                     )
                     .unwrap();
                 }
-                if let Some(layers) = precise
-                    && !layers.backgrounds.is_empty()
-                {
+                if relative.is_some() || precise.is_some_and(|v| !v.backgrounds.is_empty()) {
                     let mut c = [p.red(), p.green(), p.blue(), p.alpha()].map(|x| x as f32 / 255.);
-                    for fill in &layers.backgrounds {
+                    for fill in precise
+                        .into_iter()
+                        .flat_map(|v| &v.backgrounds)
+                        .chain(&relative)
+                    {
                         let f = fill.sample(u, v, size);
                         c = std::array::from_fn(|k| f[k] + c[k] * (1. - f[3]));
                     }
@@ -441,6 +450,83 @@ pub struct PreciseFill {
     /// Repeat between the outer stops.
     pub repeat: bool,
 }
+/// Linear background resolved against the current local border box at paint time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelativeFill {
+    /// Axis-aligned linear gradient in normalized box coordinates.
+    pub field: Field,
+    /// Ordered ([logical pixels, fraction of axis length], straight sRGB RGBA) pairs.
+    /// Positions can extend outside the box. Descending positions advance to the previous stop.
+    pub stops: Vec<([f32; 2], [f32; 4])>,
+    /// Repeat between outer stops. A collapsed period paints the final color.
+    pub repeat: bool,
+}
+impl RelativeFill {
+    fn valid(&self) -> bool {
+        let Field::Linear { start, end } = self.field else {
+            return false;
+        };
+        let [x, y] = [end[0] - start[0], end[1] - start[1]];
+        (x == 0.) != (y == 0.)
+            && (x * x + y * y).is_normal()
+            && (2..=256).contains(&self.stops.len())
+            && self.stops.iter().all(|(p, c)| {
+                p.iter().all(|v| v.is_finite()) && c.iter().all(|v| (0.0..=1.).contains(v))
+            })
+    }
+    pub(super) fn resolve(&self, local: Rect, scale: f32) -> PreciseFill {
+        let Field::Linear { start, end } = self.field else {
+            unreachable!()
+        };
+        let [l, t, r, b] = local.edges();
+        let length = ((end[0] - start[0]) as f64 * f64::from(r - l)).abs()
+            + ((end[1] - start[1]) as f64 * f64::from(b - t)).abs();
+        let mut prev = f32::NEG_INFINITY;
+        let mut stops = Vec::with_capacity(self.stops.len());
+        for &([px, fraction], color) in &self.stops {
+            let offset = f64::from(fraction) + f64::from(px) * f64::from(scale) / length;
+            prev =
+                prev.max(offset.clamp(-f64::from(f32::MAX) / 2., f64::from(f32::MAX) / 2.) as f32);
+            stops.push((prev, color));
+        }
+        let mut repeat = self.repeat;
+        if repeat && stops[0].0 == prev {
+            let color = stops.last().unwrap().1;
+            stops.clear();
+            stops.extend([(0., color), (1., color)]);
+            repeat = false;
+        }
+        PreciseFill {
+            field: self.field.clone(),
+            stops,
+            repeat,
+        }
+    }
+}
+impl Scene {
+    /// Set or clear one relative background above precise backgrounds, leaving masks intact.
+    pub fn set_relative_background(
+        &mut self,
+        h: Handle,
+        value: Option<RelativeFill>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if value.as_ref().is_some_and(|f| !f.valid()) {
+            return Err(Error::Invalid);
+        }
+        if self.relative.get(&h) == value.as_ref() {
+            return Ok(());
+        }
+        let old = self.effect_extent(h);
+        if let Some(fill) = value {
+            self.relative.insert(h, fill);
+        } else {
+            self.relative.remove(&h);
+        }
+        self.invalidate_effect(h, old);
+        Ok(())
+    }
+}
 /// Additional floating-point backgrounds and alpha mask.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct PreciseLayers {
@@ -534,7 +620,9 @@ pub enum MaskComposite {
 }
 impl Scene {
     pub(super) fn has_fields(&self, h: Handle) -> bool {
-        self.precise.contains_key(&h) || self.mask_stacks.contains_key(&h)
+        self.relative.contains_key(&h)
+            || self.precise.contains_key(&h)
+            || self.mask_stacks.contains_key(&h)
     }
     /// Set up to 16 alpha fields, bottom first. The first operator is ignored.
     /// Multiplies existing masks. An empty slice removes only this stack.

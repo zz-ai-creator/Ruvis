@@ -230,6 +230,9 @@ impl Graphics {
                 )
             }
         }
+        if !mask && let Some(fill) = s.relative.get(&h) {
+            self.fill_fx(r, local, &fill.resolve(local, s.scale), None, true, stats);
+        }
     }
     pub(super) fn begin_fx(
         &mut self,
@@ -292,6 +295,7 @@ impl Graphics {
             stats.gpu_effect_passes += 1;
         }
         if (s.effects.get(&h).is_some_and(|v| !v.backgrounds.is_empty())
+            || s.relative.contains_key(&h)
             || s.precise.get(&h).is_some_and(|v| !v.backgrounds.is_empty()))
             && let Some(clip) = r.intersection(s.nodes[&h.1].local.unwrap())
         {

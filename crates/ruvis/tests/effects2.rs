@@ -509,3 +509,100 @@ fn offscreen_lease_and_cached_translucent_inset() {
         assert!(cached == fresh);
     }
 }
+
+fn relative_ticks(mut render: impl FnMut(&mut Scene)) {
+    for vertical in [false, true] {
+        let mut s = Scene::new(80, 80, 1.).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: percent(1.),
+                        height: percent(1.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        let clear = [0.; 4];
+        let red = [1., 0., 0., 1.];
+        let fill = RelativeFill {
+            field: if vertical {
+                Field::Linear {
+                    start: [0., 1.],
+                    end: [0., 0.],
+                }
+            } else {
+                Field::Linear {
+                    start: [0., 0.],
+                    end: [1., 0.],
+                }
+            },
+            stops: vec![
+                ([0., 0.], clear),
+                ([-1., 0.25], clear),
+                ([-1., 0.25], red),
+                ([0., 0.25], red),
+            ],
+            repeat: true,
+        };
+        s.set_relative_background(h, Some(fill.clone())).unwrap();
+        let mut invalid = fill.clone();
+        invalid.stops[0].0[0] = f32::NAN;
+        assert_eq!(
+            s.set_relative_background(h, Some(invalid)),
+            Err(Error::Invalid)
+        );
+        for (size, scale) in [(80, 1.), (120, 1.), (120, 2.), (100, 1.25)] {
+            if size != 80 {
+                s.resize(size, size, scale).unwrap();
+            }
+            render(&mut s);
+            for (i, &pixel) in s.pixels().iter().enumerate() {
+                let n = size as usize;
+                let t = if vertical { n - 1 - i / n } else { i % n };
+                let remaining = n / 4 - t % (n / 4);
+                assert_eq!(
+                    pixel,
+                    if remaining as f32 - 0.5 < scale {
+                        0xff0000
+                    } else {
+                        0xffffff
+                    },
+                    "{size} {scale} {vertical} at {t}"
+                );
+            }
+        }
+        s.set_relative_background(h, None).unwrap();
+        render(&mut s);
+        assert!(s.pixels().iter().all(|&v| v == 0xffffff));
+    }
+}
+#[test]
+fn relative_ticks_follow_layout_and_scale() {
+    relative_ticks(|s| {
+        s.render().unwrap();
+    })
+}
+#[cfg(all(windows, feature = "gles"))]
+#[test]
+#[ignore = "requires ANGLE"]
+fn relative_ticks_angle() {
+    let mut gpu = AngleRenderer::new(
+        std::env::var("RUVIS_TEST_LUID")
+            .ok()
+            .map(|v| v.parse().unwrap()),
+    )
+    .unwrap();
+    relative_ticks(|s| {
+        s.set_gpu_effects(true);
+        let st = gpu.render(s, true).unwrap();
+        assert!(st.gpu_fallback.is_none());
+        assert_eq!(st.gpu_effect_fallback_pixels, 0);
+        if s.pixels().contains(&0xff0000) {
+            assert!(st.gpu_effect_passes > 0);
+        }
+    })
+}

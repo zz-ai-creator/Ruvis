@@ -49,6 +49,7 @@ inline-context = 1
 gpu-effects = 1
 gpu-startup = 1
 layer-effects = 1
+relative-background = 1
 top-layer = 1
 display-contents = 1
 size-containment = 1

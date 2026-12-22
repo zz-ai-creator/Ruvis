@@ -809,6 +809,7 @@ pub struct Scene {
     effects: HashMap<Handle, Arc<LayerStyle>>,
     mask_stacks: HashMap<Handle, Vec<(MaskComposite, PreciseFill)>>,
     precise: HashMap<Handle, PreciseLayers>,
+    relative: HashMap<Handle, RelativeFill>,
     native_effects: bool,
     multiscale: bool,
     top_layers: Vec<Handle>,
@@ -921,6 +922,7 @@ impl Scene {
             effects: Default::default(),
             mask_stacks: Default::default(),
             precise: Default::default(),
+            relative: Default::default(),
             native_effects: false,
             multiscale: false,
             top_layers: Vec::new(),
@@ -1168,6 +1170,7 @@ impl Scene {
         self.retire_devices(h);
         self.mask_stacks.remove(&h);
         self.precise.remove(&h);
+        self.relative.remove(&h);
         self.top_layers.retain(|&k| k != h);
         if self.effects.remove(&h).is_some() {
             self.invalidate_layers();
@@ -2398,6 +2401,7 @@ impl Scene {
         if (self.native_effects
             || !self.effects.is_empty()
             || !self.precise.is_empty()
+            || !self.relative.is_empty()
             || !self.mask_stacks.is_empty())
             && self.damage.pending().is_some()
         {
