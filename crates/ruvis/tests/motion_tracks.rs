@@ -982,3 +982,29 @@ fn fractional_translation_filters_rounded_fill_in_local_space() {
     at(&mut s, t, 500);
     assert!(blue(s.pixels()[7]).abs_diff((a + b) / 2) <= 1);
 }
+
+#[test]
+fn max_height_caps_layout_and_restores_unbounded_size() {
+    let (mut s, h, t) = fixture();
+    s.render().unwrap();
+    let id = s
+        .play_motion(
+            h,
+            &[track(
+                P::MaxHeight,
+                V::Length(MotionLength::px(4.)),
+                V::Length(MotionLength::fraction(0.25)),
+            )],
+            timing(100),
+        )
+        .unwrap();
+    at(&mut s, t, 0);
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[3], 4.);
+    at(&mut s, t, 50);
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[3], 12.);
+    assert_ne!(s.hit_test(5, 15), Some(h));
+    assert!(s.cancel_motion(id, MotionCancel::Restore));
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[3], 20.);
+    assert_eq!(s.hit_test(5, 15), Some(h));
+}

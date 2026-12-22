@@ -109,6 +109,8 @@ pub enum MotionProperty {
     Path,
     /// Travel along a cubic path.
     OffsetPath,
+    /// Upper constraint on layout height. Uses a length, independently of height.
+    MaxHeight,
 }
 
 /// A contour defined by an initial point and cubic control/control/end triples.
@@ -325,6 +327,7 @@ fn valid(p: P, v: &V, first: &V) -> bool {
         (
             P::Width
             | P::Height
+            | P::MaxHeight
             | P::Left
             | P::Top
             | P::Right
@@ -1150,7 +1153,7 @@ impl Scene {
                 .map(|l| l.size)
                 .unwrap_or_default();
             len = MotionLength::px(len.resolve(
-                if matches!(p, P::Height | P::Top | P::Bottom | P::RowGap) {
+                if matches!(p, P::Height | P::MaxHeight | P::Top | P::Bottom | P::RowGap) {
                     size.height
                 } else {
                     size.width
@@ -1187,6 +1190,7 @@ impl Scene {
         match p {
             P::Width => assign!(size.width, Dimension),
             P::Height => assign!(size.height, Dimension),
+            P::MaxHeight => assign!(max_size.height, A),
             P::Left => assign!(inset.left, A),
             P::Top => assign!(inset.top, A),
             P::Right => assign!(inset.right, A),
@@ -1414,6 +1418,7 @@ impl Scene {
                 let d: Dimension = match p {
                     P::Width => s.size.width,
                     P::Height => s.size.height,
+                    P::MaxHeight => s.max_size.height.into(),
                     P::Top => s.inset.top.into(),
                     P::Bottom => s.inset.bottom.into(),
                     P::Left => s.inset.left.into(),

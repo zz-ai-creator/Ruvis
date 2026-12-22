@@ -47,6 +47,7 @@ element-blur = 1
 aria-busy = 1
 focus-eligibility = 1
 inert = 1
+motion-max-height = 1
 scroll-chain-axes = 1
 visibility = 1
 inline-context = 1
