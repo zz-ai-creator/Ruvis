@@ -146,6 +146,10 @@ impl Scene {
             return Err(Error::Invalid);
         }
         let [w, h] = self.logical_size();
+        if self.bounds(owner)?.is_none() && self.dirty {
+            self.resolve_layout(&mut Stats::default())?;
+        }
+        let previous = self.focused();
         let root = self.overlay(
             owner,
             options.width.unwrap_or(w),
@@ -154,7 +158,11 @@ impl Scene {
             options.modal,
             false,
         )?;
-        self.popup.last_mut().unwrap().independent = Some(options);
+        let popup = self.popup.last_mut().unwrap();
+        popup.independent = Some(options);
+        if !options.modal {
+            popup.restore = previous;
+        }
         self.sync_anchored_popups();
         Ok(root)
     }

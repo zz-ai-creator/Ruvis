@@ -2908,3 +2908,37 @@ fn manual_overlay_preserves_subtree_and_outside_activation() {
     s.dispatch(Input::Tab(false));
     assert_eq!(s.active_popup(), None);
 }
+
+#[test]
+fn initial_modeless_overlay_before_render() {
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let button = |s: &mut Scene, parent, x, name: &str| {
+        let h = s.append(parent, at(x, 0., 50., 24.), panel()).unwrap();
+        s.control(h, name, Role::Button).unwrap();
+        h
+    };
+
+    let root = s.root();
+    let owner = button(&mut s, root, 0., "Open");
+
+    s.set_tab_boundary(TabBoundary::Exit);
+
+    let layer = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(180.),
+                height: Some(32.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let first = button(&mut s, layer, 0., "First");
+    s.dispatch(Input::Focus(first));
+    assert_eq!(s.focused(), Some(first));
+    s.dispatch_escape();
+    assert_eq!(s.active_popup(), None);
+    assert_eq!(s.focused(), None);
+}
