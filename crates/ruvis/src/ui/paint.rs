@@ -556,6 +556,91 @@ impl ShadowProfile {
 // A rectangle's blurred mask is the product of two one-dimensional
 // Gaussian integrals. Quantize the integral before bilinear sampling, as
 // for an A8 coverage texture. Small rectangles need both opposing edges.
+// A nonuniform rounded outline needs a filtered mask rather than a
+// stretched corner or a continuous Gaussian evaluated on the normal.
+struct MaskKernel(Vec<f32>);
+impl MaskKernel {
+    fn new(sigma: f32) -> Option<Self> {
+        if !(0.0..=8.).contains(&sigma) || sigma == 0. {
+            return None;
+        }
+        let mut weights = if sigma < 2. {
+            // Discrete heat kernel exp(-t) I_n(t), t = variance.
+            let t = sigma * sigma;
+            let mut band = Vec::new();
+            let mut base = (-t).exp();
+            for n in 0..16 {
+                let mut term = base;
+                let mut sum = term;
+                for k in 1..=16 {
+                    term *= t * t / (4. * (k * (n + k)) as f32);
+                    sum += term;
+                }
+                if sum < 0.01 {
+                    break;
+                }
+                band.push(sum);
+                base *= t / (2. * (n + 1) as f32);
+            }
+            band.iter()
+                .skip(1)
+                .rev()
+                .chain(&band)
+                .copied()
+                .collect::<Vec<_>>()
+        } else {
+            let w = (sigma * 3. * (2. * std::f32::consts::PI).sqrt() / 4.).round() as usize;
+            let mut kernel = vec![1.];
+            for width in [w, w, w + 1 - w % 2] {
+                let mut next = vec![0.; kernel.len() + width - 1];
+                for (i, v) in kernel.into_iter().enumerate() {
+                    for x in &mut next[i..i + width] {
+                        *x += v
+                    }
+                }
+                kernel = next;
+            }
+            kernel
+        };
+        let total = weights.iter().sum::<f32>();
+        for v in &mut weights {
+            *v /= total
+        }
+        Some(Self(weights))
+    }
+    fn sample(&self, edges: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
+        let rad = (self.0.len() / 2) as f32;
+        let [l, t, r, b] = edges;
+        let axis = |d: f32| {
+            self.0
+                .iter()
+                .enumerate()
+                .map(|(i, w)| w * coverage::edge(d + i as f32 - rad))
+                .sum()
+        };
+        let [a, c, e, f] = radii;
+        if y >= t + a.max(c) + rad && y <= b - e.max(f) - rad && r - l > 2. * rad {
+            return axis((l - x).max(x - r));
+        }
+        if x >= l + a.max(f) + rad && x <= r - c.max(e) - rad && b - t > 2. * rad {
+            return axis((t - y).max(y - b));
+        }
+        let mut sum = 0.;
+        for (j, wy) in self.0.iter().enumerate() {
+            for (i, wx) in self.0.iter().enumerate() {
+                sum += wx
+                    * wy
+                    * coverage::edge(distance_edges(
+                        edges,
+                        radii,
+                        x + i as f32 - rad,
+                        y + j as f32 - rad,
+                    ));
+            }
+        }
+        sum
+    }
+}
 struct RectShadow {
     edges: [f32; 4],
     integral: Rc<[f32]>,
@@ -2570,6 +2655,17 @@ impl Scene {
                     let radii = node.decoration.radii.map(|v| v * self.scale);
                     let blur = sh.blur * self.scale;
                     let profile = ShadowProfile::new(local, radii, blur);
+                    // Small asymmetric masks use discrete filtering. Beyond the
+                    // 64-device-pixel mask tile, retain the analytic profile.
+                    let mask = if radii != [radii[0]; 4]
+                        && sh.spread == 0.
+                        && !transformed
+                        && (rr - ll).max(bb - tt) <= 64.
+                    {
+                        MaskKernel::new(blur * 0.5)
+                    } else {
+                        None
+                    };
                     let rect = (radii == [0.; 4] && blur > 0.)
                         .then(|| RectShadow::new([ll, tt, rr, bb], blur, sh.spread * self.scale));
                     let shadow_color = premultiplied(sh.color, self.accent, 1.);
@@ -2608,10 +2704,22 @@ impl Scene {
                                 px - sh.x * self.scale,
                                 py - sh.y * self.scale,
                             );
-                            let a = profile.as_ref().map_or_else(
-                                || shadow_coverage(d, sh.blur * self.scale),
-                                |p| p.coverage(d),
-                            );
+                            let a = if let Some(kernel) = &mask {
+                                if d > kernel.0.len() as f32 {
+                                    continue;
+                                }
+                                kernel.sample(
+                                    [a, b, c, e],
+                                    normalize_corners([a, b, c, e], radii),
+                                    px - sh.x * self.scale,
+                                    py - sh.y * self.scale,
+                                )
+                            } else {
+                                profile.as_ref().map_or_else(
+                                    || shadow_coverage(d, sh.blur * self.scale),
+                                    |p| p.coverage(d),
+                                )
+                            };
                             blend(
                                 &mut self.pixels[y as usize * stride + x as usize],
                                 sh.color,
@@ -2702,7 +2810,20 @@ impl Scene {
                     && (n.has_editor() || n.indicator.is_some())
                     && radii == [self.scale; 4]
                     && widths == [self.scale; 4];
-                let ring = (radii != [radii[0]; 4]
+                // Tangent quarters sharing a center form one semicircle.
+                // A chord mesh introduces a kink where the two halves meet.
+                let [tl, tr, br, bl] = radii;
+                let hairline_arc = stroke == 1.
+                    && [
+                        (tl, bl, bb - tt),
+                        (tr, br, bb - tt),
+                        (tl, tr, rr - ll),
+                        (bl, br, rr - ll),
+                    ]
+                    .iter()
+                    .any(|&(a, b, extent)| a == b && 2. * a == extent);
+                let ring = (!hairline_arc
+                    && radii != [radii[0]; 4]
                     && stroke >= 1.
                     && widths == [stroke; 4]
                     && !transformed
@@ -2944,7 +3065,18 @@ impl Scene {
                             let dx = p.x - x0 as f32 - radius;
                             let dy = p.y - y0 as f32 - radius;
                             conic_clip([p.x, p.y], [dx, dy], radius, d)
-                        } else if concentric {
+                        } else if concentric
+                            || (!transformed
+                                && stroke >= 1.
+                                && radii != [radii[0]; 4]
+                                && n.decoration.border.is_some_and(|c| alpha(c) == 255)
+                                && n.border_colors.is_none()
+                                && {
+                                    let xi = if p.x - ll < rr - p.x { 0 } else { 2 };
+                                    let yi = if p.y - tt < bb - p.y { 1 } else { 3 };
+                                    widths[xi] == stroke && widths[yi] == stroke
+                                })
+                        {
                             coverage::edge(d + stroke * 0.5)
                         } else if stroke == 0. {
                             coverage::path_cover(
@@ -4035,6 +4167,21 @@ mod tests {
             }
         }
         assert!(seen.into_iter().all(|v| v));
+    }
+
+    #[test]
+    fn asymmetric_shadow_mask_preserves_straight_edge_and_corner_falloff() {
+        for (scale, expected) in [(1., [67, 13, 0]), (2., [105, 64, 32])] {
+            let mask = super::MaskKernel::new(scale).unwrap();
+            let edges = [0., 0., 24. * scale, 32. * scale];
+            let radii = [0., 4. * scale, 4. * scale, 0.];
+            let sample = |x, y| (mask.sample(edges, radii, x, y) * 255.).round() as i32;
+            for (i, expected) in expected.into_iter().enumerate() {
+                assert_eq!(sample(-0.5 - i as f32, 16. * scale), expected);
+            }
+            assert!(sample(-0.5, -0.5) < sample(-0.5, 16. * scale));
+            assert!(sample(24. * scale + 0.5, -0.5) < sample(-0.5, -0.5));
+        }
     }
 
     #[test]

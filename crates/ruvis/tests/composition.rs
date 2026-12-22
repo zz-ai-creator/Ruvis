@@ -1960,3 +1960,36 @@ fn inset_border_uses_outer_radius_independently_of_button_role() {
         assert_eq!(&row[..24], &row[24..]);
     }
 }
+
+#[test]
+fn semicircle_join_and_partial_border_are_independent_of_background() {
+    let mut s = Scene::new(120, 32, 1.).unwrap();
+    let root = s
+        .append(s.root(), at(0., 0., 120., 32.), panel(0xffffff))
+        .unwrap();
+    for (x, w, color, radii, border) in [
+        (0., 96., 0xffffff, [16., 0., 0., 16.], 0xd1d1d1),
+        (96., 24., 0xf5f5f5, [0., 16., 16., 0.], 0xc7c7c7),
+    ] {
+        let mut style = at(x, 0., w, 32.);
+        style.border = Rect::length(1.);
+        if x > 0. {
+            style.border.left = length(0.);
+        }
+        let h = s.append(root, style, panel(color)).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                radii,
+                border: Some(Ink::Rgb(border)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    s.render().unwrap();
+    for (x, y, expected) in [(0, 16, 209), (108, 0, 235)] {
+        let channel = (s.pixels()[y * 120 + x] & 255) as u8;
+        assert!(channel.abs_diff(expected) <= 1, "{x} {y}: {channel}");
+    }
+}
