@@ -164,6 +164,8 @@ pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::
         typography: style.typography.clone(),
         tab: style.tab,
         underline: style.underline,
+        underline_style: style.underline_style,
+        underline_color: style.underline_color,
         ..Default::default()
     };
     for (i, r) in n.runs.iter().enumerate() {

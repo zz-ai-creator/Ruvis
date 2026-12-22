@@ -290,3 +290,44 @@ fn underline_preserves_descenders_and_fractional_edges() {
         assert!(found);
     }
 }
+
+#[test]
+fn double_underline_has_its_own_color_and_restores() {
+    for scale in [1, 2] {
+        let (mut s, h, mut runs) = fixture(scale);
+        runs.truncate(1);
+        runs[0].text = "Title".into();
+        runs[0].underline = true;
+        runs[0].ink = Ink::Rgb(0x115ea3);
+        s.set_text_runs(h, runs).unwrap();
+        s.render().unwrap();
+        let initial = s.pixels().to_vec();
+        let width = s.text_metrics(h, None).unwrap().width;
+        let colored_rows = |s: &Scene| {
+            s.pixels()
+                .chunks_exact(240 * scale as usize)
+                .enumerate()
+                .filter_map(|(y, row)| row.contains(&0xff0000).then_some(y))
+                .collect::<Vec<_>>()
+        };
+        s.set_underline_style(h, UnderlineStyle::Solid, Some(Ink::Rgb(0xff0000)))
+            .unwrap();
+        s.render().unwrap();
+        let mut rows = colored_rows(&s);
+        assert!(!rows.is_empty());
+        let single = rows.len();
+        rows.extend_from_within(..);
+        for y in &mut rows[single..] {
+            *y += 2 * single;
+        }
+        s.set_underline_style(h, UnderlineStyle::Double, Some(Ink::Rgb(0xff0000)))
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(colored_rows(&s), rows);
+        assert_eq!(s.text_metrics(h, None).unwrap().width, width);
+        s.set_underline_style(h, UnderlineStyle::Solid, None)
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels(), initial);
+    }
+}

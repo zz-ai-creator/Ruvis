@@ -114,6 +114,16 @@ impl Scene {
         self.update_shaping(h, |s| s.spans = values)
     }
 }
+/// Line pattern for existing text run underlines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnderlineStyle {
+    /// A single stroke.
+    #[default]
+    Solid,
+    /// Two strokes separated by one stroke width.
+    Double,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Shaping {
     pub paragraph: Option<ParagraphStyle>,
@@ -124,6 +134,8 @@ pub(super) struct Shaping {
     pub typography: Typography,
     pub tab: Option<TabSize>,
     pub underline: Option<f32>,
+    pub underline_style: UnderlineStyle,
+    pub underline_color: Option<Ink>,
 }
 impl std::ops::Deref for Shaping {
     type Target = Typography;
@@ -549,6 +561,18 @@ impl Scene {
             return Err(Error::Invalid);
         }
         self.update_shaping(h, |s| s.tab = value)
+    }
+    /// Style existing run underlines. None follows each run's foreground.
+    pub fn set_underline_style(
+        &mut self,
+        h: Handle,
+        style: UnderlineStyle,
+        color: Option<Ink>,
+    ) -> Result<(), Error> {
+        self.update_shaping(h, |s| {
+            s.underline_style = style;
+            s.underline_color = color;
+        })
     }
     /// Offset existing run underlines below the baseline in logical pixels.
     pub fn set_underline_offset(&mut self, h: Handle, value: Option<f32>) -> Result<(), Error> {

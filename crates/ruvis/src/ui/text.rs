@@ -800,9 +800,12 @@ impl FontSystem {
                             }
                         }
                         if let Some(span) = span.filter(|r| r.underline) {
+                            let ink = typography
+                                .and_then(|v| v.underline_color)
+                                .unwrap_or(span.ink);
                             if let Some(rule) = out.underlines.last_mut()
                                 && !rule.solid
-                                && rule.ink == span.ink
+                                && rule.ink == ink
                                 && rule.end == x
                                 && rule.offset == underline.unwrap_or(metrics.underline_offset)
                                 && rule.thickness == metrics.underline_size
@@ -811,7 +814,7 @@ impl FontSystem {
                             } else {
                                 out.underlines.push(Underline {
                                     solid: false,
-                                    ink: span.ink,
+                                    ink,
                                     x,
                                     end: x + w,
                                     offset: underline.unwrap_or(metrics.underline_offset),
@@ -899,6 +902,19 @@ impl FontSystem {
                     for u in &mut out.underlines {
                         u.x += shift;
                         u.end += shift;
+                    }
+                }
+                // Expand after coalescing runs and resolving alignment, so both
+                // strokes share the same horizontal extent and skip ink separately.
+                if typography.is_some_and(|v| v.underline_style == super::UnderlineStyle::Double) {
+                    for i in 0..out.underlines.len() {
+                        if !out.underlines[i].solid {
+                            let mut line = out.underlines[i].clone();
+                            line.offset = line.bounds((0., 0.))[1] as f32
+                                + 2. * line.thickness.round().max(1.);
+                            line.explicit = true;
+                            out.underlines.push(line);
+                        }
                     }
                 }
                 top += out.line_height;
