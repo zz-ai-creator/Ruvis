@@ -284,7 +284,7 @@ fn convex(arcs: &[[P; 3]], dst: &mut sk::Pixmap, src: sk::PremultipliedColorU8) 
 
 pub(super) fn render(
     tree: &usvg::Tree,
-    d: &str,
+    d: Option<&str>,
     t: sk::Transform,
     dst: &mut sk::Pixmap,
 ) -> Option<()> {
@@ -297,8 +297,32 @@ pub(super) fn render(
         return None;
     };
     let src = sk::ColorU8::from_rgba(c.red, c.green, c.blue, fill.opacity().to_u8()).premultiply();
+    let device = t.pre_concat(p.abs_transform());
+    let Some(d) = d else {
+        if p.data().len() > 6 {
+            return None;
+        }
+        let path = p.data().clone().transform(device)?;
+        let [l, top, r, b] = super::primitives::effects::axis_rect(&path)?;
+        if r - l < 1. || b - top < 1. {
+            return None;
+        }
+        // Evaluate the nearest side of the transformed rectangle at each
+        // pixel center. The two sides at a corner share a single mask.
+        let w = dst.width() as usize;
+        for y in top.floor() as usize..(b.ceil() as usize).min(dst.height() as usize) {
+            let dy = (y as f32 + 1. - top).min(b - y as f32);
+            for x in l.floor() as usize..(r.ceil() as usize).min(w) {
+                let dx = (x as f32 + 1. - l).min(r - x as f32);
+                let alpha = (dx.min(dy).clamp(0., 1.) * 255.).round() as u8;
+                let pixel = &mut dst.pixels_mut()[y * w + x];
+                *pixel = paint::source_over_a8(*pixel, src, alpha);
+            }
+        }
+        return Some(());
+    };
     let mut curves = Vec::new();
-    let paths = contours(&mut curves, d, t.pre_concat(p.abs_transform()))?;
+    let paths = contours(&mut curves, d, device)?;
     if paths.len() == 1
         && paths[0].first() == paths[0].last()
         && convex(&curves, dst, src).is_some()
@@ -332,11 +356,19 @@ mod tests {
         let mut dst = sk::Pixmap::new(6, 6)?;
         render(
             tree,
-            d.as_deref()?,
+            d.as_deref(),
             sk::Transform::from_scale(0.6, 0.6),
             &mut dst,
         )?;
         Some(dst)
+    }
+    #[test]
+    fn fractional_rectangle_has_one_coverage_mask() {
+        let p = draw(r#"<path d="M3 3H7V7H3Z"/>"#).unwrap();
+        assert_eq!(p.pixel(1, 1).unwrap().alpha(), 51);
+        assert_eq!(p.pixel(1, 2).unwrap().alpha(), 51);
+        assert_eq!(p.pixel(2, 2).unwrap().alpha(), 255);
+        assert_eq!(p.pixel(4, 4).unwrap().alpha(), 51);
     }
     #[test]
     fn winding_reversal_keeps_disk() {

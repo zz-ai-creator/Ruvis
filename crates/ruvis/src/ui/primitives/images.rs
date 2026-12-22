@@ -69,11 +69,7 @@ fn svg(
     }
     let mut layer = Pixmap::new(w, h)?;
     if supersample {
-        if path
-            .as_deref()
-            .and_then(|d| crate::ui::svg_fill::render(tree, d, transform, &mut layer))
-            .is_none()
-        {
+        if crate::ui::svg_fill::render(tree, path.as_deref(), transform, &mut layer).is_none() {
             raster_vector(tree, transform, &mut layer)
         }
     } else {
