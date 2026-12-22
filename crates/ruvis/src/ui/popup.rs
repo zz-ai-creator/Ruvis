@@ -61,6 +61,7 @@ pub(super) struct Popup {
     pub viewport: bool,
     side: bool,
     anchored_height: Option<f32>,
+    dismiss_tab: bool,
     independent: Option<OverlayOptions>,
     point: Option<[f32; 2]>,
 }
@@ -176,6 +177,20 @@ impl Scene {
         }
         Ok(())
     }
+    /// Choose whether Tab and Shift+Tab dismiss a modeless anchored overlay.
+    /// The default is true. When false, normal scene navigation and the
+    /// configured tab boundary apply, including when focus leaves the overlay.
+    /// Escape, outside presses and explicit dismissal are unchanged.
+    pub fn set_overlay_dismiss_on_tab(&mut self, h: Handle, dismiss: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let p = self
+            .popup
+            .iter_mut()
+            .find(|p| p.root == h && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        p.dismiss_tab = dismiss;
+        Ok(())
+    }
     /// Position an independent overlay or hint at a logical client point.
     /// None restores owner geometry. Ownership and focus are unchanged.
     pub fn set_overlay_point(&mut self, h: Handle, point: Option<[f32; 2]>) -> Result<(), Error> {
@@ -254,13 +269,22 @@ impl Scene {
                 break;
             }
             count += 1;
-            if parent.is_none() || self.active_popup() != parent || !self.dismiss_on_tab() {
+            if parent.is_none()
+                || self.active_popup() != parent
+                || !self.independent_popup()
+                || (reason == PopupCloseReason::Tab && !self.dismiss_on_tab())
+            {
                 break;
             }
         }
         count
     }
     pub(super) fn dismiss_on_tab(&self) -> bool {
+        self.popup
+            .last()
+            .is_some_and(|p| p.independent.is_some() && p.dismiss_tab)
+    }
+    pub(super) fn independent_popup(&self) -> bool {
         self.popup.last().is_some_and(|p| p.independent.is_some())
     }
     pub(super) fn sync_anchored_popups(&mut self) -> bool {
@@ -340,6 +364,7 @@ impl Scene {
             side: false,
             point: None,
             anchored_height: None,
+            dismiss_tab: true,
             independent: None,
         });
         self.capture_control(None);
@@ -369,6 +394,7 @@ impl Scene {
             restore: Some(self.focused().unwrap_or(owner)),
             point: None,
             anchored_height: None,
+            dismiss_tab: true,
             independent: None,
         });
         self.capture_control(None);
@@ -434,6 +460,7 @@ impl Scene {
             side: false,
             point: None,
             anchored_height: None,
+            dismiss_tab: true,
             independent: Some(OverlayOptions {
                 width: options.width,
                 height: options.height,

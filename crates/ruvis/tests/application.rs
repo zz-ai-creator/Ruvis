@@ -2793,3 +2793,57 @@ fn busy_state_is_optional_and_role_independent() {
     assert_eq!(s.busy(h), None);
     assert!(s.set_busy(h, None).is_err());
 }
+
+#[test]
+fn modeless_overlay_can_keep_tab_navigation_without_changing_dismissal() {
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let button = |s: &mut Scene, parent, x, name: &str| {
+        let h = s.append(parent, at(x, 0., 50., 24.), panel()).unwrap();
+        s.control(h, name, Role::Button).unwrap();
+        h
+    };
+
+    let root = s.root();
+    let owner = button(&mut s, root, 0., "Open");
+    let after = button(&mut s, root, 100., "After");
+    s.set_tab_boundary(TabBoundary::Exit);
+    s.render().unwrap();
+    s.dispatch(Input::Focus(owner));
+    let layer = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(180.),
+                height: Some(32.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_overlay_dismiss_on_tab(layer, false).unwrap();
+    let first = button(&mut s, layer, 0., "First");
+    let last = button(&mut s, layer, 60., "Last");
+    s.render().unwrap();
+    s.dispatch(Input::Focus(first));
+    for (rev, expected) in [
+        (false, Some(last)),
+        (true, Some(first)),
+        (true, Some(after)),
+        (false, Some(first)),
+        (false, Some(last)),
+        (false, None),
+        (false, Some(owner)),
+    ] {
+        s.dispatch(Input::Tab(rev));
+        assert_eq!(s.focused(), expected);
+        assert_eq!(s.active_popup(), Some(layer));
+    }
+    s.dispatch(Input::Focus(last));
+    s.dispatch(Input::Cancel);
+    assert_eq!(s.focused(), Some(owner));
+    assert_eq!(s.active_popup(), None);
+    assert_eq!(
+        s.set_overlay_dismiss_on_tab(layer, false),
+        Err(Error::Stale)
+    );
+}

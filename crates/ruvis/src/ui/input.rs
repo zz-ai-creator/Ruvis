@@ -1508,7 +1508,7 @@ impl Scene {
                     }
                 }
                 Input::Down(x, y) if self.outside(x, y) => {
-                    let mut restore_blank = self.dismiss_on_tab();
+                    let mut restore_blank = self.independent_popup();
                     loop {
                         let modal = self.popup.last().unwrap().modal;
                         let parent = self.popup_parent();
