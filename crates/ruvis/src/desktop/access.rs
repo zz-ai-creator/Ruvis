@@ -168,6 +168,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 accesskit::Orientation::Horizontal
             });
         }
+        if scene.busy(d.node) == Some(true) {
+            n.set_busy();
+        }
         if let Some(v) = scene.expanded(d.node) {
             n.set_expanded(v);
         }
@@ -1845,6 +1848,21 @@ mod tests {
         assert_eq!(get(3).toggled(), Some(accesskit::Toggled::Mixed));
         assert_eq!(get(4).role(), accesskit::Role::ProgressIndicator);
         assert_eq!(get(4).value(), Some("75%"));
+        assert!(!get(4).is_busy());
+        for value in [Some(true), Some(false), Some(true), None] {
+            s.set_busy(nodes[4], value).unwrap();
+            let update = tree(&s, "Panel");
+            let progress = &update
+                .nodes
+                .iter()
+                .find(|n| n.0 == nodes[4].access_id())
+                .unwrap()
+                .1;
+            assert_eq!(progress.is_busy(), value.unwrap_or(false));
+            assert_eq!(progress.role(), accesskit::Role::ProgressIndicator);
+            assert_eq!(progress.value(), Some("75%"));
+            assert!(!progress.supports_action(Action::Click));
+        }
         for i in [0, 2, 4] {
             assert!(!get(i).supports_action(Action::Focus));
             assert!(!get(i).supports_action(Action::Click));

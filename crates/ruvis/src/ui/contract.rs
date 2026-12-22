@@ -233,6 +233,8 @@ pub struct View {
     pub draw: Draw,
     /// Control name and role if registered.
     pub control: Option<(String, Role)>,
+    /// Explicit busy state, if supplied.
+    pub busy: Option<bool>,
     /// Expanded state, when applicable.
     pub expanded: Option<bool>,
     /// Current-item state, if specified.
@@ -346,6 +348,7 @@ impl Scene {
                     control: self
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
+                    busy: self.busy(draw.node),
                     expanded: self.expanded(draw.node),
                     aria_current: self.aria_current(draw.node),
                     aria_modal: self.aria_modal(draw.node),

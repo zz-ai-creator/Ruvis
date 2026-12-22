@@ -2757,3 +2757,39 @@ fn delayed_child_dismiss_preserves_new_parent_focus() {
         assert_eq!(s.focused(), Some(if mode == 0 { next } else { owner }));
     }
 }
+
+#[test]
+fn busy_state_is_optional_and_role_independent() {
+    let mut s = Scene::new(120, 60, 1.).unwrap();
+    let h = s
+        .append(s.root(), at(0., 0., 40., 32.), Visual::Empty)
+        .unwrap();
+    s.set_busy(h, Some(false)).unwrap();
+    s.control(h, "Loading", Role::ProgressBar).unwrap();
+    s.render().unwrap();
+    s.trace(32);
+    for value in [Some(false), Some(true), Some(true), Some(false), None, None] {
+        let previous = s.busy(h);
+        s.set_busy(h, value).unwrap();
+        assert_eq!(s.busy(h), value);
+        assert_eq!(
+            s.drain_records().map(|r| r.event).collect::<Vec<_>>(),
+            if previous == value {
+                vec![]
+            } else {
+                vec![Event::Semantics(h)]
+            }
+        );
+        let snapshot = s.snapshot().unwrap();
+        let v = snapshot.views.iter().find(|v| v.draw.node == h).unwrap();
+        assert_eq!(v.busy, value);
+        assert_eq!(v.control, Some(("Loading".into(), Role::ProgressBar)));
+        assert_eq!(s.focused(), None);
+    }
+    let other = Scene::new(10, 10, 1.).unwrap();
+    assert!(s.set_busy(other.root(), Some(true)).is_err());
+    s.set_busy(h, Some(true)).unwrap();
+    s.remove(h).unwrap();
+    assert_eq!(s.busy(h), None);
+    assert!(s.set_busy(h, None).is_err());
+}

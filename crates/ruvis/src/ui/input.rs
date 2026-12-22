@@ -229,6 +229,7 @@ pub(super) struct Interaction {
     spin: HashMap<Handle, SpinValue>,
     sliders: HashMap<Handle, Slider>,
     labels: HashMap<Handle, Handle>,
+    busy: HashMap<Handle, bool>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
     aria_modal: HashMap<Handle, bool>,
@@ -756,6 +757,24 @@ impl Scene {
         }
     }
 
+    /// Set or clear the explicit busy state without changing role or input behavior.
+    pub fn set_busy(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        let old = match value {
+            Some(v) => self.input.busy.insert(h, v),
+            None => self.input.busy.remove(&h),
+        };
+        if old != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// Explicit busy state. An absent value is distinct from explicit false.
+    pub fn busy(&self, h: Handle) -> Option<bool> {
+        self.input.busy.get(&h).copied()
+    }
+
     /// Set an optional expanded state independent of the control role.
     pub fn set_expanded(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
         self.check(h)?;
@@ -1133,6 +1152,7 @@ impl Scene {
         self.input.aria_pressed.remove(&h);
         self.input.aria_modal.remove(&h);
         self.input.backdrops.remove(&h);
+        self.input.busy.remove(&h);
         self.input.expanded.remove(&h);
         self.input.relations.retain(|k, v| *k != h && *v != h);
         self.input.menus.remove(&h);
