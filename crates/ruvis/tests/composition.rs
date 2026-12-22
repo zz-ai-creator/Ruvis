@@ -1993,3 +1993,30 @@ fn semicircle_join_and_partial_border_are_independent_of_background() {
         assert!(channel.abs_diff(expected) <= 1, "{x} {y}: {channel}");
     }
 }
+
+#[test]
+fn wide_semicircle_tracks_chord_at_both_sides_of_tangent() {
+    let mut s = Scene::new(192, 64, 2.).unwrap();
+    let root = s
+        .append(s.root(), at(0., 0., 96., 32.), panel(0x292929))
+        .unwrap();
+    let mut style = at(0., 0., 96., 32.);
+    style.border = Rect::length(1.);
+    let h = s.append(root, style, panel(0x292929)).unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            radii: [16., 0., 0., 16.],
+            border: Some(Ink::Rgb(0x666666)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    for (i, expected) in [99, 93, 87, 81, 76, 70].into_iter().enumerate() {
+        for y in [31 - i, 32 + i] {
+            let actual = (s.pixels()[y * 192] & 255) as u8;
+            assert!(actual.abs_diff(expected) <= 1, "{i}: {actual}");
+        }
+    }
+}

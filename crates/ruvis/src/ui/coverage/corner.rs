@@ -80,7 +80,9 @@ impl Arc {
             };
             let mut n = 1;
             let chord = sub(w, u);
-            let deviation = cross(sub(v, u), chord).abs() / chord[0].hypot(chord[1]);
+            // The maximum normal deviation occurs at t=1/2, halfway
+            // between the control point and the chord midpoint.
+            let deviation = 0.5 * cross(sub(v, u), chord).abs() / chord[0].hypot(chord[1]);
             while deviation > 0.2 * (n * n) as f32 {
                 n *= 2;
                 if n > 64 {
