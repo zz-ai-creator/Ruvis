@@ -398,7 +398,7 @@ impl Scene {
         {
             return None;
         }
-        let label = self.layout.layout(key).ok()?;
+        let label = self.placed_layout(key);
         let inset = label.padding + label.border;
         let width = label.size.width - inset.left - inset.right;
         if width <= 0. {
@@ -416,7 +416,7 @@ impl Scene {
             {
                 continue;
             }
-            let f = self.layout.layout(child).ok()?;
+            let f = self.placed_layout(child);
             let bottom = f.location.y + f.size.height + f.margin.bottom - y;
             if bottom <= 0. {
                 continue;

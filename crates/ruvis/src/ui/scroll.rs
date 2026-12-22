@@ -232,7 +232,7 @@ impl Scene {
         let (mut x, mut y) = (0., 0.);
         let size = self.layout.layout(node).unwrap().size;
         while node != h.1 {
-            let l = self.layout.layout(node).unwrap();
+            let l = self.placed_layout(node);
             x += l.location.x;
             y += l.location.y;
             node = self.layout.parent(node).ok_or(Error::Invalid)?;

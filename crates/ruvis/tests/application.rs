@@ -3307,3 +3307,51 @@ fn scroll_navigation_preserves_offscreen_focus_without_pointer_capture() {
     s.render().unwrap();
     assert_ne!(s.focused(), Some(b));
 }
+
+#[test]
+fn nested_centering_resolves_odd_layout_units_per_axis_before_accumulation() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(240, 240, scale).unwrap();
+        let unit = 1. / 64.;
+        let centered = |side| Style {
+            display: Display::Flex,
+            size: Size {
+                width: length(side),
+                height: length(side),
+            },
+            justify_content: JustifyContent::CENTER,
+            align_items: AlignItems::CENTER,
+            ..Default::default()
+        };
+        let mut outer = centered(60. + unit);
+        outer.position = Position::Absolute;
+        let outer = s.append(s.root(), outer, Visual::Empty).unwrap();
+        let inner = s.append(outer, centered(40.), Visual::Empty).unwrap();
+        let size = 20. - unit;
+        let child = s.append(inner, centered(size), panel()).unwrap();
+        s.control(child, "Center", Role::Button).unwrap();
+        let fixed = s
+            .append(s.root(), at(80. + unit / 2., 0., 16., 16.), panel())
+            .unwrap();
+        s.render().unwrap();
+        let expected = [20., 20., size, size];
+        assert_eq!(s.layout_bounds(child).unwrap(), Some(expected));
+        assert_eq!(s.scroll_layout_bounds(child).unwrap(), Some(expected));
+        assert_eq!(
+            s.layout_boxes(child).unwrap().unwrap().border_size,
+            [size, size]
+        );
+        assert_eq!(
+            s.intersection_geometry(child, None, [0.; 4])
+                .unwrap()
+                .unwrap()
+                .target_rect,
+            expected
+        );
+        assert_eq!(s.layout_bounds(fixed).unwrap().unwrap()[0], 80. + unit / 2.);
+        assert_eq!(
+            s.hit_test((25. * scale) as i32, (25. * scale) as i32),
+            Some(child)
+        );
+    }
+}

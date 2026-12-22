@@ -96,7 +96,7 @@ impl Scene {
         for (h, world, w, height) in path {
             let key = h.1;
             let n = &self.nodes[&key];
-            let l = self.layout.layout(key).unwrap();
+            let l = self.placed_layout(key);
             let border = Edges(0., 0., w, height).mapped(world);
             if h == target {
                 let Some(raw) = root_box else { return Ok(None) };
@@ -203,7 +203,7 @@ impl Scene {
                 .scan(Transform::identity(), move |world, key| {
                     let h = Handle(self.id, key);
                     let n = &self.nodes[&key];
-                    let l = self.layout.layout(key).unwrap();
+                    let l = self.placed_layout(key);
                     let overlay = self.popup.iter().chain(&self.hint).any(|p| p.root == h);
                     let [x, y, w, height] = if overlay || n.grid_box.is_some() {
                         n.layout_bounds

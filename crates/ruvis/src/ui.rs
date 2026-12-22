@@ -1438,6 +1438,83 @@ impl Scene {
             .map(|([x, y], [w, height])| [x as f32, y as f32, w, height]))
     }
 
+    // Flex centering can split an odd number of layout units. Resolve that
+    // half unit locally, before accumulating positions through ancestors.
+    // Keep Taffy's measured sizes and non-centering offsets untouched.
+    fn placed_layout(&self, key: NodeId) -> taffy::Layout {
+        use taffy::{
+            AlignItems, Display, FlexDirection, JustifyContent, Position, TraversePartialTree,
+        };
+        let mut l = *self.layout.layout(key).unwrap();
+        let half = |v: f32| (v * 64.).fract().abs() == 0.5;
+        if !half(l.location.x) && !half(l.location.y) {
+            return l;
+        }
+        let Some(parent) = self.layout.parent(key) else {
+            return l;
+        };
+        let style = self.layout.style(parent).unwrap();
+        let item = self.layout.style(key).unwrap();
+        if style.display != Display::Flex || item.position == Position::Absolute {
+            return l;
+        }
+        let row = matches!(
+            style.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let cross = item.align_self.unwrap_or(style.align_items) == AlignItems::CENTER;
+        let main =
+            style.justify_content == JustifyContent::CENTER && self.layout.child_count(parent) == 1;
+        let (cx, cy) = if row { (main, cross) } else { (cross, main) };
+        let p = self.layout.layout(parent).unwrap();
+        let center = |v: f32, start: f32, free: f32| {
+            if half(v) && (start * 64.).fract() == 0. && v == start + free * 0.5 {
+                start + (free * 32.).trunc() / 64.
+            } else {
+                v
+            }
+        };
+        if cx
+            && item.inset.left.is_auto()
+            && item.inset.right.is_auto()
+            && !item.margin.left.is_auto()
+            && !item.margin.right.is_auto()
+        {
+            let start = p.padding.left + p.border.left + l.margin.left;
+            l.location.x = center(
+                l.location.x,
+                start,
+                p.size.width
+                    - start
+                    - p.padding.right
+                    - p.border.right
+                    - p.scrollbar_size.width
+                    - l.margin.right
+                    - l.size.width,
+            );
+        }
+        if cy
+            && item.inset.top.is_auto()
+            && item.inset.bottom.is_auto()
+            && !item.margin.top.is_auto()
+            && !item.margin.bottom.is_auto()
+        {
+            let start = p.padding.top + p.border.top + l.margin.top;
+            l.location.y = center(
+                l.location.y,
+                start,
+                p.size.height
+                    - start
+                    - p.padding.bottom
+                    - p.border.bottom
+                    - p.scrollbar_size.height
+                    - l.margin.bottom
+                    - l.size.height,
+            );
+        }
+        l
+    }
+
     fn layout_frame(&self, h: Handle, scrolled: bool) -> Result<Option<LayoutFrame>, Error> {
         self.check(h)?;
         if self.transparent_box(h.1) {
@@ -1456,7 +1533,7 @@ impl Scene {
             if !n.has_layout_box {
                 return Ok(None);
             }
-            let a = self.layout.layout(key).unwrap();
+            let a = self.placed_layout(key);
             let overlay = self.popup.iter().chain(&self.hint).any(|p| p.root.1 == key);
             let [x, y, w, height] = if overlay || n.grid_box.is_some() {
                 n.layout_bounds
@@ -1596,7 +1673,7 @@ impl Scene {
         let mut l = if transparent {
             taffy::Layout::default()
         } else {
-            *self.layout.layout(key).unwrap()
+            self.placed_layout(key)
         };
         // Virtual slots are resolved in viewport space, independently of the
         // total scroll extent. Keep huge logical offsets out of f32 layout.
