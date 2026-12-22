@@ -2385,6 +2385,38 @@ fn modal_viewport_tracks_dpi_and_nested_focus_boundaries() {
 }
 
 #[test]
+fn focus_eligibility_before_layout_tracks_live_scope() {
+    let mut s = Scene::new(240, 120, 1.).unwrap();
+    let owner = s.append(s.root(), at(0., 0., 20., 20.), panel()).unwrap();
+    assert!(!s.focus_eligible(owner));
+    s.control(owner, "Open", Role::Button).unwrap();
+    s.set_tab_stop(owner, false).unwrap();
+    assert!(s.focus_eligible(owner));
+    assert!(!Scene::new(240, 120, 1.).unwrap().focus_eligible(owner));
+    let root = s.modal_layer(owner, Visual::Empty).unwrap();
+    assert!(!s.focus_eligible(owner));
+    let item = s.append(root, at(0., 0., 20., 20.), panel()).unwrap();
+    s.control(item, "", Role::Group).unwrap();
+    assert!(!s.focus_eligible(item));
+    s.set_focusable(item, Some(true)).unwrap();
+    assert!(s.focus_eligible(item));
+    s.set_disabled(item, true).unwrap();
+    assert!(!s.focus_eligible(item));
+    s.set_focusable_disabled(item, true).unwrap();
+    assert!(s.focus_eligible(item));
+    s.set_visibility(root, Some(false)).unwrap();
+    assert!(!s.focus_eligible(item));
+    s.set_visibility(root, None).unwrap();
+    assert!(s.focus_eligible(item));
+    assert_eq!(s.focused(), None);
+    s.dismiss();
+    assert!(!s.focus_eligible(item));
+    assert!(s.focus_eligible(owner));
+    s.set_focusable(owner, Some(false)).unwrap();
+    assert!(!s.focus_eligible(owner));
+}
+
+#[test]
 fn viewport_layer_survives_hidden_owner_but_not_disposal() {
     let mut s = Scene::new(240, 120, 1.).unwrap();
     let owner = s.append(s.root(), at(0., 0., 20., 20.), panel()).unwrap();

@@ -21,6 +21,7 @@
 | drag-effects | 1 | `listen_drop_effect`, `on_drag_end_effect`, `set_drag_modifiers` | 同进程拖放使用 `with_formats`，最多 32 种有序格式、总计 16 MiB，预览除外。`DragView::types` 全程可读，`get` 仅在 Drop 可读。Ctrl 建议复制，Shift 移动，Alt 或 Ctrl+Shift 链接。无指定操作时依次选择允许的复制、移动、链接。接收者可协商其他允许的操作。Drop 必须返回释放复核选定的操作，不一致或取消时源端收到 None。旧接收者仍可读取主载荷，仅接受复制。新旧结束回调共用一个槽。离屏宿主在移动和释放前设置拖放修饰键。 |
 | drag-events | 1 | `on_drag_start`, `on_drag_move`, `on_drag_end` | 从命中叶向上取最近注册源，无角色要求，遵守隐藏、禁用和输入作用域限制。任一轴移动达到四个逻辑像素时启动，回调使用源客户区物理坐标。启动返回 true 时取消且不触发点击或结束。替换载荷仅影响本次会话。后续探测含释放前均通知移动。结束仅一次，报告 Drop 实际返回值，取消或源销毁为 false。移除接收者后仍可换目标。跨窗口无法读取窗口原点时保留最近的源坐标。 |
 | popup-events | 1 | `on_popup_cancel_request`, `on_popup_closed` | 仅未被消费的 Input::Cancel 对栈顶弹层发起请求，返回 true 可阻止关闭。每个弹层处置后仅通知一次失效的根句柄和 PopupCloseReason，依赖子层先于所属父层。主动关闭与卸载不触发请求。直接派发 Cancel 的宿主应先处理输入法组合。提示层使用独立回调。 |
+| focus-eligibility | 1 | `focus_eligible` | 布局前查询当前程序化焦点资格。失效或跨场景句柄返回 false，不检查 Tab 顺序和几何。提交时由 `focus_preserving_modality` 重新校验。 |
 | element-behavior | 1 | `set_focusable`, `set_keyboard_activation` | 焦点资格与键盘默认激活独立。已注册的 Group 可单独获得焦点，使用 set_tab_stop 控制顺序导航。禁止按钮聚焦后仍保留指针和辅助技术激活。 |
 | node-parent | 1 | `node_parent` | 查询直接布局父级，保留匿名及无障碍隐藏节点。根节点、已失效或其他场景的句柄返回 None。 |
 | selection-events | 1 | `on_selection_change`, `editor_selection`, `text_selection` | 快照只含有向 UTF-8 字节端点及组合状态。选区变更后、编辑结果回调前通知。折叠仍保留光标，清空普通选区或卸载编辑器发送 None。注册与首次挂载不重放。 |

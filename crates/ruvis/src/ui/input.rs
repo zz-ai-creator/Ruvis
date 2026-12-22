@@ -938,11 +938,20 @@ impl Scene {
     pub(super) fn eligible(&self, h: Handle) -> bool {
         self.focus_role(h) && self.available_control(h)
     }
+    /// Check programmatic focus eligibility without resolving layout or moving focus.
+    /// Stale and foreign handles return false. Tab order and geometry are ignored.
+    /// Use [`Self::focus_preserving_modality`] to recheck and commit after updates.
+    pub fn focus_eligible(&self, h: Handle) -> bool {
+        self.check(h).is_ok() && self.focus_role(h) && self.control_in_scope(h)
+    }
     fn available_control(&self, h: Handle) -> bool {
+        self.control_in_scope(h)
+            && (self.bounds(h).ok().flatten().is_some() || self.navigation.contains(&h))
+    }
+    fn control_in_scope(&self, h: Handle) -> bool {
         self.input_scope(h)
             && (!self.nodes[&h.1].disabled || self.focusable_disabled(h))
             && !self.hidden(h)
-            && (self.bounds(h).ok().flatten().is_some() || self.navigation.contains(&h))
     }
     /// Abandon native pointer defaults after a vetoed release. This does not
     /// dismiss an overlay, cancel IME, or affect other preview pointers.

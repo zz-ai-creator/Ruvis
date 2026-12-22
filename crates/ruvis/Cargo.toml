@@ -44,6 +44,7 @@ clip-bounds = 1
 layout-boxes = 1
 intersection-geometry = 1
 element-blur = 1
+focus-eligibility = 1
 scroll-chain-axes = 1
 visibility = 1
 inline-context = 1
