@@ -960,3 +960,25 @@ fn animated_field_filters_premultiplied_texels_before_composition() {
     at(&mut s, t, 1000);
     assert_eq!(s.pixels()[9 * 160 + 19], 0xffffff);
 }
+
+#[test]
+fn fractional_translation_filters_rounded_fill_in_local_space() {
+    let (mut s, h, t) = fixture();
+    s.set_decoration(
+        h,
+        Decoration {
+            radii: [10.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.play_motion(h, &[track(P::Translate, x(0.), x(1.))], timing(1000))
+        .unwrap();
+    at(&mut s, t, 0);
+    let blue = |c: u32| c & 255;
+    let a = blue(s.pixels()[6]);
+    let b = blue(s.pixels()[7]);
+    assert_ne!(a, b);
+    at(&mut s, t, 500);
+    assert!(blue(s.pixels()[7]).abs_diff((a + b) / 2) <= 1);
+}

@@ -1593,6 +1593,7 @@ impl Scene {
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
         let snap_viewport = !transformed
+            || (geometry.is_some() && self.nodes[&key].rounded_fill())
             || self.has_field_viewport(Handle(self.id, key))
             || matches!(self.nodes[&key].visual, Visual::Picture(_));
         let edges = |start: f32, size: f32| {

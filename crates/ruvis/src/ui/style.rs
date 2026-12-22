@@ -5,6 +5,16 @@ pub(super) const FOCUS_WIDTH: f32 = 2.;
 pub(super) const FOCUS_EXTENT: f32 = FOCUS_WIDTH + 1.;
 
 impl Node {
+    pub(super) fn rounded_fill(&self) -> bool {
+        !self.native
+            && (self.text_background.is_some() || matches!(self.visual, Visual::Panel(..)))
+            && (self.decoration.radii[0] > 0. || matches!(self.visual, Visual::Panel(_,r) if r>0.))
+            && self.decoration.radii == [self.decoration.radii[0]; 4]
+            && self.gradient.is_none()
+            && self.decoration.border.is_none()
+            && self.border_colors.is_none()
+    }
+
     pub(super) fn text_border(&self) -> bool {
         matches!(self.visual, Visual::Text(..))
             && (self.text_background.is_some()

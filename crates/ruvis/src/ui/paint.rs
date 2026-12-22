@@ -2779,6 +2779,14 @@ impl Scene {
             };
             let fractional_panel = coverage::Quad::fractional_translation(inverse)
                 && matches!(node.visual, Visual::Panel(..));
+            // A translation reuses local texels. Keep scaled contours at device resolution.
+            let animated_panel = transformed
+                && self.motions.geometry(cmd.node).is_some()
+                && node.rounded_fill()
+                && node.world.sx == 1.
+                && node.world.sy == 1.
+                && node.world.kx == 0.
+                && node.world.ky == 0.;
             let sample = |x: i32, y: i32, shadow: bool| {
                 let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
                 if !transformed {
@@ -2789,6 +2797,7 @@ impl Scene {
                 p.x -= phase;
                 if !shadow
                     && !aa_rect
+                    && !animated_panel
                     && !fractional_panel
                     && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y))
                 {
@@ -3184,6 +3193,30 @@ impl Scene {
                         let Some(p) = sample(x, y, false) else {
                             continue;
                         };
+                        if animated_panel && radii == [radii[0]; 4] && stroke == 0. {
+                            let mut a = 0.;
+                            let u = p.x - 0.5;
+                            let v = p.y - 0.5;
+                            for yy in [v.floor(), v.floor() + 1.] {
+                                for xx in [u.floor(), u.floor() + 1.] {
+                                    let weight = (1. - (u - xx).abs()) * (1. - (v - yy).abs());
+                                    a += weight
+                                        * coverage::edge(distance(
+                                            local,
+                                            radii,
+                                            xx + 0.5,
+                                            yy + 0.5,
+                                        ));
+                                }
+                            }
+                            let dst = &mut self.pixels[y as usize * stride + x as usize];
+                            if let Some(src) = source {
+                                blend_single(dst, src, a);
+                            } else {
+                                blend(dst, ink, accent, a);
+                            }
+                            continue;
+                        }
                         if let Some(src) = source {
                             let d = distance(local, radii, p.x, p.y);
                             let mut coverage = if let Some(quad) = &fringe {
