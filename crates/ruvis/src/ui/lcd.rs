@@ -551,7 +551,18 @@ impl Node {
         // is snapped. A cached layer must follow both axes when moved.
         let top = (self.layout_bounds[1] + 0.5).floor() * scale;
         let inset = self.text_insets[1] * scale;
-        [x, top - top.round() + inset - inset.round()]
+        // A pixel-snapped overlay can have a different raster origin than
+        // the window grid. Keep the glyph at its logical device coordinate.
+        let mut offset = [x, top - top.round() + inset - inset.round()];
+        if !self.transformed
+            && let Some(local) = self.local
+        {
+            let [left, y, _, _] = local.edges();
+            offset[0] +=
+                (box_start * scale).round() + Self::shift_pixels(self.paint_shift) - left as f32;
+            offset[1] += top.round() - y as f32;
+        }
+        offset
     }
 }
 
