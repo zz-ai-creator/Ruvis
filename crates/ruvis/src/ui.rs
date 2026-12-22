@@ -1592,10 +1592,12 @@ impl Scene {
             || geometry.is_some_and(|(m,_)| !m.is_identity());
         // Snap shared layout edges in logical space before device scaling.
         // Keep conservative coverage for transforms, hairlines and the viewport.
-        let snap_viewport = !transformed || matches!(self.nodes[&key].visual, Visual::Picture(_));
+        let snap_viewport = !transformed
+            || self.has_field_viewport(Handle(self.id, key))
+            || matches!(self.nodes[&key].visual, Visual::Picture(_));
         let edges = |start: f32, size: f32| {
             let end = start + size;
-            // A picture uses the snapped object viewport before the world transform.
+            // Pictures and gradient fields use the snapped local viewport before the world transform.
             // Outward rounding here would rescale its source when only the origin moves.
             if snap_viewport && key != self.root && size >= 1. {
                 let snap = |v: f32| ((v + 0.5).floor() * s).round() as i32;

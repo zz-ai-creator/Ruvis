@@ -2241,7 +2241,7 @@ fn nested_conic_masks_rotate_in_local_space() {
         s.apply(vec![Change::Visual(s.root(), panel(0xffffff))])
             .unwrap();
         let outer = s
-            .append(s.root(), at(8., 8., 32., 32.), Visual::Empty)
+            .append(s.root(), at(7.75, 8.25, 32., 32.), Visual::Empty)
             .unwrap();
         // Use a field so that panel-edge antialiasing is independent of mask sampling.
         s.set_layer_style(

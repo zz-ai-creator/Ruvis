@@ -131,6 +131,13 @@ impl Scene {
             self.damage.invalidate(r);
         }
     }
+    pub(super) fn has_field_viewport(&self, h: Handle) -> bool {
+        self.has_fields(h)
+            || self
+                .effects
+                .get(&h)
+                .is_some_and(|s| s.mask.is_some() || !s.backgrounds.is_empty())
+    }
     fn effect_extent(&self, h: Handle) -> Option<Rect> {
         if !self.native_effects {
             return None;
@@ -140,7 +147,10 @@ impl Scene {
             .position(|d| d.node == h)
             .map(|i| self.paint_region(&self.list, i))
     }
-    fn invalidate_effect(&mut self, h: Handle, old: Option<Rect>) {
+    fn invalidate_effect(&mut self, h: Handle, old: Option<Rect>, had_viewport: bool) {
+        if self.nodes[&h.1].transformed && had_viewport != self.has_field_viewport(h) {
+            self.invalidate_style(h);
+        }
         if let (Some(a), Some(b)) = (old, self.effect_extent(h)) {
             self.damage.invalidate(a.bounding_box(b));
         } else {
@@ -150,6 +160,7 @@ impl Scene {
     /// Apply a subtree layer. GPU targets resolve tiles unless native passes are enabled.
     pub fn set_layer_style(&mut self, h: Handle, style: Option<LayerStyle>) -> Result<(), Error> {
         self.check(h)?;
+        let had_viewport = self.has_field_viewport(h);
         let old_extent = self.effect_extent(h);
         if let Some(s) = style {
             if s.backgrounds.len() > 16
@@ -177,7 +188,7 @@ impl Scene {
         } else if self.effects.remove(&h).is_none() {
             return Ok(());
         }
-        self.invalidate_effect(h, old_extent);
+        self.invalidate_effect(h, old_extent, had_viewport);
         Ok(())
     }
     pub(super) fn paint_effects(
@@ -527,13 +538,14 @@ impl Scene {
         if self.relative.get(&h) == value.as_ref() {
             return Ok(());
         }
+        let had_viewport = self.has_field_viewport(h);
         let old = self.effect_extent(h);
         if let Some(fill) = value {
             self.relative.insert(h, fill);
         } else {
             self.relative.remove(&h);
         }
-        self.invalidate_effect(h, old);
+        self.invalidate_effect(h, old, had_viewport);
         Ok(())
     }
 }
@@ -607,6 +619,7 @@ impl Scene {
         value: Option<PreciseLayers>,
     ) -> Result<(), Error> {
         self.check(h)?;
+        let had_viewport = self.has_field_viewport(h);
         let old_extent = self.effect_extent(h);
         if let Some(s) = value {
             if s.backgrounds.len() > 16
@@ -621,7 +634,7 @@ impl Scene {
         } else if self.precise.remove(&h).is_none() {
             return Ok(());
         }
-        self.invalidate_effect(h, old_extent);
+        self.invalidate_effect(h, old_extent, had_viewport);
         Ok(())
     }
 }
@@ -658,13 +671,14 @@ impl Scene {
         if self.mask_stacks.get(&h).map_or(&[][..], Vec::as_slice) == layers {
             return Ok(());
         }
+        let had_viewport = self.has_field_viewport(h);
         let old = self.effect_extent(h);
         if layers.is_empty() {
             self.mask_stacks.remove(&h);
         } else {
             self.mask_stacks.insert(h, layers.to_vec());
         }
-        self.invalidate_effect(h, old);
+        self.invalidate_effect(h, old, had_viewport);
         Ok(())
     }
 }
