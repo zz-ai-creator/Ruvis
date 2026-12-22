@@ -590,6 +590,16 @@ impl Scene {
         }
         false
     }
+    fn popup_contains(&self, root: Handle, target: Handle) -> bool {
+        let mut node = Some(target.1);
+        while let Some(id) = node {
+            if id == root.1 {
+                return true;
+            }
+            node = self.layout.parent(id);
+        }
+        false
+    }
     pub(super) fn close_scope(&mut self, h: Handle) -> bool {
         if self.hint.as_ref().is_some_and(|p| p.owner == h) {
             self.dismiss_hint();
@@ -599,16 +609,7 @@ impl Scene {
                 .popup
                 .iter()
                 .rev()
-                .find(|p| {
-                    let mut node = Some(p.owner.1);
-                    while let Some(id) = node {
-                        if id == h.1 {
-                            return true;
-                        }
-                        node = self.layout.parent(id);
-                    }
-                    false
-                })
+                .find(|p| self.popup_contains(h, p.owner))
                 .map(|p| p.root)
             {
                 self.remove_with_reason(child, PopupCloseReason::OwnerRemoved)
@@ -626,6 +627,14 @@ impl Scene {
                 return true;
             }
             self.capture_control(None);
+            // A delayed nonmodal dismissal must not undo a newer focus transfer.
+            if !p.modal
+                && self
+                    .focused()
+                    .is_some_and(|f| self.focus_eligible(f) && !self.popup_contains(h, f))
+            {
+                return true;
+            }
             let restore = if self.clear_on_dismiss == Some(h) && !self.popup.iter().any(|p| p.modal)
             {
                 None

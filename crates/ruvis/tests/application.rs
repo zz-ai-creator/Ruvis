@@ -2718,3 +2718,42 @@ fn keyed_dense_reverse_sparse_and_idle() {
     assert_eq!(s.text_cache_entries(), (0, 0));
     assert_eq!(s.keyed_row(h, u64::MAX - 5000), Some(anchor));
 }
+
+#[test]
+fn delayed_child_dismiss_preserves_new_parent_focus() {
+    let mut s = Scene::new(400, 320, 1.).unwrap();
+    let trigger = s.append(s.root(), at(0., 0., 90., 30.), panel()).unwrap();
+    s.control(trigger, "Open", Role::Button).unwrap();
+    s.focus_preserving_modality(trigger).unwrap();
+    let parent = s
+        .anchored_overlay(trigger, 138., 120., 0., panel(), false, false)
+        .unwrap();
+    let owner = s.append(parent, at(0., 0., 120., 30.), panel()).unwrap();
+    let next = s.append(parent, at(0., 32., 120., 30.), panel()).unwrap();
+    s.control(owner, "Submenu", Role::MenuItem).unwrap();
+    s.control(next, "Sibling", Role::MenuItem).unwrap();
+    for mode in 0..3 {
+        s.focus_preserving_modality(owner).unwrap();
+        let child = s
+            .anchored_overlay(owner, 100., 60., 0., panel(), false, false)
+            .unwrap();
+        let leaf = s.append(child, at(0., 0., 80., 30.), panel()).unwrap();
+        s.control(leaf, "Leaf", Role::MenuItem).unwrap();
+        s.focus_preserving_modality(leaf).unwrap();
+        match mode {
+            0 => {
+                s.focus_preserving_modality(next).unwrap();
+                s.remove(child).unwrap();
+            }
+            1 => {
+                s.dispatch(Input::Cancel);
+            }
+            _ => {
+                s.blur_if_focused(leaf).unwrap();
+                s.dismiss();
+            }
+        }
+        assert_eq!(s.active_popup(), Some(parent));
+        assert_eq!(s.focused(), Some(if mode == 0 { next } else { owner }));
+    }
+}
