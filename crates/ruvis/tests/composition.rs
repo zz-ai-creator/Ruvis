@@ -2551,3 +2551,48 @@ fn hinted_scroll_text_needs_real_overflow_and_an_opaque_backing() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn radial_mask_flattens_text_coverage_only_inside_its_subtree() {
+    let mut s = Scene::new(240, 40, 1.).unwrap();
+    let owner = s
+        .append(s.root(), at(0., 0., 120., 40.), panel(0xffffff))
+        .unwrap();
+    for (parent, x) in [(owner, 0.), (s.root(), 120.)] {
+        s.append(
+            parent,
+            at(x, 0., 100., 32.),
+            Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    }
+    let colored = |s: &Scene, x: usize| {
+        s.pixels()
+            .chunks_exact(240)
+            .flat_map(|row| &row[x..x + 120])
+            .filter(|&&p| p & 255 != (p >> 16) & 255)
+            .count()
+    };
+    s.render().unwrap();
+    let original = s.pixels().to_vec();
+    let count = colored(&s, 120);
+    assert!(count > 0);
+    assert_eq!(colored(&s, 0), count);
+    s.set_radial_mask(
+        owner,
+        Some(RadialMask {
+            center: [1., 1.],
+            offset: [0.; 2],
+            radii: [2., 4.],
+            alpha: [0., 1.],
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(colored(&s, 0), 0);
+    assert_eq!(colored(&s, 120), count);
+    s.set_radial_mask(owner, None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels(), original);
+}

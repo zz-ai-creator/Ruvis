@@ -3505,6 +3505,9 @@ impl Scene {
                 // Keep glyph phase on both mattes. Channel-specific LCD masks
                 // cannot be reconstructed as a single alpha for a later backdrop.
                 let grayscale = pass.is_some()
+                    || groups
+                        .iter()
+                        .any(|g| g.mask.as_ref().is_some_and(|m| m.radial.is_some()))
                     || n.gray_foreground
                     || !translated
                         && groups.iter().any(|g| {
