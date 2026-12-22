@@ -743,6 +743,61 @@ mod tests {
         assert_eq!(row.row_index(), Some(41));
     }
     #[test]
+    fn scrolling_rejects_stale_accessibility_actions_and_preserves_mounted_identity() {
+        for keyed in [false, true] {
+            let mut s = Scene::new(120, 90, 1.).unwrap();
+            let v = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            if keyed {
+                s.keyed_list(v, &[(1, 32.), (2, 32.)], |s, row, k| {
+                    s.control(row, k.to_string(), Role::Button)
+                })
+                .unwrap();
+            } else {
+                s.scroll_area(v, 64.).unwrap();
+                for i in 0..2 {
+                    let mut style = box_style();
+                    style.inset.top = length(i as f32 * 32.);
+                    let h = s.append(v, style, Visual::Empty).unwrap();
+                    s.control(h, (i + 1).to_string(), Role::Button).unwrap();
+                }
+            }
+            s.render().unwrap();
+            let first = s.hit_test(10, 10).unwrap().access_id();
+            let contains = |s: &Scene| tree(s, "Test").nodes.iter().any(|(id, _)| *id == first);
+            let request = |s: &Scene, target_node| {
+                input(
+                    s,
+                    ActionRequest {
+                        action: Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node,
+                        data: None,
+                    },
+                )
+            };
+            assert!(contains(&s) && request(&s, first).is_some());
+            s.scroll_to(v, 32.).unwrap();
+            s.render().unwrap();
+            assert!(!contains(&s) && request(&s, first).is_none());
+            s.scroll_to(v, 0.).unwrap();
+            s.render().unwrap();
+            let returned = s.hit_test(10, 10).unwrap();
+            assert_eq!(returned.access_id() == first, !keyed);
+            assert!(
+                matches!(request(&s, returned.access_id()), Some(Input::Click(h)) if h == returned)
+            );
+            assert_eq!(contains(&s), !keyed);
+            assert_eq!(request(&s, first).is_some(), !keyed);
+            assert!(
+                tree(&s, "Test")
+                    .nodes
+                    .iter()
+                    .any(|(id, n)| *id == returned.access_id() && n.label() == Some("1"))
+            );
+        }
+    }
+
+    #[test]
     fn anonymous_pointer_groups_do_not_expose_button_actions() {
         let mut s = Scene::new(180, 64, 1.).unwrap();
         let nav = s.append(s.root(), box_style(), Visual::Empty).unwrap();

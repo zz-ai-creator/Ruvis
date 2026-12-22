@@ -98,6 +98,59 @@ fn reveal_and_drag_both_axes() {
     assert_eq!(s.scroll_range(h).unwrap().0, 80.);
 }
 #[test]
+fn scrolling_cancels_capture_and_distinguishes_clipping_from_removal() {
+    // Identical clips, distinct control lifetimes. No release may activate
+    // the new occupant of the same physical location.
+    for keyed in [false, true] {
+        let mut s = Scene::new(120, 90, 1.).unwrap();
+        let before = s.append(s.root(), at(0., 0., 80., 20.), panel()).unwrap();
+        s.control(before, "Before", Role::Button).unwrap();
+        let v = s
+            .append(s.root(), at(0., 20., 100., 40.), Visual::Empty)
+            .unwrap();
+        let items = [(1, 20.), (2, 20.), (3, 20.), (4, 20.)];
+        let mut first = None;
+        if keyed {
+            s.keyed_list(v, &items, |s, row, k| {
+                s.control(row, k.to_string(), Role::Button)
+            })
+            .unwrap();
+        } else {
+            s.scroll_area(v, 80.).unwrap();
+            for (key, _) in items {
+                let row = s
+                    .append(v, at(0., (key - 1) as f32 * 20., 100., 20.), panel())
+                    .unwrap();
+                s.control(row, key.to_string(), Role::Button).unwrap();
+                first.get_or_insert(row);
+            }
+        }
+        s.render().unwrap();
+        let h = first.or_else(|| s.keyed_row(v, 1)).unwrap();
+        let second = s.hit_test(10, 50).unwrap();
+        assert_ne!(h, second);
+        s.dispatch(Input::Down(10, 30));
+        assert_eq!(s.captured(), Some(h));
+        assert_eq!(s.focused(), Some(h));
+        s.scroll_to(v, 20.).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.captured(), None);
+        assert_eq!(s.hit_test(10, 30), Some(second));
+        // Removal advances in navigation order. Clipping leaves the node
+        // mounted, so reconciliation selects the first eligible control.
+        let expected = if keyed { second } else { before };
+        assert_eq!(s.focused(), Some(expected), "keyed={keyed}");
+        assert_eq!(s.dispatch(Input::Up(10, 30)), None);
+        s.scroll_to(v, 0.).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.bounds(h).is_err(), keyed);
+        let returned = s.hit_test(10, 30).unwrap();
+        assert_eq!(returned == h, !keyed);
+        assert_eq!(s.semantics(returned).unwrap().0, "1");
+    }
+}
+
+#[test]
 fn bounded_composite_rows_retain_keys() {
     let mut s = Scene::new(120, 90, 1.).unwrap();
     let v = s
