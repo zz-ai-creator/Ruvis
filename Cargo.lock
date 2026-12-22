@@ -2338,6 +2338,7 @@ dependencies = [
  "getrandom",
  "i_overlay",
  "image",
+ "kurbo",
  "moxcms",
  "parley",
  "read-fonts",

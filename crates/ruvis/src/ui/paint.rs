@@ -1477,7 +1477,7 @@ impl Fonts {
                             None,
                         ),
                         #[cfg(feature = "svg")]
-                        Source::Vector(_, viewport) => {
+                        Source::Vector(_, viewport, _) => {
                             if node.fit == ImageFit::Stretch
                                 && let Some(viewport) = viewport
                             {

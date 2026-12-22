@@ -141,7 +141,7 @@ impl PaddingArc {
     }
 }
 
-fn analytic_quad(a: Point, b: Point, c: Point, mut emit: impl FnMut(Point)) {
+pub(super) fn analytic_quad(a: Point, b: Point, c: Point, mut emit: impl FnMut(Point)) {
     quadratic_spans(a, b, c, |span, rev| {
         for i in 1..span.len() {
             emit(span[if rev { span.len() - 1 - i } else { i }]);

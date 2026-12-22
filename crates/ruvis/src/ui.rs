@@ -22,6 +22,8 @@ use tiny_skia::Pixmap;
 mod contract;
 mod coverage;
 mod forms;
+#[cfg(feature = "svg")]
+mod svg_fill;
 pub use forms::NativeIndicator;
 #[cfg(feature = "inspector")]
 mod inspector;
@@ -181,7 +183,7 @@ impl PartialEq for Image {
 enum Source {
     Bitmap(Pixmap),
     #[cfg(feature = "svg")]
-    Vector(Box<usvg::Tree>, Option<SvgViewport>),
+    Vector(Box<usvg::Tree>, Option<SvgViewport>, Option<Box<str>>),
 }
 impl Source {
     fn bitmap(&self) -> Option<&Pixmap> {
@@ -231,7 +233,11 @@ impl Image {
         .map_err(|_| Error::Image)?;
         let tree = usvg::Tree::from_xmltree(&xml, &opts).map_err(|_| Error::Image)?;
         let viewport = SvgViewport::parse(xml.root_element());
-        Ok(Self(Arc::new(Source::Vector(Box::new(tree), viewport))))
+        Ok(Self(Arc::new(Source::Vector(
+            Box::new(tree),
+            viewport,
+            svg_fill::retain(&xml),
+        ))))
     }
     /// This build lacks the required image format.
     #[cfg(not(feature = "svg"))]

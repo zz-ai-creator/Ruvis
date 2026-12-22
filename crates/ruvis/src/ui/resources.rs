@@ -85,7 +85,7 @@ impl Image {
         match self.0.as_ref() {
             Source::Bitmap(p) => [p.width() as f32, p.height() as f32],
             #[cfg(feature = "svg")]
-            Source::Vector(t, _) => [t.size().width(), t.size().height()],
+            Source::Vector(t, _, _) => [t.size().width(), t.size().height()],
         }
     }
     /// Decode a PNG, JPEG, static WebP or UTF-8 SVG.

@@ -1,0 +1,287 @@
+//! Preserve elliptical arcs until the image transform is known.
+use super::{coverage, paint, vector};
+use kurbo::Point;
+use resvg::usvg;
+use std::{boxed::Box, vec::Vec};
+use tiny_skia as sk;
+
+pub(super) fn retain(xml: &usvg::roxmltree::Document<'_>) -> Option<Box<str>> {
+    let mut path = None;
+    for n in xml
+        .descendants()
+        .filter(|n| n.is_element() && *n != xml.root_element())
+    {
+        match n.tag_name().name() {
+            "g" => (),
+            "path" if path.is_none() => path = n.attribute("d"),
+            _ => return None,
+        }
+    }
+    let d = path?;
+    (d.len() <= 16384 && d.contains(['a', 'A'])).then(|| d.into())
+}
+
+fn single(g: &usvg::Group) -> Option<&usvg::Path> {
+    if g.should_isolate() {
+        return None;
+    }
+    match g.children() {
+        [usvg::Node::Group(child)] => single(child),
+        [usvg::Node::Path(p)]
+            if p.is_visible()
+                && p.stroke().is_none()
+                && p.rendering_mode() == usvg::ShapeRendering::GeometricPrecision =>
+        {
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
+type P = [f32; 2];
+fn quad(out: &mut Vec<P>, a: P, b: P, c: P) -> Option<()> {
+    if ![a, b, c].iter().flatten().all(|v| v.abs() < 32768.) {
+        return None;
+    }
+    coverage::analytic_quad(a, b, c, |p| out.push(p));
+    Some(())
+}
+
+// Each quadrant is a rational quadratic. Subdivide in angle until the
+// device-space error of dropping its weight is below a quarter pixel.
+fn arc(out: &mut Vec<P>, svg: kurbo::SvgArc, map: impl Fn(Point) -> P) -> Option<()> {
+    let Some(a) = kurbo::Arc::from_svg_arc(&svg) else {
+        out.push(map(svg.to));
+        return Some(());
+    };
+    let (s, c) = a.x_rotation.sin_cos();
+    let eval = |t: f64, w: f64| {
+        let x = a.radii.x * t.cos() / w;
+        let y = a.radii.y * t.sin() / w;
+        map(a.center + kurbo::Vec2::new(c * x - s * y, s * x + c * y))
+    };
+    let mut n = (a.sweep_angle.abs() / core::f64::consts::FRAC_PI_2)
+        .ceil()
+        .max(1.) as usize;
+    loop {
+        let step = a.sweep_angle / n as f64;
+        let w = (step * 0.5).cos();
+        let base = out.len();
+        let mut p = map(svg.from);
+        for i in 0..n {
+            let mid = eval(a.start_angle + step * (i as f64 + 0.5), w);
+            let end = if i + 1 == n {
+                map(svg.to)
+            } else {
+                eval(a.start_angle + step * (i + 1) as f64, 1.)
+            };
+            let err = |k: usize| p[k] - 2. * mid[k] + end[k];
+            if err(0).hypot(err(1)) * (1. - w) as f32 > (1. + w) as f32 {
+                break;
+            }
+            quad(out, p, mid, end)?;
+            if i + 1 == n {
+                return Some(());
+            }
+            p = end;
+        }
+        out.truncate(base);
+        if n >= 128 {
+            return None;
+        }
+        n *= 2;
+    }
+}
+
+fn contours(d: &str, t: sk::Transform) -> Option<Vec<Vec<P>>> {
+    use svgtypes::PathSegment::*;
+    let map = |p: Point| {
+        let mut q = sk::Point::from_xy(p.x as f32, p.y as f32);
+        t.map_point(&mut q);
+        [q.x, q.y]
+    };
+    let mut paths = Vec::new();
+    let mut line = Vec::new();
+    let mut p = Point::ZERO;
+    let mut start = p;
+    let mut total = 0;
+    for (i, seg) in svgtypes::PathParser::from(d).enumerate() {
+        if i >= 512 {
+            return None;
+        }
+        let seg = seg.ok()?;
+        let at = |x, y| {
+            if seg.is_abs() {
+                Point::new(x, y)
+            } else {
+                p + kurbo::Vec2::new(x, y)
+            }
+        };
+        if let MoveTo { x, y, .. } = seg {
+            if !line.is_empty() {
+                paths.push(core::mem::take(&mut line))
+            }
+            start = at(x, y);
+            p = start;
+            line.push(map(p));
+            continue;
+        }
+        if line.is_empty() {
+            line.push(map(p))
+        }
+        let before = line.len();
+        p = match seg {
+            ClosePath { .. } => {
+                paths.push(core::mem::take(&mut line));
+                p = start;
+                continue;
+            }
+            EllipticalArc {
+                rx,
+                ry,
+                x_axis_rotation,
+                large_arc,
+                sweep,
+                x,
+                y,
+                ..
+            } => {
+                let to = at(x, y);
+                arc(
+                    &mut line,
+                    kurbo::SvgArc {
+                        from: p,
+                        to,
+                        radii: kurbo::Vec2::new(rx.abs(), ry.abs()),
+                        x_rotation: x_axis_rotation.to_radians(),
+                        large_arc,
+                        sweep,
+                    },
+                    map,
+                )?;
+                to
+            }
+            CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+                ..
+            } => {
+                let to = at(x, y);
+                let mut edges = Vec::new();
+                vector::flatten(
+                    &mut edges,
+                    [p, at(x1, y1), at(x2, y2), to].map(|q| {
+                        let [x, y] = map(q);
+                        sk::Point::from_xy(x, y)
+                    }),
+                    0,
+                )
+                .ok()?;
+                line.extend(edges.into_iter().map(|[_, _, x, y]| [x, y]));
+                to
+            }
+            Quadratic { x1, y1, x, y, .. } => {
+                let to = at(x, y);
+                quad(&mut line, map(p), map(at(x1, y1)), map(to))?;
+                to
+            }
+            _ => {
+                let to = match seg {
+                    LineTo { x, y, .. } => at(x, y),
+                    HorizontalLineTo { x, .. } => Point::new(at(x, 0.).x, p.y),
+                    VerticalLineTo { y, .. } => Point::new(p.x, at(0., y).y),
+                    _ => return None,
+                };
+                line.push(map(to));
+                to
+            }
+        };
+        total += line.len() - before;
+        if total > 2048 {
+            return None;
+        }
+    }
+    if !line.is_empty() {
+        paths.push(line)
+    }
+    Some(paths)
+}
+
+pub(super) fn render(
+    tree: &usvg::Tree,
+    d: &str,
+    t: sk::Transform,
+    dst: &mut sk::Pixmap,
+) -> Option<()> {
+    if dst.width() > 4096 || dst.height() > 4096 {
+        return None;
+    }
+    let p = single(tree.root())?;
+    let fill = p.fill()?;
+    let usvg::Paint::Color(c) = fill.paint() else {
+        return None;
+    };
+    let src = sk::ColorU8::from_rgba(c.red, c.green, c.blue, fill.opacity().to_u8()).premultiply();
+    let paths = contours(d, t.pre_concat(p.abs_transform()))?;
+    let refs: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+    let rule = match fill.rule() {
+        usvg::FillRule::NonZero => sk::FillRule::Winding,
+        usvg::FillRule::EvenOdd => sk::FillRule::EvenOdd,
+    };
+    let w = dst.width() as usize;
+    coverage::polygon_rows([w, dst.height() as usize], &refs, rule, |y, row| {
+        for (pixel, &a) in dst.pixels_mut()[y * w..].iter_mut().zip(row) {
+            *pixel = paint::source_over_a8(*pixel, src, a);
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn draw(body: &str) -> Option<sk::Pixmap> {
+        let src = std::format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{body}</svg>"#
+        );
+        let image = crate::ui::Image::svg(src.as_bytes()).unwrap();
+        let crate::ui::Source::Vector(tree, _, d) = image.0.as_ref() else {
+            panic!()
+        };
+        let mut dst = sk::Pixmap::new(6, 6)?;
+        render(
+            tree,
+            d.as_deref()?,
+            sk::Transform::from_scale(0.6, 0.6),
+            &mut dst,
+        )?;
+        Some(dst)
+    }
+    #[test]
+    fn winding_reversal_keeps_disk() {
+        let a = draw(r#"<path d="M10 5A5 5 0 1 1 0 5a5 5 0 0 1 10 0"/>"#).unwrap();
+        let b = draw(r#"<path d="M10 5A5 5 0 1 0 0 5a5 5 0 0 0 10 0"/>"#).unwrap();
+        assert_eq!(a.data(), b.data());
+        assert_eq!(a.pixel(3, 3).unwrap().alpha(), 255);
+        assert!((1..255).contains(&a.pixel(0, 0).unwrap().alpha()));
+    }
+    #[test]
+    fn evenodd_and_group_transform() {
+        let p=draw(r#"<g transform="translate(5 5)"><path fill-rule="evenodd" d="M5 0A5 5 0 1 1 -5 0a5 5 0 0 1 10 0 M3 0a3 3 0 1 1 -6 0a3 3 0 0 1 6 0"/></g>"#).unwrap();
+        assert_eq!(p.pixel(3, 3).unwrap().alpha(), 0);
+        assert!(p.pixel(3, 0).unwrap().alpha() > 200);
+    }
+    #[test]
+    fn preserve_complex_renderer() {
+        for body in [
+            r#"<path stroke="red" d="M5 0a5 5 0 1 1 -5 5Z"/>"#,
+            r#"<g opacity=".5"><path d="M5 0a5 5 0 1 1 -5 5Z"/></g>"#,
+            r#"<path d="M5 0a5 5 0 1 1 -5 5Z"/><rect width="2" height="2"/>"#,
+        ] {
+            assert!(draw(body).is_none())
+        }
+    }
+}

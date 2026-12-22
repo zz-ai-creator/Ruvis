@@ -48,7 +48,7 @@ fn svg(
     transform: Transform,
     supersample: bool,
 ) -> Option<Rc<Pixmap>> {
-    let Source::Vector(tree, _) = image.0.as_ref() else {
+    let Source::Vector(tree, _, path) = image.0.as_ref() else {
         return None;
     };
     let [w, h] = size;
@@ -69,7 +69,13 @@ fn svg(
     }
     let mut layer = Pixmap::new(w, h)?;
     if supersample {
-        raster_vector(tree, transform, &mut layer)
+        if path
+            .as_deref()
+            .and_then(|d| crate::ui::svg_fill::render(tree, d, transform, &mut layer))
+            .is_none()
+        {
+            raster_vector(tree, transform, &mut layer)
+        }
     } else {
         resvg::render(tree, transform, &mut layer.as_mut());
     }
@@ -106,7 +112,7 @@ fn svg(
 #[cfg(feature = "svg")]
 pub(in crate::ui) fn draw_svg(image: &Image, transform: Transform, dst: &mut Pixmap) {
     if dst.data().len() > BUDGET {
-        if let Source::Vector(t, _) = image.0.as_ref() {
+        if let Source::Vector(t, _, _) = image.0.as_ref() {
             raster_vector(t, transform, dst)
         }
     } else if let Some(layer) = svg(image, [dst.width(), dst.height()], transform, true) {
