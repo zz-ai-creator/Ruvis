@@ -2970,3 +2970,53 @@ fn canceled_key_updates_modality_before_preview() {
     }
     assert_eq!(s.last_input_modality(), Some(InputModality::Keyboard));
 }
+
+#[test]
+fn overlay_gap_repositions_live_roots() {
+    let mut s = Scene::new(400, 240, 2.).unwrap();
+    let owner = s.append(s.root(), at(20., 80., 60., 24.), panel()).unwrap();
+    s.control(owner, "Open", Role::Button).unwrap();
+    s.render().unwrap();
+    assert!(s.set_overlay_gap(owner, 2.).is_err());
+    for hint in [false, true] {
+        let opts = OverlayOptions {
+            width: Some(60.),
+            height: Some(24.),
+            gap: 0.,
+            placement: OverlayPlacement::BottomStart,
+            ..Default::default()
+        };
+        let h = if hint {
+            s.anchored_hint(
+                owner,
+                panel(),
+                HintOptions {
+                    width: opts.width,
+                    height: opts.height,
+                    gap: opts.gap,
+                    placement: opts.placement,
+                },
+            )
+            .unwrap()
+        } else {
+            s.anchored_overlay_with(owner, panel(), opts).unwrap()
+        };
+        if !hint {
+            s.control(h, "Action", Role::Button).unwrap();
+            s.dispatch(Input::Focus(h));
+        }
+        s.render().unwrap();
+        // The 120px logical viewport forces placement above the owner.
+        let y = s.bounds(h).unwrap().unwrap().edges()[1];
+        for gap in [-1., f32::NAN, f32::INFINITY] {
+            assert!(s.set_overlay_gap(h, gap).is_err());
+        }
+        s.set_overlay_gap(h, 6.).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.bounds(h).unwrap().unwrap().edges()[1], y - 12);
+        if !hint {
+            assert_eq!(s.focused(), Some(h));
+            s.dismiss();
+        }
+    }
+}

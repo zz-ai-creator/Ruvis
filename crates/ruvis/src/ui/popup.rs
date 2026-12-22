@@ -172,19 +172,33 @@ impl Scene {
         h: Handle,
         placement: OverlayPlacement,
     ) -> Result<(), Error> {
-        self.check(h)?;
-        let options = self
-            .popup
-            .iter_mut()
-            .chain(&mut self.hint)
-            .find(|p| p.root == h)
-            .and_then(|p| p.independent.as_mut())
-            .ok_or(Error::Invalid)?;
+        let options = self.overlay_options_mut(h)?;
         if options.placement != placement {
             options.placement = placement;
             self.dirty = true;
         }
         Ok(())
+    }
+    /// Update the nonnegative gap in logical pixels without remounting an overlay or hint.
+    pub fn set_overlay_gap(&mut self, h: Handle, gap: f32) -> Result<(), Error> {
+        if !gap.is_finite() || gap < 0. {
+            return Err(Error::Invalid);
+        }
+        let options = self.overlay_options_mut(h)?;
+        if options.gap != gap {
+            options.gap = gap;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+    fn overlay_options_mut(&mut self, h: Handle) -> Result<&mut OverlayOptions, Error> {
+        self.check(h)?;
+        self.popup
+            .iter_mut()
+            .chain(&mut self.hint)
+            .find(|p| p.root == h)
+            .and_then(|p| p.independent.as_mut())
+            .ok_or(Error::Invalid)
     }
     /// Choose whether Tab and Shift+Tab dismiss a modeless anchored overlay.
     /// The default is true. When false, normal scene navigation and the
