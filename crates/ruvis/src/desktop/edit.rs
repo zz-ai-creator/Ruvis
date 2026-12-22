@@ -4,6 +4,24 @@ use crate::ui::Edit;
 #[cfg(feature = "text-input")]
 use winit::event::Ime;
 use winit::event::KeyEvent;
+#[cfg(feature = "text-input")]
+fn vertical_edit(editor: &crate::ui::Editor, down: bool, extend: bool) -> Edit {
+    if editor.is_multiline() {
+        return if down {
+            Edit::Down(extend)
+        } else {
+            Edit::Up(extend)
+        };
+    }
+    // A read-only field collapses to the start in either direction.
+    // Extending the selection still uses the requested endpoint.
+    if down && (extend || !editor.is_read_only()) {
+        Edit::End(extend)
+    } else {
+        Edit::Home(extend)
+    }
+}
+
 impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
     #[cfg(not(feature = "text-input"))]
     pub(super) fn editing(&self) -> bool {
@@ -222,12 +240,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             match key {
                 Key::Named(NamedKey::Tab) => self.route(Input::Tab(shift)),
                 Key::Named(NamedKey::Escape) => self.route(Input::Cancel),
-                Key::Named(NamedKey::ArrowUp) if editor.is_multiline() => {
-                    self.edit(Edit::Up(shift))
-                }
-                Key::Named(NamedKey::ArrowDown) if editor.is_multiline() => {
-                    self.edit(Edit::Down(shift))
-                }
+                Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) => self.edit(
+                    vertical_edit(editor, *direction == NamedKey::ArrowDown, shift),
+                ),
                 Key::Named(NamedKey::Enter) if editor.is_multiline() => {
                     self.edit(Edit::Type("\n".into()))
                 }
@@ -243,6 +258,38 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "text-input"))]
+#[test]
+fn single_line_vertical_keys_keep_the_selection_anchor_when_extended() {
+    for readonly in [false, true] {
+        let mut scene = Scene::new(160, 48, 1.).unwrap();
+        let h = scene
+            .append(scene.root(), Default::default(), crate::ui::Visual::Empty)
+            .unwrap();
+        scene.text_field(h, "Field", "a中b").unwrap();
+        scene.set_editor_read_only(h, readonly).unwrap();
+        scene.render().unwrap();
+        scene.dispatch(Input::Tab(false));
+        assert_eq!(scene.focused(), Some(h));
+        for (down, extend, expected) in [
+            (false, false, [0, 0]),
+            (true, false, if readonly { [0, 0] } else { [5, 5] }),
+            (true, true, [4, 5]),
+            (false, true, [4, 0]),
+        ] {
+            assert!(scene.edit(Edit::End(false)));
+            assert!(scene.edit(Edit::Left(false)));
+            assert!(scene.edit(Edit::Left(true)));
+            assert_eq!(scene.editor(h).unwrap().selection_offsets(), [4, 1]);
+            let command = vertical_edit(scene.editor(h).unwrap(), down, extend);
+            assert!(scene.edit(command));
+            assert_eq!(scene.editor(h).unwrap().selection_offsets(), expected);
+            assert_eq!(scene.editor(h).unwrap().text(), "a中b");
+            assert_eq!(scene.focused(), Some(h));
         }
     }
 }
