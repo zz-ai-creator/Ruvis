@@ -891,7 +891,11 @@ impl FontSystem {
                         (snap(out.max_ascent) + snap(out.max_descent) + snap(leading)).max(1.)
                             * scale;
                 }
-                if (discretionary || tab.is_some()) && out.line_w != advance {
+                // Each inline fragment rounds independently. Align against their
+                // final sum, not the once-rounded advance of the unsplit line.
+                let fragments =
+                    previous.is_some() && width.is_some() && style.align != TextAlign::Left;
+                if (discretionary || tab.is_some() || fragments) && out.line_w != advance {
                     let diff = aligned - quantize(out.line_w);
                     let shift = match style.align {
                         TextAlign::Left => 0.,
@@ -1558,6 +1562,49 @@ mod tests {
             assert!(!text[start..].starts_with(['\u{ff0c}', '\u{3002}']));
         }
     }
+    #[test]
+    fn right_alignment_uses_final_fragment_widths() {
+        let mut fonts = FontSystem::new();
+        let shape = super::super::Shaping {
+            direction: Some(taffy::Direction::Rtl),
+            ..Default::default()
+        };
+        let runs = ["Sync", " Ready", "."].map(|text| super::super::TextRun {
+            text: text.into(),
+            size: 14.,
+            weight: if text == "Sync" { 600 } else { 400 },
+            ink: super::super::Ink::Rgb(0),
+            italic: false,
+            underline: false,
+        });
+        let style = TextStyle {
+            align: TextAlign::Right,
+            ..Default::default()
+        };
+        for scale in [1., 2.] {
+            let layout = fonts.shape_runs(
+                Some(&shape),
+                "Sync Ready.",
+                14.,
+                400,
+                &style,
+                Some(200.),
+                &runs,
+                scale,
+            );
+            let line = &layout.lines[0];
+            let start = line
+                .clusters
+                .iter()
+                .map(|c| c.x)
+                .fold(f32::INFINITY, f32::min);
+            assert_eq!(
+                start + (line.line_w * 64. / scale).ceil() * scale / 64.,
+                200.
+            );
+        }
+    }
+
     #[test]
     fn paragraph_direction_resolves_neutral_marks_without_rewriting_runs() {
         use taffy::Direction::{Ltr, Rtl};
