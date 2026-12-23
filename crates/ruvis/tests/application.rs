@@ -3915,3 +3915,94 @@ fn link_menu_key_and_click_defaults_are_cancelable() {
         assert_eq!(s.dispatch(Input::Up(12, 12)), expected);
     }
 }
+
+#[test]
+fn auto_width_column_measures_flexible_row_before_sharing_space() {
+    let mut s = Scene::new(400, 160, 1.).unwrap();
+    let page = s
+        .append(
+            s.root(),
+            Style {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FLEX_START,
+                ..at(0., 0., 400., 160.)
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let column = Style {
+        flex_direction: FlexDirection::Column,
+        ..Style::default()
+    };
+    let group = s.append(page, column.clone(), Visual::Empty).unwrap();
+    let mut rows = Vec::new();
+    for widths in [[24., 32., 16.], [90., 36., 51.]] {
+        let wrapper = s
+            .append(
+                group,
+                Style {
+                    display: Display::Block,
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        let row = s.append(wrapper, Style::default(), Visual::Empty).unwrap();
+        let mut cells = vec![];
+        for width in widths {
+            let cell = s
+                .append(
+                    row,
+                    Style {
+                        flex_grow: 1.,
+                        flex_basis: length(0.),
+                        min_size: Size {
+                            width: length(0.),
+                            height: auto(),
+                        },
+                        padding: Rect {
+                            left: length(8.),
+                            right: length(8.),
+                            top: length(0.),
+                            bottom: length(0.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.append(
+                cell,
+                Style {
+                    size: Size {
+                        width: length(width),
+                        height: length(20.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+            cells.push(cell);
+        }
+        rows.push(cells);
+    }
+    for (width, expected) in [(auto(), 225.), (length(300.), 300.), (auto(), 225.)] {
+        s.apply(vec![Change::Layout(
+            group,
+            Box::new(Style {
+                size: Size {
+                    width,
+                    height: auto(),
+                },
+                ..column.clone()
+            }),
+        )])
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(group).unwrap().unwrap()[2], expected);
+        for cell in rows.iter().flatten() {
+            assert_eq!(s.layout_bounds(*cell).unwrap().unwrap()[2], expected / 3.);
+        }
+    }
+}

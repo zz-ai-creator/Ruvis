@@ -79,6 +79,7 @@ pub(super) struct Projection {
     styles: HashMap<NodeId, Style>,
     inline: Vec<NodeId>,
     table_tracks: Vec<fixed_table::Tracks>,
+    intrinsic: Vec<(NodeId, NodeId)>,
     prepared: bool,
     stale: HashSet<NodeId>,
 }
@@ -282,6 +283,7 @@ impl Scene {
             p.tree.push((parent, old));
         }
         self.project_tables(&mut p);
+        self.intrinsic_columns(&mut p);
         p.inline = self
             .formatting
             .lines
@@ -322,6 +324,88 @@ impl Scene {
             .or_insert_with(|| self.layout.style(k).unwrap().clone());
         self.layout.set_style(k, s).unwrap();
     }
+    // A zero flex basis distributes an established width. It must not erase
+    // content contributions when measuring an auto-width non-stretched item.
+    fn intrinsic_columns(&mut self, p: &mut Projection) {
+        use taffy::{AlignItems, FlexDirection};
+        let column = |s: &Style| {
+            matches!(
+                s.flex_direction,
+                FlexDirection::Column | FlexDirection::ColumnReverse
+            )
+        };
+        for &item in self.nodes.keys() {
+            let s = self.layout.style(item).unwrap();
+            if s.flex_basis != Dimension::length(0.)
+                || s.flex_grow <= 0.
+                || s.position == Position::Absolute
+                || s.display == Display::None
+            {
+                continue;
+            }
+            let Some(mut node) = self.layout.parent(item) else {
+                continue;
+            };
+            if self.layout.style(node).unwrap().display != Display::Flex
+                || column(self.layout.style(node).unwrap())
+            {
+                continue;
+            }
+            while let Some(parent) = self.layout.parent(node) {
+                let child = self.layout.style(node).unwrap();
+                let outer = self.layout.style(parent).unwrap();
+                if !matches!(child.display, Display::Flex | Display::Block)
+                    || child.position == Position::Absolute
+                    || child.size.width != Dimension::auto()
+                    || !(outer.display == Display::Block
+                        || (outer.display == Display::Flex && column(outer)))
+                    || self.formatting.sizes.contains_key(&node)
+                {
+                    break;
+                }
+                if outer.display == Display::Flex
+                    && !matches!(
+                        child.align_self.unwrap_or(outer.align_items),
+                        AlignItems::NORMAL | AlignItems::STRETCH
+                    )
+                {
+                    p.intrinsic.push((item, node));
+                    break;
+                }
+                node = parent;
+            }
+        }
+        for &(item, _) in &p.intrinsic {
+            let mut s = self.layout.style(item).unwrap().clone();
+            s.flex_basis = Dimension::auto();
+            self.layout.set_style(item, s).unwrap();
+        }
+    }
+    fn distribute_columns(&mut self, p: &mut Projection) {
+        let mut seen = HashSet::new();
+        for (item, node) in std::mem::take(&mut p.intrinsic) {
+            let mut s = self.layout.style(item).unwrap().clone();
+            s.flex_basis = Dimension::length(0.);
+            self.layout.set_style(item, s).unwrap();
+            if !seen.insert(node) {
+                continue;
+            }
+            let l = self.layout.layout(node).unwrap();
+            let mut s = self.layout.style(node).unwrap().clone();
+            let parent = self.layout.parent(node).unwrap();
+            let available = self.layout.layout(parent).unwrap().content_box_size().width
+                - l.margin.left
+                - l.margin.right;
+            let width = l.size.width.min(available);
+            let inset = if s.box_sizing == BoxSizing::BorderBox {
+                0.
+            } else {
+                l.size.width - l.content_box_size().width
+            };
+            s.size.width = Dimension::length((width - inset).max(0.));
+            self.projected_style(node, p, s);
+        }
+    }
     pub(super) fn next_projection(&mut self, p: &mut Projection) -> bool {
         if let Some(&(_, _, _, depth)) = p.isolated.last() {
             while p.isolated.last().is_some_and(|(_, _, _, d)| *d == depth) {
@@ -341,6 +425,10 @@ impl Scene {
                 self.projected_style(k, p, s);
             }
             self.detach_level(p);
+            return true;
+        }
+        if !p.intrinsic.is_empty() {
+            self.distribute_columns(p);
             return true;
         }
         if !p.table_tracks.is_empty() && self.resolve_table_tracks(p) {
