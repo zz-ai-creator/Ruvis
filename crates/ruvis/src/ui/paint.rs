@@ -1786,15 +1786,40 @@ impl Scene {
                 id = self.layout.parent(k);
             }
         }
+        // An anchored surface overlapping a composited caret foreground
+        // is painted onto a transparent layer even without will-change.
+        #[cfg(feature = "text-input")]
+        let mut promoted = HashSet::new();
+        #[cfg(not(feature = "text-input"))]
+        let promoted = HashSet::new();
+        #[cfg(feature = "text-input")]
+        if let Some((start, bounds)) = self.overlay_start
+            && !self.popup.is_empty()
+        {
+            for d in self.list.iter().skip(start) {
+                let n = &self.nodes[&d.node.1];
+                if !n.shadows().is_empty()
+                    && n.shadow_clip
+                        .is_some_and(|r| r.intersection(bounds).is_some())
+                    && self
+                        .popup
+                        .iter()
+                        .any(|p| !p.modal && self.popup_contains(p.root, d.node))
+                {
+                    promoted.insert(d.node);
+                }
+            }
+        }
         if sources.is_empty()
             && self.foreground_text.is_empty()
             && self.compositing_hints.is_empty()
+            && promoted.is_empty()
         {
             return;
         }
         let mut next = HashSet::new();
         let mut backed = HashSet::new();
-        if !self.compositing_hints.is_empty() {
+        if !self.compositing_hints.is_empty() || !promoted.is_empty() {
             // At LCD-preferred scales a vector viewport splits the paint
             // stream. Later opaque positioned backings can rasterize text
             // independently. An overlapping foreground joins its backing.
@@ -1823,7 +1848,9 @@ impl Scene {
                 let mut key = Some(cmd.node.1);
                 let mut backing = None;
                 while let Some(id) = key {
-                    if self.compositing_hints.contains(&Handle(self.id, id)) {
+                    if self.compositing_hints.contains(&Handle(self.id, id))
+                        || promoted.contains(&Handle(self.id, id))
+                    {
                         // A scrolling hint can supply its own opaque text backing.
                         // A configured but empty scroll range cannot split the layer.
                         let owner = Handle(self.id, id);

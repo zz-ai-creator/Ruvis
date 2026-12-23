@@ -2815,3 +2815,77 @@ fn rounded_inset_keeps_square_hole_beyond_corner_radius() {
     assert_eq!(s.pixels()[4 * 28 + 5], 0);
     assert_eq!(s.pixels()[5 * 28 + 5], 0xffffff);
 }
+
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn caret_foreground_overlaps_anchored_shadow_only_while_collapsed() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    let owner = s
+        .append(s.root(), at(20., 20., 250., 32.), panel(0xffffff))
+        .unwrap();
+    let h = s
+        .append(
+            owner,
+            at(8., 2., 200., 28.),
+            Visual::Panel(Ink::Rgba(0), 0.),
+        )
+        .unwrap();
+    s.text_field(h, "Field", "Blue").unwrap();
+    s.set_outer_outline(owner, Some((2., Ink::Rgba(0))))
+        .unwrap();
+    s.focus_preserving_modality(h).unwrap();
+    s.render().unwrap();
+    let popup = s
+        .anchored_overlay_with(
+            owner,
+            Visual::Empty,
+            OverlayOptions {
+                width: Some(250.),
+                height: Some(100.),
+                gap: 2.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let box_node = s
+        .append(popup, at(0., 0., 250., 100.), panel(0xffffff))
+        .unwrap();
+    s.append(
+        box_node,
+        at(12., 10., 180., 24.),
+        Visual::Text("Amber".into(), 14., 400, Ink::Rgb(0)),
+    )
+    .unwrap();
+    let lcd = |s: &mut Scene| {
+        s.render().unwrap();
+        let mut pixels = s
+            .pixels()
+            .chunks_exact(320)
+            .skip(64)
+            .take(24)
+            .flat_map(|r| r[32..200].iter().copied());
+        assert!(pixels.clone().any(|p| p & 255 < 128));
+        pixels.any(|p| p & 255 != (p >> 8) & 255)
+    };
+    s.set_editor_selection(h, 4, 4).unwrap();
+    assert!(lcd(&mut s));
+    s.set_box_shadows(
+        box_node,
+        &[Shadow {
+            blur: 16.,
+            color: Ink::Rgba(0x24),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    // The popup initially clips its child's shadow at the panel edge.
+    assert!(lcd(&mut s));
+    s.set_overflow_visible(popup, true, true).unwrap();
+    assert!(!lcd(&mut s));
+    s.set_editor_selection(h, 0, 4).unwrap();
+    assert!(lcd(&mut s));
+    s.set_editor_selection(h, 4, 4).unwrap();
+    assert!(!lcd(&mut s));
+    s.set_box_shadows(box_node, &[]).unwrap();
+    assert!(lcd(&mut s));
+}
