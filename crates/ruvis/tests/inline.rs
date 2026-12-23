@@ -617,3 +617,98 @@ fn auto_direction_mixed_controls_preserve_logical_tab() {
     s.dispatch(Input::Tab(false));
     assert_eq!(s.focused(), Some(second));
 }
+
+#[test]
+fn scroll_width_matches_border_box_reflow_without_registration() {
+    for direction in [taffy::Direction::Ltr, taffy::Direction::Rtl] {
+        for overflow in [
+            taffy::Overflow::Visible,
+            taffy::Overflow::Hidden,
+            taffy::Overflow::Clip,
+            taffy::Overflow::Scroll,
+        ] {
+            let mut s = Scene::new(640, 480, 2.).unwrap();
+            let mut style = fixed(120., 60.);
+            style.direction = direction;
+            style.padding.left = length(8.);
+            style.padding.right = length(12.);
+            style.border.left = length(2.);
+            style.border.right = length(2.);
+            style.overflow.x = overflow;
+            style.overflow.y = overflow;
+            let h = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+            s.append(h, fixed(160., 10.), Visual::Empty).unwrap();
+            assert_eq!(s.scroll_width(h).unwrap(), None);
+            s.render().unwrap();
+            let width = s.scroll_width(h).unwrap().unwrap();
+            let expected = match overflow {
+                taffy::Overflow::Visible | taffy::Overflow::Clip
+                    if direction == taffy::Direction::Ltr =>
+                {
+                    168.
+                }
+                taffy::Overflow::Visible | taffy::Overflow::Clip => 172.,
+                _ => 180.,
+            };
+            assert_eq!(width, expected);
+            assert!(s.layout_boxes(h).unwrap().unwrap().border_size[0] < width);
+            assert!(s.scroll_range(h).is_none());
+            style.size.width = length(220.);
+            s.apply(vec![Change::Layout(h, Box::new(style.clone()))])
+                .unwrap();
+            s.render().unwrap();
+            assert_eq!(s.scroll_width(h).unwrap(), Some(216.));
+        }
+    }
+}
+
+#[test]
+fn scroll_width_tracks_gutters_and_layout_lifetime() {
+    let mut s = Scene::new(400, 180, 1.25).unwrap();
+    let mut style = fixed(120.5, 60.);
+    style.overflow.y = taffy::Overflow::Scroll;
+    style.scrollbar_width = 8.;
+    style.border.left = length(2.);
+    style.border.right = length(2.);
+    let h = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+    s.append(h, fixed(40., 20.), Visual::Empty).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_width(h).unwrap(), Some(108.5));
+    s.set_visibility(h, Some(false)).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_width(h).unwrap(), Some(108.5));
+    style.display = Display::None;
+    s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_width(h).unwrap(), None);
+    s.remove(h).unwrap();
+    assert!(s.scroll_width(h).is_err());
+}
+
+#[test]
+fn border_box_observer_can_restore_single_line_after_reflow() {
+    let mut s = Scene::new(500, 200, 1.).unwrap();
+    let mut style = fixed(120., 60.);
+    let row = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+    s.append(row, fixed(90., 20.), Visual::Empty).unwrap();
+    let action = s.append(row, fixed(70., 20.), Visual::Empty).unwrap();
+    s.render().unwrap();
+    let threshold = s.scroll_width(row).unwrap().unwrap();
+    assert_eq!(threshold, 160.);
+    assert!(s.layout_boxes(row).unwrap().unwrap().border_size[0] < threshold);
+    // The observer retains the unwrapped width while the layout is wrapped.
+    for (width, wrapped) in [(120., true), (159., true), (160., false), (220., false)] {
+        style.size.width = length(width);
+        style.flex_wrap = if width < threshold {
+            FlexWrap::Wrap
+        } else {
+            FlexWrap::NoWrap
+        };
+        s.apply(vec![Change::Layout(row, Box::new(style.clone()))])
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_boxes(row).unwrap().unwrap().border_size[0], width);
+        assert_eq!(s.scroll_width(row).unwrap(), Some(width));
+        assert_eq!(s.layout_bounds(action).unwrap().unwrap()[1] > 0., wrapped);
+    }
+}
