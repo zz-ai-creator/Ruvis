@@ -297,6 +297,7 @@ impl GroupMask {
 }
 
 struct Group {
+    picture_clip: bool,
     mask: Option<GroupMask>,
     bars: Option<Handle>,
     end: usize,
@@ -1588,6 +1589,22 @@ impl Fonts {
                             {
                                 transform = viewport.mapping(natural, [cw, ch]);
                             }
+                            if node.fit == ImageFit::Cover && node.surface_base.is_none() {
+                                let crop = |pos: &mut f32, k: &mut f32, n: f32, extent: f32| {
+                                    let span = *k * n / scale;
+                                    let start = *pos / scale;
+                                    let width = (start + span).round() - start.round();
+                                    if span > extent / scale && width > 0. {
+                                        // Map the crop origin through the rounded SVG viewport,
+                                        // then rasterize between the snapped destination edges.
+                                        *pos = start.round() * scale
+                                            + *pos * (1. - span.round() / span);
+                                        *k = width * scale / n;
+                                    }
+                                };
+                                crop(&mut transform.tx, &mut transform.sx, natural[0], cw);
+                                crop(&mut transform.ty, &mut transform.sy, natural[1], ch);
+                            }
                             primitives::images::draw_svg(image, transform, surface)
                         }
                     }
@@ -2521,11 +2538,15 @@ impl Scene {
                                 let mut p =
                                     sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
                                 mask.inverse.map_point(&mut p);
-                                let coverage = coverage::edge(distance_edges(
+                                let edge = coverage::edge(distance_edges(
                                     mask.edges, mask.radii, p.x, p.y,
-                                )) * mask
-                                    .radial
-                                    .map_or(1., |m| m.coverage(mask.edges, p.x, p.y));
+                                ));
+                                // Replaced content clips to its own rounded box before
+                                // the mask layer clips the flattened group.
+                                let content = if g.picture_clip { edge } else { 1. };
+                                let coverage = content
+                                    * edge
+                                    * mask.radial.map_or(1., |m| m.coverage(mask.edges, p.x, p.y));
                                 let color = *dst;
                                 *dst = old;
                                 blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
@@ -2571,6 +2592,7 @@ impl Scene {
                 let back = snapshot(rect, pristine, &self.pixels, resources, stats, &mut bytes)?;
                 groups.push(Group {
                     mask: Some(mask),
+                    picture_clip: false,
                     bars: None,
                     end,
                     outline: None,
@@ -2727,6 +2749,9 @@ impl Scene {
                 };
                 groups.push(Group {
                     mask,
+                    picture_clip: matches!(node.visual, Visual::Picture(_))
+                        && node.radial_mask.is_some()
+                        && node.clip_radius > 0.,
                     bars,
                     end: node.end,
                     outline: focus.then_some(cmd.node),

@@ -291,6 +291,65 @@ pub(super) fn render(
     if dst.width() > 4096 || dst.height() > 4096 {
         return None;
     }
+    if d.is_none() {
+        let mut group = tree.root();
+        while let [usvg::Node::Group(child)] = group.children() {
+            if group.should_isolate() {
+                return None;
+            }
+            group = child;
+        }
+        if group.should_isolate() || group.children().len() > 64 {
+            return None;
+        }
+        // Validate the entire batch before painting so fallback starts clean.
+        let mut rects = Vec::new();
+        for node in group.children() {
+            let usvg::Node::Path(p) = node else {
+                return None;
+            };
+            if !p.is_visible()
+                || p.stroke().is_some()
+                || p.rendering_mode() != usvg::ShapeRendering::GeometricPrecision
+            {
+                return None;
+            }
+            let fill = p.fill()?;
+            let usvg::Paint::Color(c) = fill.paint() else {
+                return None;
+            };
+            let src = sk::ColorU8::from_rgba(c.red, c.green, c.blue, fill.opacity().to_u8())
+                .premultiply();
+            let device = t.pre_concat(p.abs_transform());
+
+            if p.data().len() > 6 {
+                return None;
+            }
+            let path = p.data().clone().transform(device)?;
+            let [l, top, r, b] = super::primitives::effects::axis_rect(&path)?;
+            if r - l < 1. || b - top < 1. {
+                return None;
+            }
+
+            rects.push(([l, top, r, b], src));
+        }
+        for ([l, top, r, b], src) in rects {
+            // Evaluate the nearest side of the transformed rectangle at each
+            // pixel center. The two sides at a corner share a single mask.
+            let w = dst.width() as usize;
+            for y in top.floor() as usize..(b.ceil() as usize).min(dst.height() as usize) {
+                let dy = (y as f32 + 1. - top).min(b - y as f32);
+                for x in l.floor() as usize..(r.ceil() as usize).min(w) {
+                    let dx = (x as f32 + 1. - l).min(r - x as f32);
+                    let alpha = (dx.min(dy).clamp(0., 1.) * 255.).round() as u8;
+                    let pixel = &mut dst.pixels_mut()[y * w + x];
+                    *pixel = paint::source_over_a8(*pixel, src, alpha);
+                }
+            }
+        }
+        return Some(());
+    }
+    let d = d?;
     let p = single(tree.root())?;
     let fill = p.fill()?;
     let usvg::Paint::Color(c) = fill.paint() else {
@@ -298,29 +357,6 @@ pub(super) fn render(
     };
     let src = sk::ColorU8::from_rgba(c.red, c.green, c.blue, fill.opacity().to_u8()).premultiply();
     let device = t.pre_concat(p.abs_transform());
-    let Some(d) = d else {
-        if p.data().len() > 6 {
-            return None;
-        }
-        let path = p.data().clone().transform(device)?;
-        let [l, top, r, b] = super::primitives::effects::axis_rect(&path)?;
-        if r - l < 1. || b - top < 1. {
-            return None;
-        }
-        // Evaluate the nearest side of the transformed rectangle at each
-        // pixel center. The two sides at a corner share a single mask.
-        let w = dst.width() as usize;
-        for y in top.floor() as usize..(b.ceil() as usize).min(dst.height() as usize) {
-            let dy = (y as f32 + 1. - top).min(b - y as f32);
-            for x in l.floor() as usize..(r.ceil() as usize).min(w) {
-                let dx = (x as f32 + 1. - l).min(r - x as f32);
-                let alpha = (dx.min(dy).clamp(0., 1.) * 255.).round() as u8;
-                let pixel = &mut dst.pixels_mut()[y * w + x];
-                *pixel = paint::source_over_a8(*pixel, src, alpha);
-            }
-        }
-        return Some(());
-    };
     let mut curves = Vec::new();
     let paths = contours(&mut curves, d, device)?;
     if paths.len() == 1
@@ -369,6 +405,15 @@ mod tests {
         assert_eq!(p.pixel(1, 2).unwrap().alpha(), 51);
         assert_eq!(p.pixel(2, 2).unwrap().alpha(), 255);
         assert_eq!(p.pixel(4, 4).unwrap().alpha(), 51);
+    }
+    #[test]
+    fn adjacent_rectangles_composite_in_source_order() {
+        let p = draw(r#"<path fill="red" d="M0 0H4V10H0Z"/><path fill="blue" d="M4 0H10V10H4Z"/>"#)
+            .unwrap();
+        let edge = p.pixel(2, 2).unwrap();
+        assert_eq!(edge.blue(), 153);
+        assert_eq!(edge.red(), 41);
+        assert_eq!(edge.alpha(), 194);
     }
     #[test]
     fn winding_reversal_keeps_disk() {
