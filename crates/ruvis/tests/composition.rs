@@ -2095,7 +2095,11 @@ fn hinted_vector_splits_only_opaque_positioned_foreground() {
     }
     let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#).unwrap();
     let icon = s
-        .append(rows[0], at(160., 0., 20., 20.), Visual::Picture(image))
+        .append(
+            rows[0],
+            at(160., 0., 20., 20.),
+            Visual::Picture(image.clone()),
+        )
         .unwrap();
     let lcd = |s: &Scene, i: usize| {
         s.pixels()
@@ -2105,6 +2109,14 @@ fn hinted_vector_splits_only_opaque_positioned_foreground() {
             .flat_map(|row| &row[..120])
             .any(|&px| px & 255 != (px >> 16) & 255)
     };
+    s.render().unwrap();
+    assert!(!lcd(&s, 0) && lcd(&s, 1));
+    let second = s
+        .append(rows[1], at(160., 0., 20., 20.), Visual::Picture(image))
+        .unwrap();
+    s.render().unwrap();
+    assert!(lcd(&s, 0) && lcd(&s, 1));
+    s.remove(second).unwrap();
     s.render().unwrap();
     assert!(!lcd(&s, 0) && lcd(&s, 1));
     let overlay = s

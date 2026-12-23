@@ -1883,11 +1883,28 @@ impl Scene {
                 };
                 // A vector before the first glyph separates it from its opaque
                 // backing. Retain an already opaque leading run independently.
+                // Adjacent, disjoint trailing viewports split the transparent
+                // foreground into independent runs. Each run can retain its
+                // positioned opaque backing on both sides of the split.
+                let trailing = |k: &NodeId| {
+                    let chunk = &backings[k];
+                    chunk
+                        .vector
+                        .filter(|_| !chunk.leading && !chunk.labels.is_empty())
+                };
+                let mut independent = false;
                 let mut opaque = backings[&stream[first]].leading;
                 let mut split_seen = false;
                 let mut prior_text = false;
                 let mut foreground = None;
-                for key in stream {
+                for (index, key) in stream.iter().enumerate() {
+                    if let Some(current) = trailing(key)
+                        && let Some(next) = stream.get(index + 1).and_then(trailing)
+                        && current.intersection(next).is_none()
+                    {
+                        opaque = true;
+                        independent = true;
+                    }
                     let chunk = &backings[key];
                     split_seen |= chunk.vector.is_some();
                     let rect = self.nodes[key].draw.map(|d| d.bounds);
@@ -1922,7 +1939,10 @@ impl Scene {
                         // A trailing viewport ends a backed text run. A leading
                         // viewport leaves transparent foreground until an
                         // overlapping paint separates it from earlier text.
-                        opaque = !chunk.leading || (chunk.overlap && prior_text);
+                        opaque = !chunk.leading || (chunk.overlap && prior_text) || independent;
+                        if chunk.leading {
+                            independent = false;
+                        }
                     }
                     prior_text |= !chunk.labels.is_empty();
                 }
