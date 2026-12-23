@@ -60,6 +60,8 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Toolbar => accesskit::Role::Toolbar,
             Role::Note => accesskit::Role::Note,
             Role::TabList => accesskit::Role::TabList,
+            Role::TabPanel => accesskit::Role::TabPanel,
+            Role::Region => accesskit::Role::Region,
             Role::RadioGroup => accesskit::Role::RadioGroup,
             Role::ProgressBar => accesskit::Role::ProgressIndicator,
             Role::Checkbox(_) | Role::CheckboxMixed => accesskit::Role::CheckBox,
@@ -262,13 +264,8 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         } else if scene.has_popup(h) {
             n.set_has_popup(accesskit::HasPopup::Menu);
         }
-        if let Some(target) = scene.controls(h)
-            && !scene.accessibility_hidden(target)
-            && scene.in_scope(target)
-            && scene.semantics(target).is_some()
-            && scene.bounds(target).ok().flatten().is_some()
-        {
-            n.push_controlled(target.access_id());
+        if let Some(value) = scene.role_description(h) {
+            n.set_role_description(value);
         }
         if let Role::Checkbox(v)
         | Role::Radio(v)
@@ -414,6 +411,11 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     }
     // Targets may occur later in paint order. Never emit dangling AX references.
     for (&owner, &index) in &indices {
+        for target in scene.controls_list(owner) {
+            if indices.contains_key(target) {
+                nodes[index].1.push_controlled(target.access_id());
+            }
+        }
         if let Some(item) = scene.active_descendant(owner)
             && indices.contains_key(&item)
         {
@@ -1266,6 +1268,65 @@ mod tests {
         assert_eq!(read(&s), [Some(false), Some(false)]);
         s.control(list, "", Role::List).unwrap();
         assert_eq!(read(&s), [Some(false), None]);
+    }
+
+    #[test]
+    fn ordered_controls_preserve_panel_roles_visibility_and_ownership() {
+        let mut s = Scene::new(900, 600, 1.).unwrap();
+        let region = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let tab = s.append(region, box_style(), Visual::Empty).unwrap();
+        let a = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let b = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(region, "Schedule", Role::Region).unwrap();
+        s.control(tab, "Show Morning", Role::Tab(true)).unwrap();
+        s.control(a, "Morning", Role::TabPanel).unwrap();
+        s.control(b, "Noon", Role::TabPanel).unwrap();
+        s.set_role_description(region, Some("carousel")).unwrap();
+        s.set_role_description(a, Some("slide")).unwrap();
+        s.set_aria_owns(region, &[a]).unwrap();
+        s.set_controls_list(tab, &[b, a, b]).unwrap();
+        s.render().unwrap();
+        let read = |s: &Scene, h: crate::ui::Handle| {
+            tree(s, "Test")
+                .nodes
+                .into_iter()
+                .find(|n| n.0 == h.access_id())
+                .unwrap()
+                .1
+        };
+        assert_eq!(read(&s, region).role(), accesskit::Role::Region);
+        assert_eq!(read(&s, region).role_description(), Some("carousel"));
+        assert_eq!(read(&s, a).role(), accesskit::Role::TabPanel);
+        assert_eq!(read(&s, a).role_description(), Some("slide"));
+        assert!(!read(&s, a).supports_action(Action::Focus));
+        s.set_focusable(a, Some(true)).unwrap();
+        s.dispatch(Input::Focus(a));
+        assert_eq!(s.focused(), Some(a));
+        assert!(!read(&s, a).supports_action(Action::Click));
+        assert_eq!(read(&s, tab).controls(), [b.access_id(), a.access_id()]);
+        assert_eq!(s.controls(tab), Some(b));
+        assert!(s.set_controls_list(tab, &[a, tab]).is_err());
+        assert_eq!(s.controls_list(tab), [b, a]);
+        s.set_accessibility_hidden(b, true).unwrap();
+        assert_eq!(read(&s, tab).controls(), [a.access_id()]);
+        s.set_accessibility_hidden(b, false).unwrap();
+        s.set_controls_list(tab, &[a, b]).unwrap();
+        assert_eq!(read(&s, tab).controls(), [a.access_id(), b.access_id()]);
+        s.set_controls(tab, Some(b)).unwrap();
+        assert_eq!(s.controls_list(tab), [b]);
+        s.set_controls_list(tab, &[]).unwrap();
+        assert!(read(&s, tab).controls().is_empty());
+        assert_eq!(s.aria_owns(region), [a]);
+        assert!(read(&s, region).children().contains(&a.access_id()));
+        s.set_controls_list(tab, &[b, a]).unwrap();
+        s.remove(b).unwrap();
+        assert_eq!(s.controls_list(tab), [a]);
+        assert!(s.set_controls_list(tab, &[b]).is_err());
+        assert_eq!(s.controls(tab), Some(a));
+        s.set_role_description(a, None).unwrap();
+        assert_eq!(read(&s, a).role_description(), None);
+        s.set_controls(tab, None).unwrap();
+        assert!(s.controls_list(tab).is_empty());
     }
 
     #[test]

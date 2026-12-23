@@ -20,6 +20,7 @@ unnamed-separator = 1
 separator-click = 1
 aria-owns = 1
 accessible-selected = 1
+carousel = 1
 inspector-provider = 1
 motion-tracks = 1
 listener-lifecycle = 1

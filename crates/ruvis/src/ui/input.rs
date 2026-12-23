@@ -126,6 +126,10 @@ pub enum Role {
     Note,
     /// Semantic group of tabs.
     TabList,
+    /// Tab content. Focus is opt-in and never implies activation.
+    TabPanel,
+    /// A named section of the document.
+    Region,
     /// Semantic group of radio buttons.
     RadioGroup,
     /// Read-only progress indicator.
@@ -171,6 +175,8 @@ impl Role {
                 | Self::Generic
                 | Self::Heading(_)
                 | Self::Navigation
+                | Self::TabPanel
+                | Self::Region
                 | Self::List
                 | Self::Tree
                 | Self::TreeItem
@@ -341,7 +347,8 @@ pub(super) struct Interaction {
     aria_pressed: HashMap<Handle, bool>,
     current: HashMap<Handle, AriaCurrent>,
     owned: HashMap<Handle, Vec<Handle>>,
-    relations: HashMap<Handle, Handle>,
+    relations: HashMap<Handle, Vec<Handle>>,
+    role_descriptions: HashMap<Handle, String>,
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
     focus_override: HashMap<Handle, bool>,
@@ -402,6 +409,8 @@ impl Scene {
                         | Role::Dialog
                         | Role::AlertDialog
                         | Role::Navigation
+                        | Role::TabPanel
+                        | Role::Region
                         | Role::List
                         | Role::Tree
                         | Role::TreeItem
@@ -824,6 +833,8 @@ impl Scene {
                         | Role::Dialog
                         | Role::AlertDialog
                         | Role::Navigation
+                        | Role::TabPanel
+                        | Role::Region
                         | Role::List
                         | Role::Tree
                         | Role::TreeItem
@@ -1057,7 +1068,7 @@ impl Scene {
     // A combobox may expose an option in its controlled list,
     // including when the popup lives outside the trigger's physical subtree.
     fn controlled_option(&self, owner: Handle, item: Handle) -> bool {
-        self.controls(owner).is_some_and(|list| {
+        self.controls_list(owner).iter().any(|&list| {
             matches!(
                 self.input.controls.get(&owner),
                 Some((_, Role::Select(_) | Role::EditableComboBox))
@@ -1357,35 +1368,73 @@ impl Scene {
     pub fn aria_owns(&self, owner: Handle) -> &[Handle] {
         self.input.owned.get(&owner).map_or(&[], Vec::as_slice)
     }
-    /// Associate a control with a live, distinct target in this scene.
-    pub fn set_controls(&mut self, h: Handle, target: Option<Handle>) -> Result<(), Error> {
+    /// Override the localized role description without changing role or name.
+    pub fn set_role_description(
+        &mut self,
+        h: Handle,
+        description: Option<&str>,
+    ) -> Result<(), Error> {
         self.check(h)?;
-        if let Some(v) = target {
-            self.check(v)?;
-            if v == h {
-                return Err(Error::Invalid);
-            }
+        let description = description.filter(|s| !s.trim().is_empty());
+        if self.role_description(h) == description {
+            return Ok(());
         }
-        if self.controls(h) != target
-            && self
-                .input
-                .active_descendants
-                .get(&h)
-                .is_some_and(|&item| !self.popup_contains(h, item))
-        {
-            self.input.active_descendants.remove(&h);
-        }
-        if let Some(v) = target {
-            self.input.relations.insert(h, v);
+        if let Some(value) = description {
+            self.input.role_descriptions.insert(h, value.to_owned());
         } else {
-            self.input.relations.remove(&h);
+            self.input.role_descriptions.remove(&h);
         }
         self.record(Event::Semantics(h));
         Ok(())
     }
-    /// Target of the accessibility controls relation.
+    /// Author-provided accessible role description.
+    pub fn role_description(&self, h: Handle) -> Option<&str> {
+        self.input.role_descriptions.get(&h).map(String::as_str)
+    }
+    /// Associate a control with a live, distinct target in this scene.
+    pub fn set_controls(&mut self, h: Handle, target: Option<Handle>) -> Result<(), Error> {
+        self.set_controls_list(h, target.as_slice())
+    }
+    /// Replace controls in IDREF order. First occurrence wins. An invalid
+    /// target leaves the previous list and active descendant intact.
+    pub fn set_controls_list(&mut self, h: Handle, targets: &[Handle]) -> Result<(), Error> {
+        self.check(h)?;
+        if self.controls_list(h) == targets {
+            return Ok(());
+        }
+        let mut ordered = Vec::with_capacity(targets.len());
+        for &v in targets {
+            self.check(v)?;
+            if h == v {
+                return Err(Error::Invalid);
+            }
+            if !ordered.contains(&v) {
+                ordered.push(v);
+            }
+        }
+        if ordered.is_empty() {
+            self.input.relations.remove(&h);
+        } else {
+            self.input.relations.insert(h, ordered);
+        }
+        if self
+            .input
+            .active_descendants
+            .get(&h)
+            .is_some_and(|&item| !self.popup_contains(h, item) && !self.controlled_option(h, item))
+        {
+            self.input.active_descendants.remove(&h);
+        }
+        self.record(Event::Semantics(h));
+        Ok(())
+    }
+    /// First target of the accessibility controls relation.
     pub fn controls(&self, h: Handle) -> Option<Handle> {
-        self.input.relations.get(&h).copied()
+        self.controls_list(h).first().copied()
+    }
+    /// All mounted controls references, before accessibility filtering.
+    pub fn controls_list(&self, h: Handle) -> &[Handle] {
+        self.input.relations.get(&h).map_or(&[], Vec::as_slice)
     }
     /// Mark a menu trigger.
     pub fn set_has_popup(&mut self, h: Handle, value: bool) -> Result<(), Error> {
@@ -1613,8 +1662,8 @@ impl Scene {
         }
         let mut candidate = None;
         let mut ambiguous = false;
-        for (&owner, &list) in &self.input.relations {
-            if list == parent && self.controlled_option(owner, h) && self.eligible(owner) {
+        for (&owner, lists) in &self.input.relations {
+            if lists.contains(&parent) && self.controlled_option(owner, h) && self.eligible(owner) {
                 if self.focused() == Some(owner) {
                     return Some(owner);
                 }
@@ -1842,7 +1891,11 @@ impl Scene {
             v.retain(|t| *t != h);
             *o != h && !v.is_empty()
         });
-        self.input.relations.retain(|k, v| *k != h && *v != h);
+        self.input.relations.retain(|k, v| {
+            v.retain(|t| *t != h);
+            *k != h && !v.is_empty()
+        });
+        self.input.role_descriptions.remove(&h);
         self.input.menus.remove(&h);
         self.input.focusable_disabled.remove(&h);
         self.input.values.remove(&h);
