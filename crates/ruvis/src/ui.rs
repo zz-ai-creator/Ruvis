@@ -1126,6 +1126,36 @@ impl Scene {
             .map(|id| Handle(self.id, id)))
     }
 
+    /// Move an existing subtree to the end of another application-owned parent.
+    /// A same-parent move is a no-op. The host decides whether to blur before moving.
+    pub fn reparent(&mut self, h: Handle, parent: Handle) -> Result<(), Error> {
+        self.check(h)?;
+        self.check(parent)?;
+        let old = self.node_parent(h).ok_or(Error::Invalid)?;
+        if old == parent {
+            return Ok(());
+        }
+        drop(self.child_order(old)?);
+        drop(self.child_order(parent)?);
+        let mut cursor = Some(parent);
+        while let Some(node) = cursor {
+            if node == h {
+                return Err(Error::Invalid);
+            }
+            cursor = self.node_parent(node);
+        }
+        self.wake_branch(h.1);
+        self.wake_branch(parent.1);
+        self.layout.remove_child(old.1, h.1).unwrap();
+        self.layout.add_child(parent.1, h.1).unwrap();
+        self.layout.mark_dirty(h.1).unwrap();
+        // Ancestor clips and stacking can change even for identical layout boxes.
+        self.damage
+            .invalidate(Rect::new(0, 0, self.width as i32, self.height as i32).unwrap());
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Apply a complete permutation atomically. No reparenting, mount or dispose.
     pub fn reorder_children(&mut self, parent: Handle, order: &[Handle]) -> Result<(), Error> {
         use taffy::TraversePartialTree;

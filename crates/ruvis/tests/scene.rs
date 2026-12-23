@@ -725,3 +725,54 @@ fn collapsed_parent_still_transforms_overflowing_descendants() {
         }
     }
 }
+
+#[test]
+fn reparent_preserves_editor_and_allows_host_blur() {
+    use ruvis::ui::Input;
+    let mut s = Scene::new(300, 120, 1.).unwrap();
+    let root = s.root();
+    let a = s.append(root, at(0., 120.), red()).unwrap();
+    let b = s.append(root, at(150., 120.), red()).unwrap();
+    let before = s.append(b, at(0., 5.), red()).unwrap();
+    let mut moved = at(8., 100.);
+    moved.inset.top = length(0.);
+    let branch = s.append(a, moved, red()).unwrap();
+    let field = s.append(branch, at(0., 90.), red()).unwrap();
+    s.text_field(field, "Editor", "sample").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(field));
+    assert_eq!(s.focused(), Some(field));
+    assert_eq!(s.layout_bounds(field).unwrap().unwrap()[0], 8.);
+    s.set_editor_selection(field, 1, 4).unwrap();
+    let counts = s.lifecycle_counts();
+    let foreign = Scene::new(50, 50, 1.).unwrap().root();
+    for (x, y) in [
+        (root, b),
+        (branch, branch),
+        (branch, field),
+        (branch, foreign),
+    ] {
+        assert!(s.reparent(x, y).is_err());
+        assert_eq!(s.node_parent(branch), Some(a));
+    }
+    s.reparent(branch, b).unwrap();
+    s.render().unwrap();
+    assert_eq!(
+        s.child_order(b).unwrap().collect::<Vec<_>>(),
+        [before, branch]
+    );
+    assert_eq!(s.child_order(a).unwrap().count(), 0);
+    assert_eq!(s.node_parent(field), Some(branch));
+    assert_eq!(s.layout_bounds(field).unwrap().unwrap()[0], 158.);
+    assert_eq!(s.focused(), Some(field));
+    assert_eq!(s.editor(field).unwrap().selected(), "amp");
+    assert!(s.blur_if_focused(field).unwrap());
+    s.reparent(branch, a).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.editor(field).unwrap().text(), "sample");
+    assert_eq!(s.editor(field).unwrap().selection_offsets(), [1, 4]);
+    assert_eq!(s.lifecycle_counts(), counts);
+    s.remove(branch).unwrap();
+    assert!(s.reparent(branch, b).is_err());
+}
