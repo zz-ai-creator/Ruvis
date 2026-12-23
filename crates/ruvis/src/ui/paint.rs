@@ -1993,8 +1993,34 @@ impl Scene {
                     }
                     let parent = &self.nodes[&id];
                     if text
-                        && matches!(parent.visual,Visual::Panel(ink,_) if alpha(ink)==255)
+                        && let Visual::Panel(ink, radius) = parent.visual
+                        && alpha(ink) == 255
                         && parent.gradient.is_none()
+                        && let Some(draw) = parent.draw
+                        && {
+                            // Use the inscribed opaque rectangle, reserving one logical
+                            // pixel around text for raster overhang at curved corners.
+                            let radii = if parent.decoration.radii == [0.; 4] {
+                                [radius; 4]
+                            } else {
+                                parent.decoration.radii
+                            };
+                            let edges = draw.bounds.edges().map(|v| v as f32);
+                            let [a, b, c, d] =
+                                normalize_corners(edges, radii.map(|v| v * self.scale));
+                            let [l, t, r, bottom] = cmd.bounds.edges().map(|v| v as f32);
+                            let inset = |v: f32| {
+                                if v > 0. {
+                                    v * (1. - std::f32::consts::FRAC_1_SQRT_2) + self.scale
+                                } else {
+                                    0.
+                                }
+                            };
+                            l >= edges[0] + inset(a.max(d))
+                                && t >= edges[1] + inset(a.max(b))
+                                && r <= edges[2] - inset(b.max(c))
+                                && bottom <= edges[3] - inset(c.max(d))
+                        }
                     {
                         solid = parent.draw.map(|d| d.bounds);
                     }

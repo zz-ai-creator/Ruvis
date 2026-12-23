@@ -3008,3 +3008,44 @@ fn clipped_hint_needs_one_opaque_backing_covering_the_layer() {
         assert!(!lcd(&mut s));
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn clipped_hint_excludes_text_in_transparent_corners() {
+    for scale in [1., 2.] {
+        for (radius, x, expected) in [
+            (0., 0., true),
+            (4., 0., false),
+            (4., 2., false),
+            (4., 3., true),
+            (20., 0., false),
+            (20., 10., true),
+        ] {
+            let mut s = Scene::new(240, 80, scale).unwrap();
+            let layer = s
+                .append(s.root(), at(0., 0., 120., 40.), Visual::Empty)
+                .unwrap();
+            s.set_compositing_hint(layer, true).unwrap();
+            s.set_clip_children(layer, true).unwrap();
+            let child = s
+                .append(
+                    layer,
+                    at(0., 0., 120., 40.),
+                    Visual::Panel(Ink::Rgb(0xffffff), radius),
+                )
+                .unwrap();
+            s.append(
+                child,
+                at(x, 10., 90., 20.),
+                Visual::Text("Coverage".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.pixels().iter().any(|&p| p & 255 != (p >> 16) & 255),
+                expected,
+                "{scale} {radius} {x}"
+            );
+        }
+    }
+}
