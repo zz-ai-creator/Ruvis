@@ -359,10 +359,9 @@ pub(super) fn render(
     let device = t.pre_concat(p.abs_transform());
     let mut curves = Vec::new();
     let paths = contours(&mut curves, d, device)?;
-    if paths.len() == 1
-        && paths[0].first() == paths[0].last()
-        && convex(&curves, dst, src).is_some()
-    {
+    // convex checks closure on unsnapped curve endpoints. Scan conversion
+    // quantizes the flattened endpoints and cannot determine closure.
+    if paths.len() == 1 && convex(&curves, dst, src).is_some() {
         return Some(());
     }
     let refs: Vec<_> = paths.iter().map(Vec::as_slice).collect();
@@ -397,6 +396,29 @@ mod tests {
             &mut dst,
         )?;
         Some(dst)
+    }
+    #[test]
+    fn fractional_arc_closure_uses_the_curve_endpoints() {
+        let xml = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/></svg>"#;
+        let image = super::super::Image::svg(xml).unwrap();
+        let super::super::Source::Vector(tree, _, d) = image.0.as_ref() else {
+            panic!()
+        };
+        let mut pm = sk::Pixmap::new(18, 18).unwrap();
+        render(
+            tree,
+            d.as_deref(),
+            sk::Transform::from_scale(0.9, 0.9),
+            &mut pm,
+        )
+        .unwrap();
+        for y in 0..18 {
+            for x in 0..18 {
+                assert_eq!(pm.pixel(x, y), pm.pixel(17 - x, 17 - y));
+            }
+        }
+        let area = pm.pixels().iter().map(|p| p.alpha() as u32).sum::<u32>() as f32 / 255.;
+        assert!((area - 163.5).abs() < 0.1);
     }
     #[test]
     fn fractional_rectangle_has_one_coverage_mask() {
