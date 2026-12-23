@@ -2792,3 +2792,26 @@ fn borderless_disk_clips_inset_to_the_circle() {
     assert_eq!(s.pixels()[24 + 12], 0);
     assert_eq!(s.pixels()[12 * 24 + 12], 0xffffff);
 }
+
+#[test]
+fn rounded_inset_keeps_square_hole_beyond_corner_radius() {
+    let mut s = Scene::new(28, 28, 1.).unwrap();
+    let bg = s
+        .append(s.root(), at(0., 0., 28., 28.), panel(0xffffff))
+        .unwrap();
+    let h = s.append(bg, at(0., 0., 28., 28.), panel(0xffffff)).unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            radii: [4.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_inset_shadows(h, &[(5., Ink::Rgb(0))]).unwrap();
+    s.render().unwrap();
+    // The outer conic covers 7/24 at (1.5, 0.5).
+    assert!((179..=182).contains(&(s.pixels()[1] & 255)));
+    assert_eq!(s.pixels()[4 * 28 + 5], 0);
+    assert_eq!(s.pixels()[5 * 28 + 5], 0xffffff);
+}

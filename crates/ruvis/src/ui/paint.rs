@@ -3269,21 +3269,23 @@ impl Scene {
                         || n.decoration.border.is_some_and(|c| alpha(c) == 0),
                         |cs| cs.iter().all(|c| alpha(*c) == 0),
                     );
-                // Borderless disks also clip each inset layer to the implicit circle.
-                let disk_inset = disk
+                // Borderless rounded boxes also clip each inset layer to the corner conic.
+                let rounded_inset = !transformed
+                    && radii[0] > 0.
+                    && radii == [radii[0]; 4]
                     && widths == [0.; 4]
                     && !single
                     && !bevel
                     && !button
                     && n.gradient.is_none();
-                let rings = (concentric || transparent_rim || disk_inset)
+                let rings = (concentric || transparent_rim || rounded_inset)
                     && !n.inset_shadows.is_empty()
                     && n.inset_shadows.iter().all(|s| {
                         s.x == 0.
                             && s.y == 0.
                             && s.blur == 0.
                             && s.spread >= 0.
-                            && s.spread * self.scale + stroke <= radii[0]
+                            && (rounded_inset || s.spread * self.scale + stroke <= radii[0])
                     });
                 if rings {
                     inset = None;
@@ -3535,8 +3537,15 @@ impl Scene {
                                 coverage::edge(d + stroke)
                             };
                             for shadow in n.inset_shadows.iter().rev() {
-                                let inside =
-                                    coverage::edge(d + stroke + shadow.spread * self.scale);
+                                let inset_width = stroke + shadow.spread * self.scale;
+                                let inside = if inset_width <= radius {
+                                    coverage::edge(d + inset_width)
+                                } else {
+                                    coverage::edge(
+                                        inset_width
+                                            - (p.x - ll).min(rr - p.x).min(p.y - tt).min(bb - p.y),
+                                    )
+                                };
                                 if outer > inside {
                                     blend_single(
                                         dst,
