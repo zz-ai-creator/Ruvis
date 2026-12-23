@@ -29,25 +29,65 @@ impl Scene {
         Ok(())
     }
 
-    // Opaque collapsed rules own their entire strip, including the half inside
-    // the cell. Restrict only background paint, leaving focus, hits and layout intact.
-    pub(in crate::ui) fn table_background_clip(&self, cell: NodeId, clip: Rect) -> Option<Rect> {
+    // A positioned descendant's outer outline paints above later row fills.
+    // Never carry it outside an active clip, opacity group or stacking context.
+    pub(in crate::ui) fn table_outline_end(&self, id: NodeId, limit: usize) -> usize {
+        let node = &self.nodes[&id];
+        if !self.formatting.tables.is_empty()
+            && node.positioned_paint
+            && node.outer_outline.is_some()
+        {
+            let mut parent = self.layout.parent(id);
+            while let Some(k) = parent {
+                let ancestor = &self.nodes[&k];
+                if self.formatting.tables.contains_key(&k) {
+                    return ancestor.end.min(limit).max(node.end);
+                }
+                if ancestor.transformed
+                    || ancestor.z_index != 0
+                    || ancestor.clip_children
+                    || ancestor.opacity < 1.
+                {
+                    break;
+                }
+                parent = self.layout.parent(k);
+            }
+        }
+        node.end
+    }
+
+    // Positioned cells clip their row fill inside transparent separators.
+    // Opaque rules cover cell backgrounds. Keep layout and hit regions intact.
+    pub(in crate::ui) fn table_background_clip(
+        &self,
+        cell: NodeId,
+        clip: Rect,
+        strips: &mut Vec<Rect>,
+    ) -> Option<Rect> {
         if self.formatting.tables.is_empty()
             || !matches!(self.nodes[&cell].visual, Visual::Panel(..))
         {
             return Some(clip);
         }
-        let Some(row) = self.layout.parent(cell) else {
+
+        let Some(parent) = self.layout.parent(cell) else {
             return Some(clip);
         };
-        if !self
+        let Some(grand) = self.layout.parent(parent) else {
+            return Some(clip);
+        };
+        let is_row = self.formatting.tables.contains_key(&grand);
+        let row = if is_row {
+            cell
+        } else if self
             .layout
-            .parent(row)
-            .and_then(|g| self.layout.parent(g))
+            .parent(grand)
             .is_some_and(|table| self.formatting.tables.contains_key(&table))
         {
+            parent
+        } else {
             return Some(clip);
-        }
+        };
         let n = &self.nodes[&row];
         let ink = n
             .border_colors
@@ -55,7 +95,13 @@ impl Scene {
             .or(n.decoration.border);
         if n.transformed
             || !matches!(n.visual, Visual::Panel(..))
-            || !ink.is_some_and(|c| paint::alpha(c) == 255)
+            || !ink.is_some_and(|c| {
+                if is_row {
+                    paint::alpha(c) == 0
+                } else {
+                    paint::alpha(c) == 255
+                }
+            })
         {
             return Some(clip);
         }
@@ -65,6 +111,25 @@ impl Scene {
         let thickness = self.layout.layout(row).unwrap().border.bottom * self.scale;
         let [l, t, r, b] = clip.edges();
         let edge = bounds.edges()[3].saturating_sub(thickness.round() as i32);
+        if is_row && b > edge {
+            // Static cells retain the row fill under a transparent separator.
+            for id in self.layout.children(row).unwrap() {
+                let child = &self.nodes[&id];
+                if !child.positioned_paint
+                    && let Some(rect) = child.local
+                {
+                    let [x, _, right, _] = rect.edges();
+                    if let Some(part) = Rect::new(
+                        l.max(x),
+                        t.max(edge),
+                        r.min(right),
+                        b.min(bounds.edges()[3]),
+                    ) {
+                        strips.push(part);
+                    }
+                }
+            }
+        }
         Rect::new(l, t, r, b.min(edge))
     }
 

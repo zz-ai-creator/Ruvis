@@ -405,3 +405,69 @@ fn first_row_widths_are_shared_across_groups_and_resolved_after_resize() {
         verify(&mut s, [75.; 4]);
     }
 }
+
+#[test]
+fn transparent_rule_and_positioned_outline() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(120, 120, scale).unwrap();
+        let table = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(60.),
+                        height: auto(),
+                    },
+                    align_self: Some(AlignSelf::START),
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xffffff), 0.),
+            )
+            .unwrap();
+        s.set_fixed_table(table, Some(2)).unwrap();
+        let mut cells = vec![];
+        let mut parents = vec![];
+        for color in [0x112233, 0x445566] {
+            let group = s.append(table, Style::default(), Visual::Empty).unwrap();
+            let mut rs = Style::default();
+            rs.border.bottom = length(1.);
+            let row = s
+                .append(group, rs, Visual::Panel(Ink::Rgb(color), 0.))
+                .unwrap();
+            s.set_decoration(
+                row,
+                Decoration {
+                    border: Some(Ink::Rgba(0)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            parents.extend([group, row]);
+            for positioned in [false, true] {
+                let mut style = Style::default();
+                style.size.height = length(20.);
+                let cell = s.append(row, style, Visual::Empty).unwrap();
+                s.set_positioned_paint(cell, positioned).unwrap();
+                cells.push(cell);
+            }
+        }
+        s.render().unwrap();
+        let k = scale as usize;
+        let pixel = |s: &Scene, x: usize, y: usize| s.pixels()[120 * y * k + x * k] & 0xffffff;
+        assert_eq!(pixel(&s, 10, 20), 0x112233);
+        assert_eq!(pixel(&s, 40, 20), 0xffffff);
+        assert_eq!(pixel(&s, 40, 21), 0x445566);
+        s.set_outer_outline(cells[1], Some((2., Ink::Rgb(0xff0000))))
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 40, 21), 0x445566);
+        for parent in parents {
+            s.set_overflow_visible(parent, true, true).unwrap();
+        }
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 40, 21), 0xff0000);
+        s.set_outer_outline(cells[1], None).unwrap();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 40, 21), 0x445566);
+    }
+}

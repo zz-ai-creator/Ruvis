@@ -2788,13 +2788,27 @@ impl Scene {
                 } else {
                     None
                 };
+                let end = if focus
+                    && bars.is_none()
+                    && mask.is_none()
+                    && backdrop.is_none()
+                    && node.indicator.is_none()
+                    && node.inset_outline.is_none()
+                {
+                    self.table_outline_end(
+                        cmd.node.1,
+                        groups.last().map_or(commands.len(), |g| g.end),
+                    )
+                } else {
+                    node.end
+                };
                 groups.push(Group {
                     mask,
                     picture_clip: matches!(node.visual, Visual::Picture(_))
                         && node.radial_mask.is_some()
                         && node.clip_radius > 0.,
                     bars,
-                    end: node.end,
+                    end,
                     outline: focus.then_some(cmd.node),
                     backdrop,
                 });
@@ -3018,10 +3032,25 @@ impl Scene {
                 .and_then(|bounds| bounds.intersection(node.shadow_clip?))
                 .map_or(cmd.clip, |r| cmd.clip.bounding_box(r));
             let pristine = pristine && node.shadows().is_empty();
-            let Some(clip) = paint_clip
+            let mut strips = Vec::new();
+            let panel_clip = paint_clip
                 .intersection(area)
-                .and_then(|clip| self.table_background_clip(cmd.node.1, clip))
-            else {
+                .and_then(|clip| self.table_background_clip(cmd.node.1, clip, &mut strips));
+            if !strips.is_empty()
+                && let Visual::Panel(ink, _) = node.visual
+            {
+                let src = premultiplied(ink, accent, 1.);
+                for rect in strips {
+                    let [x, y, r, b] = rect.edges();
+                    for line in y..b {
+                        let offset = line as usize * stride;
+                        for dst in &mut self.pixels[offset + x as usize..offset + r as usize] {
+                            blend_single(dst, src, 1.);
+                        }
+                    }
+                }
+            }
+            let Some(clip) = panel_clip else {
                 // An off-damage command with no shadows left the clear untouched.
                 clear = pristine;
                 continue;

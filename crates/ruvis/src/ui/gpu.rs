@@ -1713,12 +1713,13 @@ impl Backend for Graphics {
                 let Some(region) = region.intersection(area) else {
                     continue;
                 };
+                let mut strips = Vec::new();
                 let clip = n
                     .vector_fringe()
                     .and_then(|r| r.intersection(n.shadow_clip?))
                     .map_or(cmd.clip, |r| r.bounding_box(cmd.clip))
                     .intersection(area)
-                    .and_then(|clip| s.table_background_clip(cmd.node.1, clip));
+                    .and_then(|clip| s.table_background_clip(cmd.node.1, clip, &mut strips));
                 let [l, t, _, _] = local.edges();
                 let bars: Vec<_> = s
                     .scrollbars(cmd.node)
@@ -1885,6 +1886,17 @@ impl Backend for Graphics {
                     }
                     group.restore = Some(q);
                 }
+                if group.outer.is_some()
+                    && group.restore.is_none()
+                    && group.effect.is_none()
+                    && group.focus.is_none()
+                    && group.bars.is_empty()
+                {
+                    group.end = s.table_outline_end(
+                        cmd.node.1,
+                        groups.last().map_or(frame.commands.len(), |g| g.end),
+                    );
+                }
                 if group.effect.is_some()
                     || group.restore.is_some()
                     || !group.bars.is_empty()
@@ -1902,20 +1914,17 @@ impl Backend for Graphics {
                         self.driver.add(q)
                     }
                 }
+                let opacity = if leaf { n.opacity } else { 1. };
+                for strip in strips {
+                    self.visual(s, cmd, strip, opacity, single, stats)?;
+                }
                 if let Some(clip) = clip
                     && (direct || base.is_none() || cmd.node.1 != s.root)
                 {
                     self.live_bytes = bytes;
                     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
                     let before = stats.gpu_upload_bytes;
-                    self.visual(
-                        s,
-                        cmd,
-                        clip,
-                        if leaf { n.opacity } else { 1. },
-                        single,
-                        stats,
-                    )?;
+                    self.visual(s, cmd, clip, opacity, single, stats)?;
                     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
                     if stats.gpu_upload_bytes > before
                         && let Some(l) = s.live.as_mut().filter(|l| l.active)
