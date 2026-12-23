@@ -3415,3 +3415,46 @@ fn inline_prefix_normal_keeps_long_first_word_whole() {
             .all(|row| row[48..].iter().all(|&p| p == 0xffffff))
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn inline_prefix_preserves_lcd_and_glyph_positions() {
+    for factor in [1usize, 2] {
+        let mut s = Scene::new(256, 192, factor as f32).unwrap();
+        for (y, w, prefix) in [(0., 48., true), (48., 96., false)] {
+            let h = s
+                .append(
+                    s.root(),
+                    at(0., y, w, 40.),
+                    Visual::Text("Preview".into(), 16., 400, Ink::Rgb(0x242424)),
+                )
+                .unwrap();
+            s.set_text_style(
+                h,
+                TextStyle {
+                    wrap: true,
+                    line_height: Some(20.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            if prefix {
+                let img = Image::from_rgba8(1, 1, &[230, 225, 221, 255]).unwrap();
+                s.set_inline_prefix(h, Some(img), [16., 16.]).unwrap();
+            }
+        }
+        s.render().unwrap();
+        let mut lcd = 0;
+        for row in 0..20 * factor {
+            let start = (row + 16 * factor) * 256;
+            let other = (row + 48 * factor) * 256;
+            let run = &s.pixels()[start..start + 48 * factor];
+            assert_eq!(run, &s.pixels()[other..other + 48 * factor]);
+            lcd += run
+                .iter()
+                .filter(|&&c| (c & 255) != ((c >> 8) & 255))
+                .count();
+        }
+        assert!(lcd > 0);
+    }
+}

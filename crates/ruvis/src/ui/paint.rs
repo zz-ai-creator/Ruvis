@@ -2,6 +2,24 @@ use super::text::{Buffer, Color, FontSystem, GlyphCache, Line};
 use super::*;
 use std::{collections::VecDeque, rc::Rc};
 use tiny_skia::{self as sk, Transform};
+pub(super) fn draw_prefix(
+    layer: &mut Pixmap,
+    image: &Image,
+    [w, h]: [f32; 2],
+    scale: f32,
+    left: f32,
+    top: f32,
+) {
+    let [iw, ih] = image.intrinsic_size();
+    let tr = Transform::from_scale(w * scale / iw, h * scale / ih).post_translate(left, top);
+    match image.0.as_ref() {
+        Source::Bitmap(data) => {
+            layer.draw_pixmap(0, 0, data.as_ref(), &sk::PixmapPaint::default(), tr, None)
+        }
+        #[cfg(feature = "svg")]
+        Source::Vector(..) => primitives::images::draw_svg(image, tr, layer),
+    }
+}
 fn panel_image(
     n: &Node,
     local: Rect,
@@ -1530,21 +1548,7 @@ impl Fonts {
             Visual::Text(_, _, _, ink) => {
                 let [left, top, _] = node.text_insets.map(|v| (v * scale).round());
                 if let Some((image, [w, h])) = node.prefix.as_deref() {
-                    let [iw, ih] = image.intrinsic_size();
-                    let tr = Transform::from_scale(w * scale / iw, h * scale / ih)
-                        .post_translate(left, top);
-                    match image.0.as_ref() {
-                        Source::Bitmap(data) => layer.draw_pixmap(
-                            0,
-                            0,
-                            data.as_ref(),
-                            &sk::PixmapPaint::default(),
-                            tr,
-                            None,
-                        ),
-                        #[cfg(feature = "svg")]
-                        Source::Vector(..) => primitives::images::draw_svg(image, tr, &mut layer),
-                    }
+                    draw_prefix(&mut layer, image, [*w, *h], scale, left, top);
                 }
                 let limit = node.label_width(scale);
                 let buffer = node.label_buffer(self, scale, limit);
@@ -4033,7 +4037,6 @@ impl Scene {
                     && ancestors.is_empty());
             #[cfg(windows)]
             if let Visual::Text(_, _, _, ink) = &n.visual
-                && n.prefix.is_none()
                 && (!transformed || translated)
                 && !n.has_editor()
                 && n.text_shadows.is_none()
@@ -4087,6 +4090,14 @@ impl Scene {
                         )
                     } else {
                         (x, y)
+                    };
+                    let clip = if self.nodes[&cmd.node.1].prefix.is_some() {
+                        let Some(rect) = clip.intersection(cmd.bounds) else {
+                            continue;
+                        };
+                        rect
+                    } else {
+                        clip
                     };
                     let touched = layer.paint(&mut self.pixels, stride, clip, [x + left, y + top]);
                     clear = pristine && !text_border && !touched;

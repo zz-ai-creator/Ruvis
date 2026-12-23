@@ -293,7 +293,7 @@ impl Layer {
         };
         let color = paint::solid(*ink, accent);
         let buffer = n.label_buffer(fonts, scale, width);
-        Self::shape(
+        let mut layer = Self::shape(
             None,
             fonts,
             &buffer,
@@ -305,17 +305,36 @@ impl Layer {
                 (x + offset[0], (y + offset[1]).round())
             },
             |_, glyph| glyph.ink.map_or(color, |i| paint::solid(i, accent)),
-        )
-        .map(|mut layer| {
-            // Apply opacity after the transfer curve. Preblending a gray
-            // foreground changes the contrast of the entire glyph mask.
-            if let Visual::Text(_, _, _, ink) = &n.visual {
-                layer.opacity = paint::alpha(*ink);
+        )?;
+        // Prefix pixels are premultiplied decoration runs, independent of the
+        // foreground transfer curve. Large images use the pixmap fallback.
+        if let Some((image, size)) = n.prefix.as_deref() {
+            let [w, h] = size.map(|v| (v * scale).ceil() as u32);
+            if u64::from(w) * u64::from(h) > 4096 {
+                return None;
             }
-            layer.width = width;
-            layer.offset = offset;
-            layer
-        })
+            let mut pix = Pixmap::new(w, h)?;
+            paint::draw_prefix(&mut pix, image, *size, scale, 0., 0.);
+            for (y, row) in pix.pixels().chunks_exact(w as usize).enumerate() {
+                let mut start = 0;
+                for span in row.chunk_by(|a, b| a == b) {
+                    let end = start + span.len() as i32;
+                    let c = span[0];
+                    if c.alpha() != 0 {
+                        layer.rules.push((
+                            [start, y as i32, end, y as i32 + 1],
+                            [c.red(), c.green(), c.blue(), c.alpha()],
+                        ));
+                    }
+                    start = end;
+                }
+            }
+        }
+        // Apply opacity after the transfer curve.
+        layer.opacity = paint::alpha(*ink);
+        layer.width = width;
+        layer.offset = offset;
+        Some(layer)
     }
 
     #[allow(clippy::too_many_arguments)]
