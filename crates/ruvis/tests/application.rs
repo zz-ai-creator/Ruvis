@@ -4142,3 +4142,60 @@ fn focusable_option_keeps_button_activation_inside_listbox() {
     assert_eq!(s.button_key(&edge("ArrowLeft", true)), None);
     assert!(matches!(s.semantics(h), Some((_, Role::Option(false)))));
 }
+
+#[test]
+fn between_gaps_distribute_layout_units_from_logical_start() {
+    use ruvis::ui::taffy::{Direction, FlexDirection};
+    for (dir, row, reverse) in [
+        (Direction::Ltr, true, false),
+        (Direction::Rtl, true, false),
+        (Direction::Ltr, true, true),
+        (Direction::Rtl, true, true),
+        (Direction::Rtl, false, true),
+        (Direction::Ltr, false, false),
+    ] {
+        for (n, extra) in [(3, 1), (4, 1), (4, 2), (5, 2), (6, 3)] {
+            let mut s = Scene::new(400, 400, 1.25).unwrap();
+            let span = 30. * n as f32 - 20. + extra as f32 / 64.;
+            let mut style = at(0., 0., span, span);
+            style.display = Display::Flex;
+            style.direction = dir;
+            style.justify_content = JustifyContent::SPACE_BETWEEN;
+            style.flex_direction = match (row, reverse) {
+                (true, false) => FlexDirection::Row,
+                (true, true) => FlexDirection::RowReverse,
+                (false, false) => FlexDirection::Column,
+                (false, true) => FlexDirection::ColumnReverse,
+            };
+            let parent = s.append(s.root(), style, Visual::Empty).unwrap();
+            let mut items = Vec::new();
+            for _ in 0..n {
+                let item = Style {
+                    size: Size {
+                        width: length(10.),
+                        height: length(10.),
+                    },
+                    ..Default::default()
+                };
+                items.push(s.append(parent, item, Visual::Empty).unwrap());
+            }
+            s.render().unwrap();
+            let mut xs: Vec<_> = items
+                .iter()
+                .map(|h| s.layout_bounds(*h).unwrap().unwrap()[usize::from(!row)])
+                .collect();
+            xs.sort_by(f32::total_cmp);
+            for (i, x) in xs.iter().enumerate() {
+                let bias = if row && dir == Direction::Rtl {
+                    (n - 2) / 2
+                } else {
+                    (n - 1) / 2
+                };
+                assert_eq!(
+                    *x,
+                    30. * i as f32 + ((extra * i + bias) / (n - 1)) as f32 / 64.
+                );
+            }
+        }
+    }
+}

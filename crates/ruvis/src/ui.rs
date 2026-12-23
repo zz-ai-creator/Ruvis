@@ -1476,14 +1476,14 @@ impl Scene {
 
     // Flex centering can split an odd number of layout units. Resolve that
     // half unit locally, before accumulating positions through ancestors.
-    // Keep Taffy's measured sizes and non-centering offsets untouched.
+    // Preserve measured sizes when distributing fractional free space.
     fn placed_layout(&self, key: NodeId) -> taffy::Layout {
         use taffy::{
             AlignItems, Display, FlexDirection, JustifyContent, Position, TraversePartialTree,
         };
         let mut l = *self.layout.layout(key).unwrap();
         let half = |v: f32| (v * 64.).fract().abs() == 0.5;
-        if !half(l.location.x) && !half(l.location.y) {
+        if (l.location.x * 64.).fract() == 0. && (l.location.y * 64.).fract() == 0. {
             return l;
         }
         let Some(parent) = self.layout.parent(key) else {
@@ -1498,6 +1498,38 @@ impl Scene {
             style.flex_direction,
             FlexDirection::Row | FlexDirection::RowReverse
         );
+        // Round cumulative gap distances, so leftover units are distributed
+        // across the line instead of rounding each gap independently. Ties
+        // advance from logical start, regardless of flex-direction reversal.
+        if style.justify_content == JustifyContent::SPACE_BETWEEN {
+            let (v, size, fixed) = if row {
+                (
+                    &mut l.location.x,
+                    l.size.width,
+                    item.inset.left.is_auto()
+                        && item.inset.right.is_auto()
+                        && !item.margin.left.is_auto()
+                        && !item.margin.right.is_auto(),
+                )
+            } else {
+                (
+                    &mut l.location.y,
+                    l.size.height,
+                    item.inset.top.is_auto()
+                        && item.inset.bottom.is_auto()
+                        && !item.margin.top.is_auto()
+                        && !item.margin.bottom.is_auto(),
+                )
+            };
+            if fixed && (size * 64.).fract() == 0. {
+                let units = *v * 64.;
+                *v = if row && style.direction == taffy::Direction::Rtl {
+                    (units - 0.5).ceil() / 64.
+                } else {
+                    (units + 0.5).floor() / 64.
+                };
+            }
+        }
         let cross = item.align_self.unwrap_or(style.align_items) == AlignItems::CENTER;
         let main = style.justify_content == JustifyContent::CENTER
             && self.layout.child_ids(parent).all(|id| {
