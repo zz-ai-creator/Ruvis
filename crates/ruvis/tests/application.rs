@@ -4199,3 +4199,40 @@ fn between_gaps_distribute_layout_units_from_logical_start() {
         }
     }
 }
+
+#[test]
+fn pointer_origin_on_nonfocusable_control() {
+    let mut s = Scene::new(300, 90, 1.).unwrap();
+    let r = s.root();
+    let mut add = |x, label, role| {
+        let h = s.append(r, at(x, 0., 50., 40.), panel()).unwrap();
+        s.control(h, label, role).unwrap();
+        h
+    };
+    let before = add(0., "Before", Role::Button);
+    let list = add(70., "Colors", Role::ListBox);
+    let after = add(140., "After", Role::Button);
+    let item = s.append(list, at(0., 0., 50., 40.), panel()).unwrap();
+    s.control(item, "Coral", Role::Option(false)).unwrap();
+    s.set_focusable(item, Some(false)).unwrap();
+    s.set_accessible_disabled(item, Some(true)).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(80, 12), Some(item));
+    for (enable, reverse, target) in [
+        (false, false, before),
+        (true, false, after),
+        (true, true, before),
+    ] {
+        s.set_pointer_tab_origin(enable);
+        s.dispatch(Input::Focus(before));
+        s.dispatch(Input::Down(80, 12));
+        s.dispatch(Input::Up(80, 12));
+        assert_eq!(s.focused(), None);
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(target));
+    }
+    s.set_focusable(list, Some(true)).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Down(80, 12));
+    assert_eq!(s.focused(), Some(list));
+}

@@ -2285,7 +2285,7 @@ impl Scene {
         Ok(())
     }
 
-    /// Start sequential navigation just before an unfocusable background
+    /// Start sequential navigation just before an unfocusable node
     /// pressed by the pointer. Off by default. Does not change tab boundaries.
     pub fn set_pointer_tab_origin(&mut self, enabled: bool) {
         self.input.pointer_tab_origin = enabled;
@@ -2373,7 +2373,11 @@ impl Scene {
                     self.focus_control(Some(owner));
                 } else {
                     self.focus_control(h.and_then(|v| self.pointer_focus_target(v)));
-                    if h.is_none() && self.input.pointer_tab_origin && self.focused().is_none() {
+                    // A pointer action can have a hit without a focusable owner.
+                    if self.input.pointer_tab_origin
+                        && self.focused().is_none()
+                        && !h.is_some_and(|v| self.focus_role(v))
+                    {
                         self.input.tab_origin = self.input.pressed_node.map(TabOrigin::Before);
                     }
                     #[cfg(feature = "text-input")]
