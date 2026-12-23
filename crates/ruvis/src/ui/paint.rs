@@ -3021,6 +3021,8 @@ impl Scene {
                     self.table_outline_end(
                         cmd.node.1,
                         groups.last().map_or(commands.len(), |g| g.end),
+                        commands,
+                        index,
                     )
                 } else {
                     node.end

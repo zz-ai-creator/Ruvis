@@ -1899,6 +1899,8 @@ impl Backend for Graphics {
                     group.end = s.table_outline_end(
                         cmd.node.1,
                         groups.last().map_or(frame.commands.len(), |g| g.end),
+                        &frame.commands,
+                        index,
                     );
                 }
                 if group.effect.is_some()

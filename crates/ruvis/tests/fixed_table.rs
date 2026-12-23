@@ -471,3 +471,90 @@ fn transparent_rule_and_positioned_outline() {
         assert_eq!(pixel(&s, 40, 21), 0x445566);
     }
 }
+
+#[test]
+fn positive_positioned_cell_child_crosses_sibling_without_moving_tab_stops() {
+    for k in [1, 2] {
+        let mut s = Scene::new(120 * k, 60 * k, k as f32).unwrap();
+        let table = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(120.),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        s.set_fixed_table(table, Some(2)).unwrap();
+        let group = s.append(table, Style::default(), Visual::Empty).unwrap();
+        let row = s.append(group, Style::default(), Visual::Empty).unwrap();
+        let mut cell = Style::default();
+        cell.size.height = length(40.);
+        let left = s.append(row, cell.clone(), Visual::Empty).unwrap();
+        let right = s
+            .append(row, cell, Visual::Panel(Ink::Rgb(0xabcdef), 0.))
+            .unwrap();
+        for h in [left, right] {
+            s.set_positioned_paint(h, true).unwrap();
+            s.set_overflow_visible(h, true, true).unwrap();
+        }
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Default::default()
+        };
+        style.size = Size {
+            width: length(16.),
+            height: length(32.),
+        };
+        style.inset.left = length(52.);
+        style.inset.top = length(0.);
+        let h = s
+            .append(left, style, Visual::Panel(Ink::Rgb(0x123456), 0.))
+            .unwrap();
+        s.set_positioned_paint(h, true).unwrap();
+        s.set_outer_outline(left, Some((2., Ink::Rgb(0xff0000))))
+            .unwrap();
+        s.control(h, "Handle", Role::Separator).unwrap();
+        s.set_focusable(h, Some(true)).unwrap();
+        s.set_pointer_click(h, true).unwrap();
+        s.control(right, "Next", Role::Button).unwrap();
+        let x = 60 * k as i32;
+        let pixel = |s: &Scene| s.pixels()[120 * k as usize * 10 + x as usize] & 0xffffff;
+        s.render().unwrap();
+        s.pointer_move(x, 10);
+        assert_eq!(s.hovered_node(), Some(right));
+        s.set_z_index(h, 1).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hovered_node(), Some(h));
+        assert_eq!(pixel(&s), 0x123456);
+        // A layout change under a stationary pointer must update CSS hover too.
+        s.set_retained_hover(true);
+        for (offset, expected) in [(32., right), (52., h)] {
+            let mut moved = s.properties(h).unwrap().1.clone();
+            moved.inset.left = length(offset);
+            s.apply(vec![Change::Layout(h, Box::new(moved))]).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.hovered_node(), Some(expected));
+            assert_eq!(s.retained_hovered_node(), Some(expected));
+        }
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(h));
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(right));
+        s.set_z_index(right, 2).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hovered_node(), Some(right));
+        s.set_z_index(right, 0).unwrap();
+        s.set_opacity(left, 0.5).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hovered_node(), Some(right));
+        s.set_opacity(left, 1.).unwrap();
+        s.set_overflow_visible(left, false, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hovered_node(), Some(right));
+    }
+}

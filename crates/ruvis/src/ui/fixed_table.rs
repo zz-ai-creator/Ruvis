@@ -29,9 +29,99 @@ impl Scene {
         Ok(())
     }
 
+    // Positive positioned children of non-isolating cells participate in the
+    // row's paint order. Move complete paint subtrees, leaving navigation alone.
+    pub(in crate::ui) fn stack_table_row(&mut self, row: NodeId, start: usize) {
+        if self.formatting.tables.is_empty()
+            || start == self.list.len()
+            || !self
+                .layout
+                .parent(row)
+                .and_then(|g| self.layout.parent(g))
+                .is_some_and(|t| self.formatting.tables.contains_key(&t))
+        {
+            return;
+        }
+        let mut chunks = Vec::new();
+        let mut i = start;
+        while i < self.list.len() {
+            let h = self.list[i].node;
+            let node = &self.nodes[&h.1];
+            if node.positioned_paint
+                && node.z_index > 0
+                && let Some(cell) = self.layout.parent(h.1)
+                && self.layout.parent(cell) == Some(row)
+            {
+                let c = &self.nodes[&cell];
+                let owner = Handle(self.id, cell);
+                if c.z_index == 0
+                    && c.opacity == 1.
+                    && !c.transformed
+                    && !c.clip_children
+                    && c.radial_mask.is_none()
+                    && !self.polygons.contains_key(&owner)
+                    && !self.effects.contains_key(&owner)
+                    && !self.compositing_hints.contains(&owner)
+                {
+                    chunks.push((node.z_index, i..node.end));
+                }
+            }
+            i += 1;
+        }
+        if chunks.is_empty() {
+            return;
+        }
+        // Cells themselves may also have a positive stacking level.
+        for (offset, d) in self.list[start..].iter().enumerate() {
+            let n = &self.nodes[&d.node.1];
+            if n.z_index > 0 && self.layout.parent(d.node.1) == Some(row) {
+                chunks.push((n.z_index, start + offset..n.end));
+            }
+        }
+        chunks.sort_by_key(|(_, r)| r.start);
+        let mut paint = Vec::with_capacity(self.list.len() - start);
+        let mut cursor = start;
+        for (_, r) in &chunks {
+            paint.extend_from_slice(&self.list[cursor..r.start]);
+            cursor = r.end;
+        }
+        paint.extend_from_slice(&self.list[cursor..]);
+        let mut removed = 0;
+        let offsets: Vec<_> = chunks
+            .iter()
+            .map(|(_, r)| {
+                removed += r.len();
+                removed
+            })
+            .collect();
+        for d in &paint {
+            let n = self.nodes.get_mut(&d.node.1).unwrap();
+            let count = chunks.partition_point(|(_, r)| r.end <= n.end);
+            if count > 0 {
+                n.end -= offsets[count - 1];
+            }
+        }
+        chunks.sort_by_key(|(z, _)| *z);
+        for (_, r) in chunks {
+            let base = start + paint.len();
+            for d in &self.list[r.clone()] {
+                let n = self.nodes.get_mut(&d.node.1).unwrap();
+                n.end = base + (n.end - r.start);
+                paint.push(*d);
+            }
+        }
+        self.list[start..].copy_from_slice(&paint);
+    }
+
     // A positioned descendant's outer outline paints above later row fills.
     // Never carry it outside an active clip, opacity group or stacking context.
-    pub(in crate::ui) fn table_outline_end(&self, id: NodeId, limit: usize) -> usize {
+    pub(in crate::ui) fn table_outline_end(
+        &self,
+        id: NodeId,
+        limit: usize,
+        commands: &[Draw],
+        index: usize,
+    ) -> usize {
         let node = &self.nodes[&id];
         if !self.formatting.tables.is_empty()
             && node.positioned_paint
@@ -41,7 +131,26 @@ impl Scene {
             while let Some(k) = parent {
                 let ancestor = &self.nodes[&k];
                 if self.formatting.tables.contains_key(&k) {
-                    return ancestor.end.min(limit).max(node.end);
+                    let end = ancestor.end.min(limit).max(node.end);
+                    // Paint the cell outline above ordinary backgrounds but below
+                    // the cell's positive stacking contexts, including lifted children.
+                    if node.ordered_children != 0
+                        && node.opacity == 1.
+                        && !node.clip_children
+                        && let Some(row) = self.layout.parent(id)
+                        && self.layout.parent(row).and_then(|g| self.layout.parent(g)) == Some(k)
+                        && let Some(offset) = commands[index + 1..end.min(commands.len())]
+                            .iter()
+                            .position(|d| {
+                                let child = &self.nodes[&d.node.1];
+                                child.z_index > 0
+                                    && child.positioned_paint
+                                    && self.layout.parent(d.node.1) == Some(id)
+                            })
+                    {
+                        return index + 1 + offset;
+                    }
+                    return end;
                 }
                 if ancestor.transformed
                     || ancestor.z_index != 0

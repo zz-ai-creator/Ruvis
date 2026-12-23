@@ -2243,6 +2243,7 @@ impl Scene {
         };
         // Preserve allocation-free traversal for the default stacking order.
         let count = self.layout.child_count(key);
+        let paint_start = self.list.len();
         let start = self.navigation.len();
         let mut ranges = Vec::new();
         let order = (self.nodes[&key].ordered_children != 0 && count > 1).then(|| {
@@ -2277,6 +2278,7 @@ impl Scene {
                 }
             }
         }
+        self.stack_table_row(key, paint_start);
         // A stacking change must not move the next Tab stop. Preserve each
         // child's own filtered navigation sequence, including zero-area nodes.
         if order.is_some() {
