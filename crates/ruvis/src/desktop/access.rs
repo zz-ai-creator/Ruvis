@@ -9,24 +9,34 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     let mut indices = std::collections::HashMap::<_, usize>::new();
     #[cfg(feature = "text-input")]
     let mut runs = Vec::new();
-    for d in scene.display_list() {
-        if d.node == scene.root() || !scene.in_scope(d.node) || scene.accessibility_hidden(d.node) {
+    for h in scene.semantic_order() {
+        if h == scene.root() || !scene.in_scope(h) || scene.accessibility_hidden(h) {
             continue;
         }
         let mut push = |mut n: Node| {
-            let [x0, y0, x1, y1] = d.clip.edges().map(f64::from);
-            n.set_bounds(Rect { x0, y0, x1, y1 });
-            let key = d.node.access_id();
-            if let Some(i) = scene.semantic_parent(d.node).and_then(|p| indices.get(&p)) {
+            if let Ok(Some(clip)) = scene.clip_bounds(h) {
+                let [x0, y0, x1, y1] = clip.edges().map(f64::from);
+                n.set_bounds(Rect { x0, y0, x1, y1 });
+            } else if let Ok(Some([x, y, w, height])) = scene.scroll_layout_bounds(h) {
+                let scale = scene.scale_factor() as f64;
+                n.set_bounds(Rect {
+                    x0: x as f64 * scale,
+                    y0: y as f64 * scale,
+                    x1: (x + w) as f64 * scale,
+                    y1: (y + height) as f64 * scale,
+                });
+            }
+            let key = h.access_id();
+            if let Some(i) = scene.semantic_parent(h).and_then(|p| indices.get(&p)) {
                 nodes[*i].1.push_child(key)
             } else {
                 root.push_child(key)
             }
-            indices.insert(d.node, nodes.len());
+            indices.insert(h, nodes.len());
             nodes.push((key, n));
         };
-        let Some((label, role)) = scene.semantics(d.node) else {
-            if let Some(text) = scene.static_text_leaf(d.node) {
+        let Some((label, role)) = scene.semantics(h) else {
+            if let Some(text) = scene.static_text_leaf(h) {
                 let mut n = Node::new(accesskit::Role::Label);
                 n.set_value(text);
                 push(n);
@@ -63,11 +73,11 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Alert => accesskit::Role::Alert,
             Role::Image => accesskit::Role::Image,
             #[cfg(feature = "text-input")]
-            Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_multiline()) => {
+            Role::TextInput if scene.editor(h).is_some_and(|e| e.is_multiline()) => {
                 accesskit::Role::MultilineTextInput
             }
             #[cfg(feature = "text-input")]
-            Role::TextInput if scene.editor(d.node).is_some_and(|e| e.is_password()) => {
+            Role::TextInput if scene.editor(h).is_some_and(|e| e.is_password()) => {
                 accesskit::Role::PasswordInput
             }
             Role::TextInput => accesskit::Role::TextInput,
@@ -82,7 +92,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Row(_) => accesskit::Role::Row,
             Role::Cell(_)
                 if scene
-                    .semantic_parent(d.node)
+                    .semantic_parent(h)
                     .and_then(|r| scene.semantic_parent(r))
                     .and_then(|p| scene.semantics(p))
                     .is_some_and(|(_, v)| matches!(v, Role::Grid(_))) =>
@@ -120,9 +130,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::GridCell(range) | Role::GridColumnHeader(range) => cell_position(&mut n, range),
             _ => {}
         }
-        if matches!(role, Role::Dialog | Role::AlertDialog)
-            && scene.aria_modal(d.node) == Some(true)
-        {
+        if matches!(role, Role::Dialog | Role::AlertDialog) && scene.aria_modal(h) == Some(true) {
             n.set_modal();
         }
         if *role == Role::Alert {
@@ -131,7 +139,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Role::Heading(level) = role {
             n.set_level((*level).into());
         }
-        if let Some(v) = scene.spin_value(d.node) {
+        if let Some(v) = scene.spin_value(h) {
             if let Some(min) = v.min {
                 n.set_min_numeric_value(min);
             }
@@ -142,7 +150,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 n.set_numeric_value(now);
             }
         }
-        if let Some(v) = scene.slider(d.node) {
+        if let Some(v) = scene.slider(h) {
             n.set_min_numeric_value(v.min);
             n.set_max_numeric_value(v.max);
             n.set_numeric_value(v.now);
@@ -156,7 +164,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
         }
         if let Role::ProgressBar = role
-            && let Some((value, max)) = scene.progress(d.node)
+            && let Some((value, max)) = scene.progress(h)
         {
             n.set_min_numeric_value(0.);
             n.set_max_numeric_value(max);
@@ -166,7 +174,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         // AccessKit expresses a toggle button as a button with a toggled state.
         if matches!(role, Role::Button)
-            && let Some(value) = scene.aria_pressed(d.node)
+            && let Some(value) = scene.aria_pressed(h)
         {
             n.set_toggled(value.into());
         }
@@ -179,7 +187,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if matches!(
             role,
             Role::Separator | Role::Toolbar | Role::TabList | Role::RadioGroup
-        ) && let Some(vertical) = scene.orientation_vertical(d.node)
+        ) && let Some(vertical) = scene.orientation_vertical(h)
         {
             n.set_orientation(if vertical {
                 accesskit::Orientation::Vertical
@@ -188,7 +196,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             });
         }
         // AccessKit has no explicit unsorted value. Each update builds a fresh node.
-        match scene.aria_sort(d.node) {
+        match scene.aria_sort(h) {
             Some(AriaSort::Ascending) => n.set_sort_direction(accesskit::SortDirection::Ascending),
             Some(AriaSort::Descending) => {
                 n.set_sort_direction(accesskit::SortDirection::Descending)
@@ -196,25 +204,25 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Some(AriaSort::Other) => n.set_sort_direction(accesskit::SortDirection::Other),
             Some(AriaSort::None) | None => {}
         }
-        if let Some(selected) = scene.aria_selected(d.node) {
+        if let Some(selected) = scene.aria_selected(h) {
             n.set_selected(selected);
         }
-        if scene.aria_multiselectable(d.node) == Some(true) {
+        if scene.aria_multiselectable(h) == Some(true) {
             n.set_multiselectable();
         }
-        if scene.busy(d.node) == Some(true) {
+        if scene.busy(h) == Some(true) {
             n.set_busy();
         }
-        if let Some(v) = scene.expanded(d.node) {
+        if let Some(v) = scene.expanded(h) {
             n.set_expanded(v);
         }
-        if scene.required(d.node) {
+        if scene.required(h) {
             n.set_required();
         }
-        if let Some(text) = scene.accessible_description(d.node) {
+        if let Some(text) = scene.accessible_description(h) {
             n.set_description(text);
         }
-        if let Some(mode) = scene.aria_autocomplete(d.node) {
+        if let Some(mode) = scene.aria_autocomplete(h) {
             use crate::ui::AriaAutoComplete as Mode;
             match mode {
                 Mode::None => {}
@@ -225,10 +233,10 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         }
         if matches!(role, Role::Select(_) | Role::EditableComboBox) {
             n.set_has_popup(accesskit::HasPopup::Listbox);
-        } else if scene.has_popup(d.node) {
+        } else if scene.has_popup(h) {
             n.set_has_popup(accesskit::HasPopup::Menu);
         }
-        if let Some(target) = scene.controls(d.node)
+        if let Some(target) = scene.controls(h)
             && !scene.accessibility_hidden(target)
             && scene.in_scope(target)
             && scene.semantics(target).is_some()
@@ -247,7 +255,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if !label.trim().is_empty() {
             n.set_label(label);
         }
-        if let Some(current) = scene.aria_current(d.node) {
+        if let Some(current) = scene.aria_current(h) {
             use crate::ui::AriaCurrent;
             n.set_aria_current(match current {
                 AriaCurrent::Page => accesskit::AriaCurrent::Page,
@@ -259,7 +267,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 AriaCurrent::False => accesskit::AriaCurrent::False,
             });
         }
-        if scene.grid(d.node).is_some() && !scene.control_state(d.node).is_ok_and(|s| s.disabled) {
+        if scene.grid(h).is_some() && !scene.control_state(h).is_ok_and(|s| s.disabled) {
             for a in [
                 Action::ScrollDown,
                 Action::ScrollUp,
@@ -270,24 +278,25 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
         }
         #[cfg(feature = "text-input")]
-        if let Some(e) = scene.editor(d.node) {
+        if let Some(e) = scene.editor(h) {
             if !e.is_password()
                 && !e.is_read_only()
                 && !e.composing()
-                && scene.control_state(d.node).is_ok_and(|s| !s.disabled)
+                && scene.control_state(h).is_ok_and(|s| !s.disabled)
             {
                 n.add_action(Action::SetValue);
             }
             if !e.is_password()
                 && !e.composing()
-                && let Some((children, range)) = text_runs(scene, d.node, e, d.clip.edges())
+                && let Ok(Some(clip)) = scene.clip_bounds(h)
+                && let Some((children, range)) = text_runs(scene, h, e, clip.edges())
             {
                 for (id, run) in children {
                     n.push_child(id);
                     runs.push((id, run));
                 }
                 n.set_text_selection(range);
-                if !scene.control_state(d.node).is_ok_and(|s| s.disabled) {
+                if !scene.control_state(h).is_ok_and(|s| s.disabled) {
                     n.add_action(Action::SetTextSelection);
                 }
             }
@@ -298,25 +307,25 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 n.set_read_only();
             }
         }
-        if scene.is_invalid(d.node) {
+        if scene.is_invalid(h) {
             n.set_invalid(accesskit::Invalid::True);
         }
-        if let Some(value) = scene.accessible_value(d.node) {
+        if let Some(value) = scene.accessible_value(h) {
             n.set_value(value);
         }
-        if scene.accessible_disabled(d.node) {
+        if scene.accessible_disabled(h) {
             n.set_disabled();
         }
-        if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
-            if scene.focus_role(d.node) && scene.focusable_disabled(d.node) {
+        if scene.control_state(h).is_ok_and(|s| s.disabled) {
+            if scene.focus_role(h) && scene.focusable_disabled(h) {
                 n.add_action(Action::Focus);
             }
         } else {
-            if scene.focus_role(d.node) {
+            if scene.focus_role(h) {
                 n.add_action(Action::Focus);
             }
             if matches!(role, Role::Slider) {
-                if scene.has_slider_request(d.node) {
+                if scene.has_slider_request(h) {
                     for a in [Action::Increment, Action::Decrement, Action::SetValue] {
                         n.add_action(a);
                     }
@@ -1214,6 +1223,56 @@ mod tests {
         s.dismiss();
         assert_eq!(s.controls(owner), None);
         assert_eq!(s.active_descendant(owner), None);
+    }
+
+    #[test]
+    fn zero_height_cell_keeps_semantics_without_paint_or_hit_area() {
+        use crate::ui::taffy::prelude::*;
+        let mut s = Scene::new(240, 100, 1.).unwrap();
+        let row = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(row, "File", Role::Row(0)).unwrap();
+        let style = Style {
+            size: Size {
+                width: length(44.),
+                height: length(0.),
+            },
+            flex_shrink: 0.,
+            ..Default::default()
+        };
+        let h = s.append(row, style.clone(), Visual::Empty).unwrap();
+        s.control(
+            h,
+            "",
+            Role::GridCell(crate::ui::GridRange {
+                start: [0, 0],
+                end: [1, 1],
+            }),
+        )
+        .unwrap();
+        s.set_aria_selected(h, Some(false)).unwrap();
+        s.render().unwrap();
+        assert!(!s.display_list().iter().any(|d| d.node == h));
+        assert_ne!(s.hit_test(1, 0), Some(h));
+        let ax = tree(&s, "Grid");
+        let n = &ax
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(n.is_selected(), Some(false));
+        let bounds = n.bounds().unwrap();
+        assert_eq!((bounds.width(), bounds.height()), (44., 0.));
+        s.apply(vec![crate::ui::Change::Layout(
+            h,
+            Box::new(Style {
+                display: Display::None,
+                ..style
+            }),
+        )])
+        .unwrap();
+        s.render().unwrap();
+        assert!(!s.semantic_order().any(|v| v == h));
     }
 
     #[test]

@@ -1643,6 +1643,25 @@ impl Scene {
             + self.software.bytes()
             + self.nodes.values().map(Node::layer_bytes).sum::<usize>()
     }
+    /// Mounted views in navigation order, including empty structural grid
+    /// cells with a layout box. Unlike the display list this is not a hit
+    /// target list. Consumers still apply accessibility hiding and scope.
+    pub fn semantic_order(&self) -> impl Iterator<Item = Handle> + '_ {
+        self.navigation.iter().copied().filter(|&h| {
+            let Some(n) = self.nodes.get(&h.1) else {
+                return false;
+            };
+            n.draw.is_some()
+                || (n.has_layout_box
+                    && (n.layout_bounds[2] == 0. || n.layout_bounds[3] == 0.)
+                    && matches!(
+                        self.semantics(h),
+                        Some((_, Role::GridCell(_) | Role::GridColumnHeader(_)))
+                    )
+                    && !self.hidden(h)
+                    && self.scroll_layout_bounds(h).ok().flatten().is_some())
+        })
+    }
     /// Last display list, including transparent containers.
     pub fn display_list(&self) -> &[Draw] {
         &self.list
