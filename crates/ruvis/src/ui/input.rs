@@ -220,6 +220,10 @@ pub(super) struct Interaction {
     tab_exit: Option<bool>,
     tab_origin: Option<Handle>,
     pointer: Option<(i32, i32)>,
+    pub(super) retain_hover: bool,
+    pub(super) frozen_hover: Option<Option<Handle>>,
+    translating: Vec<Handle>,
+    previous_hit: Option<Handle>,
     pub(super) native_hover: Option<Handle>,
     pub(super) native_controls: std::collections::HashSet<Handle>,
     pressed_node: Option<Handle>,
@@ -419,6 +423,7 @@ impl Scene {
         if !changed {
             return Ok(());
         }
+        self.input.reset_hover();
         if inert {
             if self.focused().is_some_and(|v| self.inert_subtree(v)) {
                 self.focus_control(None);
@@ -1060,6 +1065,7 @@ impl Scene {
         self.check(h)?;
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.pointer_excluded == enabled {
+            self.input.reset_hover();
             n.pointer_excluded = !enabled;
             self.sync_native_hover();
         }
@@ -1208,6 +1214,7 @@ impl Scene {
         }
     }
     pub(super) fn forget(&mut self, h: Handle) {
+        self.input.reset_hover();
         if self.input.pressed_node == Some(h) {
             self.input.pressed_node = None;
         }
@@ -1293,6 +1300,7 @@ impl Scene {
         )
     }
     fn update_pointer(&mut self, position: Option<(i32, i32)>) {
+        self.input.reset_hover();
         if self.input.pointer != position {
             self.input.pointer = position;
             self.sync_native_hover();
@@ -1341,6 +1349,53 @@ impl Scene {
     pub fn hovered_node(&self) -> Option<Handle> {
         let (x, y) = self.input.pointer?;
         self.hit_where(x, y, |h| self.in_scope(h) && !self.hidden(h))
+    }
+    /// Opt in to retaining style hover across translation animation samples.
+    /// Raw hit tests and pointer event routing always use current geometry.
+    pub fn set_retained_hover(&mut self, enabled: bool) {
+        if self.input.retain_hover != enabled {
+            self.input.reset_hover();
+            self.input.retain_hover = enabled;
+        }
+    }
+    /// Style target until pointer input, scrolling or layout changes.
+    pub fn retained_hovered_node(&self) -> Option<Handle> {
+        self.input
+            .frozen_hover
+            .unwrap_or_else(|| self.hovered_node())
+    }
+    pub(super) fn sample_hover(&mut self, owner: Handle) {
+        if self.input.translating.is_empty() {
+            self.input.previous_hit = self.hovered_node();
+        }
+        if !self.input.translating.contains(&owner) {
+            self.input.translating.push(owner);
+        }
+    }
+    pub(super) fn finish_hover(&mut self) {
+        if self.input.translating.is_empty() {
+            return;
+        }
+        let old = self.input.previous_hit.take();
+        let new = self.hovered_node();
+        if old != new {
+            let affected = [old, new].into_iter().flatten().any(|h| {
+                let mut node = Some(h.1);
+                while let Some(k) = node {
+                    if self.input.translating.contains(&Handle(self.id, k)) {
+                        return true;
+                    }
+                    node = self.layout.parent(k);
+                }
+                false
+            });
+            if affected {
+                self.input.frozen_hover.get_or_insert(old);
+            } else {
+                self.input.frozen_hover = None;
+            }
+        }
+        self.input.translating.clear();
     }
     /// Original box under the primary press, independent of hover and capture.
     pub fn pressed_node(&self) -> Option<Handle> {
@@ -1807,4 +1862,15 @@ pub struct ActivationModifiers {
     pub alt: bool,
     /// Windows or Command.
     pub meta: bool,
+}
+
+impl Interaction {
+    pub(super) fn reset_hover(&mut self) {
+        self.frozen_hover = None;
+        self.translating.clear();
+        self.previous_hit = None;
+    }
+    pub(super) fn tracks_hover(&self) -> bool {
+        self.retain_hover && self.pointer.is_some()
+    }
 }

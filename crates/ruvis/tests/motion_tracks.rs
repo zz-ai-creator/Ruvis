@@ -1070,3 +1070,72 @@ fn transform_separates_opaque_backing_before_the_moving_child() {
     assert!(s.cancel_motion(id, MotionCancel::Restore));
     assert_eq!(lcd(&mut s), [false, false]);
 }
+#[test]
+fn retained_hover_distinguishes_motion_and_stationary_pointer_input() {
+    for enabled in [false, true] {
+        let (mut s, h, t) = fixture();
+        s.set_retained_hover(enabled);
+        s.play_motion(
+            h,
+            &[track(P::Translate, x(-80.), x(0.)), fade()],
+            timing(100),
+        )
+        .unwrap();
+        at(&mut s, t, 0);
+        s.pointer_move(10, 10);
+        let old = s.hovered_node();
+        assert_ne!(old, Some(h));
+        at(&mut s, t, 100);
+        assert_eq!(s.hovered_node(), Some(h));
+        assert_eq!(
+            s.retained_hovered_node(),
+            if enabled { old } else { Some(h) }
+        );
+        s.pointer_move(10, 10);
+        assert_eq!(s.retained_hovered_node(), Some(h));
+    }
+}
+
+#[test]
+fn retained_hover_yields_to_input_and_layout() {
+    for action in 0..6 {
+        let (mut s, h, t) = fixture();
+        s.set_retained_hover(true);
+        s.play_motion(h, &[track(P::Translate, x(-80.), x(0.))], timing(100))
+            .unwrap();
+        at(&mut s, t, 0);
+        s.pointer_move(10, 10);
+        at(&mut s, t, 100);
+        assert_ne!(s.retained_hovered_node(), Some(h));
+        match action {
+            0 => {
+                s.dispatch(Input::Down(10, 10));
+            }
+            1 => {
+                s.wheel_xy(10, 10, 0., 1.);
+            }
+            2 => {
+                s.apply(vec![Change::Layout(
+                    h,
+                    Box::new(Style {
+                        size: Size {
+                            width: length(50.),
+                            height: length(25.),
+                        },
+                        ..Default::default()
+                    }),
+                )])
+                .unwrap();
+                s.render().unwrap();
+            }
+            3 => s.set_retained_hover(false),
+            4 => s.pointer_leave(),
+            _ => {
+                s.remove(h).unwrap();
+                s.render().unwrap();
+            }
+        }
+        assert_eq!(s.retained_hovered_node(), s.hovered_node());
+        assert_eq!(s.hovered_node() == Some(h), action < 4);
+    }
+}

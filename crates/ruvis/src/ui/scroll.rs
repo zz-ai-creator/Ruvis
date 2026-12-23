@@ -520,6 +520,7 @@ impl Scene {
     }
     /// Route horizontal and vertical movement independently up the ancestor chain.
     pub fn wheel_xy(&mut self, x: i32, y: i32, mut dx: f64, mut dy: f64) -> bool {
+        self.input.reset_hover();
         let mut moved = false;
         let mut target = self
             .list

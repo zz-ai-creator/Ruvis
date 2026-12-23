@@ -1821,6 +1821,11 @@ impl Scene {
         let draw = draw.filter(|_| visible);
         let focused = self.focused() == Some(Handle(self.id, key));
         let n = self.nodes.get_mut(&key).unwrap();
+        if self.input.retain_hover
+            && (n.visible != visible || n.layout_bounds != [x, y, l.size.width, l.size.height])
+        {
+            self.input.reset_hover();
+        }
         n.visible = visible;
         #[cfg(feature = "text-input")]
         if let Some(e) = &mut n.editor {
@@ -2552,6 +2557,7 @@ impl Scene {
                 stats.popup_time += t.elapsed();
             }
             let phase = self.render_timing.then(std::time::Instant::now);
+            self.finish_hover();
             self.reconcile();
             self.refresh_edge_selection();
             if let Some(t) = phase {

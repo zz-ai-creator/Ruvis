@@ -473,6 +473,21 @@ impl MotionTiming {
             .saturating_add((d as f64 * self.iterations.fract()).round() as i128)
     }
 }
+impl MotionTrack {
+    fn translation_only(&self) -> bool {
+        match self.property {
+            P::Translate => true,
+            P::Transform => self.frames.iter().all(|key| match &key.value {
+                V::Transform(ops) => {
+                    !ops.is_empty() && ops.iter().all(|op| matches!(op, Op::Translate(_)))
+                }
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+}
+
 impl Player {
     fn position(&self, now: Instant) -> (Duration, MotionPhase, f64) {
         let elapsed = clock::since(self.paused.unwrap_or(now), self.start);
@@ -921,6 +936,28 @@ impl Scene {
         }
         owners.sort_unstable_by_key(|h| self.motions.owners[h][0]);
         for h in owners {
+            if self.input.tracks_hover() {
+                let mut translating = false;
+                'jobs: for id in &self.motions.owners[&h] {
+                    let job = &self.motions.jobs[id];
+                    if job.due.is_none() || job.last >= now {
+                        continue;
+                    }
+                    for track in &job.tracks {
+                        if track.translation_only() {
+                            translating = true;
+                        } else if geom(track.property) {
+                            // Rotation and scale can change hit regions independently.
+                            self.input.reset_hover();
+                            translating = false;
+                            break 'jobs;
+                        }
+                    }
+                }
+                if translating {
+                    self.sample_hover(h);
+                }
+            }
             self.compose_motion(h, now, true);
         }
         n
