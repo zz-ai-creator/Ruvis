@@ -1207,3 +1207,66 @@ fn losing_translation_end_does_not_release_held_hover() {
     s.render().unwrap();
     assert_eq!(s.retained_hovered_node(), Some(h));
 }
+
+#[test]
+fn translation_preserves_layout_focus_but_not_hits() {
+    for enabled in [false, true] {
+        let (mut s, h, t) = fixture();
+        s.set_scroll_navigation(enabled);
+        s.render().unwrap();
+        s.dispatch(Input::Focus(h));
+        s.play_motion(h, &[track(P::Translate, x(0.), x(-100.))], timing(100))
+            .unwrap();
+        at(&mut s, t, 100);
+        assert_eq!(s.bounds(h).unwrap(), None);
+        assert_ne!(s.hit_test(10, 10), Some(h));
+        assert_eq!(s.focused(), enabled.then_some(h));
+        s.set_visibility(h, Some(false)).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.focused(), None);
+    }
+}
+
+#[test]
+fn translated_parent_retains_only_pre_transform_clip_candidates() {
+    let (mut s, parent, t) = fixture();
+    s.set_scroll_navigation(true);
+    let button = |s: &mut Scene, left| {
+        let h = s
+            .append(
+                parent,
+                Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: length(left),
+                        right: auto(),
+                        top: auto(),
+                        bottom: auto(),
+                    },
+                    size: Size {
+                        width: length(10.),
+                        height: length(10.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        s.control(h, "Child", Role::Button).unwrap();
+        h
+    };
+    let child = button(&mut s, 0.);
+    let outside = button(&mut s, 240.);
+    s.render().unwrap();
+    s.dispatch(Input::Focus(child));
+    assert_eq!(s.focused(), Some(child));
+    s.play_motion(parent, &[track(P::Translate, x(0.), x(-60.))], timing(100))
+        .unwrap();
+    at(&mut s, t, 100);
+    assert_eq!(s.focused(), Some(child));
+    assert!(s.bounds(child).unwrap().is_none());
+    s.dispatch(Input::Focus(outside));
+    assert_ne!(s.focused(), Some(outside));
+    s.set_inert(parent, true).unwrap();
+    assert_ne!(s.focused(), Some(child));
+}

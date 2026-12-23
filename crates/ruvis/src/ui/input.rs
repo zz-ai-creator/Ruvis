@@ -1604,7 +1604,8 @@ impl Scene {
         action
     }
     /// Include mounted descendants of scroll areas in keyboard navigation
-    /// when clipped. Hosts can reveal newly focused controls after layout.
+    /// when clipped, and preserve targets clipped only by an invertible transform.
+    /// Hosts can reveal newly focused controls after layout.
     /// Does not change hit testing or scroll on manual viewport changes.
     pub fn set_scroll_navigation(&mut self, enabled: bool) {
         if self.scroll_navigation != enabled {

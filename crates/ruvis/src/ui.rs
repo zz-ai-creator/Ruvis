@@ -1674,8 +1674,9 @@ impl Scene {
         y: f32,
         parent: Option<Rect>,
         grid: [f32; 2],
-        in_scroll: bool,
+        navigation: Option<(bool, Option<Rect>)>,
     ) -> bool {
+        let (in_scroll, layout_clip) = navigation.unwrap_or((false, parent));
         if self.render_timing {
             self.visited += 1;
         }
@@ -1994,76 +1995,103 @@ impl Scene {
             }
             n.draw = draw;
         }
+        // A translated layer can leave the viewport while its layout and
+        // keyboard targets remain in place. Never expose this clip to hits.
+        let layout_draw = if self.scroll_navigation && transformed && inverse.is_some() {
+            bounds.and_then(|bounds| {
+                Some(Draw {
+                    node: Handle(self.id, key),
+                    bounds,
+                    clip: layout_clip?.intersection(bounds)?,
+                })
+            })
+        } else {
+            None
+        };
         if let Some(d) = draw {
             self.list.push(d);
             self.navigation.push(d.node);
         } else if visible
             && !transparent
             && inverse.is_some()
-            && (in_scroll || (parent.is_some() && (l.size.width == 0. || l.size.height == 0.)))
+            && (in_scroll
+                || layout_draw.is_some()
+                || (parent.is_some() && (l.size.width == 0. || l.size.height == 0.)))
             && self.layout.style(key).unwrap().display != taffy::Display::None
         {
             self.navigation.push(Handle(self.id, key));
         }
         // Reserve the same gutter for child paint and hit testing as for layout.
         let axes = self.nodes[&key].visible_axes;
-        let child_clip = if transparent {
-            parent
-        } else if axes != [false; 2]
-            && inverse.is_some()
-            && self.nodes[&key].clip_radius == 0.
-            && !self.nodes[&key].clip_children
-            && self.layout.style(key).unwrap().display != taffy::Display::None
-        {
-            parent.and_then(|parent| {
-                let [a, b, c, d] = parent.edges();
-                if axes == [true, true] {
-                    return Some(parent);
-                }
-                let gutter = l.scrollbar_size;
-                let border = l.border;
-                let (left, right) =
-                    horizontal_edges(x + border.left, l.size.width - border.left - border.right);
-                let (top, bottom) = edges(
-                    y + border.top,
-                    l.size.height - border.top - border.bottom,
-                    snap_origin[1],
-                );
-                let [l, t, r, bottom] =
-                    composition::mapped(world, Rect::new(left, top, right, bottom)?)?.edges();
-                let x = if axes[0] {
-                    (a, c)
-                } else {
-                    (l, r.saturating_sub((gutter.width * s).round() as i32))
-                };
-                let y = if axes[1] {
-                    (b, d)
-                } else {
-                    (t, bottom.saturating_sub((gutter.height * s).round() as i32))
-                };
-                Rect::new(x.0, y.0, x.1, y.1)?.intersection(parent)
-            })
+        let clip_children = |parent: Option<Rect>,
+                             world: Transform,
+                             geometry_draw: Option<Draw>| {
+            if transparent {
+                parent
+            } else if axes != [false; 2]
+                && inverse.is_some()
+                && self.nodes[&key].clip_radius == 0.
+                && !self.nodes[&key].clip_children
+                && self.layout.style(key).unwrap().display != taffy::Display::None
+            {
+                parent.and_then(|parent| {
+                    let [a, b, c, d] = parent.edges();
+                    if axes == [true, true] {
+                        return Some(parent);
+                    }
+                    let gutter = l.scrollbar_size;
+                    let border = l.border;
+                    let (left, right) = horizontal_edges(
+                        x + border.left,
+                        l.size.width - border.left - border.right,
+                    );
+                    let (top, bottom) = edges(
+                        y + border.top,
+                        l.size.height - border.top - border.bottom,
+                        snap_origin[1],
+                    );
+                    let [l, t, r, bottom] =
+                        composition::mapped(world, Rect::new(left, top, right, bottom)?)?.edges();
+                    let x = if axes[0] {
+                        (a, c)
+                    } else {
+                        (l, r.saturating_sub((gutter.width * s).round() as i32))
+                    };
+                    let y = if axes[1] {
+                        (b, d)
+                    } else {
+                        (t, bottom.saturating_sub((gutter.height * s).round() as i32))
+                    };
+                    Rect::new(x.0, y.0, x.1, y.1)?.intersection(parent)
+                })
+            } else {
+                geometry_draw.and_then(|d| {
+                    let gutter = l.scrollbar_size;
+                    if gutter.width == 0.
+                        && gutter.height == 0.
+                        && !self.scrolls.contains_key(&d.node)
+                        && self.layout.style(key).unwrap().overflow == taffy::Point::default()
+                    {
+                        return Some(d.clip);
+                    }
+                    let b = l.border;
+                    let w = l.size.width - b.left - b.right - gutter.width;
+                    let h = l.size.height - b.top - b.bottom - gutter.height;
+                    if w <= 0. || h <= 0. {
+                        return None;
+                    }
+                    let (left, right) = horizontal_edges(x + b.left, w);
+                    let (top, bottom) = edges(y + b.top, h, snap_origin[1]);
+                    composition::mapped(world, Rect::new(left, top, right, bottom)?)?
+                        .intersection(d.clip)
+                })
+            }
+        };
+        let child_clip = clip_children(parent, world, geometry_draw);
+        let navigation_clip = if self.scroll_navigation && transformed {
+            clip_children(layout_clip, Transform::identity(), layout_draw)
         } else {
-            geometry_draw.and_then(|d| {
-                let gutter = l.scrollbar_size;
-                if gutter.width == 0.
-                    && gutter.height == 0.
-                    && !self.scrolls.contains_key(&d.node)
-                    && self.layout.style(key).unwrap().overflow == taffy::Point::default()
-                {
-                    return Some(d.clip);
-                }
-                let b = l.border;
-                let w = l.size.width - b.left - b.right - gutter.width;
-                let h = l.size.height - b.top - b.bottom - gutter.height;
-                if w <= 0. || h <= 0. {
-                    return None;
-                }
-                let (left, right) = horizontal_edges(x + b.left, w);
-                let (top, bottom) = edges(y + b.top, h, snap_origin[1]);
-                composition::mapped(world, Rect::new(left, top, right, bottom)?)?
-                    .intersection(d.clip)
-            })
+            child_clip
         };
         use taffy::TraversePartialTree;
         // First exit always walks descendants to retire old clips, layers
@@ -2171,7 +2199,14 @@ impl Scene {
             );
             if !overlays.contains(&child) && !self.top_layers.contains(&Handle(self.id, child)) {
                 let before = self.navigation.len();
-                clipped &= self.collect(child, x, y, child_clip, snap_origin, in_scroll);
+                clipped &= self.collect(
+                    child,
+                    x,
+                    y,
+                    child_clip,
+                    snap_origin,
+                    Some((in_scroll, navigation_clip)),
+                );
                 if order.is_some() {
                     ranges[source] = before..self.navigation.len();
                 }
@@ -2209,7 +2244,7 @@ impl Scene {
                         None
                     },
                     [0.; 2],
-                    false,
+                    None,
                 );
                 continue;
             }
@@ -2219,7 +2254,7 @@ impl Scene {
                 y,
                 Rect::new(0, 0, self.width as i32, self.height as i32),
                 [0.; 2],
-                false,
+                None,
             );
         }
         let node = self.nodes.get_mut(&key).unwrap();
@@ -2518,7 +2553,7 @@ impl Scene {
                     0.,
                     Rect::new(0, 0, self.width as i32, self.height as i32),
                     [0.; 2],
-                    false,
+                    None,
                 );
                 self.damage.motion = motion;
                 if let Some(t) = phase {
