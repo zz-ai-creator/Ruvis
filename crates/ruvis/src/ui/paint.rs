@@ -1529,12 +1529,10 @@ impl Fonts {
             }
             Visual::Text(_, _, _, ink) => {
                 let [left, top, _] = node.text_insets.map(|v| (v * scale).round());
-                if let Some((image, [w, h])) = node.prefix.as_deref()
-                    && let Some(flow) = &node.flow
-                {
+                if let Some((image, [w, h])) = node.prefix.as_deref() {
                     let [iw, ih] = image.intrinsic_size();
                     let tr = Transform::from_scale(w * scale / iw, h * scale / ih)
-                        .post_translate(left, top + ((flow.first - h) * scale).round());
+                        .post_translate(left, top);
                     match image.0.as_ref() {
                         Source::Bitmap(data) => layer.draw_pixmap(
                             0,

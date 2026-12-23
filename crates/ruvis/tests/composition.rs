@@ -3351,8 +3351,8 @@ fn inline_prefix_wraps_and_clears_without_new_boxes() {
             .unwrap();
         let m = s.text_metrics(h, None).unwrap();
         assert!((m.width - orig.width - 16.).abs() < 0.01);
-        assert!(m.baseline >= 16.);
-        assert!(s.text_metrics(h, Some(orig.width + 2.)).unwrap().height >= 40.);
+        assert_eq!(m.baseline, orig.baseline);
+        assert!(s.text_metrics(h, Some(orig.width + 2.)).unwrap().height == 36.);
         s.render().unwrap();
         assert_eq!(s.snapshot().unwrap().views.len(), count);
         assert_eq!(
@@ -3396,7 +3396,8 @@ fn inline_prefix_normal_keeps_long_first_word_whole() {
     s.set_inline_prefix(h, Some(image), [16., 16.]).unwrap();
     let m = s.text_metrics(h, Some(48.)).unwrap();
     assert_eq!(m.width, width);
-    assert!(m.height >= 40. && m.height < 60.);
+    assert_eq!(m.height, 36.);
+    assert_eq!(m.baseline, s.text_metrics(h, None).unwrap().baseline + 16.);
     s.render().unwrap();
     assert!(
         s.pixels()[..120 * 18]

@@ -192,7 +192,12 @@ impl Flow {
     pub(super) fn prefixed(n: &Node, fonts: &mut paint::Fonts, width: Option<f32>) -> Self {
         let mut f = Self {
             width: width.unwrap_or(1_000_000.),
-            exclusions: vec![],
+            exclusions: vec![Exclusion {
+                left: true,
+                edge: n.prefix.as_ref().unwrap().1[0],
+                top: 0.,
+                bottom: n.prefix.as_ref().unwrap().1[1],
+            }],
             inline_style: None,
             text: String::new(),
             runs: vec![],
@@ -311,9 +316,9 @@ impl Flow {
         for paragraph in text.split('\n') {
             let mut rest = paragraph;
             'lines: loop {
-                let prefix = if y == 0. { pw } else { 0. };
-                let (mut left, right, next) = self.interval(y, height);
-                left += prefix;
+                let prefix = if y < ph { pw } else { 0. };
+                let (left, right, next) = self.interval(y, height);
+
                 if right <= left && next.is_finite() {
                     y = next;
                     continue;
@@ -351,22 +356,12 @@ impl Flow {
                         .filter(|&n| n > start)
                         .unwrap_or(rest.len());
                     let part = rest[start..end].trim_matches([' ', '\t']);
-                    if prefix > 0. {
-                        let extra = (ph - run.line_y).max(0.);
-                        self.first = run.line_y + extra;
-                        if style.wrap
-                            && !rest.is_empty()
-                            && (run.line_w > right - left || right <= left)
-                        {
-                            y = extra + run.line_height;
-                            continue 'lines;
-                        }
-                        y += extra;
+                    if prefix > 0. && style.wrap && !rest.is_empty() && run.line_w > right - left {
+                        y = ph;
+                        continue 'lines;
                     }
                     if self.offsets.is_empty() {
-                        if pw == 0. {
-                            self.first = y + run.line_y;
-                        }
+                        self.first = y + run.line_y;
                     } else {
                         self.text.push('\n');
                         if let Some(r) = node.runs.first() {
@@ -431,11 +426,11 @@ impl Flow {
                 }
             }
         }
-        self.height = y;
+        self.height = y.max(ph);
     }
 }
 impl Scene {
-    /// Place an atomic image before the first text run, aligned at its bottom to the baseline.
+    /// Place an atomic image before the first text run, floating at the top left.
     /// Size is in logical pixels. Passing None clears the prefix.
     pub fn set_inline_prefix(
         &mut self,
