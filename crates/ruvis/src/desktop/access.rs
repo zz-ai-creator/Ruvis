@@ -14,7 +14,12 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             continue;
         }
         let mut push = |mut n: Node| {
-            if let Ok(Some(clip)) = scene.clip_bounds(h) {
+            if let Some(clip) = scene
+                .clip_bounds(h)
+                .ok()
+                .flatten()
+                .or_else(|| scene.semantic_bounds(h).ok().flatten())
+            {
                 let [x0, y0, x1, y1] = clip.edges().map(f64::from);
                 n.set_bounds(Rect { x0, y0, x1, y1 });
             } else if let Ok(Some([x, y, w, height])) = scene.scroll_layout_bounds(h) {
@@ -1268,6 +1273,59 @@ mod tests {
         assert_eq!(read(&s), [Some(false), Some(false)]);
         s.control(list, "", Role::List).unwrap();
         assert_eq!(read(&s), [Some(false), None]);
+    }
+
+    #[test]
+    fn visible_overflow_keeps_translated_semantic_parent_only() {
+        use crate::ui::Affine;
+        for k in [1, 2] {
+            let mut s = Scene::new(90 * k, 64 * k, k as f32).unwrap();
+            let strip = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            s.control(strip, "Periods", Role::Group).unwrap();
+            s.set_overflow_visible(strip, true, true).unwrap();
+            let mut cards = Vec::new();
+            for (i, label) in ["Morning", "Noon", "Evening"].iter().enumerate() {
+                let mut style = box_style();
+                style.inset.left = length(90. * i as f32);
+                let card = s.append(strip, style, Visual::Empty).unwrap();
+                s.control(card, *label, Role::TabPanel).unwrap();
+                cards.push(card);
+            }
+            for i in [1, 2] {
+                s.set_transform(
+                    strip,
+                    Affine {
+                        translate: [-90. * i as f32, 0.],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                s.render().unwrap();
+                let card = cards[i];
+                assert_eq!(s.bounds(strip).unwrap(), None);
+                assert!(s.display_list().iter().all(|d| d.node != strip));
+                s.pointer_move(12, 12);
+                assert_eq!(s.hovered_node(), Some(card));
+                assert_eq!(s.semantic_parent(card), Some(strip));
+                let ax = tree(&s, "Test");
+                let group = &ax
+                    .nodes
+                    .iter()
+                    .find(|n| n.0 == strip.access_id())
+                    .unwrap()
+                    .1;
+                assert_eq!(group.children(), [card.access_id()]);
+                let b = group.bounds().unwrap();
+                assert_eq!(b.x0, -90. * i as f64 * k as f64);
+                assert_eq!(b.x1 - b.x0, 90. * k as f64);
+                s.set_accessibility_hidden(card, true).unwrap();
+                assert_eq!(s.semantic_bounds(strip).unwrap(), None);
+                s.set_accessibility_hidden(card, false).unwrap();
+            }
+            s.set_overflow_visible(strip, false, false).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.semantic_bounds(strip).unwrap(), None);
+        }
     }
 
     #[test]

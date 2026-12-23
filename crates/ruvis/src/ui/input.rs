@@ -864,7 +864,7 @@ impl Scene {
         let mut id = self.layout.parent(h.1);
         while let Some(k) = id {
             let parent = Handle(self.id, k);
-            if self.nodes[&k].draw.is_some()
+            if self.semantic_bounds(parent).ok().flatten().is_some()
                 && self.in_scope(parent)
                 && self.semantics(parent).is_some()
             {

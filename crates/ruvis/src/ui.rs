@@ -855,6 +855,7 @@ pub struct Scene {
     #[cfg(all(windows, feature = "text-input"))]
     overlay_editors: Vec<usize>,
     list: Vec<Draw>,
+    semantic_overflow: HashMap<Handle, Rect>,
     navigation: Vec<Handle>,
     scroll_navigation: bool,
     width: u32,
@@ -972,6 +973,7 @@ impl Scene {
             #[cfg(all(windows, feature = "text-input"))]
             overlay_editors: Vec::new(),
             list: Vec::new(),
+            semantic_overflow: HashMap::new(),
             navigation: Vec::new(),
             scroll_navigation: false,
             width: 0,
@@ -1612,6 +1614,24 @@ impl Scene {
         self.check(h)?;
         Ok(self.nodes[&h.1].draw.map(|d| d.bounds))
     }
+    /// Physical transformed border box for a rendered node or a clipped
+    /// semantic ancestor with visible overflow. Never used for hit testing.
+    pub fn semantic_bounds(&self, h: Handle) -> Result<Option<Rect>, Error> {
+        if let Some(b) = self.bounds(h)? {
+            return Ok(Some(b));
+        }
+        let Some(&b) = self.semantic_overflow.get(&h) else {
+            return Ok(None);
+        };
+        Ok((self.semantics(h).is_some()
+            && !self.accessibility_hidden(h)
+            && self.list.iter().any(|d| {
+                self.popup_contains(h, d.node)
+                    && !self.accessibility_hidden(d.node)
+                    && self.in_scope(d.node)
+            }))
+        .then_some(b))
+    }
     /// Physical rectangular clip of the last collected [Draw], or None when
     /// the node has no draw record. Like [Self::bounds], this does not force
     /// layout or account for occlusion by siblings or per-pixel masks.
@@ -1647,20 +1667,44 @@ impl Scene {
     /// cells with a layout box. Unlike the display list this is not a hit
     /// target list. Consumers still apply accessibility hiding and scope.
     pub fn semantic_order(&self) -> impl Iterator<Item = Handle> + '_ {
-        self.navigation.iter().copied().filter(|&h| {
-            let Some(n) = self.nodes.get(&h.1) else {
-                return false;
-            };
-            n.draw.is_some()
-                || (n.has_layout_box
-                    && (n.layout_bounds[2] == 0. || n.layout_bounds[3] == 0.)
-                    && matches!(
-                        self.semantics(h),
-                        Some((_, Role::GridCell(_) | Role::GridColumnHeader(_)))
-                    )
-                    && !self.hidden(h)
-                    && self.scroll_layout_bounds(h).ok().flatten().is_some())
-        })
+        let mut seen = std::collections::HashSet::new();
+        self.navigation
+            .iter()
+            .copied()
+            .filter(|&h| {
+                let Some(n) = self.nodes.get(&h.1) else {
+                    return false;
+                };
+                n.draw.is_some()
+                    || (n.has_layout_box
+                        && (n.layout_bounds[2] == 0. || n.layout_bounds[3] == 0.)
+                        && matches!(
+                            self.semantics(h),
+                            Some((_, Role::GridCell(_) | Role::GridColumnHeader(_)))
+                        )
+                        && !self.hidden(h)
+                        && self.scroll_layout_bounds(h).ok().flatten().is_some())
+            })
+            .flat_map(move |h| {
+                let mut ancestors = Vec::new();
+                if !self.semantic_overflow.is_empty() && !self.accessibility_hidden(h) {
+                    let mut parent = self.layout.parent(h.1);
+                    while let Some(k) = parent {
+                        if self.nodes[&k].draw.is_some() {
+                            break;
+                        }
+                        let p = Handle(self.id, k);
+                        if self.semantic_overflow.contains_key(&p)
+                            && seen.insert(p)
+                            && self.semantic_bounds(p).ok().flatten().is_some()
+                        {
+                            ancestors.push(p);
+                        }
+                        parent = self.layout.parent(k);
+                    }
+                }
+                ancestors.into_iter().rev().chain(std::iter::once(h))
+            })
     }
     /// Last display list, including transparent containers.
     pub fn display_list(&self) -> &[Draw] {
@@ -2278,6 +2322,17 @@ impl Scene {
                 }
             }
         }
+        // Record overflow ancestors separately: the box is not a hit or
+        // navigation target merely because one of its children is visible.
+        if draw.is_none()
+            && visible
+            && !transparent
+            && inverse.is_some()
+            && self.list.len() > paint_start
+            && let Some(rect) = bounds.and_then(|b| composition::mapped(world, b))
+        {
+            self.semantic_overflow.insert(h, rect);
+        }
         self.stack_table_row(key, paint_start);
         // A stacking change must not move the next Tab stop. Preserve each
         // child's own filtered navigation sequence, including zero-area nodes.
@@ -2614,6 +2669,7 @@ impl Scene {
                 let motion = self.damage.motion.take();
                 self.list.clear();
                 self.navigation.clear();
+                self.semantic_overflow.clear();
                 self.collect(
                     self.root,
                     0.,
