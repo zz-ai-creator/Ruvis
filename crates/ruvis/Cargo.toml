@@ -54,6 +54,7 @@ backdrop-focus = 1
 tab-origin = 1
 scroll-navigation = 1
 retained-hover = 1
+modal-restore-focus = 1
 alert-dialog = 1
 overlay-pixel-snap = 1
 clip-polygon = 1

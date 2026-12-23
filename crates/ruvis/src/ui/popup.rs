@@ -57,6 +57,7 @@ pub(super) struct Popup {
     pub root: Handle,
     pub owner: Handle,
     restore: Option<Handle>,
+    restore_focus: bool,
     pub modal: bool,
     pub viewport: bool,
     side: bool,
@@ -383,6 +384,20 @@ impl Scene {
         p.anchored_height?;
         self.contains_pixel(p.root, x, y).then_some(p.owner)
     }
+    /// Choose whether closing this viewport modal restores its previous focus.
+    /// Enabled by default. Disabling clears focus directly on close, including
+    /// inside another modal. It does not change the sequential navigation origin.
+    pub fn set_modal_restore_focus(&mut self, root: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(root)?;
+        let popup = self
+            .popup
+            .iter_mut()
+            .find(|p| p.root == root && p.viewport && p.modal)
+            .ok_or(Error::Invalid)?;
+        popup.restore_focus = enabled;
+        Ok(())
+    }
+
     /// Cover the logical viewport and confine focus until the layer closes.
     /// The owner controls lifetime and fallback focus, not geometry.
     pub fn modal_layer(&mut self, owner: Handle, visual: Visual) -> Result<Handle, Error> {
@@ -408,6 +423,7 @@ impl Scene {
         self.popup.push(Popup {
             root,
             owner,
+            restore_focus: true,
             restore: Some(self.focused().unwrap_or(owner)),
             modal: true,
             viewport: true,
@@ -443,6 +459,7 @@ impl Scene {
             side,
             root,
             owner,
+            restore_focus: true,
             restore: Some(self.focused().unwrap_or(owner)),
             point: None,
             anchored_height: None,
@@ -513,6 +530,7 @@ impl Scene {
             viewport: false,
             root,
             owner,
+            restore_focus: true,
             restore: None,
             modal: false,
             side: false,
@@ -733,7 +751,13 @@ impl Scene {
             {
                 return true;
             }
-            let restore = match self.clear_on_dismiss {
+            let dismiss = if p.restore_focus {
+                self.clear_on_dismiss
+            } else {
+                // Use the same direct clear as a nested backdrop, for every close cause.
+                Some((h, true))
+            };
+            let restore = match dismiss {
                 Some((root, within)) if root == h => {
                     let outer = self.popup.iter().rev().find(|p| p.modal).map(|p| p.root);
                     if within || outer.is_none() {

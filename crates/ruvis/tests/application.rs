@@ -3425,3 +3425,59 @@ fn centered_flex_item_uses_inline_start_and_ignores_out_of_flow_siblings() {
         }
     }
 }
+
+#[test]
+fn modal_restore_policy_survives_toggle_and_preserves_outer_scope() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    let button = |s: &mut Scene, parent, x, name: &str| {
+        let h = s.append(parent, at(x, 10., 60., 25.), panel()).unwrap();
+        s.control(h, name, Role::Button).unwrap();
+        h
+    };
+    let root = s.root();
+    let open = button(&mut s, root, 10., "Open");
+    let after = button(&mut s, root, 100., "After");
+    s.render().unwrap();
+    assert!(s.set_modal_restore_focus(open, false).is_err());
+    for restore in [true, false] {
+        s.dispatch(Input::Focus(open));
+        let outer = s.modal_layer(open, Visual::Empty).unwrap();
+        let more = button(&mut s, outer, 10., "More");
+        s.render().unwrap();
+        s.set_modal_restore_focus(outer, false).unwrap();
+        if restore {
+            s.set_modal_restore_focus(outer, true).unwrap();
+        }
+        assert_eq!(s.focused(), Some(more));
+        let inner = s.modal_layer(more, Visual::Empty).unwrap();
+        s.set_modal_restore_focus(inner, false).unwrap();
+        let close = button(&mut s, inner, 10., "Close");
+        s.render().unwrap();
+        assert_eq!(s.focused(), Some(close));
+        s.trace(64);
+        s.remove(inner).unwrap();
+        s.render().unwrap();
+        assert!(s.set_modal_restore_focus(inner, true).is_err());
+        assert_eq!(s.focused(), None);
+        assert!(
+            !s.records()
+                .any(|r| matches!(r.event, Event::Focus(Some(_))))
+        );
+        assert!(!s.focus_eligible(after));
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(more));
+        s.trace(64);
+        s.dispatch_escape();
+        s.render().unwrap();
+        assert_eq!(s.focused(), restore.then_some(open));
+        if !restore {
+            assert!(
+                !s.records()
+                    .any(|r| matches!(r.event, Event::Focus(Some(_))))
+            );
+            s.set_tab_origin_after(Some(open)).unwrap();
+            s.dispatch(Input::Tab(false));
+            assert_eq!(s.focused(), Some(after));
+        }
+    }
+}
