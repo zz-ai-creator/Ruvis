@@ -2688,3 +2688,26 @@ fn radial_mask_flattens_text_coverage_only_inside_its_subtree() {
     s.render().unwrap();
     assert_eq!(s.pixels(), original);
 }
+
+#[test]
+fn rotated_panels_snap_local_dimensions_before_mapping() {
+    for scale in [1., 2.] {
+        let draw = |edge| {
+            let mut s = Scene::new(100, 100, scale).unwrap();
+            let p = s
+                .append(s.root(), at(16., 16.34375, edge, edge), panel(0))
+                .unwrap();
+            s.set_transform(
+                p,
+                Affine {
+                    degrees: -45.,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            s.pixels().to_vec()
+        };
+        assert!(draw(11.3125) == draw(11.));
+    }
+}

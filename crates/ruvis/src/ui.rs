@@ -1761,7 +1761,16 @@ impl Scene {
             || (geometry.is_some() && self.nodes[&key].rounded_fill())
             || self.has_field_viewport(Handle(self.id, key))
             || matches!(self.nodes[&key].visual, Visual::Picture(_));
+        let rotated_panel = (affine.degrees != 0. || p.is_some_and(|parent| parent.world.ky != 0.))
+            && matches!(self.nodes[&key].visual, Visual::Panel(..));
         let edges = |start: f32, size: f32, origin: f32| {
+            if rotated_panel && size >= 1. {
+                let a = (start - origin).round() + origin;
+                return (
+                    (a * s).round() as i32,
+                    ((a + size.round()) * s).round() as i32,
+                );
+            }
             let end = start + size;
             // Pictures and gradient fields use the snapped local viewport before the world transform.
             // Outward rounding here would rescale its source when only the origin moves.
