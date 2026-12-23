@@ -1911,7 +1911,19 @@ impl Scene {
                 }
                 let mut key = Some(cmd.node.1);
                 let mut backing = None;
+                let mut solid = None;
+                let mut isolated = false;
                 while let Some(id) = key {
+                    let part = &self.nodes[&id];
+                    let handle = Handle(self.id, id);
+                    isolated |= part.opacity != 1.
+                        || part.radial_mask.is_some()
+                        || self.effects.contains_key(&handle)
+                        || self.polygons.contains_key(&handle)
+                        || part.world.sx != 1.
+                        || part.world.sy != 1.
+                        || part.world.kx != 0.
+                        || part.world.ky != 0.;
                     if self.compositing_hints.contains(&Handle(self.id, id))
                         || promoted.contains(&Handle(self.id, id))
                     {
@@ -1919,6 +1931,17 @@ impl Scene {
                         // A configured but empty scroll range cannot split the layer.
                         let owner = Handle(self.id, id);
                         let panel = &self.nodes[&id];
+                        // A single opaque descendant spanning the clipped layer supplies
+                        // a backing even when its own container is transparent.
+                        if text
+                            && !isolated
+                            && !promoted.contains(&owner)
+                            && panel.visible_axes == [false; 2]
+                            && solid.is_some()
+                            && solid == panel.draw.map(|d| d.bounds)
+                        {
+                            break;
+                        }
                         if id != cmd.node.1
                             && (self.scroll_range(owner).is_some_and(|(_, max)| max > 0.)
                                 || self
@@ -1969,6 +1992,12 @@ impl Scene {
                         break;
                     }
                     let parent = &self.nodes[&id];
+                    if text
+                        && matches!(parent.visual,Visual::Panel(ink,_) if alpha(ink)==255)
+                        && parent.gradient.is_none()
+                    {
+                        solid = parent.draw.map(|d| d.bounds);
+                    }
                     if (split || !sources.is_empty())
                         && backing.is_none()
                         && parent.positioned_paint

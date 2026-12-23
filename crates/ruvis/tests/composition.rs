@@ -2964,3 +2964,47 @@ fn caret_foreground_overlaps_anchored_shadow_only_while_collapsed() {
     s.set_box_shadows(box_node, &[]).unwrap();
     assert!(lcd(&mut s));
 }
+
+#[cfg(windows)]
+#[test]
+fn clipped_hint_needs_one_opaque_backing_covering_the_layer() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(240, 160, scale).unwrap();
+        let layer = s
+            .append(s.root(), at(0., 0., 120., 40.), Visual::Empty)
+            .unwrap();
+        s.set_compositing_hint(layer, true).unwrap();
+        s.set_clip_children(layer, true).unwrap();
+        let child = s
+            .append(layer, at(0., 0., 120., 40.), panel(0xffffff))
+            .unwrap();
+        s.append(
+            child,
+            at(0., 0., 100., 32.),
+            Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            s.pixels().iter().any(|&p| p & 255 != (p >> 16) & 255)
+        };
+        assert!(lcd(&mut s));
+        s.set_opacity(child, 0.5).unwrap();
+        assert!(!lcd(&mut s));
+        s.set_opacity(child, 1.).unwrap();
+        assert!(lcd(&mut s));
+        s.set_transform(
+            layer,
+            Affine {
+                degrees: 5.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!lcd(&mut s));
+        s.set_transform(layer, Affine::default()).unwrap();
+        s.apply(vec![Change::Layout(layer, Box::new(at(0., 0., 120., 80.)))])
+            .unwrap();
+        assert!(!lcd(&mut s));
+    }
+}
