@@ -1891,6 +1891,38 @@ impl Scene {
                 ancestor = self.layout.parent(id);
             }
         }
+        // An in-flow editor paints its caret before positioned descendants.
+        // A later overlapping outline joins these chunks on a transparent layer,
+        // including positioned descendants of earlier static siblings.
+        #[cfg(feature = "text-input")]
+        if let Some((end, bounds)) = self.overlay_start
+            && let Some(editor) = self.focused()
+        {
+            let mut key = Some(editor.1);
+            while let Some(id) = key {
+                let ancestor = &self.nodes[&id];
+                if ancestor.end == end && ancestor.outer_outline.is_some() {
+                    for cmd in self.list[..end].iter().rev() {
+                        if cmd.node.1 == id {
+                            break;
+                        }
+                        let child = &self.nodes[&cmd.node.1];
+                        if child.positioned_paint
+                            && child.z_index >= 0
+                            && cmd.bounds.intersection(bounds).is_some()
+                            && self.popup_contains(Handle(self.id, id), cmd.node)
+                        {
+                            promoted.insert(cmd.node);
+                        }
+                    }
+                    break;
+                }
+                if ancestor.positioned_paint {
+                    break;
+                }
+                key = self.layout.parent(id);
+            }
+        }
         // An anchored surface overlapping a composited caret foreground
         // is painted onto a transparent layer even without will-change.
         #[cfg(feature = "text-input")]

@@ -3271,3 +3271,55 @@ fn circular_shadows_sample_across_the_radial_edge() {
         }
     }
 }
+
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn positioned_text_in_caret_foreground_needs_an_overlapping_outline() {
+    let mut s = Scene::new(320, 120, 1.).unwrap();
+    let field = s
+        .append(s.root(), at(10., 10., 290., 48.), panel(0xffffff))
+        .unwrap();
+    let group = s
+        .append(field, at(0., 0., 120., 40.), Visual::Empty)
+        .unwrap();
+    let badge = s
+        .append(
+            group,
+            at(0., 0., 110., 30.),
+            Visual::Panel(Ink::Rgb(0xf5f5f5), 4.),
+        )
+        .unwrap();
+    s.append(
+        badge,
+        at(4., 2., 100., 24.),
+        Visual::Text("Label".into(), 14., 400, Ink::Rgb(0)),
+    )
+    .unwrap();
+    let editor = s
+        .append(field, at(140., 0., 110., 32.), Visual::Empty)
+        .unwrap();
+    s.text_field(editor, "Input", "abc").unwrap();
+    s.focus_preserving_modality(editor).unwrap();
+    s.set_editor_selection(editor, 3, 3).unwrap();
+    let lcd = |s: &mut Scene| {
+        s.render().unwrap();
+        let mut pixels = s
+            .pixels()
+            .chunks_exact(320)
+            .skip(10)
+            .take(30)
+            .flat_map(|r| r[12..115].iter().copied());
+        assert!(pixels.clone().any(|p| p & 255 < 128));
+        pixels.any(|p| p & 255 != (p >> 8) & 255)
+    };
+    s.set_positioned_paint(badge, true).unwrap();
+    assert!(lcd(&mut s));
+    s.set_outer_outline(field, Some((2., Ink::Rgba(0))))
+        .unwrap();
+    assert!(!lcd(&mut s));
+    s.set_positioned_paint(badge, false).unwrap();
+    assert!(lcd(&mut s));
+    s.set_positioned_paint(badge, true).unwrap();
+    s.set_editor_selection(editor, 0, 3).unwrap();
+    assert!(lcd(&mut s));
+}
