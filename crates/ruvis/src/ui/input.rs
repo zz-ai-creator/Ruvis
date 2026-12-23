@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum TabOrigin {
+    Before(Handle),
+    After(Handle),
+}
+
 /// Completion behavior advertised by an editable combo box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AriaAutoComplete {
@@ -276,7 +282,8 @@ enum ActivationKeys {
 pub(super) struct Interaction {
     boundary: TabBoundary,
     tab_exit: Option<bool>,
-    tab_origin: Option<Handle>,
+    tab_origin: Option<TabOrigin>,
+    pointer_tab_origin: bool,
     pointer: Option<(i32, i32)>,
     pub(super) retain_hover: bool,
     pub(super) frozen_hover: Option<(Handle, Option<Handle>)>,
@@ -1601,7 +1608,7 @@ impl Scene {
         self.input.vertical.remove(&h);
         self.input.aria_pressed.remove(&h);
         self.input.aria_modal.remove(&h);
-        if self.input.tab_origin == Some(h) {
+        if matches!(self.input.tab_origin,Some(TabOrigin::After(v)|TabOrigin::Before(v)) if v==h) {
             self.input.tab_origin = None;
         }
         self.input.backdrops.remove(&h);
@@ -2000,12 +2007,26 @@ impl Scene {
         if let Some(h) = root {
             self.check(h)?;
         }
-        self.input.tab_origin = root.filter(|_| self.focused().is_none());
+        self.input.tab_origin = root
+            .filter(|_| self.focused().is_none())
+            .map(TabOrigin::After);
         Ok(())
     }
 
+    /// Start sequential navigation just before an unfocusable background
+    /// pressed by the pointer. Off by default. Does not change tab boundaries.
+    pub fn set_pointer_tab_origin(&mut self, enabled: bool) {
+        self.input.pointer_tab_origin = enabled;
+        if !enabled && matches!(self.input.tab_origin, Some(TabOrigin::Before(_))) {
+            self.input.tab_origin = None;
+        }
+    }
+
     fn take_tab_gap(&mut self) -> Option<usize> {
-        let root = self.input.tab_origin.take()?;
+        let root = match self.input.tab_origin.take()? {
+            TabOrigin::Before(h) => return self.navigation.iter().position(|&node| node == h),
+            TabOrigin::After(h) => h,
+        };
         self.navigation
             .iter()
             .rposition(|h| {
@@ -2080,6 +2101,9 @@ impl Scene {
                     self.focus_control(Some(owner));
                 } else {
                     self.focus_control(h.and_then(|v| self.pointer_focus_target(v)));
+                    if h.is_none() && self.input.pointer_tab_origin && self.focused().is_none() {
+                        self.input.tab_origin = self.input.pressed_node.map(TabOrigin::Before);
+                    }
                     #[cfg(feature = "text-input")]
                     if h.is_some() && self.focused() == h {
                         self.place_caret_at(x, y, false);
@@ -2130,7 +2154,7 @@ impl Scene {
                     if reverse {
                         edge
                     } else {
-                        edge.saturating_sub(1)
+                        edge.checked_sub(1).unwrap_or_else(|| n.saturating_sub(1))
                     }
                 });
                 self.input.tab_exit = None;

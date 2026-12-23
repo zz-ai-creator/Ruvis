@@ -4006,3 +4006,73 @@ fn auto_width_column_measures_flexible_row_before_sharing_space() {
         }
     }
 }
+
+#[test]
+fn pointer_background_origin_tracks_tree_order_and_expires_on_removal() {
+    let mut s = Scene::new(400, 200, 1.).unwrap();
+    let page = s.append(s.root(), at(0., 0., 400., 200.), panel()).unwrap();
+    let button = |s: &mut Scene, parent, x, name: &str| {
+        let h = s.append(parent, at(x, 0., 30., 24.), panel()).unwrap();
+        s.control(h, name, Role::Button).unwrap();
+        h
+    };
+    let before = button(&mut s, page, 0., "Before");
+    let middle = s.append(page, at(50., 0., 150., 50.), panel()).unwrap();
+    let one = button(&mut s, middle, 0., "One");
+    let inner = s.append(middle, at(40., 0., 30., 24.), panel()).unwrap();
+    let two = button(&mut s, middle, 80., "Two");
+    let after = button(&mut s, page, 220., "After");
+    s.append(page, at(260., 0., 30., 24.), panel()).unwrap();
+    s.set_tab_boundary(TabBoundary::Exit);
+    s.render().unwrap();
+    let press = |s: &mut Scene, x| {
+        s.dispatch(Input::Down(x, 10));
+        s.dispatch(Input::Up(x, 10));
+        assert_eq!(s.focused(), None);
+    };
+    press(&mut s, 95);
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(before));
+    s.set_pointer_tab_origin(true);
+    for (x, next, prev) in [
+        (330, Some(before), None),
+        (180, Some(one), Some(before)),
+        (95, Some(two), Some(one)),
+        (270, None, Some(after)),
+    ] {
+        for (reverse, target) in [(false, next), (true, prev)] {
+            s.dispatch(Input::Focus(two));
+            press(&mut s, x);
+            s.dispatch(Input::Tab(reverse));
+            assert_eq!(s.focused(), target);
+            assert_eq!(s.take_tab_exit(), target.is_none().then_some(reverse));
+        }
+    }
+    press(&mut s, 95);
+    s.on_raw_input(|_, _| RawReply {
+        prevent_default: true,
+        capture: None,
+    });
+    assert!(s.preview_pointer(
+        Contact {
+            id: 1,
+            device: PointerDevice::Mouse,
+            phase: PointerPhase::Start,
+            position: [330., 10.],
+            pressure: None,
+            tilt: None
+        },
+        0,
+        Default::default()
+    ));
+    s.clear_raw_input();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(two));
+    press(&mut s, 95);
+    s.remove(inner).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(before));
+    s.dispatch(Input::Down(135, 10));
+    assert_eq!(s.focused(), Some(two));
+}
