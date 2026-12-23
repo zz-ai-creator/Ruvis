@@ -53,6 +53,7 @@ controlled-active-descendant = 1
 editable-combobox = 1
 grid-button = 1
 data-grid = 1
+data-grid-selection = 1
 border-pattern = 1
 background-image = 1
 note = 1

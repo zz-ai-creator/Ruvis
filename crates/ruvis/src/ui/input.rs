@@ -306,6 +306,7 @@ pub(super) struct Interaction {
     aria_sort: HashMap<Handle, AriaSort>,
     accessible_disabled: HashMap<Handle, bool>,
     active_descendants: HashMap<Handle, Handle>,
+    aria_selected: HashMap<Handle, bool>,
     aria_multiselectable: HashMap<Handle, bool>,
     busy: HashMap<Handle, bool>,
     expanded: HashMap<Handle, bool>,
@@ -439,6 +440,15 @@ impl Scene {
             .get(&h)
             .is_some_and(|(_, previous)| previous != &role)
         {
+            if self.input.aria_selected.contains_key(&h)
+                && !matches!(
+                    (self.semantics(h), &role),
+                    (Some((_, Role::Row(_))), Role::Row(_))
+                        | (Some((_, Role::GridCell(_))), Role::GridCell(_))
+                )
+            {
+                self.set_aria_selected(h, None)?;
+            }
             if self.input.pointer_click.remove(&h) && self.captured() == Some(h) {
                 self.capture_control(None);
             }
@@ -1054,6 +1064,32 @@ impl Scene {
         .then_some(item)
     }
 
+    /// Set or clear the explicit aria_selected state without changing role or input behavior.
+    pub fn set_aria_selected(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some()
+            && !matches!(
+                self.semantics(h),
+                Some((_, Role::Row(_) | Role::GridCell(_)))
+            )
+        {
+            return Err(Error::Invalid);
+        }
+        let old = match value {
+            Some(v) => self.input.aria_selected.insert(h, v),
+            None => self.input.aria_selected.remove(&h),
+        };
+        if old != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// Explicit aria_selected state. An absent value is distinct from explicit false.
+    pub fn aria_selected(&self, h: Handle) -> Option<bool> {
+        self.input.aria_selected.get(&h).copied()
+    }
+
     /// Set or clear the explicit aria_multiselectable state without changing role or input behavior.
     pub fn set_aria_multiselectable(
         &mut self,
@@ -1620,6 +1656,7 @@ impl Scene {
             .active_descendants
             .retain(|&owner, item| owner != h && *item != h);
         self.input.aria_autocomplete.remove(&h);
+        self.input.aria_selected.remove(&h);
         self.input.aria_multiselectable.remove(&h);
         self.input.busy.remove(&h);
         self.input.accessible_disabled.remove(&h);

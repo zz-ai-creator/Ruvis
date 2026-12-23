@@ -237,6 +237,8 @@ pub struct View {
     pub active_descendant: Option<Handle>,
     /// Explicit aria-multiselectable state, including false.
     pub aria_multiselectable: Option<bool>,
+    /// Explicit row or structural grid cell selection, if provided.
+    pub aria_selected: Option<bool>,
     /// Explicit busy state, if supplied.
     pub busy: Option<bool>,
     /// Completion mode of an editable combo box.
@@ -357,6 +359,7 @@ impl Scene {
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
                     active_descendant: self.active_descendant(draw.node),
+                    aria_selected: self.aria_selected(draw.node),
                     aria_multiselectable: self.aria_multiselectable(draw.node),
                     busy: self.busy(draw.node),
                     aria_autocomplete: self.aria_autocomplete(draw.node),

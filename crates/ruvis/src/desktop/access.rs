@@ -196,6 +196,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Some(AriaSort::Other) => n.set_sort_direction(accesskit::SortDirection::Other),
             Some(AriaSort::None) | None => {}
         }
+        if let Some(selected) = scene.aria_selected(d.node) {
+            n.set_selected(selected);
+        }
         if scene.aria_multiselectable(d.node) == Some(true) {
             n.set_multiselectable();
         }
@@ -1211,6 +1214,64 @@ mod tests {
         s.dismiss();
         assert_eq!(s.controls(owner), None);
         assert_eq!(s.active_descendant(owner), None);
+    }
+
+    #[test]
+    fn grid_selection_preserves_absence_and_nested_input() {
+        let mut s = Scene::new(240, 100, 1.).unwrap();
+        let grid = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let row = s.append(grid, box_style(), Visual::Empty).unwrap();
+        let cell = s.append(row, box_style(), Visual::Empty).unwrap();
+        let child = s.append(cell, box_style(), Visual::Empty).unwrap();
+        s.control(grid, "Files", Role::Grid([2, 1])).unwrap();
+        s.set_focusable(grid, Some(false)).unwrap();
+        s.control(row, "Select", Role::Row(0)).unwrap();
+        let range = crate::ui::GridRange {
+            start: [0, 0],
+            end: [1, 1],
+        };
+        s.control(cell, "Select", Role::GridCell(range)).unwrap();
+        s.set_pointer_click(cell, true).unwrap();
+        s.control(child, "Select", Role::Checkbox(false)).unwrap();
+        assert!(s.set_aria_selected(grid, Some(true)).is_err());
+        for value in [None, Some(false), Some(true), None, Some(true)] {
+            for h in [row, cell] {
+                s.set_aria_selected(h, value).unwrap();
+            }
+            s.render().unwrap();
+            let t = tree(&s, "Grid");
+            for h in [row, cell] {
+                assert_eq!(
+                    s.snapshot()
+                        .unwrap()
+                        .views
+                        .iter()
+                        .find(|v| v.draw.node == h)
+                        .unwrap()
+                        .aria_selected,
+                    value
+                );
+                assert_eq!(
+                    t.nodes
+                        .iter()
+                        .find(|(id, _)| *id == h.access_id())
+                        .unwrap()
+                        .1
+                        .is_selected(),
+                    value
+                );
+            }
+            s.dispatch(Input::Down(5, 5));
+            assert_eq!(s.focused(), Some(child));
+            assert_eq!(s.dispatch(Input::Up(5, 5)), Some(child));
+        }
+        s.control(row, "Select", Role::Row(1)).unwrap();
+        assert_eq!(s.aria_selected(row), Some(true));
+        s.control(cell, "Select", Role::GridColumnHeader(range))
+            .unwrap();
+        assert_eq!(s.aria_selected(cell), None);
+        s.remove(row).unwrap();
+        assert_eq!(s.aria_selected(row), None);
     }
 
     #[test]
