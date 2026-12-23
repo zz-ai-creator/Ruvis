@@ -1340,7 +1340,7 @@ impl Scene {
     pub(crate) fn focusable_disabled(&self, h: Handle) -> bool {
         self.input.focusable_disabled.contains(&h)
     }
-    /// Enable primary pointer clicks on a registered group, list item or grid cell without granting it
+    /// Enable primary pointer clicks on a separator, group, list/tree item or grid cell without granting it
     /// focus, keyboard activation or accessibility actions.
     pub fn set_pointer_click(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
@@ -1349,7 +1349,8 @@ impl Scene {
                 self.input.controls.get(&h),
                 Some((
                     _,
-                    Role::Group
+                    Role::Separator
+                        | Role::Group
                         | Role::TreeItem
                         | Role::ListItem
                         | Role::GridCell(_)

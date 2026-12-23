@@ -1905,6 +1905,46 @@ fn anchored_height_updates_preserve_subtrees_and_recompute_placement() {
 }
 
 #[test]
+fn separator_pointer_click_is_independent_of_focus_and_keyboard_activation() {
+    let mut s = Scene::new(200, 80, 1.).unwrap();
+    let h = s.append(s.root(), at(40., 0., 12., 40.), panel()).unwrap();
+    s.control(h, "Resize column", Role::Separator).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.hit_test(45, 12), None);
+    s.set_accessibility_hidden(h, true).unwrap();
+    s.set_pointer_click(h, true).unwrap();
+    s.dispatch(Input::Down(45, 12));
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.dispatch(Input::Up(45, 12)), Some(h));
+    assert_eq!(s.dispatch(Input::Up(45, 12)), None);
+    s.set_accessibility_hidden(h, false).unwrap();
+    s.set_focusable(h, Some(true)).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(h));
+    for key in ["Enter", "Space"] {
+        for pressed in [true, false] {
+            assert_eq!(
+                s.button_key(&KeyInput {
+                    key: key.into(),
+                    pressed,
+                    ..Default::default()
+                }),
+                Some(false)
+            );
+        }
+    }
+    assert_eq!(s.dispatch(Input::Activate), None);
+    s.dispatch(Input::Down(45, 12));
+    assert_eq!(s.captured(), Some(h));
+    s.set_pointer_click(h, false).unwrap();
+    assert_eq!(s.captured(), None);
+    assert_eq!(s.dispatch(Input::Up(45, 12)), None);
+    assert_eq!(s.focused(), Some(h));
+    s.set_focusable(h, None).unwrap();
+    assert_eq!(s.focused(), None);
+}
+
+#[test]
 fn pointer_group_is_not_a_button_and_respects_nested_controls() {
     let mut s = Scene::new(240, 100, 1.).unwrap();
     let group = s.append(s.root(), at(0., 0., 200., 80.), panel()).unwrap();
