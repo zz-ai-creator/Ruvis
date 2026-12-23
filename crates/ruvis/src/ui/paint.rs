@@ -3214,11 +3214,12 @@ impl Scene {
                 // outer contour. An exact disk has a single implicit conic,
                 // without the four separate corner mesh boundaries.
                 let [x0, y0, x1, y1] = local.edges();
-                let disk_clip = !transformed
-                    && stroke > 0.
+                let disk = !transformed
                     && radii == [radii[0]; 4]
                     && (x1 - x0) as f32 == 2. * radii[0]
-                    && (y1 - y0) as f32 == 2. * radii[0]
+                    && (y1 - y0) as f32 == 2. * radii[0];
+                let disk_clip = disk
+                    && stroke > 0.
                     && n.border_colors.map_or_else(
                         || n.decoration.border.is_some_and(|c| alpha(c) == 0),
                         |cs| cs.iter().all(|c| alpha(*c) == 0),
@@ -3268,7 +3269,14 @@ impl Scene {
                         || n.decoration.border.is_some_and(|c| alpha(c) == 0),
                         |cs| cs.iter().all(|c| alpha(*c) == 0),
                     );
-                let rings = (concentric || transparent_rim)
+                // Borderless disks also clip each inset layer to the implicit circle.
+                let disk_inset = disk
+                    && widths == [0.; 4]
+                    && !single
+                    && !bevel
+                    && !button
+                    && n.gradient.is_none();
+                let rings = (concentric || transparent_rim || disk_inset)
                     && !n.inset_shadows.is_empty()
                     && n.inset_shadows.iter().all(|s| {
                         s.x == 0.

@@ -2765,3 +2765,30 @@ fn oversized_transparent_border_radius_preserves_edge_coverage() {
         );
     }
 }
+
+#[test]
+fn borderless_disk_clips_inset_to_the_circle() {
+    let mut s = Scene::new(24, 24, 1.).unwrap();
+    let bg = s
+        .append(s.root(), at(0., 0., 24., 24.), panel(0xffffff))
+        .unwrap();
+    let h = s.append(bg, at(0., 0., 24., 24.), panel(0xffffff)).unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            radii: [12.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_inset_shadows(h, &[(2., Ink::Rgb(0)), (3., Ink::Rgb(0xffffff))])
+        .unwrap();
+    s.render().unwrap();
+    // At (7.5, 0.5) the implicit circle covers 15/64 of the pixel.
+    for x in [7, 16] {
+        let pixel = s.pixels()[x];
+        assert!((194..=196).contains(&(pixel & 255)), "{pixel:06x}");
+    }
+    assert_eq!(s.pixels()[24 + 12], 0);
+    assert_eq!(s.pixels()[12 * 24 + 12], 0xffffff);
+}
