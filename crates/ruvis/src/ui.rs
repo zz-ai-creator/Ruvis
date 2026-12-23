@@ -1463,13 +1463,21 @@ impl Scene {
             FlexDirection::Row | FlexDirection::RowReverse
         );
         let cross = item.align_self.unwrap_or(style.align_items) == AlignItems::CENTER;
-        let main =
-            style.justify_content == JustifyContent::CENTER && self.layout.child_count(parent) == 1;
+        let main = style.justify_content == JustifyContent::CENTER
+            && self.layout.child_ids(parent).all(|id| {
+                if id == key {
+                    return true;
+                }
+                let sibling = self.layout.style(id).unwrap();
+                sibling.display == Display::None || sibling.position == Position::Absolute
+            });
         let (cx, cy) = if row { (main, cross) } else { (cross, main) };
         let p = self.layout.layout(parent).unwrap();
-        let center = |v: f32, start: f32, free: f32| {
+        let center = |v: f32, start: f32, free: f32, rtl: bool| {
             if half(v) && (start * 64.).fract() == 0. && v == start + free * 0.5 {
-                start + (free * 32.).trunc() / 64.
+                // Split the free space from inline-start, independently of flex reversal.
+                let offset = (free * 32.).trunc() / 64.;
+                start + if rtl { free - offset } else { offset }
             } else {
                 v
             }
@@ -1491,6 +1499,7 @@ impl Scene {
                     - p.scrollbar_size.width
                     - l.margin.right
                     - l.size.width,
+                style.direction == taffy::Direction::Rtl,
             );
         }
         if cy
@@ -1510,6 +1519,7 @@ impl Scene {
                     - p.scrollbar_size.height
                     - l.margin.bottom
                     - l.size.height,
+                false,
             );
         }
         l

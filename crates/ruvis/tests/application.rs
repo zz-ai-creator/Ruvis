@@ -3355,3 +3355,73 @@ fn nested_centering_resolves_odd_layout_units_per_axis_before_accumulation() {
         );
     }
 }
+
+#[test]
+fn centered_flex_item_uses_inline_start_and_ignores_out_of_flow_siblings() {
+    use ruvis::ui::taffy::{Direction, FlexDirection};
+    for (direction, x) in [(Direction::Ltr, 6.875), (Direction::Rtl, 6.890625)] {
+        for flex_direction in [
+            FlexDirection::Row,
+            FlexDirection::RowReverse,
+            FlexDirection::Column,
+            FlexDirection::ColumnReverse,
+        ] {
+            let mut s = Scene::new(128, 128, 2.).unwrap();
+            let parent = s
+                .append(
+                    s.root(),
+                    Style {
+                        direction,
+                        flex_direction,
+                        display: Display::Flex,
+                        position: Position::Absolute,
+                        size: Size {
+                            width: length(28.),
+                            height: length(28.),
+                        },
+                        justify_content: JustifyContent::CENTER,
+                        align_items: AlignItems::CENTER,
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.append(
+                parent,
+                Style {
+                    display: Display::None,
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+            s.append(
+                parent,
+                Style {
+                    position: Position::Absolute,
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+            let item = s
+                .append(
+                    parent,
+                    Style {
+                        size: Size {
+                            width: length(14.234375),
+                            height: length(14.234375),
+                        },
+                        ..Default::default()
+                    },
+                    panel(),
+                )
+                .unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_bounds(item).unwrap(),
+                Some([x, 6.875, 14.234375, 14.234375])
+            );
+        }
+    }
+}
