@@ -294,6 +294,15 @@ impl Handle {
     }
 }
 impl Scene {
+    fn inside_option(&self, h: Handle) -> bool {
+        std::iter::successors(self.layout.parent(h.1), |id| self.layout.parent(*id)).any(|id| {
+            matches!(
+                self.input.controls.get(&Handle(self.id, id)),
+                Some((_, Role::Option(_) | Role::OptionUnspecified))
+            )
+        })
+    }
+
     /// Register or update a focusable control. Order follows the display list.
     pub fn control(
         &mut self,
@@ -305,6 +314,8 @@ impl Scene {
         let label = label.into();
         if h == self.root()
             || (label.trim().is_empty()
+                && !(matches!(role, Role::Checkbox(_) | Role::CheckboxMixed)
+                    && self.inside_option(h))
                 && !matches!(
                     role,
                     Role::Table(_)

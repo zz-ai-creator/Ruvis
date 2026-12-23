@@ -1115,6 +1115,42 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_option_checkbox_keeps_its_state_and_skips_tab() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let option = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let wrap = s.append(option, box_style(), Visual::Empty).unwrap();
+        let check = s.append(wrap, box_style(), Visual::Empty).unwrap();
+        let after = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(after, "After", Role::Button).unwrap();
+        assert!(s.control(check, "", Role::Checkbox(false)).is_err());
+        s.control(option, "Row", Role::Option(false)).unwrap();
+        assert!(s.control(check, "", Role::Button).is_err());
+        for (role, state) in [
+            (Role::Checkbox(false), false.into()),
+            (Role::Checkbox(true), true.into()),
+            (Role::CheckboxMixed, accesskit::Toggled::Mixed),
+        ] {
+            s.control(check, "", role).unwrap();
+            s.set_tab_stop(check, false).unwrap();
+            s.render().unwrap();
+            let t = tree(&s, "Test");
+            let n = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == check.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(n.role(), accesskit::Role::CheckBox);
+            assert_eq!(n.label(), None);
+            assert_eq!(n.toggled(), Some(state));
+        }
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(option));
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(after));
+    }
+
+    #[test]
     fn navigation_preserves_list_children_and_current_state() {
         use crate::ui::AriaCurrent as Current;
         use accesskit::AriaCurrent as Native;
