@@ -307,6 +307,14 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     }
     #[cfg(feature = "text-input")]
     nodes.extend(runs);
+    // Targets may occur later in paint order. Never emit dangling AX references.
+    for (&owner, &index) in &indices {
+        if let Some(item) = scene.active_descendant(owner)
+            && indices.contains_key(&item)
+        {
+            nodes[index].1.set_active_descendant(item.access_id());
+        }
+    }
     if let Some((message, urgent, sequence)) = scene.announcement()
         && !message.is_empty()
     {
@@ -1111,6 +1119,59 @@ mod tests {
             assert!(find(item).supports_action(Action::Click));
             assert_eq!(s.dispatch(Input::Activate), None);
             assert_eq!(s.focused(), Some(item));
+        }
+    }
+
+    #[test]
+    fn composite_items_keep_pointer_capture_and_parent_focus_independent_of_active_item() {
+        for (container, row) in [
+            (Role::ListBox, Role::Option(false)),
+            (Role::Menu, Role::MenuItemCheckbox(false)),
+        ] {
+            let mut s = Scene::new(180, 64, 1.).unwrap();
+            let owner = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            let group = s.append(owner, box_style(), Visual::Empty).unwrap();
+            let item = s.append(group, box_style(), Visual::Empty).unwrap();
+            s.control(owner, "Choices", container).unwrap();
+            s.set_focusable(owner, Some(true)).unwrap();
+            s.control(group, "Colors", Role::Group).unwrap();
+            s.control(item, "Blue", row).unwrap();
+            s.set_focusable(item, Some(false)).unwrap();
+            s.set_accessible_disabled(item, Some(true)).unwrap();
+            s.set_active_descendant(owner, Some(item)).unwrap();
+            assert!(s.set_active_descendant(owner, Some(owner)).is_err());
+            assert!(s.set_active_descendant(owner, Some(s.root())).is_err());
+            s.render().unwrap();
+            let ax = |s: &Scene| {
+                tree(s, "Test")
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == owner.access_id())
+                    .unwrap()
+                    .1
+                    .active_descendant()
+            };
+            assert_eq!(ax(&s), Some(item.access_id()));
+            assert_eq!(s.focused(), None);
+            assert_eq!(s.hit_test(5, 5), Some(item));
+            s.dispatch(Input::Down(5, 5));
+            assert_eq!(s.focused(), Some(owner));
+            assert_eq!(s.captured(), Some(item));
+            assert_eq!(s.dispatch(Input::Up(5, 5)), Some(item));
+            assert_eq!(s.focused(), Some(owner));
+            s.set_active_descendant(owner, None).unwrap();
+            assert_eq!(ax(&s), None);
+            s.dispatch(Input::Down(5, 5));
+            assert_eq!(s.dispatch(Input::Up(5, 5)), Some(item));
+            assert_eq!(s.active_descendant(owner), None);
+            assert_eq!(s.focused(), Some(owner));
+            s.set_active_descendant(owner, Some(item)).unwrap();
+            s.set_accessibility_hidden(item, true).unwrap();
+            assert_eq!(ax(&s), None);
+            s.set_accessibility_hidden(item, false).unwrap();
+            assert_eq!(ax(&s), Some(item.access_id()));
+            s.remove(item).unwrap();
+            assert_eq!(s.active_descendant(owner), None);
         }
     }
 

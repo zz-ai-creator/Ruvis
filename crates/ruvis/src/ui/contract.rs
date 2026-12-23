@@ -233,6 +233,8 @@ pub struct View {
     pub draw: Draw,
     /// Control name and role if registered.
     pub control: Option<(String, Role)>,
+    /// Active descendant of a composite widget.
+    pub active_descendant: Option<Handle>,
     /// Explicit aria-multiselectable state, including false.
     pub aria_multiselectable: Option<bool>,
     /// Explicit busy state, if supplied.
@@ -352,6 +354,7 @@ impl Scene {
                     control: self
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
+                    active_descendant: self.active_descendant(draw.node),
                     aria_multiselectable: self.aria_multiselectable(draw.node),
                     busy: self.busy(draw.node),
                     aria_sort: self.aria_sort(draw.node),

@@ -265,6 +265,7 @@ pub(super) struct Interaction {
     labels: HashMap<Handle, Handle>,
     aria_sort: HashMap<Handle, AriaSort>,
     accessible_disabled: HashMap<Handle, bool>,
+    active_descendants: HashMap<Handle, Handle>,
     aria_multiselectable: HashMap<Handle, bool>,
     busy: HashMap<Handle, bool>,
     expanded: HashMap<Handle, bool>,
@@ -924,6 +925,36 @@ impl Scene {
         self.input.aria_sort.get(&h).copied()
     }
 
+    /// Refer to a strict descendant without moving keyboard focus or selecting it.
+    pub fn set_active_descendant(
+        &mut self,
+        owner: Handle,
+        target: Option<Handle>,
+    ) -> Result<(), Error> {
+        self.check(owner)?;
+        let old = if let Some(item) = target {
+            self.check(item)?;
+            if item == owner || !self.popup_contains(owner, item) {
+                return Err(Error::Invalid);
+            }
+            self.input.active_descendants.insert(owner, item)
+        } else {
+            self.input.active_descendants.remove(&owner)
+        };
+        if old != target {
+            self.record(Event::Semantics(owner));
+        }
+        Ok(())
+    }
+    /// Resolved active item, excluding detached and accessibility-hidden nodes.
+    pub fn active_descendant(&self, owner: Handle) -> Option<Handle> {
+        let item = *self.input.active_descendants.get(&owner)?;
+        (self.popup_contains(owner, item)
+            && !self.accessibility_hidden(owner)
+            && !self.accessibility_hidden(item))
+        .then_some(item)
+    }
+
     /// Set or clear the explicit aria_multiselectable state without changing role or input behavior.
     pub fn set_aria_multiselectable(
         &mut self,
@@ -1205,6 +1236,23 @@ impl Scene {
     pub fn focus_eligible(&self, h: Handle) -> bool {
         self.check(h).is_ok() && self.focus_role(h) && self.control_in_scope(h)
     }
+    fn pointer_focus_target(&self, h: Handle) -> Option<Handle> {
+        if self.focus_role(h) {
+            return self.eligible(h).then_some(h);
+        }
+        let container = match self.semantics(h)?.1 {
+            Role::Option(_) | Role::OptionUnspecified => Role::ListBox,
+            Role::MenuItem | Role::MenuItemCheckbox(_) | Role::MenuItemRadio(_) => Role::Menu,
+            _ => return None,
+        };
+        std::iter::successors(self.layout.parent(h.1), |id| self.layout.parent(*id))
+            .map(|id| Handle(self.id, id))
+            .find(|&parent| {
+                self.semantics(parent)
+                    .is_some_and(|(_, role)| *role == container)
+            })
+            .filter(|&parent| self.eligible(parent))
+    }
     fn available_control(&self, h: Handle) -> bool {
         self.control_in_scope(h)
             && (self.bounds(h).ok().flatten().is_some() || self.navigation.contains(&h))
@@ -1409,6 +1457,9 @@ impl Scene {
             self.input.unfocused_modal = None;
         }
         self.input.aria_sort.remove(&h);
+        self.input
+            .active_descendants
+            .retain(|&owner, item| owner != h && *item != h);
         self.input.aria_multiselectable.remove(&h);
         self.input.busy.remove(&h);
         self.input.accessible_disabled.remove(&h);
@@ -1870,7 +1921,7 @@ impl Scene {
                 if let Some(owner) = self.anchored_trigger(x, y) {
                     self.focus_control(Some(owner));
                 } else {
-                    self.focus_control(h.filter(|v| self.eligible(*v)));
+                    self.focus_control(h.and_then(|v| self.pointer_focus_target(v)));
                     #[cfg(feature = "text-input")]
                     self.place_caret_at(x, y, false);
                     #[cfg(feature = "text-input")]
