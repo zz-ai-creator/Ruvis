@@ -47,7 +47,8 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::ProgressBar => accesskit::Role::ProgressIndicator,
             Role::Checkbox(_) | Role::CheckboxMixed => accesskit::Role::CheckBox,
             Role::Select(_) => accesskit::Role::ComboBox,
-            Role::Option(_) => accesskit::Role::ListBoxOption,
+            Role::ListBox => accesskit::Role::ListBox,
+            Role::OptionUnspecified | Role::Option(_) => accesskit::Role::ListBoxOption,
             Role::Group => accesskit::Role::Group,
             Role::Label => accesskit::Role::Label,
             Role::Heading(_) => accesskit::Role::Heading,
@@ -184,6 +185,9 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
             Some(AriaSort::Other) => n.set_sort_direction(accesskit::SortDirection::Other),
             Some(AriaSort::None) | None => {}
+        }
+        if scene.aria_multiselectable(d.node) == Some(true) {
+            n.set_multiselectable();
         }
         if scene.busy(d.node) == Some(true) {
             n.set_busy();
@@ -1053,6 +1057,60 @@ mod tests {
                 .find(|(id, _)| *id == group.access_id())
                 .unwrap();
             assert_eq!(node.children(), &order.map(|h| h.access_id()));
+        }
+    }
+
+    #[test]
+    fn list_box_selection_is_independent_of_focus_and_keyboard_activation() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let list = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let item = s.append(list, box_style(), Visual::Empty).unwrap();
+        s.control(list, "", Role::List).unwrap();
+        s.control(item, "", Role::ListItem).unwrap();
+        s.set_focusable(item, Some(true)).unwrap();
+        s.set_pointer_click(item, true).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(item));
+        assert_eq!(s.dispatch(Input::Activate), None);
+        s.control(list, "Items", Role::ListBox).unwrap();
+        s.set_keyboard_activation(item, false).unwrap();
+        for value in [Some(true), Some(false), None] {
+            s.control(
+                item,
+                "Item",
+                value.map(Role::Option).unwrap_or(Role::OptionUnspecified),
+            )
+            .unwrap();
+            s.set_aria_multiselectable(list, value).unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.snapshot()
+                    .unwrap()
+                    .views
+                    .iter()
+                    .find(|v| v.draw.node == list)
+                    .unwrap()
+                    .aria_multiselectable,
+                value
+            );
+            let t = tree(&s, "Test");
+            let find = |h: crate::ui::Handle| {
+                &t.nodes
+                    .iter()
+                    .find(|(id, _)| *id == h.access_id())
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(find(list).role(), accesskit::Role::ListBox);
+            assert!(!find(list).supports_action(Action::Focus));
+            assert!(!find(list).supports_action(Action::Click));
+            assert_eq!(find(list).is_multiselectable(), value.unwrap_or(false));
+            assert_eq!(find(item).role(), accesskit::Role::ListBoxOption);
+            assert_eq!(find(item).is_selected(), value);
+            assert!(find(item).supports_action(Action::Click));
+            assert_eq!(s.dispatch(Input::Activate), None);
+            assert_eq!(s.focused(), Some(item));
         }
     }
 

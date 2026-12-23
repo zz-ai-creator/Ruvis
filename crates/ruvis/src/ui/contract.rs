@@ -233,6 +233,8 @@ pub struct View {
     pub draw: Draw,
     /// Control name and role if registered.
     pub control: Option<(String, Role)>,
+    /// Explicit aria-multiselectable state, including false.
+    pub aria_multiselectable: Option<bool>,
     /// Explicit busy state, if supplied.
     pub busy: Option<bool>,
     /// Sorting metadata for a row or column header.
@@ -350,6 +352,7 @@ impl Scene {
                     control: self
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
+                    aria_multiselectable: self.aria_multiselectable(draw.node),
                     busy: self.busy(draw.node),
                     aria_sort: self.aria_sort(draw.node),
                     expanded: self.expanded(draw.node),

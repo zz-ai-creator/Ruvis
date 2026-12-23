@@ -46,6 +46,8 @@ pub enum Role {
     Navigation,
     /// A non-interactive list with an optional name.
     List,
+    /// Selection container with author-managed focus and input.
+    ListBox,
     /// A list entry that may contain interactive descendants.
     ListItem,
     /// A named form landmark.
@@ -96,6 +98,8 @@ pub enum Role {
     Select(bool),
     /// A selectable option with selected state.
     Option(bool),
+    /// Option without an explicit selection state.
+    OptionUnspecified,
     /// Optionally named semantic container excluded from tab order.
     Group,
     /// Static text excluded from tab order.
@@ -116,6 +120,7 @@ impl Role {
                 | Self::Heading(_)
                 | Self::Navigation
                 | Self::List
+                | Self::ListBox
                 | Self::ListItem
                 | Self::Form
                 | Self::Alert
@@ -260,6 +265,7 @@ pub(super) struct Interaction {
     labels: HashMap<Handle, Handle>,
     aria_sort: HashMap<Handle, AriaSort>,
     accessible_disabled: HashMap<Handle, bool>,
+    aria_multiselectable: HashMap<Handle, bool>,
     busy: HashMap<Handle, bool>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
@@ -314,6 +320,7 @@ impl Scene {
                         | Role::AlertDialog
                         | Role::Navigation
                         | Role::List
+                        | Role::ListBox
                         | Role::ListItem
                 ))
             || matches!(role, Role::Heading(0 | 7..))
@@ -704,6 +711,7 @@ impl Scene {
                         | Role::AlertDialog
                         | Role::Navigation
                         | Role::List
+                        | Role::ListBox
                         | Role::ListItem
                         | Role::Form
                         | Role::ScrollArea
@@ -902,6 +910,28 @@ impl Scene {
         self.input.aria_sort.get(&h).copied()
     }
 
+    /// Set or clear the explicit aria_multiselectable state without changing role or input behavior.
+    pub fn set_aria_multiselectable(
+        &mut self,
+        h: Handle,
+        value: Option<bool>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let old = match value {
+            Some(v) => self.input.aria_multiselectable.insert(h, v),
+            None => self.input.aria_multiselectable.remove(&h),
+        };
+        if old != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// Explicit aria_multiselectable state. An absent value is distinct from explicit false.
+    pub fn aria_multiselectable(&self, h: Handle) -> Option<bool> {
+        self.input.aria_multiselectable.get(&h).copied()
+    }
+
     /// Set or clear the explicit busy state without changing role or input behavior.
     pub fn set_busy(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
         self.check(h)?;
@@ -1027,12 +1057,15 @@ impl Scene {
     pub(crate) fn focusable_disabled(&self, h: Handle) -> bool {
         self.input.focusable_disabled.contains(&h)
     }
-    /// Enable primary pointer clicks on a registered group without granting it
+    /// Enable primary pointer clicks on a registered group or list item without granting it
     /// focus, keyboard activation or accessibility actions.
     pub fn set_pointer_click(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         if enabled {
-            if !matches!(self.input.controls.get(&h), Some((_, Role::Group))) {
+            if !matches!(
+                self.input.controls.get(&h),
+                Some((_, Role::Group | Role::ListItem))
+            ) {
                 return Err(Error::Invalid);
             }
             self.input.pointer_click.insert(h);
@@ -1362,6 +1395,7 @@ impl Scene {
             self.input.unfocused_modal = None;
         }
         self.input.aria_sort.remove(&h);
+        self.input.aria_multiselectable.remove(&h);
         self.input.busy.remove(&h);
         self.input.accessible_disabled.remove(&h);
         self.input.expanded.remove(&h);
