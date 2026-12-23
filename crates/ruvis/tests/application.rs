@@ -3717,3 +3717,111 @@ fn closing_manual_overlay_during_outside_press_preserves_activation() {
     assert_eq!(s.dispatch(Input::Up(140, 16)), Some(outside));
     assert_eq!(s.captured(), None);
 }
+
+#[test]
+fn overlay_tab_trap_is_local_and_preserves_outside_activation() {
+    let mut s = Scene::new(320, 200, 1.).unwrap();
+    s.set_tab_boundary(TabBoundary::Exit);
+    let owner = s.append(s.root(), at(0., 0., 80., 32.), panel()).unwrap();
+    s.control(owner, "Owner", Role::Button).unwrap();
+    let outside = s.append(s.root(), at(120., 0., 80., 32.), panel()).unwrap();
+    s.control(outside, "Outside", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(owner));
+    let layer = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(100.),
+                height: Some(60.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(s.set_overlay_trap_focus(owner, true).is_err());
+    s.set_overlay_manual(layer, true).unwrap();
+    s.set_overlay_trap_focus(layer, true).unwrap();
+    let surface = s.append(layer, at(0., 0., 100., 60.), panel()).unwrap();
+    s.control(surface, "Dialog", Role::Dialog).unwrap();
+    s.set_focusable(surface, Some(true)).unwrap();
+    s.set_tab_stop(surface, true).unwrap();
+    s.render().unwrap();
+    s.focus_preserving_modality(surface).unwrap();
+    for reverse in [false, true] {
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(surface));
+        assert_eq!(s.take_tab_exit(), None);
+    }
+    let item = s.append(surface, at(5., 5., 40., 24.), panel()).unwrap();
+    s.control(item, "Item", Role::Button).unwrap();
+    s.render().unwrap();
+    for reverse in [false, true] {
+        for target in [item, surface] {
+            s.dispatch(Input::Tab(reverse));
+            assert_eq!(s.focused(), Some(target));
+        }
+    }
+    s.dispatch(Input::Down(140, 16));
+    assert_eq!(s.focused(), Some(outside));
+    assert_eq!(s.dispatch(Input::Up(140, 16)), Some(outside));
+    s.dispatch(Input::Tab(true));
+    assert_eq!(s.focused(), Some(owner));
+    s.focus_preserving_modality(item).unwrap();
+    s.set_overlay_trap_focus(layer, false).unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.take_tab_exit(), Some(false));
+}
+
+#[test]
+fn overlay_tab_trap_flips_above_center_and_retains_manual_restore() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(420 * scale, 320 * scale, scale as f32).unwrap();
+        let owner = s
+            .append(s.root(), at(108., 72., 32., 32.), panel())
+            .unwrap();
+        s.control(owner, "Owner", Role::Button).unwrap();
+        s.render().unwrap();
+        for blank in [false, true] {
+            s.dispatch(Input::Focus(owner));
+            let layer = s
+                .anchored_overlay_with(
+                    owner,
+                    panel(),
+                    OverlayOptions {
+                        width: Some(238.),
+                        height: Some(146.),
+                        placement: OverlayPlacement::TopCenter,
+                        gap: 0.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            s.set_overlay_manual(layer, true).unwrap();
+            s.set_overlay_trap_focus(layer, true).unwrap();
+            let surface = s.append(layer, at(0., 0., 238., 146.), panel()).unwrap();
+            s.control(surface, "Panel", Role::Dialog).unwrap();
+            s.set_focusable(surface, Some(true)).unwrap();
+            s.set_tab_stop(surface, true).unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_bounds(layer).unwrap(),
+                Some([5., 104., 238., 146.])
+            );
+            s.focus_preserving_modality(surface).unwrap();
+            s.dispatch(Input::Down(30 * scale as i32, 150 * scale as i32));
+            s.dispatch(Input::Up(30 * scale as i32, 150 * scale as i32));
+            assert_eq!(s.focused(), Some(surface));
+            if blank {
+                s.dispatch(Input::Down(360 * scale as i32, 200 * scale as i32));
+                s.dispatch(Input::Up(360 * scale as i32, 200 * scale as i32));
+            } else {
+                s.dispatch_escape();
+                assert_eq!(s.focused(), Some(surface));
+            }
+            assert_eq!(s.active_popup(), Some(layer));
+            s.remove(layer).unwrap();
+            assert_eq!(s.focused(), Some(owner));
+        }
+    }
+}

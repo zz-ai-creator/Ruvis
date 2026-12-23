@@ -1875,7 +1875,8 @@ impl Scene {
                     }
                 });
                 self.input.tab_exit = None;
-                let policy = if self.popup.iter().any(|p| p.modal) {
+                let scope = self.overlay_tab_scope();
+                let policy = if scope.is_some() || self.popup.iter().any(|p| p.modal) {
                     TabBoundary::Cycle
                 } else {
                     self.input.boundary
@@ -1906,7 +1907,9 @@ impl Scene {
                         };
                         self.navigation[i]
                     })
-                    .find(|&h| self.sequential(h));
+                    .find(|&h| {
+                        scope.is_none_or(|root| self.popup_contains(root, h)) && self.sequential(h)
+                    });
                 if let Some(target) = target {
                     #[cfg(feature = "text-input")]
                     let entering = self.focused() != Some(target);

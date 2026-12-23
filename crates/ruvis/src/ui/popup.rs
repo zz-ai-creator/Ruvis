@@ -67,6 +67,7 @@ pub(super) struct Popup {
     pub(super) manual: bool,
     pub(super) pixel_snap: bool,
     tab_anchor: bool,
+    trap_focus: bool,
     cross_offset: f32,
     dismiss_tab: bool,
     independent: Option<OverlayOptions>,
@@ -295,6 +296,27 @@ impl Scene {
         p.dismiss_tab = dismiss;
         Ok(())
     }
+    /// Cycle sequential focus inside an independent modeless overlay while
+    /// it owns focus. Pointer and programmatic focus can still leave it.
+    /// Disabled by default. Does not change the saved Tab dismissal policy.
+    pub fn set_overlay_trap_focus(&mut self, root: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(root)?;
+        let overlay = self
+            .popup
+            .iter_mut()
+            .find(|p| p.root == root && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        overlay.trap_focus = enabled;
+        Ok(())
+    }
+    pub(super) fn overlay_tab_scope(&self) -> Option<Handle> {
+        let focus = self.focused()?;
+        self.popup
+            .iter()
+            .rev()
+            .find(|p| p.trap_focus && self.popup_contains(p.root, focus))
+            .map(|p| p.root)
+    }
     /// Let the host own dismissal of a modeless independent overlay.
     /// Outside presses, Escape, Tab and blur retain the subtree. Explicit
     /// dismissal and owner removal still apply. The Tab preference is retained.
@@ -397,9 +419,15 @@ impl Scene {
         count
     }
     pub(super) fn dismiss_on_tab(&self) -> bool {
-        self.popup
-            .last()
-            .is_some_and(|p| p.independent.is_some() && !p.manual && p.dismiss_tab)
+        self.popup.last().is_some_and(|p| {
+            p.independent.is_some()
+                && !p.manual
+                && p.dismiss_tab
+                && !(p.trap_focus
+                    && self
+                        .focused()
+                        .is_some_and(|h| self.popup_contains(p.root, h)))
+        })
     }
     pub(super) fn independent_popup(&self) -> bool {
         self.popup.last().is_some_and(|p| p.independent.is_some())
@@ -498,6 +526,7 @@ impl Scene {
             anchored_height: None,
             pixel_snap: false,
             tab_anchor: false,
+            trap_focus: false,
             cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
@@ -533,6 +562,7 @@ impl Scene {
             anchored_height: None,
             pixel_snap: false,
             tab_anchor: false,
+            trap_focus: false,
             cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
@@ -608,6 +638,7 @@ impl Scene {
             anchored_height: None,
             pixel_snap: false,
             tab_anchor: false,
+            trap_focus: false,
             cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
@@ -796,7 +827,7 @@ impl Scene {
         }
         false
     }
-    fn popup_contains(&self, root: Handle, target: Handle) -> bool {
+    pub(super) fn popup_contains(&self, root: Handle, target: Handle) -> bool {
         let mut node = Some(target.1);
         while let Some(id) = node {
             if id == root.1 {

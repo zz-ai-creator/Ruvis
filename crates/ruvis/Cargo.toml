@@ -55,6 +55,7 @@ button-activation = 1
 focus-eligibility = 1
 inert = 1
 motion-max-height = 1
+overlay-trap-focus = 1
 overlay-tab = 1
 overlay-tab-anchor = 1
 overlay-top-start = 1
