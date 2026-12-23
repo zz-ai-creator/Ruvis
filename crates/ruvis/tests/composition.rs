@@ -2692,7 +2692,7 @@ fn radial_mask_flattens_text_coverage_only_inside_its_subtree() {
 #[test]
 fn rotated_panels_snap_local_dimensions_before_mapping() {
     for scale in [1., 2.] {
-        let draw = |edge| {
+        let draw = |edge, translate| {
             let mut s = Scene::new(100, 100, scale).unwrap();
             let p = s
                 .append(s.root(), at(16., 16.34375, edge, edge), panel(0))
@@ -2701,6 +2701,7 @@ fn rotated_panels_snap_local_dimensions_before_mapping() {
                 p,
                 Affine {
                     degrees: -45.,
+                    translate,
                     ..Default::default()
                 },
             )
@@ -2708,6 +2709,16 @@ fn rotated_panels_snap_local_dimensions_before_mapping() {
             s.render().unwrap();
             s.pixels().to_vec()
         };
-        assert!(draw(11.3125) == draw(11.));
+        // Moving the pivot by d on both axes adds (I - R) * [d,d].
+        let d = 0.15625;
+        let actual = draw(11.3125, [0.; 2]);
+        let expected = draw(11., [d * (1. - std::f32::consts::SQRT_2), d]);
+        assert!(actual != draw(11., [0.; 2]));
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a & 255).abs_diff(b & 255) <= 1)
+        );
     }
 }

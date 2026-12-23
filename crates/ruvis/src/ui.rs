@@ -1799,7 +1799,12 @@ impl Scene {
             m.ty *= s;
             m.pre_translate(-x, -y).post_translate(x, y)
         } else {
-            affine.matrix([left, top, right, bottom], s)
+            if rotated_panel && affine.degrees != 0. {
+                let (x, y) = (left as f32, top as f32);
+                affine.logical_matrix([x, y, x + l.size.width * s, y + l.size.height * s], s)
+            } else {
+                affine.matrix([left, top, right, bottom], s)
+            }
         };
         let local_transform = geometry.map_or(base, |(m, g)| {
             motion::compose(m, g, l.size, s, [left as f32, top as f32], base)
