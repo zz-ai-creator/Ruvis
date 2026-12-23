@@ -165,6 +165,10 @@ impl Scene {
             }
             id = self.layout.parent(k);
         }
+        #[cfg(feature = "text-input")]
+        if event.pressed && event.key == "Escape" && self.edit(super::Edit::ClearSearch) {
+            return true;
+        }
         self.grid_key(target, event)
     }
     /// Replace an action listener. Return true to stop propagation.

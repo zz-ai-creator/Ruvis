@@ -10,6 +10,8 @@ pub enum Edit {
     Paste(String),
     /// Remove the selection after a successful clipboard copy.
     Cut,
+    /// Clear the entire search field as a single undoable command.
+    ClearSearch,
     /// Temporary composition and optional UTF-8 cursor range.
     Preedit(String, Option<(usize, usize)>),
     /// Discard the composition without modifying the backing text.

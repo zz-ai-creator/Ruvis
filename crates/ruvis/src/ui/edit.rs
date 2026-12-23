@@ -555,7 +555,9 @@ impl Editor {
     }
     fn blocks(&self, cmd: &Edit) -> bool {
         use Edit::*;
-        (self.no_selection && matches!(cmd, All | Cut))
+        (matches!(cmd, ClearSearch)
+            && (self.composing() || self.multi || self.password || self.state.text.is_empty()))
+            || (self.no_selection && matches!(cmd, All | Cut))
             || self.read_only
                 && matches!(
                     cmd,
@@ -563,6 +565,7 @@ impl Editor {
                         | Commit(..)
                         | Paste(..)
                         | Cut
+                        | ClearSearch
                         | Preedit(..)
                         | Backspace
                         | Delete
@@ -626,7 +629,7 @@ impl Editor {
         let typing = matches!(cmd, Type(_));
         if matches!(
             cmd,
-            Preedit(..) | Cancel | Commit(_) | Paste(_) | Cut | Undo | Redo
+            Preedit(..) | Cancel | Commit(_) | Paste(_) | Cut | ClearSearch | Undo | Redo
         ) {
             self.typing = None;
         }
@@ -651,6 +654,10 @@ impl Editor {
                 if !v.is_empty() {
                     self.replace(r, &v, typing.then_some(Typing::Insert))
                 }
+            }
+            ClearSearch => {
+                let end = s.text.len();
+                self.replace(0..end, "", None);
             }
             Cut => {
                 if !self.password {
@@ -1112,6 +1119,11 @@ impl Scene {
     }
     /// Apply an editing command to the focused field.
     pub fn edit(&mut self, cmd: Edit) -> bool {
+        if matches!(cmd, Edit::ClearSearch)
+            && !self.focused().is_some_and(|h| self.can_clear_search(h))
+        {
+            return false;
+        }
         let Some(h) = self.focused() else {
             return false;
         };
@@ -1120,6 +1132,16 @@ impl Scene {
         }
         self.edit_at(h, cmd, Editor::apply);
         true
+    }
+    /// Whether the focused search editor can consume an Escape press.
+    pub fn can_clear_search(&self, h: Handle) -> bool {
+        self.focused() == Some(h)
+            && matches!(self.semantics(h), Some((_, Role::SearchBox)))
+            && self.eligible(h)
+            && !self.nodes[&h.1].disabled
+            && self
+                .editor(h)
+                .is_some_and(|e| !e.blocks(&Edit::ClearSearch))
     }
     fn edit_at(&mut self, h: Handle, cmd: Edit, apply: impl FnOnce(&mut Editor, Edit)) -> bool {
         let blocked = self.editor(h).unwrap().blocks(&cmd);

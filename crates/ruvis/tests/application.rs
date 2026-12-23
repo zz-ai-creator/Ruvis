@@ -3512,3 +3512,63 @@ fn button_keys_are_independent_of_radio_semantics() {
     assert_eq!(s.button_key(&enter), Some(false));
     assert!(matches!(s.semantics(h), Some((_, Role::Radio(false)))));
 }
+#[test]
+fn search_escape_is_one_cancelable_edit() {
+    let mut s = Scene::new(180, 64, 1.).unwrap();
+    let h = s
+        .append(s.root(), at(0., 0., 150., 32.), Visual::Empty)
+        .unwrap();
+    s.text_field(h, "Query", "abc").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let esc = KeyInput {
+        key: "Escape".into(),
+        pressed: true,
+        ..Default::default()
+    };
+    assert!(!s.route_key(&esc));
+    assert!(!s.edit(Edit::ClearSearch));
+    s.control(h, "Query", Role::SearchBox).unwrap();
+    s.set_editor_read_only(h, true).unwrap();
+    assert!(!s.route_key(&esc));
+    s.set_editor_read_only(h, false).unwrap();
+    s.edit(Edit::Preedit("xy".into(), None));
+    assert!(!s.route_key(&esc));
+    assert!(s.editor(h).unwrap().composing());
+    s.edit(Edit::Cancel);
+    assert!(s.can_clear_search(h));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let before = log.clone();
+    s.on_edit_preview(move |_, _, cmd| {
+        if matches!(cmd, Edit::ClearSearch) {
+            before.borrow_mut().push("preview");
+        }
+        false
+    });
+    let after = log.clone();
+    s.on_edit_result(move |_, _, cmd, result| {
+        if matches!(cmd, Edit::ClearSearch) {
+            assert!(matches!(result, EditOutcome::Changed));
+            after.borrow_mut().push("changed");
+        }
+    });
+    s.on_raw_input(|_, _| RawReply {
+        prevent_default: true,
+        capture: None,
+    });
+    assert!(s.route_key(&esc));
+    s.clear_raw_input();
+    assert!(log.borrow().is_empty());
+    assert_eq!(s.editor(h).unwrap().text(), "abc");
+    assert!(s.route_key(&esc));
+    assert_eq!(s.editor(h).unwrap().text(), "");
+    assert_eq!(s.focused(), Some(h));
+    assert!(!s.route_key(&esc));
+    assert_eq!(*log.borrow(), ["preview", "changed"]);
+    s.edit(Edit::Undo);
+    assert_eq!(s.editor(h).unwrap().text(), "abc");
+    s.on_edit_preview(|_, _, _| true);
+    s.clear_edit_result();
+    assert!(s.route_key(&esc));
+    assert_eq!(s.editor(h).unwrap().text(), "abc");
+}
