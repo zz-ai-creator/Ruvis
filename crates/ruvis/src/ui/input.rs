@@ -1187,6 +1187,34 @@ impl Scene {
         self.input.aria_selected.get(&h).copied()
     }
 
+    /// Selection projected to accessibility clients. Implicit selection
+    /// follows focus in single-select lists and trees without changing ARIA.
+    pub fn accessible_selected(&self, h: Handle) -> Option<bool> {
+        let (_, role) = self.semantics(h)?;
+        if let Some(value) = self.aria_selected(h) {
+            return Some(value);
+        }
+        let container = match role {
+            Role::Option(v) | Role::Tab(v) => return Some(*v),
+            Role::GridCellButton(cell)
+            | Role::Cell(cell)
+            | Role::ColumnHeader(cell)
+            | Role::RowHeader(cell) => return Some(cell.selected),
+            Role::OptionUnspecified => Role::ListBox,
+            Role::TreeItem if self.aria_checked(h).is_none() => Role::Tree,
+            _ => return None,
+        };
+        let mut owner = self.semantic_parent(h);
+        while let Some(parent) = owner {
+            if matches!(self.semantics(parent),Some((_,r)) if *r==container) {
+                return (self.aria_multiselectable(parent) != Some(true))
+                    .then_some(self.focused() == Some(h));
+            }
+            owner = self.semantic_parent(parent);
+        }
+        None
+    }
+
     /// Set or clear the explicit aria_multiselectable state without changing role or input behavior.
     pub fn set_aria_multiselectable(
         &mut self,

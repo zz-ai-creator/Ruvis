@@ -135,7 +135,6 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             | Role::RowHeader(cell)
             | Role::ColumnHeader(cell) => {
                 cell_position(&mut n, &cell.range);
-                n.set_selected(cell.selected);
             }
             Role::GridCell(range) | Role::GridColumnHeader(range) => cell_position(&mut n, range),
             _ => {}
@@ -191,9 +190,6 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Role::CheckboxMixed = role {
             n.set_toggled(accesskit::Toggled::Mixed);
         }
-        if let Role::Option(v) | Role::Tab(v) = role {
-            n.set_selected(*v)
-        }
         if matches!(
             role,
             Role::Separator | Role::Toolbar | Role::TabList | Role::RadioGroup
@@ -234,24 +230,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 });
             }
         }
-        // Chromium exposes implicit focus-following selection only in the
-        // accessibility tree. Never store it as an explicit ARIA attribute.
-        if matches!(role, Role::TreeItem)
-            && scene.aria_checked(h).is_none()
-            && scene.aria_selected(h).is_none()
-        {
-            let mut owner = scene.semantic_parent(h);
-            while let Some(parent) = owner {
-                if matches!(scene.semantics(parent), Some((_, Role::Tree))) {
-                    if scene.aria_multiselectable(parent) != Some(true) {
-                        n.set_selected(scene.focused() == Some(h));
-                    }
-                    break;
-                }
-                owner = scene.semantic_parent(parent);
-            }
-        }
-        if let Some(selected) = scene.aria_selected(h) {
+        if let Some(selected) = scene.accessible_selected(h) {
             n.set_selected(selected);
         }
         if scene.aria_multiselectable(h) == Some(true) {
@@ -1241,11 +1220,52 @@ mod tests {
             assert!(!find(list).supports_action(Action::Click));
             assert_eq!(find(list).is_multiselectable(), value.unwrap_or(false));
             assert_eq!(find(item).role(), accesskit::Role::ListBoxOption);
-            assert_eq!(find(item).is_selected(), value);
+            assert_eq!(find(item).is_selected(), value.or(Some(true)));
             assert!(find(item).supports_action(Action::Click));
             assert_eq!(s.dispatch(Input::Activate), None);
             assert_eq!(s.focused(), Some(item));
         }
+    }
+
+    #[test]
+    fn option_focus_selection_is_only_an_accessibility_projection() {
+        let mut s = Scene::new(600, 400, 1.).unwrap();
+        let list = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let group = s.append(list, box_style(), Visual::Empty).unwrap();
+        let a = s.append(group, box_style(), Visual::Empty).unwrap();
+        let b = s.append(group, box_style(), Visual::Empty).unwrap();
+        s.control(list, "Chosen", Role::ListBox).unwrap();
+        s.control(group, "", Role::Group).unwrap();
+        s.control(a, "Ben", Role::OptionUnspecified).unwrap();
+        s.control(b, "Ada", Role::OptionUnspecified).unwrap();
+        s.render().unwrap();
+        let read = |s: &Scene| {
+            let t = tree(s, "Test");
+            [a, b].map(|h| {
+                let selected = t
+                    .nodes
+                    .iter()
+                    .find(|n| n.0 == h.access_id())
+                    .unwrap()
+                    .1
+                    .is_selected();
+                assert_eq!(selected, s.accessible_selected(h));
+                assert_eq!(s.aria_selected(h), None);
+                selected
+            })
+        };
+        assert_eq!(read(&s), [Some(false), Some(false)]);
+        s.dispatch(Input::Focus(b));
+        assert_eq!(read(&s), [Some(false), Some(true)]);
+        s.dispatch(Input::Focus(a));
+        assert_eq!(read(&s), [Some(true), Some(false)]);
+        s.set_aria_multiselectable(list, Some(true)).unwrap();
+        assert_eq!(read(&s), [None, None]);
+        s.set_aria_multiselectable(list, Some(false)).unwrap();
+        s.control(a, "Ben", Role::Option(false)).unwrap();
+        assert_eq!(read(&s), [Some(false), Some(false)]);
+        s.control(list, "", Role::List).unwrap();
+        assert_eq!(read(&s), [Some(false), None]);
     }
 
     #[test]
