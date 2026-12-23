@@ -1291,6 +1291,8 @@ fn integer_translation_keeps_text_on_the_device_grid_without_a_hint() {
             ..Default::default()
         };
         let group = scene.append(scene.root(), style, Visual::Empty).unwrap();
+        // Only an unclipped translation can reuse the direct text path.
+        scene.set_overflow_visible(group, true, true).unwrap();
         scene
             .append(
                 group,
@@ -1314,5 +1316,24 @@ fn integer_translation_keeps_text_on_the_device_grid_without_a_hint() {
         let reference = &before[strip(32.)..strip(58.)];
         assert!(reference.iter().any(|pixel| *pixel != reference[0]));
         assert!(reference == &scene.pixels()[strip(20.)..strip(46.)]);
+
+        // Narrow the ancestor over the glyphs. Turning clipping back on must
+        // remove the overflow without losing all ink inside the rectangle.
+        scene.set_overflow_visible(group, false, false).unwrap();
+        let (_, style) = scene.properties(group).unwrap();
+        let mut narrow = style.clone();
+        narrow.size.width = length(12.);
+        scene
+            .apply(vec![Change::Layout(group, Box::new(narrow))])
+            .unwrap();
+        scene.render().unwrap();
+        let right = (24. * scale) as usize;
+        let pixels = &scene.pixels()[strip(20.)..strip(46.)];
+        assert!(
+            pixels
+                .chunks_exact(320)
+                .all(|row| row[right..].iter().all(|p| *p == reference[0]))
+        );
+        assert!(pixels.iter().any(|p| *p != reference[0]));
     }
 }
