@@ -1763,7 +1763,7 @@ impl Scene {
     #[cfg(windows)]
     pub(super) fn refresh_positioned_text(&mut self) {
         use std::collections::HashSet;
-        let mut sources = HashSet::new();
+        let mut sources = HashMap::new();
         for h in self.motions.active_transforms() {
             let Some(n) = self.nodes.get(&h.1) else {
                 continue;
@@ -1778,7 +1778,10 @@ impl Scene {
                     break;
                 }
                 if node.positioned_paint {
-                    sources.insert(k);
+                    sources
+                        .entry(k)
+                        .and_modify(|end: &mut usize| *end = (*end).min(n.end))
+                        .or_insert(n.end);
                 }
                 id = self.layout.parent(k);
             }
@@ -1790,6 +1793,7 @@ impl Scene {
             return;
         }
         let mut next = HashSet::new();
+        let mut backed = HashSet::new();
         if !self.compositing_hints.is_empty() {
             // At LCD-preferred scales a vector viewport splits the paint
             // stream. Later opaque positioned backings can rasterize text
@@ -1838,9 +1842,18 @@ impl Scene {
                             break;
                         }
                         if text {
-                            next.insert(cmd.node);
+                            // A transform isolates its own foreground. Earlier text on
+                            // the same opaque backing stays in the base layer.
+                            if backing
+                                .and_then(|bg| sources.get(&bg))
+                                .is_some_and(|&end| n.end < end)
+                            {
+                                backed.insert(cmd.node);
+                            } else {
+                                next.insert(cmd.node);
+                            }
                         }
-                        if let Some(bg) = backing {
+                        if split && let Some(bg) = backing {
                             let chunk = backings.entry(bg).or_insert_with(|| {
                                 streams.entry(id).or_default().push(bg);
                                 Backing::default()
@@ -1865,7 +1878,7 @@ impl Scene {
                         break;
                     }
                     let parent = &self.nodes[&id];
-                    if split
+                    if (split || !sources.is_empty())
                         && backing.is_none()
                         && parent.positioned_paint
                         && matches!(parent.visual,Visual::Panel(ink,_) if alpha(ink)==255)
@@ -1924,12 +1937,12 @@ impl Scene {
                     }
                     if opaque || replaces {
                         for label in &chunk.labels {
-                            if opaque
+                            let covered = opaque
                                 || self.nodes[&label.1].draw.is_some_and(|d| {
                                     rect.and_then(|r| r.intersection(d.bounds)) == Some(d.bounds)
-                                })
-                            {
-                                next.remove(label);
+                                });
+                            if covered && next.remove(label) && !sources.is_empty() {
+                                backed.insert(*label);
                             }
                         }
                     }
@@ -1957,12 +1970,15 @@ impl Scene {
             let mut active = HashMap::new();
             for cmd in &self.list {
                 let key = cmd.node.1;
-                if sources.contains(&key)
+                if sources.contains_key(&key)
                     && let Some(parent) = self.layout.parent(key)
                 {
                     active.entry(parent).or_insert(key);
                 }
-                if active.is_empty() || !matches!(self.nodes[&key].visual, Visual::Text(..)) {
+                if active.is_empty()
+                    || backed.contains(&cmd.node)
+                    || !matches!(self.nodes[&key].visual, Visual::Text(..))
+                {
                     continue;
                 }
                 let mut k = key;

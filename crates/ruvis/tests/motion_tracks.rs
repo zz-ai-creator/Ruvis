@@ -1008,3 +1008,65 @@ fn max_height_caps_layout_and_restores_unbounded_size() {
     assert_eq!(s.layout_bounds(h).unwrap().unwrap()[3], 20.);
     assert_eq!(s.hit_test(5, 15), Some(h));
 }
+
+#[cfg(windows)]
+#[test]
+fn transform_separates_opaque_backing_before_the_moving_child() {
+    let mut s = Scene::new(320, 80, 2.).unwrap();
+    s.set_compositing_hint(s.root(), true).unwrap();
+    let row = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(160.),
+                    height: length(40.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+        )
+        .unwrap();
+    s.set_overflow_visible(row, true, true).unwrap();
+    s.set_positioned_paint(row, true).unwrap();
+    for (x, visual) in [
+        (0., Visual::Text("Before".into(), 14., 400, Ink::Rgb(0))),
+        (70., Visual::Panel(Ink::Rgb(0), 0.)),
+        (100., Visual::Text("After".into(), 14., 400, Ink::Rgb(0))),
+    ] {
+        s.append(
+            row,
+            Style {
+                position: Position::Absolute,
+                inset: Rect {
+                    left: length(x),
+                    ..Rect::auto()
+                },
+                size: Size {
+                    width: length(if x == 70. { 10. } else { 60. }),
+                    height: length(32.),
+                },
+                ..Default::default()
+            },
+            visual,
+        )
+        .unwrap();
+    }
+    let moving = s.child_order(row).unwrap().nth(1).unwrap();
+    let lcd = |s: &mut Scene| {
+        s.render().unwrap();
+        [0, 200].map(|x| {
+            s.pixels()
+                .chunks_exact(320)
+                .flat_map(|r| &r[x..x + 120])
+                .any(|&p| p & 255 != (p >> 16) & 255)
+        })
+    };
+    assert_eq!(lcd(&mut s), [false, false]);
+    let id = s
+        .play_motion(moving, &[track(P::Translate, x(0.), x(8.))], timing(200))
+        .unwrap();
+    assert_eq!(lcd(&mut s), [true, false]);
+    assert!(s.cancel_motion(id, MotionCancel::Restore));
+    assert_eq!(lcd(&mut s), [false, false]);
+}
