@@ -3140,3 +3140,31 @@ fn transparent_focus_ink_only_promotes_overlapping_positioned_content() {
         assert!(lcd(&mut s));
     }
 }
+
+#[test]
+fn translated_round_boxes_snap_local_edges_before_shifting() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(120 * scale, 64 * scale, scale as f32).unwrap();
+        let panel = Visual::Panel(Ink::Rgb(0x2266cc), 12.);
+        let outer = s
+            .append(s.root(), at(45.8125, 10., 24., 24.), panel.clone())
+            .unwrap();
+        let inner = s.append(outer, at(2., 2., 20., 20.), panel).unwrap();
+        s.set_transform(
+            outer,
+            Affine {
+                translate: [-12., 0.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        for (node, edges) in [(outer, [34, 10, 58, 34]), (inner, [36, 12, 56, 32])] {
+            assert_eq!(
+                s.bounds(node).unwrap().unwrap().edges(),
+                edges.map(|n| n * scale as i32)
+            );
+        }
+        assert_eq!(s.layout_bounds(outer).unwrap().unwrap()[0], 45.8125);
+    }
+}

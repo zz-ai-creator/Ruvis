@@ -1780,7 +1780,17 @@ impl Scene {
         } else {
             grid
         };
+        // Translation changes the destination, not the panel viewport.
+        // Snap rounded border edges before composing the local transform.
+        let translated_panel = geometry.is_none_or(|(m, _)| m.is_identity() || m.is_translate())
+            && affine.degrees == 0.
+            && affine.scale == [1.; 2]
+            && matrix.is_none_or(|m| m.is_identity() || m.is_translate())
+            && p.is_none_or(|parent| parent.world.is_identity() || parent.world.is_translate())
+            && (self.nodes[&key].decoration.radii != [0.; 4]
+                || matches!(self.nodes[&key].visual, Visual::Panel(_, r) if r > 0.));
         let snap_viewport = !transformed
+            || translated_panel
             || (geometry.is_some() && self.nodes[&key].rounded_fill())
             || self.has_field_viewport(Handle(self.id, key))
             || matches!(self.nodes[&key].visual, Visual::Picture(_));

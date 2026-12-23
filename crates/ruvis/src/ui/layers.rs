@@ -302,10 +302,7 @@ impl Scene {
                 [0., 0., size[0], size[1]],
                 radii.map(|r| r * self.scale),
             );
-            radii
-                .iter()
-                .any(|r| *r > 0.)
-                .then(|| radii.map(|r| (r, coverage::PaddingArc::new(r))))
+            (radii != [0.; 4]).then_some(radii)
         });
         if !style.backgrounds.is_empty()
             || relative.is_some()
@@ -358,18 +355,13 @@ impl Scene {
                             (y - start[1] * size[1]) * (end[1] - start[1]).signum()
                         };
                         let mut f = fill.sample_at(t);
-                        if let Some(corners) = &corners {
-                            for ((radius, arc), (cx, cy)) in corners.iter().zip([
-                                (x, y),
-                                (size[0] - x, y),
-                                (size[0] - x, size[1] - y),
-                                (x, size[1] - y),
-                            ]) {
-                                if cx < *radius && cy < *radius {
-                                    f = f.map(|v| v * arc.sample(radius - cx, cy));
-                                    break;
-                                }
-                            }
+                        if let Some(radii) = corners {
+                            // Only the background is clipped. Keep the existing
+                            // premultiplied colors and the foreground independent.
+                            let d =
+                                coverage::distance_edges([0., 0., size[0], size[1]], radii, x, y);
+                            let alpha = coverage::edge(d);
+                            f = f.map(|v| v * alpha);
                         }
                         c = std::array::from_fn(|k| f[k] + c[k] * (1. - f[3]));
                     }
