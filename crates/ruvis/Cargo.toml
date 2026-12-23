@@ -54,6 +54,7 @@ backdrop-focus = 1
 tab-origin = 1
 scroll-navigation = 1
 scroll-width = 1
+paragraph-direction = 1
 retained-hover = 1
 modal-restore-focus = 1
 alert-dialog = 1

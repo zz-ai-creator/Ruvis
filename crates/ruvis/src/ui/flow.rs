@@ -160,6 +160,7 @@ pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::
     let mut pos = 0;
     let mut out = Shaping {
         paragraph: style.paragraph,
+        direction: style.direction,
         language: style.language,
         typography: style.typography.clone(),
         tab: style.tab,

@@ -96,6 +96,15 @@ impl Scene {
         }
         self.update_shaping(h, |s| s.breaks = values)
     }
+    /// Set the Unicode base direction for each text paragraph, including styled
+    /// runs. None restores first-strong detection. Alignment remains independent.
+    pub fn set_paragraph_direction(
+        &mut self,
+        h: Handle,
+        direction: Option<taffy::Direction>,
+    ) -> Result<(), Error> {
+        self.update_shaping(h, |s| s.direction = direction)
+    }
     /// Supply a language tag for shaping and fallback. None restores automatic selection.
     pub fn set_text_language(&mut self, h: Handle, tag: Option<&str>) -> Result<(), Error> {
         let language = tag
@@ -136,6 +145,7 @@ pub enum UnderlineStyle {
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Shaping {
+    pub direction: Option<taffy::Direction>,
     pub paragraph: Option<ParagraphStyle>,
     pub language: Option<parley::style::Language>,
     pub breaks: Vec<RunParagraph>,

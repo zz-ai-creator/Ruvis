@@ -522,6 +522,11 @@ impl FontSystem {
             use parley::setting::{FontFeature, FontVariation, Tag};
             let mut axes = Vec::new();
             if let Some(t) = typography {
+                b.set_base_direction(match t.direction {
+                    Some(taffy::Direction::Ltr) => parley::BaseDirection::Ltr,
+                    Some(taffy::Direction::Rtl) => parley::BaseDirection::Rtl,
+                    None => parley::BaseDirection::Auto,
+                });
                 b.push_default(StyleProperty::Locale(t.language));
                 let p = t.paragraph.unwrap_or_default();
                 b.push_default(StyleProperty::WordSpacing(p.word_spacing * scale));
@@ -1551,6 +1556,73 @@ mod tests {
         for line in &b.lines {
             let start = line.clusters.iter().map(|c| c.start).min().unwrap();
             assert!(!text[start..].starts_with(['\u{ff0c}', '\u{3002}']));
+        }
+    }
+    #[test]
+    fn paragraph_direction_resolves_neutral_marks_without_rewriting_runs() {
+        use taffy::Direction::{Ltr, Rtl};
+        let mut fonts = FontSystem::new();
+        for (text, dir, left) in [
+            ("Ready.", Some(Rtl), true),
+            ("Ready.", None, false),
+            ("אבג.", Some(Ltr), false),
+            ("אבג.", None, true),
+        ] {
+            let shape = super::super::Shaping {
+                direction: dir,
+                ..Default::default()
+            };
+            let mark = text.len() - 1;
+            let runs = [&text[..mark], "."].map(|part| super::super::TextRun {
+                text: part.into(),
+                size: 16.,
+                weight: if part == "." { 400 } else { 600 },
+                ink: super::super::Ink::Rgb(0),
+                italic: false,
+                underline: false,
+            });
+            for spans in [&[][..], &runs[..]] {
+                let layout = fonts.shape_runs(
+                    Some(&shape),
+                    text,
+                    16.,
+                    400,
+                    &TextStyle::default(),
+                    None,
+                    spans,
+                    1.,
+                );
+                let clusters = &layout.lines[0].clusters;
+                let dot = clusters.iter().find(|c| c.start == mark).unwrap();
+                assert_eq!(dot.rtl, left, "{text} {dir:?}");
+                assert_eq!(dot.x == 0., left, "{text} {dir:?}");
+            }
+        }
+        let shape = super::super::Shaping {
+            direction: Some(Rtl),
+            ..Default::default()
+        };
+        let style = TextStyle {
+            wrap: true,
+            ..Default::default()
+        };
+        let layout = fonts.shape_runs(
+            Some(&shape),
+            "Ready.\nAgain.\nOne two three.",
+            16.,
+            400,
+            &style,
+            Some(65.),
+            &[],
+            1.,
+        );
+        assert!(layout.lines.len() > 3);
+        for line in [
+            &layout.lines[0],
+            &layout.lines[1],
+            layout.lines.last().unwrap(),
+        ] {
+            assert!(line.clusters.iter().any(|c| c.rtl && c.x == 0.));
         }
     }
     #[test]
