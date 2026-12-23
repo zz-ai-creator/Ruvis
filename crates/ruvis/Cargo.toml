@@ -83,6 +83,7 @@ tab-origin = 1
 tab-origin-before = 1
 scroll-navigation = 1
 scroll-width = 1
+client-size = 1
 paragraph-direction = 1
 fixed-table = 1
 fixed-table-widths = 1

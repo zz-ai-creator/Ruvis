@@ -1407,15 +1407,27 @@ impl Scene {
         }
         Ok(())
     }
-    /// Width of the last layout's horizontal scrolling area in logical pixels.
-    /// Includes padding, excluding borders and the vertical scrollbar. Does not
-    /// register scrolling or force layout. Missing layout boxes return None.
-    pub fn scroll_width(&self, h: Handle) -> Result<Option<f32>, Error> {
+    /// Untransformed client dimensions in logical pixels, including padding
+    /// but excluding borders and scrollbar gutters. Returns None without a
+    /// layout box and never forces a layout pass.
+    pub fn client_size(&self, h: Handle) -> Result<Option<[f32; 2]>, Error> {
         let Some((_, size)) = self.layout_frame(h, false)? else {
             return Ok(None);
         };
         let l = self.layout.layout(h.1).unwrap();
-        let client = (size[0] - l.border.left - l.border.right - l.scrollbar_size.width).max(0.);
+        Ok(Some([
+            (size[0] - l.border.left - l.border.right - l.scrollbar_size.width).max(0.),
+            (size[1] - l.border.top - l.border.bottom - l.scrollbar_size.height).max(0.),
+        ]))
+    }
+    /// Width of the last layout's horizontal scrolling area in logical pixels.
+    /// Includes padding, excluding borders and the vertical scrollbar. Does not
+    /// register scrolling or force layout. Missing layout boxes return None.
+    pub fn scroll_width(&self, h: Handle) -> Result<Option<f32>, Error> {
+        let Some([client, _]) = self.client_size(h)? else {
+            return Ok(None);
+        };
+        let l = self.layout.layout(h.1).unwrap();
         let overflow = l.scrollable_overflow_rect;
         let rtl = self.layout.style(h.1).unwrap().direction == taffy::Direction::Rtl;
         let extent = if overflow.is_reversed().x || rtl {

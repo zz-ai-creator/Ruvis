@@ -663,6 +663,31 @@ fn scroll_width_matches_border_box_reflow_without_registration() {
 }
 
 #[test]
+fn client_dimensions_keep_padding_and_exclude_both_gutters() {
+    let mut s = Scene::new(400, 180, 1.25).unwrap();
+    let mut style = fixed(120.5, 60.25);
+    style.overflow.x = taffy::Overflow::Scroll;
+    style.overflow.y = taffy::Overflow::Scroll;
+    style.scrollbar_width = 8.;
+    style.border.left = length(1.);
+    style.border.right = length(3.);
+    style.border.top = length(2.);
+    style.border.bottom = length(4.);
+    style.padding.right = length(9.);
+    style.padding.bottom = length(7.);
+    let h = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+    assert_eq!(s.client_size(h).unwrap(), None);
+    s.render().unwrap();
+    assert_eq!(s.client_size(h).unwrap(), Some([108.5, 46.25]));
+    style.display = Display::None;
+    s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.client_size(h).unwrap(), None);
+    s.remove(h).unwrap();
+    assert!(s.client_size(h).is_err());
+}
+
+#[test]
 fn scroll_width_tracks_gutters_and_layout_lifetime() {
     let mut s = Scene::new(400, 180, 1.25).unwrap();
     let mut style = fixed(120.5, 60.);
