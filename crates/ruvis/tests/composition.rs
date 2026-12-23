@@ -3168,3 +3168,43 @@ fn translated_round_boxes_snap_local_edges_before_shifting() {
         assert_eq!(s.layout_bounds(outer).unwrap().unwrap()[0], 45.8125);
     }
 }
+
+#[test]
+fn translated_opaque_ring_matches_unshifted_ring() {
+    for scale in [1, 2] {
+        let draw = |offset: f32| {
+            let mut s = Scene::new(64 * scale, 48 * scale, scale as f32).unwrap();
+            let h = s
+                .append(
+                    s.root(),
+                    Style {
+                        border: Rect::length(1.),
+                        ..at(8. + offset, 8., 22., 22.)
+                    },
+                    Visual::Panel(Ink::Rgb(0x127abb), 11.),
+                )
+                .unwrap();
+            s.set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgb(0x707070)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.set_transform(
+                h,
+                Affine {
+                    translate: [-offset, 0.],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            s.pixels().to_vec()
+        };
+        let a = draw(0.);
+        let b = draw(11.);
+        assert_eq!(a.iter().zip(b).filter(|(a, b)| **a != *b).count(), 0);
+    }
+}

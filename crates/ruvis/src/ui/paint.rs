@@ -3453,7 +3453,10 @@ impl Scene {
                     && !button
                     && !bevel
                     && !single
-                    && !transformed
+                    && (!transformed
+                        || (n.world.is_translate()
+                            && n.world.tx.fract() == 0.
+                            && n.world.ty.fract() == 0.))
                     && stroke >= 1.
                     && widths == [stroke; 4]
                     && radii == [radii[0]; 4]
