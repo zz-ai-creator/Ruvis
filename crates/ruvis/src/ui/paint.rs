@@ -2516,6 +2516,10 @@ impl Scene {
                         } else {
                             None
                         };
+                        let stroke_ring = (outline.radii != [outline.radii[0]; 4]
+                            && dashed.is_none()
+                            && !self.nodes[&h.1].transformed)
+                            .then(|| coverage::corner::Ring::new(outline.edges, outline.radii, w));
                         let inner = [l0 + w, t0 + w, r0 - w, b0 - w];
                         let inverse = self.nodes[&h.1].inverse;
                         let radii = outline.radii.map(|v| (v - outline.width).max(0.));
@@ -2529,6 +2533,10 @@ impl Scene {
                                     img.pixel((x - l) as u32, (y - t) as u32).unwrap().alpha()
                                         as f32
                                         / 255.
+                                } else if let Some(a) =
+                                    stroke_ring.as_ref().and_then(|ring| ring.sample(px, p.y))
+                                {
+                                    a
                                 } else if outline.radii == [radius; 4]
                                     && radius >= w + 0.5
                                     && w >= 1.
@@ -3140,9 +3148,10 @@ impl Scene {
                 let ring = (!hairline_arc
                     && radii != [radii[0]; 4]
                     && stroke >= 1.
-                    && widths == [stroke; 4]
                     && !transformed
-                    && n.border_colors.is_none())
+                    && widths == [stroke; 4]
+                    // A side override may resolve to the same ink as the other sides.
+                    && n.border_colors.is_none_or(|colors| colors == [colors[0]; 4]))
                 .then(|| {
                     coverage::corner::Ring::new(local.edges().map(|v| v as f32), radii, stroke)
                 });
@@ -3410,18 +3419,31 @@ impl Scene {
                             let dy = p.y - y0 as f32 - radius;
                             conic_clip([p.x, p.y], [dx, dy], radius, d)
                         } else if concentric
-                            || (!transformed
-                                && stroke >= 1.
-                                && radii != [radii[0]; 4]
-                                && n.decoration.border.is_some_and(|c| alpha(c) == 255)
-                                && n.border_colors.is_none()
-                                && {
-                                    let xi = if p.x - ll < rr - p.x { 0 } else { 2 };
-                                    let yi = if p.y - tt < bb - p.y { 1 } else { 3 };
-                                    widths[xi] == stroke && widths[yi] == stroke
-                                })
+                            || (!transformed && stroke >= 1. && radii != [radii[0]; 4] && {
+                                let xi = if p.x - ll < rr - p.x { 0 } else { 2 };
+                                let yi = if p.y - tt < bb - p.y { 1 } else { 3 };
+                                widths[xi] == stroke
+                                    && widths[yi] == stroke
+                                    && n.border_colors.map_or_else(
+                                        || n.decoration.border.is_some_and(|c| alpha(c) == 255),
+                                        |colors| {
+                                            alpha(colors[if xi == 0 { 3 } else { 1 }]) == 255
+                                                && alpha(colors[yi - 1]) == 255
+                                        },
+                                    )
+                            })
                         {
-                            coverage::edge(d + stroke * 0.5)
+                            // Clip the fill to the centerline of the adjacent opaque
+                            // sides, even if the opposite side has a different color.
+                            let half = stroke * 0.5;
+                            coverage::path_cover(
+                                [ll + half, tt + half, rr - half, bb - half],
+                                radii.map(|r| (r - half).max(0.)),
+                                p.x,
+                                p.y,
+                                d + half,
+                                arc_tile,
+                            )
                         } else if stroke == 0. {
                             coverage::path_cover(
                                 local.edges().map(|v| v as f32),

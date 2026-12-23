@@ -627,3 +627,65 @@ fn relative_ticks_angle() {
         }
     })
 }
+
+#[test]
+fn opposite_side_color_does_not_change_rounded_end() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(112, 100, scale).unwrap();
+        let ink = Ink::Rgb(0x306080);
+        let mut style = Style {
+            position: Position::Absolute,
+            inset: Rect {
+                left: length(4.),
+                top: length(4.),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(40.),
+                height: length(32.),
+            },
+            border: Rect {
+                top: length(1.),
+                right: length(1.),
+                bottom: length(1.),
+                left: length(0.),
+            },
+            ..Default::default()
+        };
+        let h = s
+            .append(s.root(), style.clone(), Visual::Panel(ink, 0.))
+            .unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(ink),
+                radii: [0., 16., 16., 0.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_separate_border_paint(h, true).unwrap();
+        s.set_outer_outline(h, Some((2., Ink::Rgb(0)))).unwrap();
+        s.render().unwrap();
+        let before = s.pixels().to_vec();
+        style.border.left = length(1.);
+        s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+        s.set_border_colors(h, Some([ink, ink, ink, Ink::Rgb(0xffffff)]))
+            .unwrap();
+        s.render().unwrap();
+        assert_ne!(before, s.pixels());
+        for (a, b) in before.chunks(112).zip(s.pixels().chunks(112)) {
+            let x = (24. * scale) as usize;
+            assert_eq!(&a[x..], &b[x..]);
+        }
+
+        // Equivalent uniform declarations must use the same stroke rasterizer.
+        s.set_border_colors(h, None).unwrap();
+        s.render().unwrap();
+        let uniform = s.pixels().to_vec();
+        s.set_border_colors(h, Some([ink; 4])).unwrap();
+        s.render().unwrap();
+        assert!(uniform == s.pixels());
+    }
+}
