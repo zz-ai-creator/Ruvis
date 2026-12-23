@@ -145,14 +145,17 @@ fn empty_then_wrapped_cells_share_the_tallest_content() {
                 },
             )
             .unwrap();
-        cells.push(cell);
+        cells.push((cell, text));
     }
     scene.set_fixed_table(table, Some(2)).unwrap();
     for (width, height) in [(480, 24.), (150, 40.), (480, 24.)] {
         scene.resize(width, 200, 1.).unwrap();
         scene.render().unwrap();
-        for &cell in &cells {
-            assert_eq!(scene.layout_bounds(cell).unwrap().unwrap()[3], height);
+        for &(cell, text) in &cells {
+            let [_, y, _, h] = scene.layout_bounds(cell).unwrap().unwrap();
+            assert_eq!(h, height);
+            let [_, ty, _, th] = scene.layout_bounds(text).unwrap().unwrap();
+            assert_eq!(ty - y, (h - th) / 2.);
         }
     }
 }
@@ -225,4 +228,68 @@ fn header_sort_distinguishes_absence_and_clears_on_role_change() {
     scene.remove(h).unwrap();
     assert_eq!(scene.aria_sort(h), None);
     assert!(scene.set_aria_sort(h, None).is_err());
+}
+
+#[test]
+fn block_cells_center_intrinsic_content_and_ignore_child_flex_basis() {
+    for (minimum, expected) in [(44., 44.), (34., 36.), (24., 36.)] {
+        let mut s = Scene::new(300, 150, 1.).unwrap();
+        let table = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: percent(1.),
+                        height: auto(),
+                    },
+                    align_self: Some(AlignSelf::START),
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        s.set_fixed_table(table, Some(2)).unwrap();
+        let group = s.append(table, Style::default(), Visual::Empty).unwrap();
+        let row = s.append(group, Style::default(), Visual::Empty).unwrap();
+        let mut cs = Style::default();
+        cs.size.height = length(minimum);
+        let cell = s.append(row, cs.clone(), Visual::Empty).unwrap();
+        let other = s.append(row, cs, Visual::Empty).unwrap();
+        let content = s
+            .append(
+                cell,
+                Style {
+                    flex_grow: 1.,
+                    flex_shrink: 1.,
+                    flex_basis: length(0.),
+                    flex_direction: FlexDirection::Column,
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        for (label, height) in [("Draft", 20.), ("Document", 16.)] {
+            let h = s
+                .append(
+                    content,
+                    Style::default(),
+                    Visual::Text(label.into(), 12., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_text_style(
+                h,
+                TextStyle {
+                    line_height: Some(height),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        s.render().unwrap();
+        let bounds = |h| s.layout_bounds(h).unwrap().unwrap();
+        assert_eq!(bounds(row)[3], expected);
+        assert_eq!(bounds(other)[3], expected);
+        assert_eq!(bounds(content), [0., (expected - 36.) / 2., 150., 36.]);
+        assert_eq!(s.properties(content).unwrap().1.flex_basis, length(0.));
+    }
 }

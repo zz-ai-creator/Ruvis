@@ -1,7 +1,7 @@
 //! Fixed equal tracks for grouped rows, with collapsed solid row separators.
 use super::*;
 use taffy::{
-    FlexDirection, JustifyContent,
+    AlignContent, FlexDirection,
     style_helpers::{auto, length, percent},
 };
 
@@ -96,8 +96,14 @@ impl Scene {
                     let columns = count.max(cells.len());
                     for &cell in &cells {
                         let mut cs = self.layout.style(cell).unwrap().clone();
-                        stack(&mut cs);
-                        cs.justify_content = JustifyContent::CENTER;
+                        // The cell stretches as a row item, but its children participate
+                        // in block flow. Their flex basis must not size the row.
+                        cs.display = Display::Block;
+                        cs.align_content = AlignContent::CENTER;
+                        cs.align_self = Some(taffy::AlignSelf::STRETCH);
+                        cs.flex_grow = 0.;
+                        cs.flex_shrink = 0.;
+                        cs.flex_basis = auto();
                         cs.min_size.width = length(0.);
                         cs.size.width = percent(1. / columns as f32);
                         // The row paints the whole rule. Each adjoining cell box
