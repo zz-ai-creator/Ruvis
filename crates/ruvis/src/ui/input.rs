@@ -41,6 +41,12 @@ pub enum Role {
     Cell(GridCell),
     /// Native button with grid cell coordinates and author-managed selection.
     GridCellButton(GridCell),
+    /// Semantic grouping of rows within a grid.
+    RowGroup,
+    /// Grid cell without button activation or an implied selection state.
+    GridCell(GridRange),
+    /// Column header in a grid without an implied selection state.
+    GridColumnHeader(GridRange),
     /// Row header.
     RowHeader(GridCell),
     /// Column header.
@@ -130,6 +136,9 @@ impl Role {
             self,
             Self::Table(_)
                 | Self::Row(_)
+                | Self::RowGroup
+                | Self::GridCell(_)
+                | Self::GridColumnHeader(_)
                 | Self::Cell(_)
                 | Self::RowHeader(_)
                 | Self::ColumnHeader(_)
@@ -346,6 +355,9 @@ impl Scene {
                     Role::Table(_)
                         | Role::Grid(_)
                         | Role::Row(_)
+                        | Role::RowGroup
+                        | Role::GridCell(_)
+                        | Role::GridColumnHeader(_)
                         | Role::Cell(_)
                         | Role::ColumnHeader(_)
                         | Role::RowHeader(_)
@@ -361,7 +373,7 @@ impl Scene {
                         | Role::ListItem
                 ))
             || matches!(role, Role::Heading(0 | 7..))
-            || matches!(&role,Role::GridCellButton(cell) if (0..2).any(|axis| cell.range.start[axis]>=cell.range.end[axis]))
+            || matches!(&role,Role::GridCellButton(GridCell {range,..}) | Role::GridCell(range) | Role::GridColumnHeader(range) if (0..2).any(|axis| range.start[axis]>=range.end[axis]))
         {
             return Err(Error::Invalid);
         }
@@ -1193,14 +1205,17 @@ impl Scene {
     pub(crate) fn focusable_disabled(&self, h: Handle) -> bool {
         self.input.focusable_disabled.contains(&h)
     }
-    /// Enable primary pointer clicks on a registered group or list item without granting it
+    /// Enable primary pointer clicks on a registered group, list item or grid cell without granting it
     /// focus, keyboard activation or accessibility actions.
     pub fn set_pointer_click(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         if enabled {
             if !matches!(
                 self.input.controls.get(&h),
-                Some((_, Role::Group | Role::ListItem))
+                Some((
+                    _,
+                    Role::Group | Role::ListItem | Role::GridCell(_) | Role::GridColumnHeader(_)
+                ))
             ) {
                 return Err(Error::Invalid);
             }

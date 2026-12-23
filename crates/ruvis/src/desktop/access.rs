@@ -78,6 +78,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::ScrollArea => accesskit::Role::ScrollView,
             Role::Grid(_) => accesskit::Role::Grid,
             Role::Table(_) => accesskit::Role::Table,
+            Role::RowGroup => accesskit::Role::RowGroup,
             Role::Row(_) => accesskit::Role::Row,
             Role::Cell(_)
                 if scene
@@ -88,14 +89,21 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             {
                 accesskit::Role::GridCell
             }
-            Role::GridCellButton(_) => accesskit::Role::GridCell,
+            Role::GridCellButton(_) | Role::GridCell(_) => accesskit::Role::GridCell,
             Role::Cell(_) => accesskit::Role::Cell,
             Role::RowHeader(_) => accesskit::Role::RowHeader,
-            Role::ColumnHeader(_) => accesskit::Role::ColumnHeader,
+            Role::ColumnHeader(_) | Role::GridColumnHeader(_) => accesskit::Role::ColumnHeader,
             Role::Button => accesskit::Role::Button,
             Role::Radio(_) => accesskit::Role::RadioButton,
             Role::Switch(_) => accesskit::Role::Switch,
         });
+        fn cell_position(n: &mut accesskit::Node, range: &crate::ui::GridRange) {
+            let [r, c] = range.start;
+            n.set_row_index(r);
+            n.set_column_index(c);
+            n.set_row_span(range.end[0] - r);
+            n.set_column_span(range.end[1] - c);
+        }
         match role {
             Role::Table([rows, cols]) | Role::Grid([rows, cols]) => {
                 n.set_row_count(*rows);
@@ -106,13 +114,10 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             | Role::GridCellButton(cell)
             | Role::RowHeader(cell)
             | Role::ColumnHeader(cell) => {
-                let [r, c] = cell.range.start;
-                n.set_row_index(r);
-                n.set_column_index(c);
-                n.set_row_span(cell.range.end[0] - r);
-                n.set_column_span(cell.range.end[1] - c);
+                cell_position(&mut n, &cell.range);
                 n.set_selected(cell.selected);
             }
+            Role::GridCell(range) | Role::GridColumnHeader(range) => cell_position(&mut n, range),
             _ => {}
         }
         if matches!(role, Role::Dialog | Role::AlertDialog)
@@ -1208,6 +1213,69 @@ mod tests {
         assert_eq!(s.active_descendant(owner), None);
     }
 
+    #[test]
+    fn structural_grid_pointer_focus_without_button_or_selection() {
+        use crate::ui::{GridRange, KeyInput};
+        let range = GridRange {
+            start: [0, 0],
+            end: [1, 1],
+        };
+        for (role, ax) in [
+            (Role::GridCell(range), accesskit::Role::GridCell),
+            (Role::GridColumnHeader(range), accesskit::Role::ColumnHeader),
+        ] {
+            let mut s = Scene::new(240, 100, 1.).unwrap();
+            let grid = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            let group = s.append(grid, box_style(), Visual::Empty).unwrap();
+            let row = s.append(group, box_style(), Visual::Empty).unwrap();
+            let cell = s.append(row, box_style(), Visual::Empty).unwrap();
+            s.control(grid, "Files", Role::Grid([1, 1])).unwrap();
+            s.set_focusable(grid, Some(false)).unwrap();
+            s.control(group, "", Role::RowGroup).unwrap();
+            s.control(row, "File", Role::Row(0)).unwrap();
+            s.control(cell, "File", role).unwrap();
+            s.set_focusable(cell, Some(true)).unwrap();
+            s.set_pointer_click(cell, true).unwrap();
+            s.render().unwrap();
+            s.dispatch(Input::Down(5, 5));
+            assert_eq!(s.focused(), Some(cell));
+            assert_eq!(s.dispatch(Input::Up(5, 5)), Some(cell));
+            // Preview listeners run before the native default. Structural
+            // controls suppress activation keys and leave arrows unhandled.
+            for (key, expected) in [
+                ("Enter", Some(false)),
+                ("Space", Some(false)),
+                ("ArrowRight", None),
+            ] {
+                for pressed in [true, false] {
+                    assert_eq!(
+                        s.button_key(&KeyInput {
+                            key: key.into(),
+                            pressed,
+                            ..Default::default()
+                        }),
+                        expected
+                    );
+                }
+            }
+            assert_eq!(s.dispatch(Input::Activate), None);
+            let t = tree(&s, "Grid");
+            let node = |h: crate::ui::Handle| {
+                &t.nodes
+                    .iter()
+                    .find(|(id, _)| *id == h.access_id())
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(node(group).role(), accesskit::Role::RowGroup);
+            let n = node(cell);
+            assert_eq!(n.role(), ax);
+            assert_eq!((n.row_index(), n.column_index()), (Some(0), Some(0)));
+            assert_eq!(n.is_selected(), None);
+            assert!(n.supports_action(Action::Focus));
+            assert!(!n.supports_action(Action::Click));
+        }
+    }
     #[test]
     fn grid_cell_button_has_own_focus_activation_and_selection() {
         use crate::ui::{GridCell, GridRange, KeyInput};
