@@ -68,6 +68,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::TreeItem => accesskit::Role::TreeItem,
             Role::ListBox => accesskit::Role::ListBox,
             Role::OptionUnspecified | Role::Option(_) => accesskit::Role::ListBoxOption,
+            Role::Generic => accesskit::Role::GenericContainer,
             Role::Group => accesskit::Role::Group,
             Role::Label => accesskit::Role::Label,
             Role::Heading(_) => accesskit::Role::Heading,
@@ -384,6 +385,54 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     }
     #[cfg(feature = "text-input")]
     nodes.extend(runs);
+    // Reparent only projected nodes. Check cycles again because filtering
+    // and DOM changes may have changed ancestry since registration.
+    let mut owners: Vec<_> = indices
+        .iter()
+        .filter_map(|(&h, &i)| {
+            let targets = scene.aria_owns(h);
+            (!targets.is_empty()).then_some((i, targets))
+        })
+        .collect();
+    if !owners.is_empty() {
+        owners.sort_unstable_by_key(|o| o.0);
+        let mut parents = std::collections::HashMap::new();
+        for (i, (_, n)) in nodes.iter().enumerate() {
+            for &child in n.children() {
+                parents.insert(child, i);
+            }
+        }
+        for (index, targets) in owners {
+            for target in targets {
+                if !indices.contains_key(target) {
+                    continue;
+                }
+                let child = target.access_id();
+                let mut cursor = Some(index);
+                while let Some(i) = cursor {
+                    if nodes[i].0 == child {
+                        break;
+                    }
+                    cursor = parents.get(&nodes[i].0).copied();
+                }
+                if cursor.is_some() {
+                    continue;
+                }
+                let old = match parents.insert(child, index) {
+                    Some(i) => &mut nodes[i].1,
+                    None => &mut root,
+                };
+                let kept: Vec<_> = old
+                    .children()
+                    .iter()
+                    .copied()
+                    .filter(|&c| c != child)
+                    .collect();
+                old.set_children(kept);
+                nodes[index].1.push_child(child);
+            }
+        }
+    }
     // Targets may occur later in paint order. Never emit dangling AX references.
     for (&owner, &index) in &indices {
         if let Some(item) = scene.active_descendant(owner)
@@ -1197,6 +1246,57 @@ mod tests {
             assert_eq!(s.dispatch(Input::Activate), None);
             assert_eq!(s.focused(), Some(item));
         }
+    }
+
+    #[test]
+    fn ownership_preserves_layout_controls_and_order() {
+        let mut s = Scene::new(600, 400, 1.).unwrap();
+        let owner = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let input = s.append(owner, box_style(), Visual::Empty).unwrap();
+        let menu = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let list = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(owner, "", Role::Generic).unwrap();
+        s.control(input, "People", Role::Select(true)).unwrap();
+        s.control(menu, "Extra", Role::Menu).unwrap();
+        s.control(list, "", Role::ListBox).unwrap();
+        s.set_controls(input, Some(list)).unwrap();
+        s.render().unwrap();
+        let bounds = s.layout_bounds(list).unwrap();
+        s.set_aria_owns(owner, &[list, menu]).unwrap();
+        assert!(s.set_aria_owns(menu, &[owner]).is_err());
+        assert!(s.set_aria_owns(input, &[list]).is_err());
+        assert!(s.set_aria_owns(owner, &[menu, menu]).is_err());
+        assert!(s.set_aria_owns(input, &[owner]).is_err());
+        let children = |s: &Scene, h: crate::ui::Handle| {
+            tree(s, "Test")
+                .nodes
+                .into_iter()
+                .find(|n| n.0 == h.access_id())
+                .unwrap()
+                .1
+                .children()
+                .to_vec()
+        };
+        assert_eq!(
+            children(&s, owner),
+            [input.access_id(), list.access_id(), menu.access_id()]
+        );
+        assert_eq!(children(&s, s.root()), [owner.access_id()]);
+        s.set_accessibility_hidden(list, true).unwrap();
+        assert_eq!(children(&s, owner), [input.access_id(), menu.access_id()]);
+        s.set_accessibility_hidden(list, false).unwrap();
+        s.set_aria_owns(owner, &[menu, list]).unwrap();
+        s.render().unwrap();
+        assert_eq!(
+            children(&s, owner),
+            [input.access_id(), menu.access_id(), list.access_id()]
+        );
+        assert_eq!(s.layout_bounds(list).unwrap(), bounds);
+        assert_eq!(s.controls(input), Some(list));
+        s.remove(menu).unwrap();
+        assert_eq!(s.aria_owns(owner), [list]);
+        s.set_aria_owns(owner, &[]).unwrap();
+        assert!(children(&s, s.root()).contains(&list.access_id()));
     }
 
     #[test]

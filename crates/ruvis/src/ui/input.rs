@@ -148,6 +148,8 @@ pub enum Role {
     OptionUnspecified,
     /// Optionally named semantic container excluded from tab order.
     Group,
+    /// Unnamed structural owner without a landmark or group role.
+    Generic,
     /// Static text excluded from tab order.
     Label,
     /// A non-interactive image with alternative text.
@@ -166,6 +168,7 @@ impl Role {
                 | Self::RowHeader(_)
                 | Self::ColumnHeader(_)
                 | Self::Group
+                | Self::Generic
                 | Self::Heading(_)
                 | Self::Navigation
                 | Self::List
@@ -337,6 +340,7 @@ pub(super) struct Interaction {
     pub(super) unfocused_modal: Option<Handle>,
     aria_pressed: HashMap<Handle, bool>,
     current: HashMap<Handle, AriaCurrent>,
+    owned: HashMap<Handle, Vec<Handle>>,
     relations: HashMap<Handle, Handle>,
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
@@ -391,6 +395,7 @@ impl Scene {
                         | Role::ColumnHeader(_)
                         | Role::RowHeader(_)
                         | Role::Group
+                        | Role::Generic
                         | Role::Toolbar
                         | Role::Note
                         | Role::Separator
@@ -1279,6 +1284,51 @@ impl Scene {
                 _ => None,
             })
     }
+    /// Replace ordered accessible children. Layout, control relations, hit
+    /// testing, event propagation and focus order continue to use the DOM.
+    pub fn set_aria_owns(&mut self, owner: Handle, targets: &[Handle]) -> Result<(), Error> {
+        self.check(owner)?;
+        if self.aria_owns(owner) == targets {
+            return Ok(());
+        }
+        for (i, &h) in targets.iter().enumerate() {
+            self.check(h)?;
+            if h == self.root()
+                || targets[..i].contains(&h)
+                || self
+                    .input
+                    .owned
+                    .iter()
+                    .any(|(&o, v)| o != owner && v.contains(&h))
+            {
+                return Err(Error::Invalid);
+            }
+            let mut cursor = Some(owner);
+            let mut seen = std::collections::HashSet::new();
+            while let Some(a) = cursor {
+                if a == h || !seen.insert(a) {
+                    return Err(Error::Invalid);
+                }
+                cursor = self
+                    .input
+                    .owned
+                    .iter()
+                    .find_map(|(&o, v)| v.contains(&a).then_some(o))
+                    .or_else(|| self.layout.parent(a.1).map(|id| Handle(self.id, id)));
+            }
+        }
+        if targets.is_empty() {
+            self.input.owned.remove(&owner);
+        } else {
+            self.input.owned.insert(owner, targets.to_vec());
+        }
+        self.record(Event::Semantics(owner));
+        Ok(())
+    }
+    /// Ordered ownership references before accessibility visibility filtering.
+    pub fn aria_owns(&self, owner: Handle) -> &[Handle] {
+        self.input.owned.get(&owner).map_or(&[], Vec::as_slice)
+    }
     /// Associate a control with a live, distinct target in this scene.
     pub fn set_controls(&mut self, h: Handle, target: Option<Handle>) -> Result<(), Error> {
         self.check(h)?;
@@ -1760,6 +1810,10 @@ impl Scene {
         self.input.busy.remove(&h);
         self.input.accessible_disabled.remove(&h);
         self.input.expanded.remove(&h);
+        self.input.owned.retain(|o, v| {
+            v.retain(|t| *t != h);
+            *o != h && !v.is_empty()
+        });
         self.input.relations.retain(|k, v| *k != h && *v != h);
         self.input.menus.remove(&h);
         self.input.focusable_disabled.remove(&h);

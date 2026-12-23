@@ -4116,3 +4116,29 @@ fn pointer_background_origin_tracks_tree_order_and_expires_on_removal() {
     s.dispatch(Input::Down(135, 10));
     assert_eq!(s.focused(), Some(two));
 }
+
+#[test]
+fn focusable_option_keeps_button_activation_inside_listbox() {
+    let mut s = Scene::new(200, 80, 1.).unwrap();
+    let list = s.append(s.root(), at(0., 0., 180., 60.), panel()).unwrap();
+    s.control(list, "Chosen", Role::ListBox).unwrap();
+    let h = s.append(list, at(0., 0., 100., 32.), panel()).unwrap();
+    s.control(h, "Ben", Role::Option(false)).unwrap();
+    s.set_focusable(h, Some(true)).unwrap();
+    s.set_button_activation(h, true).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Down(10, 10));
+    assert_eq!(s.focused(), Some(h));
+    assert_eq!(s.dispatch(Input::Up(10, 10)), Some(h));
+    let edge = |key: &str, pressed| KeyInput {
+        key: key.into(),
+        pressed,
+        ..Default::default()
+    };
+    for (key, down, up) in [("Enter", true, false), ("Space", false, true)] {
+        assert_eq!(s.button_key(&edge(key, true)), Some(down));
+        assert_eq!(s.button_key(&edge(key, false)), Some(up));
+    }
+    assert_eq!(s.button_key(&edge("ArrowLeft", true)), None);
+    assert!(matches!(s.semantics(h), Some((_, Role::Option(false)))));
+}
