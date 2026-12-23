@@ -3458,3 +3458,44 @@ fn inline_prefix_preserves_lcd_and_glyph_positions() {
         assert!(lcd > 0);
     }
 }
+#[test]
+fn inline_prefix_empty_text_and_recovery_do_not_reuse_old_pixels() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(256, 160, scale).unwrap();
+        let label = |text: &str| Visual::Text(text.into(), 14., 400, Ink::Rgb(0x202020));
+        let h = s
+            .append(s.root(), at(4., 4., 48., 42.), label("Preview"))
+            .unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                wrap: true,
+                line_height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let image = Image::from_rgba8(1, 1, &[255, 0, 0, 255]).unwrap();
+        s.set_inline_prefix(h, Some(image.clone()), [16., 16.])
+            .unwrap();
+        s.render().unwrap();
+        let failed = s.pixels().to_vec();
+        assert!(failed.contains(&0xff0000));
+        s.apply(vec![Change::Visual(h, label(""))]).unwrap();
+        s.set_inline_prefix(h, None, [0.; 2]).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&p| p == 0xffffff));
+        s.apply(vec![Change::Visual(h, label("Preview"))]).unwrap();
+        s.set_inline_prefix(h, Some(image.clone()), [16., 16.])
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels(), failed);
+        s.apply(vec![
+            Change::Visual(h, Visual::Picture(image)),
+            Change::Visual(h, label("")),
+        ])
+        .unwrap();
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&p| p == 0xffffff));
+    }
+}

@@ -36,3 +36,19 @@ Run `cargo test --locked -p ruvis --features ui --test inline`. Compare baseline
 - Use Times New Roman at 16px on Windows. With 96 available pixels, three empty boxes of height 32 and widths 48, 60 and 40 start at 0, 36 and 72. Compare Ruvue's `tools/css-compat/atomic.py`. Reducing the first width to 36 fits two boxes on the first line.
 - In `tools/css-compat/container_boxes.py`, a 320px border box with 8px padding and 2px border per side has 300px of content. An absolute container around a 180 × 48 child changes from 180 × 48 to 0 × 48 under inline containment while the child keeps its size.
 - Build with `cargo test --locked -p ruvis --features desktop,gles --test inline --no-run`. Place the executable beside trusted ANGLE libraries in an isolated directory. Pass `--ignored --nocapture angle_inline_runs` to verify the adapter, line tops and three full pixel comparisons against software before styling, after application and after clearing.
+
+## Text with a leading image
+
+Use `Scene::set_inline_prefix(label, Some(image), [width, height])` on a noneditable
+`Visual::Text` leaf. Supply positive finite dimensions in logical pixels. The image
+occupies the top left of the content box. Wrapped lines use the remaining width
+until they clear the image. The default paragraph keeps a long word intact and
+moves it below the image when needed. Explicit paragraph rules take precedence.
+The leaf clips overflow. The prefix shares the label's hit target and accessibility
+node and adds no characters to the source string.
+
+Call `set_inline_prefix(label, None, [0., 0.])` when the image should disappear,
+including when the host suppresses a fallback for empty text. Replacing the text
+with a different visual kind clears the prefix. Text updates alone retain the image.
+The prefix uses physical left placement. Windows labels with prefix bitmaps over
+4096 device pixels of area use the pixmap path for the combined content.
