@@ -18,7 +18,14 @@ pub(super) fn retain(xml: &usvg::roxmltree::Document<'_>) -> Option<Box<str>> {
         }
     }
     let d = path?;
-    (d.len() <= 16384 && d.contains(['a', 'A'])).then(|| d.into())
+    if d.len() > 16384 {
+        return None;
+    }
+    // Compound linear contours share one winding mask. Keep single rectangles
+    // on the rectangle path and leave non-arc curves to the general renderer.
+    let compound = d.matches(['m', 'M']).nth(1).is_some()
+        && !d.contains(['c', 'C', 's', 'S', 'q', 'Q', 't', 'T']);
+    (d.contains(['a', 'A']) || compound).then(|| d.into())
 }
 
 fn single(g: &usvg::Group) -> Option<&usvg::Path> {
@@ -420,6 +427,38 @@ mod tests {
         let area = pm.pixels().iter().map(|p| p.alpha() as u32).sum::<u32>() as f32 / 255.;
         assert!((area - 163.5).abs() < 0.1);
     }
+    #[test]
+    fn compound_edges_keep_fractional_x_and_share_a_winding_mask() {
+        let xml = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M6 2H14V10H6ZM2 12H18V18H2Z"/></svg>"#;
+        let image = crate::ui::Image::svg(xml).unwrap();
+        let crate::ui::Source::Vector(tree, _, d) = image.0.as_ref() else {
+            panic!()
+        };
+        let mut dst = sk::Pixmap::new(16, 16).unwrap();
+        render(
+            tree,
+            d.as_deref(),
+            sk::Transform::from_scale(0.8, 0.8),
+            &mut dst,
+        )
+        .unwrap();
+        for (x, y, expected) in [
+            (4, 2, 52),
+            (1, 10, 102),
+            (4, 1, 26),
+            (1, 9, 51),
+            (5, 1, 128),
+            (5, 8, 0),
+        ] {
+            let a = dst.pixel(x, y).unwrap().alpha();
+            assert!(a.abs_diff(expected) <= 1, "{x},{y}: {a}");
+        }
+        let hole = draw(r#"<path fill-rule="evenodd" d="M0 0H10V10H0ZM2 2H8V8H2Z"/>"#).unwrap();
+        assert_eq!(hole.pixel(3, 3).unwrap().alpha(), 0);
+        let solid = draw(r#"<path d="M0 0H10V10H0ZM2 2H8V8H2Z"/>"#).unwrap();
+        assert_eq!(solid.pixel(3, 3).unwrap().alpha(), 255);
+    }
+
     #[test]
     fn fractional_rectangle_has_one_coverage_mask() {
         let p = draw(r#"<path d="M3 3H7V7H3Z"/>"#).unwrap();
