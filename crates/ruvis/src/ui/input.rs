@@ -39,6 +39,8 @@ pub enum Role {
     Row(usize),
     /// Data cell.
     Cell(GridCell),
+    /// Native button with grid cell coordinates and author-managed selection.
+    GridCellButton(GridCell),
     /// Row header.
     RowHeader(GridCell),
     /// Column header.
@@ -336,6 +338,7 @@ impl Scene {
                 && !matches!(
                     role,
                     Role::Table(_)
+                        | Role::Grid(_)
                         | Role::Row(_)
                         | Role::Cell(_)
                         | Role::ColumnHeader(_)
@@ -352,6 +355,7 @@ impl Scene {
                         | Role::ListItem
                 ))
             || matches!(role, Role::Heading(0 | 7..))
+            || matches!(&role,Role::GridCellButton(cell) if (0..2).any(|axis| cell.range.start[axis]>=cell.range.end[axis]))
         {
             return Err(Error::Invalid);
         }
@@ -1284,7 +1288,11 @@ impl Scene {
         self.input
             .controls
             .get(&h)
-            .is_some_and(|(_, role)| role.interactive())
+            .is_some_and(|(_, role)| match role {
+                // A grid with focus on individual cells is a structural container.
+                Role::Grid(_) => self.focus_role(h),
+                _ => role.interactive(),
+            })
     }
     fn keyboard_activation(&self, h: Handle) -> bool {
         !self.input.sliders.contains_key(&h)
@@ -1754,6 +1762,7 @@ impl Scene {
                 };
             }
             Role::Button
+            | Role::GridCellButton(_)
             | Role::Tab(_)
             | Role::TabUnspecified
             | Role::MenuItem

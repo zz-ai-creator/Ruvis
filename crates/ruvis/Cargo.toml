@@ -51,6 +51,7 @@ list-box = 1
 active-descendant = 1
 controlled-active-descendant = 1
 editable-combobox = 1
+grid-button = 1
 note = 1
 accessible-disabled = 1
 search-box = 1

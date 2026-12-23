@@ -88,6 +88,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             {
                 accesskit::Role::GridCell
             }
+            Role::GridCellButton(_) => accesskit::Role::GridCell,
             Role::Cell(_) => accesskit::Role::Cell,
             Role::RowHeader(_) => accesskit::Role::RowHeader,
             Role::ColumnHeader(_) => accesskit::Role::ColumnHeader,
@@ -101,7 +102,10 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 n.set_column_count(*cols);
             }
             Role::Row(index) => n.set_row_index(*index),
-            Role::Cell(cell) | Role::RowHeader(cell) | Role::ColumnHeader(cell) => {
+            Role::Cell(cell)
+            | Role::GridCellButton(cell)
+            | Role::RowHeader(cell)
+            | Role::ColumnHeader(cell) => {
                 let [r, c] = cell.range.start;
                 n.set_row_index(r);
                 n.set_column_index(c);
@@ -1202,6 +1206,80 @@ mod tests {
         s.dismiss();
         assert_eq!(s.controls(owner), None);
         assert_eq!(s.active_descendant(owner), None);
+    }
+
+    #[test]
+    fn grid_cell_button_has_own_focus_activation_and_selection() {
+        use crate::ui::{GridCell, GridRange, KeyInput};
+        let mut s = Scene::new(240, 100, 1.).unwrap();
+        let grid = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let row = s.append(grid, box_style(), Visual::Empty).unwrap();
+        let button = s.append(row, box_style(), Visual::Empty).unwrap();
+        s.control(grid, "Colors", Role::Grid([2, 3])).unwrap();
+        s.set_focusable(grid, Some(false)).unwrap();
+        s.control(row, "", Role::Row(1)).unwrap();
+        let cell = |selected| {
+            Role::GridCellButton(GridCell {
+                range: GridRange {
+                    start: [1, 2],
+                    end: [2, 3],
+                },
+                selected,
+            })
+        };
+        s.control(button, "Red", cell(false)).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.dispatch(Input::Click(grid)), None);
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(button));
+        let edge = |key: &str, pressed| KeyInput {
+            key: key.into(),
+            pressed,
+            ..Default::default()
+        };
+        for key in ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"] {
+            assert_eq!(s.button_key(&edge(key, true)), None);
+        }
+        assert_eq!(s.button_key(&edge("Enter", true)), Some(true));
+        assert_eq!(s.dispatch(Input::Activate), Some(button));
+        assert_eq!(s.button_key(&edge("Enter", false)), Some(false));
+        assert_eq!(s.button_key(&edge("Space", true)), Some(false));
+        assert_eq!(s.button_key(&edge("Space", false)), Some(true));
+        assert_eq!(s.dispatch(Input::Activate), Some(button));
+        s.dispatch(Input::Down(5, 5));
+        assert_eq!(s.dispatch(Input::Up(5, 5)), Some(button));
+        assert_eq!(s.semantics(button).unwrap().1, &cell(false));
+        for selected in [false, true] {
+            s.control(button, "Red", cell(selected)).unwrap();
+            s.render().unwrap();
+            let t = tree(&s, "Test");
+            let node = |h: crate::ui::Handle| {
+                &t.nodes
+                    .iter()
+                    .find(|(id, _)| *id == h.access_id())
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(t.focus, button.access_id());
+            assert_eq!(node(grid).role(), accesskit::Role::Grid);
+            assert_eq!(
+                (node(grid).row_count(), node(grid).column_count()),
+                (Some(2), Some(3))
+            );
+            assert!(!node(grid).supports_action(Action::Focus));
+            assert!(!node(grid).supports_action(Action::Click));
+            assert_eq!(node(row).row_index(), Some(1));
+            let n = node(button);
+            assert_eq!(n.role(), accesskit::Role::GridCell);
+            assert_eq!((n.row_index(), n.column_index()), (Some(1), Some(2)));
+            assert_eq!(n.is_selected(), Some(selected));
+            assert!(n.supports_action(Action::Click));
+            assert!(n.supports_action(Action::Focus));
+        }
+        s.set_disabled(button, true).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hit_test(5, 5), None);
+        assert_eq!(s.dispatch(Input::Click(button)), None);
     }
 
     #[test]
