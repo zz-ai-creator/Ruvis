@@ -2573,6 +2573,7 @@ impl Scene {
                     [0.; 2],
                     None,
                 );
+                self.order_overlay_navigation();
                 self.damage.motion = motion;
                 if let Some(t) = phase {
                     stats.collect_time += t.elapsed();

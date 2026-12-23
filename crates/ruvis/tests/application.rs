@@ -3614,3 +3614,71 @@ fn search_escape_is_one_cancelable_edit() {
     assert!(s.route_key(&esc));
     assert_eq!(s.editor(h).unwrap().text(), "abc");
 }
+
+#[test]
+fn overlay_anchor_order_preserves_focus_and_fractional_cross_offset() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new((400. * scale) as u32, (240. * scale) as u32, scale).unwrap();
+        let anchor = s
+            .append(s.root(), at(59.8125, 130., 20., 20.), panel())
+            .unwrap();
+        s.control(anchor, "Info", Role::Button).unwrap();
+        let after = s
+            .append(s.root(), at(110., 130., 70., 20.), panel())
+            .unwrap();
+        s.control(after, "After", Role::Button).unwrap();
+        s.set_tab_boundary(TabBoundary::Exit);
+        s.render().unwrap();
+        let root = s
+            .anchored_overlay_with(
+                anchor,
+                panel(),
+                OverlayOptions {
+                    width: Some(114.),
+                    height: Some(42.),
+                    gap: 6.,
+                    placement: OverlayPlacement::TopStart,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.set_overlay_manual(root, true).unwrap();
+        s.set_overlay_pixel_snap(root, true).unwrap();
+        assert!(s.set_overlay_cross_offset(root, f32::NAN).is_err());
+        assert!(s.set_overlay_tab_anchor(anchor, true).is_err());
+        s.set_overlay_cross_offset(root, -3.).unwrap();
+        let note = s.append(root, at(0., 0., 110., 42.), panel()).unwrap();
+        s.control(note, "", Role::Note).unwrap();
+        s.set_focusable(note, Some(true)).unwrap();
+        s.set_tab_stop(note, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(root).unwrap(), Some([57., 82., 114., 42.]));
+        s.focus_preserving_modality(note).unwrap();
+        s.dispatch(Input::Tab(true));
+        assert_eq!(s.focused(), Some(after));
+        s.focus_preserving_modality(note).unwrap();
+        s.set_overlay_tab_anchor(root, true).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.focused(), Some(note));
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(after));
+        s.focus_preserving_modality(note).unwrap();
+        s.dispatch(Input::Tab(true));
+        assert_eq!(s.focused(), Some(anchor));
+        for (offset, x) in [
+            (-100., 0.),
+            (500., 286.),
+            (-2.5, if scale == 1. { 57. } else { 57.5 }),
+        ] {
+            s.set_overlay_cross_offset(root, offset).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(root).unwrap(), Some([x, 82., 114., 42.]));
+            assert_eq!(s.focused(), Some(anchor));
+        }
+        s.set_overlay_tab_anchor(root, false).unwrap();
+        s.render().unwrap();
+        s.focus_preserving_modality(note).unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), None);
+    }
+}

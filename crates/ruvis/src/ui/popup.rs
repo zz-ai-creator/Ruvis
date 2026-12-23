@@ -5,6 +5,8 @@ use taffy::{Position, style_helpers::length};
 pub enum OverlayPlacement {
     /// Above the anchor, centered horizontally.
     TopCenter,
+    /// Above the anchor, aligned to its inline start.
+    TopStart,
     /// Below the anchor, aligned to its inline start.
     #[default]
     BottomStart,
@@ -64,6 +66,8 @@ pub(super) struct Popup {
     anchored_height: Option<f32>,
     pub(super) manual: bool,
     pub(super) pixel_snap: bool,
+    tab_anchor: bool,
+    cross_offset: f32,
     dismiss_tab: bool,
     independent: Option<OverlayOptions>,
     point: Option<[f32; 2]>,
@@ -193,6 +197,68 @@ impl Scene {
             self.dirty = true;
         }
         Ok(())
+    }
+    /// Shift an independent overlay or hint before collision handling and snapping.
+    /// Positive logical pixels move right for vertical placements and down for side placements.
+    pub fn set_overlay_cross_offset(&mut self, h: Handle, offset: f32) -> Result<(), Error> {
+        self.check(h)?;
+        if !offset.is_finite() {
+            return Err(Error::Invalid);
+        }
+        let p = self
+            .popup
+            .iter_mut()
+            .chain(&mut self.hint)
+            .find(|p| p.root == h && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        if p.cross_offset != offset {
+            p.cross_offset = offset;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+    /// Insert a modeless overlay's navigation sequence after its anchor subtree.
+    /// By default the overlay retains its position at the end of the scene.
+    pub fn set_overlay_tab_anchor(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let p = self
+            .popup
+            .iter_mut()
+            .find(|p| p.root == h && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        if p.tab_anchor != enabled {
+            p.tab_anchor = enabled;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+    pub(super) fn order_overlay_navigation(&mut self) {
+        // Parent overlays precede nested overlays. Move each contiguous source
+        // range once, leaving the paint list and hit testing untouched.
+        for p in self.popup.iter().filter(|p| p.tab_anchor) {
+            let Some(anchor) = self.navigation.iter().position(|&h| h == p.owner) else {
+                continue;
+            };
+            let Some(start) = self.navigation.iter().position(|&h| h == p.root) else {
+                continue;
+            };
+            if start <= anchor {
+                continue;
+            }
+            let insert = anchor
+                + 1
+                + self.navigation[anchor + 1..start]
+                    .iter()
+                    .take_while(|&&h| self.popup_contains(p.owner, h))
+                    .count();
+            let len = self.navigation[start..]
+                .iter()
+                .take_while(|&&h| self.popup_contains(p.root, h))
+                .count();
+            if insert < start {
+                self.navigation[insert..start + len].rotate_right(len);
+            }
+        }
     }
     /// Update the nonnegative gap in logical pixels without remounting an overlay or hint.
     pub fn set_overlay_gap(&mut self, h: Handle, gap: f32) -> Result<(), Error> {
@@ -431,6 +497,8 @@ impl Scene {
             point: None,
             anchored_height: None,
             pixel_snap: false,
+            tab_anchor: false,
+            cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
             independent: None,
@@ -464,6 +532,8 @@ impl Scene {
             point: None,
             anchored_height: None,
             pixel_snap: false,
+            tab_anchor: false,
+            cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
             independent: None,
@@ -537,6 +607,8 @@ impl Scene {
             point: None,
             anchored_height: None,
             pixel_snap: false,
+            tab_anchor: false,
+            cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
             independent: Some(OverlayOptions {
@@ -599,7 +671,19 @@ impl Scene {
         let [w, h] = self.logical_size();
         if let Some(options) = p.independent {
             let [l, t, r, b] = p.point.map_or_else(
-                || [l, t, r, b].map(|x| x as f32 / self.scale),
+                || {
+                    let owner = &self.nodes[&p.owner.1];
+                    let draw = owner.draw.unwrap();
+                    if (options.placement == OverlayPlacement::TopStart || p.cross_offset != 0.)
+                        && !owner.transformed
+                        && draw.clip == draw.bounds
+                    {
+                        let [x, y, width, height] = owner.layout_bounds;
+                        [x, y, x + width, y + height]
+                    } else {
+                        [l, t, r, b].map(|x| x as f32 / self.scale)
+                    }
+                },
                 |[x, y]| [x, y, x, y],
             );
             let gap = options.gap;
@@ -618,17 +702,23 @@ impl Scene {
             let (x, y) = match options.placement {
                 OverlayPlacement::RightStart => (
                     place(l, r, width, w, false),
-                    t.clamp(0., (h - height).max(0.)),
+                    (t + p.cross_offset).clamp(0., (h - height).max(0.)),
                 ),
                 OverlayPlacement::TopCenter => (
-                    ((l + r - width) * 0.5).clamp(0., max_x),
+                    ((l + r - width) * 0.5 + p.cross_offset).clamp(0., max_x),
                     place(t, b, height, h, true),
                 ),
-                OverlayPlacement::BottomStart => {
+                OverlayPlacement::TopStart | OverlayPlacement::BottomStart => {
                     let rtl = self.layout.style(p.owner.1).ok()?.direction.is_rtl();
                     (
-                        (if rtl { r - width } else { l }).clamp(0., max_x),
-                        place(t, b, height, h, false),
+                        ((if rtl { r - width } else { l }) + p.cross_offset).clamp(0., max_x),
+                        place(
+                            t,
+                            b,
+                            height,
+                            h,
+                            options.placement == OverlayPlacement::TopStart,
+                        ),
                     )
                 }
             };
