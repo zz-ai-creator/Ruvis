@@ -2075,9 +2075,13 @@ impl Scene {
                             && positioned_backing
                             // An outer shadow extending the layer beyond its opaque backing
                             // requires grayscale text on the translucent surface.
-                            && !panel.shadow_clip.is_some_and(|clip| {
-                                panel.draw.is_some_and(|d| clip.intersection(d.bounds) != Some(clip))
-                                    && panel.shadows().iter().any(|sh| alpha(sh.color) != 0)
+                            // Determine layer opacity before viewport clipping.
+                            // shadow_clip only describes visible damage.
+                            && !panel.local.is_some_and(|bounds| {
+                                panel.shadows().iter().any(|sh| {
+                                    alpha(sh.color) != 0 && sh.bounds(bounds, self.scale)
+                                        .is_some_and(|outer| outer.intersection(bounds) != Some(outer))
+                                })
                             })
                             && !promoted.contains(&owner)
                         {
