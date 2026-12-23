@@ -689,3 +689,49 @@ fn opposite_side_color_does_not_change_rounded_end() {
         assert!(uniform == s.pixels());
     }
 }
+
+#[test]
+fn rounded_relative() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(80 * scale, 20 * scale, scale as f32).unwrap();
+        let root = s.root();
+        add(&mut s, panel(0xffffff), root, [0., 0., 80., 20.]);
+        let h = add(
+            &mut s,
+            Visual::Panel(Ink::Rgba(0), 4.),
+            root,
+            [0., 0., 80., 20.],
+        );
+        let color = [1., 0., 0., 1.];
+        s.set_relative_background(
+            h,
+            Some(RelativeFill {
+                field: Field::Linear {
+                    start: [0., 0.],
+                    end: [1., 0.],
+                },
+                stops: vec![([0., 0.], color), ([0., 1.], color)],
+                repeat: false,
+            }),
+        )
+        .unwrap();
+        s.render().unwrap();
+
+        let row = &s.pixels()[..80 * scale as usize];
+        assert_eq!(row[0] & 0xffffff, 0xffffff);
+        assert_eq!(row[row.len() - 1] & 0xffffff, 0xffffff);
+        assert_eq!(row[row.len() / 2] & 0xffffff, 0xff0000);
+        assert!(
+            row[..4 * scale as usize]
+                .iter()
+                .any(|v| (1..255).contains(&(v & 255)))
+        );
+        assert_eq!(
+            s.bounds(h).unwrap().unwrap().edges(),
+            [0, 0, 80 * scale as i32, 20 * scale as i32]
+        );
+        add(&mut s, panel(0x123456), h, [0., 0., 2., 2.]);
+        s.render().unwrap();
+        assert_eq!(s.pixels()[0] & 0xffffff, 0x123456);
+    }
+}

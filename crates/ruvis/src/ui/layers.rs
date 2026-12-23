@@ -288,6 +288,25 @@ impl Scene {
             .relative
             .get(&cmd.node)
             .map(|f| f.resolve(local, self.scale));
+        let corners = relative.as_ref().and_then(|_| {
+            let radius = match node.visual {
+                Visual::Panel(_, r) => r,
+                _ => 0.,
+            };
+            let radii = if node.decoration.radii == [0.; 4] {
+                [radius; 4]
+            } else {
+                node.decoration.radii
+            };
+            let radii = coverage::normalize_corners(
+                [0., 0., size[0], size[1]],
+                radii.map(|r| r * self.scale),
+            );
+            radii
+                .iter()
+                .any(|r| *r > 0.)
+                .then(|| radii.map(|r| (r, coverage::PaddingArc::new(r))))
+        });
         if !style.backgrounds.is_empty()
             || relative.is_some()
             || precise.is_some_and(|v| !v.backgrounds.is_empty())
@@ -338,7 +357,20 @@ impl Scene {
                         } else {
                             (y - start[1] * size[1]) * (end[1] - start[1]).signum()
                         };
-                        let f = fill.sample_at(t);
+                        let mut f = fill.sample_at(t);
+                        if let Some(corners) = &corners {
+                            for ((radius, arc), (cx, cy)) in corners.iter().zip([
+                                (x, y),
+                                (size[0] - x, y),
+                                (size[0] - x, size[1] - y),
+                                (x, size[1] - y),
+                            ]) {
+                                if cx < *radius && cy < *radius {
+                                    f = f.map(|v| v * arc.sample(radius - cx, cy));
+                                    break;
+                                }
+                            }
+                        }
                         c = std::array::from_fn(|k| f[k] + c[k] * (1. - f[3]));
                     }
                     let a = (255. * c[3]).round() as u8;
