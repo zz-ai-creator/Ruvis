@@ -19,6 +19,19 @@ pub enum AriaAutoComplete {
     Both,
 }
 
+/// Explicit ARIA checked state, independent of selection and activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AriaChecked {
+    /// Unchecked.
+    False,
+    /// Checked.
+    True,
+    /// Partially checked.
+    Mixed,
+}
+
+type TreePosition = (Option<usize>, Option<usize>, Option<i32>);
+
 /// Explicit sorting metadata on a row or column header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AriaSort {
@@ -77,6 +90,10 @@ pub enum Role {
     List,
     /// Selection container with author-managed focus and input.
     ListBox,
+    /// Hierarchical collection with author-managed navigation.
+    Tree,
+    /// Structural item in a tree. Enable focus and pointer handling explicitly.
+    TreeItem,
     /// A list entry that may contain interactive descendants.
     ListItem,
     /// A named form landmark.
@@ -152,6 +169,8 @@ impl Role {
                 | Self::Heading(_)
                 | Self::Navigation
                 | Self::List
+                | Self::Tree
+                | Self::TreeItem
                 | Self::ListBox
                 | Self::ListItem
                 | Self::Form
@@ -306,6 +325,8 @@ pub(super) struct Interaction {
     aria_sort: HashMap<Handle, AriaSort>,
     accessible_disabled: HashMap<Handle, bool>,
     active_descendants: HashMap<Handle, Handle>,
+    tree_positions: HashMap<Handle, TreePosition>,
+    aria_checked: HashMap<Handle, AriaChecked>,
     aria_selected: HashMap<Handle, bool>,
     aria_multiselectable: HashMap<Handle, bool>,
     busy: HashMap<Handle, bool>,
@@ -377,6 +398,8 @@ impl Scene {
                         | Role::AlertDialog
                         | Role::Navigation
                         | Role::List
+                        | Role::Tree
+                        | Role::TreeItem
                         | Role::ListBox
                         | Role::ListItem
                 ))
@@ -440,6 +463,11 @@ impl Scene {
             .get(&h)
             .is_some_and(|(_, previous)| previous != &role)
         {
+            if matches!(self.input.controls.get(&h), Some((_, Role::TreeItem))) {
+                self.input.tree_positions.remove(&h);
+                self.input.aria_checked.remove(&h);
+                self.input.expanded.remove(&h);
+            }
             if self.input.aria_selected.contains_key(&h)
                 && !matches!(
                     (self.input.controls.get(&h), &role),
@@ -452,7 +480,10 @@ impl Scene {
             if self.input.pointer_click.remove(&h) && self.captured() == Some(h) {
                 self.capture_control(None);
             }
-            if matches!(self.input.controls.get(&h), Some((_, Role::ListBox))) {
+            if matches!(
+                self.input.controls.get(&h),
+                Some((_, Role::ListBox | Role::Tree))
+            ) {
                 self.set_aria_multiselectable(h, None)?;
             }
             self.input.vertical.remove(&h);
@@ -789,6 +820,8 @@ impl Scene {
                         | Role::AlertDialog
                         | Role::Navigation
                         | Role::List
+                        | Role::Tree
+                        | Role::TreeItem
                         | Role::ListBox
                         | Role::ListItem
                         | Role::Form
@@ -1064,13 +1097,72 @@ impl Scene {
         .then_some(item)
     }
 
+    /// Set one-based ARIA level and position, and sibling count (-1 means unknown).
+    pub fn set_tree_position(
+        &mut self,
+        h: Handle,
+        level: Option<usize>,
+        posinset: Option<usize>,
+        setsize: Option<i32>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let value = (level, posinset, setsize);
+        if value != (None, None, None)
+            && (!matches!(self.input.controls.get(&h), Some((_, Role::TreeItem)))
+                || level == Some(0)
+                || posinset == Some(0)
+                || setsize.is_some_and(|v| {
+                    v < -1 || v == 0 || (v > 0 && posinset.is_some_and(|p| p > v as usize))
+                }))
+        {
+            return Err(Error::Invalid);
+        }
+        if self.tree_position(h) != value {
+            if value == (None, None, None) {
+                self.input.tree_positions.remove(&h);
+            } else {
+                self.input.tree_positions.insert(h, value);
+            }
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// Author-facing level, position and sibling count, preserving absence.
+    pub fn tree_position(&self, h: Handle) -> (Option<usize>, Option<usize>, Option<i32>) {
+        self.input
+            .tree_positions
+            .get(&h)
+            .copied()
+            .unwrap_or_default()
+    }
+    /// Project a tree item's checked state without adding a default action.
+    pub fn set_aria_checked(&mut self, h: Handle, value: Option<AriaChecked>) -> Result<(), Error> {
+        self.check(h)?;
+        if value.is_some() && !matches!(self.input.controls.get(&h), Some((_, Role::TreeItem))) {
+            return Err(Error::Invalid);
+        }
+        if self.aria_checked(h) != value {
+            if let Some(v) = value {
+                self.input.aria_checked.insert(h, v);
+            } else {
+                self.input.aria_checked.remove(&h);
+            }
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// Explicit tree item checked state.
+    pub fn aria_checked(&self, h: Handle) -> Option<AriaChecked> {
+        self.input.aria_checked.get(&h).copied()
+    }
+
     /// Set or clear the explicit aria_selected state without changing role or input behavior.
     pub fn set_aria_selected(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
         self.check(h)?;
         if value.is_some()
             && !matches!(
                 self.input.controls.get(&h),
-                Some((_, Role::Row(_) | Role::GridCell(_)))
+                Some((_, Role::Row(_) | Role::GridCell(_) | Role::TreeItem))
             )
         {
             return Err(Error::Invalid);
@@ -1257,7 +1349,11 @@ impl Scene {
                 self.input.controls.get(&h),
                 Some((
                     _,
-                    Role::Group | Role::ListItem | Role::GridCell(_) | Role::GridColumnHeader(_)
+                    Role::Group
+                        | Role::TreeItem
+                        | Role::ListItem
+                        | Role::GridCell(_)
+                        | Role::GridColumnHeader(_)
                 ))
             ) {
                 return Err(Error::Invalid);
@@ -1657,6 +1753,8 @@ impl Scene {
             .retain(|&owner, item| owner != h && *item != h);
         self.input.aria_autocomplete.remove(&h);
         self.input.aria_selected.remove(&h);
+        self.input.tree_positions.remove(&h);
+        self.input.aria_checked.remove(&h);
         self.input.aria_multiselectable.remove(&h);
         self.input.busy.remove(&h);
         self.input.accessible_disabled.remove(&h);

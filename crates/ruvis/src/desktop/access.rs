@@ -28,6 +28,13 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
             let key = h.access_id();
             if let Some(i) = scene.semantic_parent(h).and_then(|p| indices.get(&p)) {
+                // AccessKit stores the sibling count on the owning collection.
+                if n.role() == accesskit::Role::TreeItem
+                    && let Some(size) = scene.tree_position(h).2
+                    && size > 0
+                {
+                    nodes[*i].1.set_size_of_set(size as usize);
+                }
                 nodes[*i].1.push_child(key)
             } else {
                 root.push_child(key)
@@ -57,6 +64,8 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::ProgressBar => accesskit::Role::ProgressIndicator,
             Role::Checkbox(_) | Role::CheckboxMixed => accesskit::Role::CheckBox,
             Role::Select(_) => accesskit::Role::ComboBox,
+            Role::Tree => accesskit::Role::Tree,
+            Role::TreeItem => accesskit::Role::TreeItem,
             Role::ListBox => accesskit::Role::ListBox,
             Role::OptionUnspecified | Role::Option(_) => accesskit::Role::ListBoxOption,
             Role::Group => accesskit::Role::Group,
@@ -203,6 +212,43 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
             Some(AriaSort::Other) => n.set_sort_direction(accesskit::SortDirection::Other),
             Some(AriaSort::None) | None => {}
+        }
+        if matches!(role, Role::Tree) {
+            n.set_orientation(accesskit::Orientation::Vertical);
+        }
+        if matches!(role, Role::TreeItem) {
+            use crate::ui::AriaChecked;
+            let (level, position, _) = scene.tree_position(h);
+            if let Some(v) = level {
+                n.set_level(v - 1);
+            }
+            if let Some(v) = position {
+                n.set_position_in_set(v - 1);
+            }
+            if let Some(v) = scene.aria_checked(h) {
+                n.set_toggled(match v {
+                    AriaChecked::Mixed => accesskit::Toggled::Mixed,
+                    AriaChecked::True => true.into(),
+                    AriaChecked::False => false.into(),
+                });
+            }
+        }
+        // Chromium exposes implicit focus-following selection only in the
+        // accessibility tree. Never store it as an explicit ARIA attribute.
+        if matches!(role, Role::TreeItem)
+            && scene.aria_checked(h).is_none()
+            && scene.aria_selected(h).is_none()
+        {
+            let mut owner = scene.semantic_parent(h);
+            while let Some(parent) = owner {
+                if matches!(scene.semantics(parent), Some((_, Role::Tree))) {
+                    if scene.aria_multiselectable(parent) != Some(true) {
+                        n.set_selected(scene.focused() == Some(h));
+                    }
+                    break;
+                }
+                owner = scene.semantic_parent(parent);
+            }
         }
         if let Some(selected) = scene.aria_selected(h) {
             n.set_selected(selected);
@@ -1273,6 +1319,117 @@ mod tests {
         .unwrap();
         s.render().unwrap();
         assert!(!s.semantic_order().any(|v| v == h));
+    }
+
+    #[test]
+    fn nested_tree_pointer_focus_and_accessibility_are_independent_of_selection() {
+        use crate::ui::{AriaChecked, KeyInput};
+        let mut s = Scene::new(220, 100, 1.).unwrap();
+        let root = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let branch = s.append(root, box_style(), Visual::Empty).unwrap();
+        let group = s.append(branch, box_style(), Visual::Empty).unwrap();
+        let leaf = s.append(group, box_style(), Visual::Empty).unwrap();
+        let _label = s
+            .append(
+                leaf,
+                box_style(),
+                Visual::Text("Finance".into(), 14., 400, crate::ui::Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.control(root, "Workspace", Role::Tree).unwrap();
+        s.control(branch, "Projects", Role::TreeItem).unwrap();
+        s.control(group, "", Role::Group).unwrap();
+        s.control(leaf, "Finance", Role::TreeItem).unwrap();
+        s.set_expanded(branch, Some(true)).unwrap();
+        for (h, level) in [(branch, 1), (leaf, 2)] {
+            s.set_focusable(h, Some(true)).unwrap();
+            s.set_tab_stop(h, h == branch).unwrap();
+            s.set_pointer_click(h, true).unwrap();
+            s.set_tree_position(h, Some(level), Some(1), Some(1))
+                .unwrap();
+        }
+        s.render().unwrap();
+        assert_eq!(s.semantic_parent(group), Some(branch));
+        assert_eq!(s.semantic_parent(leaf), Some(group));
+        let initial = tree(&s, "Tree");
+        assert_eq!(
+            initial
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == leaf.access_id())
+                .unwrap()
+                .1
+                .is_selected(),
+            Some(false)
+        );
+        s.dispatch(Input::Down(5, 5));
+        assert_eq!(s.focused(), Some(leaf));
+        assert_eq!(s.dispatch(Input::Up(5, 5)), Some(leaf));
+        assert_eq!(s.aria_selected(leaf), None);
+        for key in ["Enter", "Space", "ArrowRight"] {
+            assert_ne!(
+                s.button_key(&KeyInput {
+                    key: key.into(),
+                    pressed: true,
+                    ..Default::default()
+                }),
+                Some(true)
+            );
+        }
+        assert_eq!(s.dispatch(Input::Activate), None);
+        let ax = tree(&s, "Tree");
+        let get = |h: crate::ui::Handle| {
+            &ax.nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1
+        };
+        assert_eq!(get(root).role(), accesskit::Role::Tree);
+        assert_eq!(get(group).size_of_set(), Some(1));
+        assert_eq!(get(branch).label(), Some("Projects"));
+        assert_eq!(get(branch).is_expanded(), Some(true));
+        assert_eq!(get(leaf).role(), accesskit::Role::TreeItem);
+        assert_eq!(get(leaf).level(), Some(1));
+        assert_eq!(get(leaf).position_in_set(), Some(0));
+        assert_eq!(get(leaf).is_selected(), Some(true));
+        assert_eq!(get(leaf).is_expanded(), None);
+        s.set_aria_selected(leaf, Some(false)).unwrap();
+        assert_eq!(
+            tree(&s, "Tree")
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == leaf.access_id())
+                .unwrap()
+                .1
+                .is_selected(),
+            Some(false)
+        );
+        s.set_aria_selected(leaf, None).unwrap();
+        s.set_aria_multiselectable(root, Some(true)).unwrap();
+        s.set_aria_checked(leaf, Some(AriaChecked::Mixed)).unwrap();
+        s.set_accessible_disabled(leaf, Some(true)).unwrap();
+        let ax = tree(&s, "Tree");
+        let item = &ax
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == leaf.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(item.toggled(), Some(accesskit::Toggled::Mixed));
+        assert_eq!(item.is_selected(), None);
+        assert!(item.is_disabled());
+        assert!(s.set_tree_position(leaf, Some(0), None, None).is_err());
+        assert!(s.set_tree_position(leaf, None, Some(2), Some(1)).is_err());
+        assert!(s.set_aria_checked(root, Some(AriaChecked::False)).is_err());
+        s.set_tree_position(leaf, Some(2), Some(2), Some(-1))
+            .unwrap();
+        assert_eq!(s.tree_position(leaf), (Some(2), Some(2), Some(-1)));
+        s.control(leaf, "Finance", Role::ListItem).unwrap();
+        assert_eq!(s.tree_position(leaf), (None, None, None));
+        assert_eq!(s.aria_checked(leaf), None);
+        s.remove(root).unwrap();
+        assert_eq!(s.tree_position(branch), (None, None, None));
     }
 
     #[test]

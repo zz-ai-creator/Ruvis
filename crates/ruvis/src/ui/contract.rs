@@ -237,7 +237,11 @@ pub struct View {
     pub active_descendant: Option<Handle>,
     /// Explicit aria-multiselectable state, including false.
     pub aria_multiselectable: Option<bool>,
-    /// Explicit row or structural grid cell selection, if provided.
+    /// Author-facing tree level, position and sibling count.
+    pub tree_position: (Option<usize>, Option<usize>, Option<i32>),
+    /// Explicit tree item checked state.
+    pub aria_checked: Option<AriaChecked>,
+    /// Explicit row, grid cell or tree item selection.
     pub aria_selected: Option<bool>,
     /// Explicit busy state, if supplied.
     pub busy: Option<bool>,
@@ -359,6 +363,8 @@ impl Scene {
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
                     active_descendant: self.active_descendant(draw.node),
+                    tree_position: self.tree_position(draw.node),
+                    aria_checked: self.aria_checked(draw.node),
                     aria_selected: self.aria_selected(draw.node),
                     aria_multiselectable: self.aria_multiselectable(draw.node),
                     busy: self.busy(draw.node),
