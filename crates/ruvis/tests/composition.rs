@@ -2722,3 +2722,46 @@ fn rotated_panels_snap_local_dimensions_before_mapping() {
         );
     }
 }
+
+#[test]
+fn oversized_transparent_border_radius_preserves_edge_coverage() {
+    // Chromium reference, first scanline of a solid disk on white.
+    for (size, scale, x, expected) in [
+        (24, 1, 7, 231u32),
+        (24, 2, 17, 236),
+        (28, 1, 9, 228),
+        (28, 2, 21, 231),
+    ] {
+        let side = size * scale;
+        let mut scene = Scene::new(side, side, scale as f32).unwrap();
+        let mut style = at(0., 0., size as f32, size as f32);
+        style.border = Rect {
+            top: length(1.),
+            bottom: length(1.),
+            left: length(1.),
+            right: length(1.),
+        };
+        let h = scene
+            .append(
+                scene.root(),
+                style,
+                Visual::Panel(Ink::Rgb(0xbdd99b), 10000.),
+            )
+            .unwrap();
+        scene
+            .set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgba(0)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.render().unwrap();
+        let actual = scene.pixels()[x] & 255;
+        assert!(
+            actual.abs_diff(expected) <= 3,
+            "{size} at {scale}x: {actual}"
+        );
+    }
+}
