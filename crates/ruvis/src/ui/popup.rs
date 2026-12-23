@@ -832,7 +832,15 @@ impl Scene {
             if i != self.popup.len() {
                 return true;
             }
-            self.capture_control(None);
+            // An outside press can move focus and synchronously dismiss a
+            // modeless overlay before the matching release reaches its target.
+            if p.modal
+                || self
+                    .captured()
+                    .is_some_and(|c| self.popup_contains(h, c) || !self.input_scope(c))
+            {
+                self.capture_control(None);
+            }
             // A delayed nonmodal dismissal must not undo a newer focus transfer.
             if !p.modal
                 && self

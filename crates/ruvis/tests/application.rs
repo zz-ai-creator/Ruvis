@@ -3682,3 +3682,38 @@ fn overlay_anchor_order_preserves_focus_and_fractional_cross_offset() {
         assert_eq!(s.focused(), None);
     }
 }
+
+#[test]
+fn closing_manual_overlay_during_outside_press_preserves_activation() {
+    let mut s = Scene::new(320, 200, 1.).unwrap();
+    let owner = s.append(s.root(), at(0., 0., 80., 32.), panel()).unwrap();
+    s.control(owner, "Owner", Role::Button).unwrap();
+    let outside = s.append(s.root(), at(120., 0., 80., 32.), panel()).unwrap();
+    s.control(outside, "Outside", Role::Button).unwrap();
+    s.render().unwrap();
+    let layer = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(80.),
+                height: Some(40.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_overlay_manual(layer, true).unwrap();
+    let note = s.append(layer, at(0., 0., 60., 24.), panel()).unwrap();
+    s.control(note, "", Role::Note).unwrap();
+    s.set_focusable(note, Some(true)).unwrap();
+    s.render().unwrap();
+    s.focus_preserving_modality(note).unwrap();
+    s.dispatch(Input::Down(140, 16));
+    assert_eq!(s.focused(), Some(outside));
+    assert_eq!(s.captured(), Some(outside));
+    s.remove(layer).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.captured(), Some(outside));
+    assert_eq!(s.dispatch(Input::Up(140, 16)), Some(outside));
+    assert_eq!(s.captured(), None);
+}
