@@ -925,7 +925,21 @@ impl Scene {
         self.input.aria_sort.get(&h).copied()
     }
 
-    /// Refer to a strict descendant without moving keyboard focus or selecting it.
+    // A select-only combobox may expose an option in its controlled list,
+    // including when the popup lives outside the trigger's physical subtree.
+    fn controlled_option(&self, owner: Handle, item: Handle) -> bool {
+        self.controls(owner).is_some_and(|list| {
+            matches!(self.input.controls.get(&owner), Some((_, Role::Select(_))))
+                && matches!(self.input.controls.get(&list), Some((_, Role::ListBox)))
+                && matches!(
+                    self.input.controls.get(&item),
+                    Some((_, Role::Option(_) | Role::OptionUnspecified))
+                )
+                && self.popup_contains(list, item)
+        })
+    }
+
+    /// Refer to a descendant or controlled list option without moving focus or selecting it.
     pub fn set_active_descendant(
         &mut self,
         owner: Handle,
@@ -934,7 +948,9 @@ impl Scene {
         self.check(owner)?;
         let old = if let Some(item) = target {
             self.check(item)?;
-            if item == owner || !self.popup_contains(owner, item) {
+            if item == owner
+                || !(self.popup_contains(owner, item) || self.controlled_option(owner, item))
+            {
                 return Err(Error::Invalid);
             }
             self.input.active_descendants.insert(owner, item)
@@ -949,7 +965,7 @@ impl Scene {
     /// Resolved active item, excluding detached and accessibility-hidden nodes.
     pub fn active_descendant(&self, owner: Handle) -> Option<Handle> {
         let item = *self.input.active_descendants.get(&owner)?;
-        (self.popup_contains(owner, item)
+        ((self.popup_contains(owner, item) || self.controlled_option(owner, item))
             && !self.accessibility_hidden(owner)
             && !self.accessibility_hidden(item))
         .then_some(item)
@@ -1060,6 +1076,17 @@ impl Scene {
             if v == h {
                 return Err(Error::Invalid);
             }
+        }
+        if self.controls(h) != target
+            && self
+                .input
+                .active_descendants
+                .get(&h)
+                .is_some_and(|&item| !self.popup_contains(h, item))
+        {
+            self.input.active_descendants.remove(&h);
+        }
+        if let Some(v) = target {
             self.input.relations.insert(h, v);
         } else {
             self.input.relations.remove(&h);
@@ -1245,13 +1272,36 @@ impl Scene {
             Role::MenuItem | Role::MenuItemCheckbox(_) | Role::MenuItemRadio(_) => Role::Menu,
             _ => return None,
         };
-        std::iter::successors(self.layout.parent(h.1), |id| self.layout.parent(*id))
+        let parent = std::iter::successors(self.layout.parent(h.1), |id| self.layout.parent(*id))
             .map(|id| Handle(self.id, id))
             .find(|&parent| {
                 self.semantics(parent)
                     .is_some_and(|(_, role)| *role == container)
-            })
-            .filter(|&parent| self.eligible(parent))
+            })?;
+        if self.focus_role(parent) || container != Role::ListBox {
+            return self.eligible(parent).then_some(parent);
+        }
+        // The anchor can be a field wrapper. Resolve the actual button through
+        // controls, never by assuming the anchor itself is focusable.
+        let layer = self
+            .popup
+            .iter()
+            .rev()
+            .find(|p| self.popup_contains(p.root, parent))?;
+        if !layer.manual || layer.modal {
+            return None;
+        }
+        let mut candidate = None;
+        let mut ambiguous = false;
+        for (&owner, &list) in &self.input.relations {
+            if list == parent && self.controlled_option(owner, h) && self.eligible(owner) {
+                if self.focused() == Some(owner) {
+                    return Some(owner);
+                }
+                ambiguous |= candidate.replace(owner).is_some();
+            }
+        }
+        candidate.filter(|_| !ambiguous)
     }
     fn available_control(&self, h: Handle) -> bool {
         self.control_in_scope(h)

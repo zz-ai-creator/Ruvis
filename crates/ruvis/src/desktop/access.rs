@@ -1123,6 +1123,78 @@ mod tests {
     }
 
     #[test]
+    fn manual_listbox_routes_to_controlling_combo() {
+        let mut s = Scene::new(400, 240, 1.).unwrap();
+        let field = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let owner = s.append(field, box_style(), Visual::Empty).unwrap();
+        s.control(owner, "Colors", Role::Select(true)).unwrap();
+        s.set_accessible_value(owner, Some("Choose a color".into()))
+            .unwrap();
+        s.render().unwrap();
+        let layer = s
+            .anchored_overlay_with(
+                field,
+                Visual::Empty,
+                crate::ui::OverlayOptions {
+                    width: Some(180.),
+                    height: Some(48.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.set_overlay_manual(layer, true).unwrap();
+        let list = s.append(layer, box_style(), Visual::Empty).unwrap();
+        let group = s.append(list, box_style(), Visual::Empty).unwrap();
+        let item = s.append(group, box_style(), Visual::Empty).unwrap();
+        s.control(list, "", Role::ListBox).unwrap();
+        s.control(group, "Palette", Role::Group).unwrap();
+        s.control(item, "Blue", Role::Option(false)).unwrap();
+        s.set_focusable(item, Some(false)).unwrap();
+        s.render().unwrap();
+        for target in [None, Some(group)] {
+            s.set_controls(owner, target).unwrap();
+            assert!(s.set_active_descendant(owner, Some(item)).is_err());
+        }
+        s.set_controls(owner, Some(list)).unwrap();
+        assert!(s.set_active_descendant(owner, Some(group)).is_err());
+        s.set_active_descendant(owner, Some(item)).unwrap();
+        let t = tree(&s, "Test");
+        let n = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == owner.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(n.role(), accesskit::Role::ComboBox);
+        assert_eq!(n.label(), Some("Colors"));
+        assert_eq!(n.value(), Some("Choose a color"));
+        assert_eq!(n.controls(), &[list.access_id()]);
+        assert_eq!(n.active_descendant(), Some(item.access_id()));
+        assert_eq!(n.is_expanded(), Some(true));
+        let [x, y, _, _] = s.bounds(item).unwrap().unwrap().edges();
+        for disabled in [false, true] {
+            s.set_accessible_disabled(item, Some(disabled)).unwrap();
+            s.dispatch(Input::Down(x + 2, y + 2));
+            assert_eq!(s.focused(), Some(owner));
+            assert_eq!(s.dispatch(Input::Up(x + 2, y + 2)), Some(item));
+            assert_eq!(s.focused(), Some(owner));
+        }
+        s.set_accessibility_hidden(list, true).unwrap();
+        assert_eq!(s.active_descendant(owner), None);
+        s.set_accessibility_hidden(list, false).unwrap();
+        assert_eq!(s.active_descendant(owner), Some(item));
+        for target in [None, Some(group)] {
+            s.set_controls(owner, target).unwrap();
+            s.set_controls(owner, Some(list)).unwrap();
+            assert_eq!(s.active_descendant(owner), None);
+            s.set_active_descendant(owner, Some(item)).unwrap();
+        }
+        s.dismiss();
+        assert_eq!(s.controls(owner), None);
+        assert_eq!(s.active_descendant(owner), None);
+    }
+
+    #[test]
     fn composite_items_keep_pointer_capture_and_parent_focus_independent_of_active_item() {
         for (container, row) in [
             (Role::ListBox, Role::Option(false)),
