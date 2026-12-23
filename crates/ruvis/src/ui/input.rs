@@ -266,6 +266,7 @@ pub(super) struct Interaction {
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
     focus_override: HashMap<Handle, bool>,
+    button_activation: std::collections::HashSet<Handle>,
     no_keyboard_activation: std::collections::HashSet<Handle>,
     inert: std::collections::HashSet<Handle>,
     skip_tab: std::collections::HashSet<Handle>,
@@ -1035,6 +1036,21 @@ impl Scene {
         }
         Ok(())
     }
+    /// Use button keys (Enter on press, Space on release) independently of
+    /// the semantic role. Disabled by default. Does not enable focus or
+    /// bypass disabled state, keyboard suppression or key listeners.
+    pub fn set_button_activation(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let changed = if enabled {
+            self.input.button_activation.insert(h)
+        } else {
+            self.input.button_activation.remove(&h)
+        };
+        if changed && self.input.space == Some(h) {
+            self.cancel_space();
+        }
+        Ok(())
+    }
     /// Enable or suppress native keyboard activation without changing key routing,
     /// primary clicks or accessibility invocation. Enabled by default.
     pub fn set_keyboard_activation(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
@@ -1285,6 +1301,7 @@ impl Scene {
         self.input.current.remove(&h);
         self.input.focus_override.remove(&h);
         self.input.no_keyboard_activation.remove(&h);
+        self.input.button_activation.remove(&h);
         self.input.skip_tab.remove(&h);
         self.input.pointer_click.remove(&h);
         self.input.vertical.remove(&h);
@@ -1476,6 +1493,7 @@ impl Scene {
             return matches!(event.key.as_str(), "Enter" | "Space" | " ").then_some(false);
         }
         let enter = match self.semantics(h)?.1 {
+            _ if self.input.button_activation.contains(&h) => true,
             Role::Link => {
                 return match event.key.as_str() {
                     "Enter" => Some(event.pressed),

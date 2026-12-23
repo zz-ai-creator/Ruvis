@@ -3481,3 +3481,34 @@ fn modal_restore_policy_survives_toggle_and_preserves_outer_scope() {
         }
     }
 }
+
+#[test]
+fn button_keys_are_independent_of_radio_semantics() {
+    let mut s = Scene::new(200, 80, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 100., 32.), panel()).unwrap();
+    s.control(h, "Edit", Role::Radio(false)).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let edge = |key: &str, pressed| KeyInput {
+        key: key.into(),
+        pressed,
+        ..Default::default()
+    };
+    let enter = edge("Enter", true);
+    assert_eq!(s.button_key(&enter), Some(false));
+    s.set_button_activation(h, true).unwrap();
+    assert_eq!(s.button_key(&enter), Some(true));
+    assert_eq!(s.button_key(&edge("Enter", false)), Some(false));
+    assert_eq!(s.button_key(&edge("ArrowLeft", true)), None);
+    assert_eq!(s.button_key(&edge("Space", true)), Some(false));
+    s.set_button_activation(h, true).unwrap();
+    assert_eq!(s.button_key(&edge("Space", false)), Some(true));
+    s.set_keyboard_activation(h, false).unwrap();
+    assert_eq!(s.button_key(&enter), Some(false));
+    s.set_keyboard_activation(h, true).unwrap();
+    assert_eq!(s.button_key(&edge("Space", true)), Some(false));
+    s.set_button_activation(h, false).unwrap();
+    assert_eq!(s.button_key(&edge("Space", false)), Some(false));
+    assert_eq!(s.button_key(&enter), Some(false));
+    assert!(matches!(s.semantics(h), Some((_, Role::Radio(false)))));
+}

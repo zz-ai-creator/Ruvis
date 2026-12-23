@@ -47,6 +47,7 @@ element-blur = 1
 aria-busy = 1
 aria-sort = 1
 toolbar = 1
+button-activation = 1
 focus-eligibility = 1
 inert = 1
 motion-max-height = 1
