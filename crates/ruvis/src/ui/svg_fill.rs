@@ -124,7 +124,7 @@ fn contours(curves: &mut Vec<[P; 3]>, d: &str, t: sk::Transform) -> Option<Vec<V
     let mut p = Point::ZERO;
     let mut start = p;
     let mut total = 0;
-    let mut only_arcs = true;
+    let mut analytic = true;
     for (i, seg) in svgtypes::PathParser::from(d).enumerate() {
         if i >= 512 {
             return None;
@@ -149,12 +149,12 @@ fn contours(curves: &mut Vec<[P; 3]>, d: &str, t: sk::Transform) -> Option<Vec<V
         if line.is_empty() {
             line.push(map(p))
         }
-        if !matches!(seg, EllipticalArc { .. } | ClosePath { .. }) {
-            only_arcs = false
-        }
         let before = line.len();
         p = match seg {
             ClosePath { .. } => {
+                if p != start {
+                    curves.push([map(p), map(p), map(start)]);
+                }
                 paths.push(core::mem::take(&mut line));
                 p = start;
                 continue;
@@ -195,6 +195,16 @@ fn contours(curves: &mut Vec<[P; 3]>, d: &str, t: sk::Transform) -> Option<Vec<V
                 ..
             } => {
                 let to = at(x, y);
+                // Degree reduction through the midpoint. Elevating the result
+                // back to a cubic bounds the error by its control-point deltas.
+                let [a, b, c, e] = [p, at(x1, y1), at(x2, y2), to].map(map);
+                let control = [0, 1].map(|k| (3. * (b[k] + c[k]) - a[k] - e[k]) * 0.25);
+                let delta = [0, 1].map(|k| (a[k] + 2. * control[k]) / 3. - b[k]);
+                if delta[0].hypot(delta[1]) <= 0.25 {
+                    curves.push([a, control, e]);
+                } else {
+                    analytic = false;
+                }
                 let mut edges = Vec::new();
                 vector::flatten(
                     &mut edges,
@@ -210,6 +220,7 @@ fn contours(curves: &mut Vec<[P; 3]>, d: &str, t: sk::Transform) -> Option<Vec<V
             }
             Quadratic { x1, y1, x, y, .. } => {
                 let to = at(x, y);
+                curves.push([map(p), map(at(x1, y1)), map(to)]);
                 quad(&mut line, map(p), map(at(x1, y1)), map(to))?;
                 to
             }
@@ -220,6 +231,8 @@ fn contours(curves: &mut Vec<[P; 3]>, d: &str, t: sk::Transform) -> Option<Vec<V
                     VerticalLineTo { y, .. } => Point::new(p.x, at(0., y).y),
                     _ => return None,
                 };
+                // Repeating the initial point marks a straight edge.
+                curves.push([map(p), map(p), map(to)]);
                 line.push(map(to));
                 to
             }
@@ -232,7 +245,7 @@ fn contours(curves: &mut Vec<[P; 3]>, d: &str, t: sk::Transform) -> Option<Vec<V
     if !line.is_empty() {
         paths.push(line)
     }
-    if !only_arcs {
+    if !analytic || curves.first().map(|q| q[0]) != curves.last().map(|q| q[2]) {
         curves.clear()
     }
     Some(paths)
@@ -255,6 +268,16 @@ fn convex(arcs: &[[P; 3]], dst: &mut sk::Pixmap, src: sk::PremultipliedColorU8) 
         }
         let ab = sub(b, a);
         let ac = sub(c, a);
+        if a == b {
+            let length = ac[0].hypot(ac[1]);
+            let sign = cross(ac, sub(center, a)).signum();
+            if !length.is_normal() || arcs.iter().any(|q| cross(ac, sub(q[0], a)) * sign < 0.) {
+                return None;
+            }
+            let normal = [-ac[1] * sign / length, ac[0] * sign / length];
+            edges.push((a, sub(a, center), sub(c, center), sign, [0.; 2], normal));
+            continue;
+        }
         let det = cross(ab, ac);
         if !det.is_normal() {
             return None;
@@ -460,6 +483,33 @@ mod tests {
     }
 
     #[test]
+    fn straight_sides_and_rounded_ends_share_one_convex_mask() {
+        let xml = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M2 4c0-1.1.9-2 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></svg>"#;
+        let image = crate::ui::Image::svg(xml).unwrap();
+        let crate::ui::Source::Vector(tree, _, d) = image.0.as_ref() else {
+            panic!()
+        };
+        let mut dst = sk::Pixmap::new(12, 12).unwrap();
+        render(tree, d.as_deref(), sk::Transform::identity(), &mut dst).unwrap();
+        for (x, y, a) in [
+            (5, 1, 0),
+            (5, 2, 255),
+            (1, 5, 0),
+            (2, 5, 255),
+            (5, 5, 255),
+            (9, 2, 128),
+            (2, 9, 128),
+            (9, 9, 128),
+        ] {
+            assert!(
+                dst.pixel(x, y).unwrap().alpha().abs_diff(a) <= 1,
+                "{x},{y} {:?}",
+                dst.pixel(x, y)
+            );
+        }
+    }
+
+    #[test]
     fn fractional_rectangle_has_one_coverage_mask() {
         let p = draw(r#"<path d="M3 3H7V7H3Z"/>"#).unwrap();
         assert_eq!(p.pixel(1, 1).unwrap().alpha(), 51);
@@ -503,7 +553,13 @@ mod tests {
             sk::Transform::identity(),
         )
         .unwrap();
-        assert!(arcs.is_empty());
+        assert_eq!(
+            &arcs[arcs.len() - 2..],
+            &[
+                [[-1., 0.], [-1., 0.], [0., -2.]],
+                [[0., -2.], [0., -2.], [1., 0.]]
+            ]
+        );
     }
     #[test]
     fn evenodd_and_group_transform() {
