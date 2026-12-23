@@ -2,6 +2,66 @@ use super::text::{Buffer, Color, FontSystem, GlyphCache, Line};
 use super::*;
 use std::{collections::VecDeque, rc::Rc};
 use tiny_skia::{self as sk, Transform};
+fn panel_image(
+    n: &Node,
+    local: Rect,
+    border: [f32; 4],
+    scale: f32,
+) -> Result<Option<Pixmap>, Error> {
+    let Some((image, fit, position)) = n.background_image.as_deref() else {
+        return Ok(None);
+    };
+    let [l, t, r, b] = local.edges();
+    let (w, h) = (r.abs_diff(l), b.abs_diff(t));
+    let [left, top, right, bottom] = border;
+    let (cw, ch) = (w as f32 - left - right, h as f32 - top - bottom);
+    if cw <= 0. || ch <= 0. {
+        return Ok(None);
+    }
+    if u64::from(w) * u64::from(h) > 16777216 {
+        return Err(Error::Surface);
+    }
+    let mut out = Pixmap::new(w, h).ok_or(Error::Surface)?;
+    let tr = fit
+        .mapping(cw, ch, image.intrinsic_size(), scale, *position)
+        .post_translate(left, top);
+    match image.0.as_ref() {
+        Source::Bitmap(data) => out.draw_pixmap(
+            0,
+            0,
+            data.as_ref(),
+            &sk::PixmapPaint {
+                quality: sk::FilterQuality::Bicubic,
+                ..Default::default()
+            },
+            tr,
+            None,
+        ),
+        #[cfg(feature = "svg")]
+        Source::Vector(..) => primitives::images::draw_svg(image, tr, &mut out),
+    }
+    Ok(Some(out))
+}
+
+fn background_pixel(base: Ink, src: sk::ColorU8, accent: u32) -> Ink {
+    let a = u32::from(src.alpha());
+    if a == 0 {
+        return base;
+    }
+    let behind = u32::from(alpha(base)) * (255 - a);
+    let total = a * 255 + behind;
+    let rgb = solid(base, accent);
+    let c = |v: u8, shift: u32| {
+        ((u32::from(v) * a * 255 + ((rgb >> shift) & 255) * behind + total / 2) / total).min(255)
+    };
+    Ink::Rgba(
+        c(src.red(), 16) << 24
+            | c(src.green(), 8) << 16
+            | c(src.blue(), 0) << 8
+            | ((total + 127) / 255),
+    )
+}
+
 fn filtered(p: &Pixmap, x: f32, y: f32) -> sk::ColorU8 {
     let x = (x - 0.5).max(0.);
     let y = (y - 0.5).max(0.);
@@ -394,7 +454,11 @@ fn border_ink(
 // Fold opacity into a single solid paint before quantizing the source.
 // Multiple paints must first flatten into a group at full precision.
 pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
-    if n.native || !n.inset_shadows.is_empty() {
+    if n.native
+        || n.background_image.is_some()
+        || n.border_pattern != OutlinePattern::Solid
+        || !n.inset_shadows.is_empty()
+    {
         return false;
     }
     let Visual::Panel(ink, _) = n.visual else {
@@ -2733,6 +2797,7 @@ impl Scene {
                     && node.border_colors.is_none()
                     && node.shadows().is_empty()
                     && node.decoration == Decoration::default()
+                    && node.background_image.is_none()
                     && node.shift_phase() == 0.
                     && let Some(GradientFill::Linear(g)) = node.gradient
                     && alpha(g.from) == 255
@@ -3090,6 +3155,7 @@ impl Scene {
                 && !n.native
                 && (radius > 0.
                     || text_border
+                    || n.background_image.is_some()
                     || single
                     || n.has_editor()
                     || n.border_colors.is_some()
@@ -3112,7 +3178,11 @@ impl Scene {
                 let widths = widths(self.layout.layout(cmd.node.1).unwrap().border, self.scale);
                 // An opaque border matching the fill shares its outer coverage.
                 // Painting it twice would darken the antialiased silhouette.
-                let stroke = if n.gradient.is_none()
+                let patterned = n.border_pattern != OutlinePattern::Solid;
+                let image = panel_image(n, local, widths, self.scale)?;
+                let stroke = if !patterned
+                    && image.is_none()
+                    && n.gradient.is_none()
                     && n.border_colors.is_none()
                     && !n.separate_border_paint
                     && n.decoration.border == Some(ink)
@@ -3123,7 +3193,9 @@ impl Scene {
                     widths.into_iter().fold(0., f32::max)
                 };
                 // Native buttons stroke a rounded centerline.
-                let button = !single
+                let button = !patterned
+                    && image.is_none()
+                    && !single
                     && n.inset_shadows.is_empty()
                     && widths == [self.scale; 4]
                     && stroke == self.scale
@@ -3226,7 +3298,27 @@ impl Scene {
                     );
                 // Avoid double coverage at the silhouette by ending the fill
                 // on the centerline of the opaque stroke.
-                let uniform_ring = !button
+                let rect_dashes = n.border_pattern == OutlinePattern::Dashed
+                    && radii == [0.; 4]
+                    && widths == [stroke; 4]
+                    && stroke > 0.;
+                let dashed = if patterned && !rect_dashes && stroke > 0. && widths == [stroke; 4] {
+                    Some(
+                        OuterOutline {
+                            clip,
+                            ink,
+                            width: stroke,
+                            edges: local.edges().map(|x| x as f32),
+                            radii,
+                        }
+                        .stroke_mask(n.border_pattern, n.inverse)?,
+                    )
+                } else {
+                    None
+                };
+                let uniform_ring = !patterned
+                    && image.is_none()
+                    && !button
                     && !bevel
                     && !single
                     && !transformed
@@ -3293,7 +3385,9 @@ impl Scene {
                 // For a solid box with concentric edges, every pixel between
                 // the two corner bands has the same coverage on a scanline.
                 // Use the original edge equations for fractional strokes.
-                let band = if !rings
+                let band = if !patterned
+                    && image.is_none()
+                    && !rings
                     && !transformed
                     && !single
                     && alpha(ink) == 255
@@ -3345,7 +3439,11 @@ impl Scene {
                         let Some(p) = sample(x, y, false) else {
                             continue;
                         };
-                        if animated_panel && radii == [radii[0]; 4] && stroke == 0. {
+                        if image.is_none()
+                            && animated_panel
+                            && radii == [radii[0]; 4]
+                            && stroke == 0.
+                        {
                             let mut a = 0.;
                             let u = p.x - 0.5;
                             let v = p.y - 0.5;
@@ -3409,6 +3507,11 @@ impl Scene {
                             )
                         } else if let Some(GradientFill::Linear(g)) = n.gradient {
                             g.sample(local, p.x, p.y, self.accent, gradient_threshold(x, y, tile))
+                        } else {
+                            ink
+                        };
+                        let ink = if let Some(img) = &image {
+                            background_pixel(ink, filtered(img, p.x - ll, p.y - tt), accent)
                         } else {
                             ink
                         };
@@ -3572,6 +3675,26 @@ impl Scene {
                             }
                             coverage::edge(d) - inner(p.x, p.y, d)
                         });
+                        let coverage = if rect_dashes {
+                            // Restart each side with a full dash and distribute gaps evenly.
+                            let on = |p: f32, span: f32| {
+                                let dash = 3. * stroke;
+                                let gaps = ((span - dash) / (5. * stroke)).round();
+                                gaps < 1. || p.rem_euclid((span - dash) / gaps) < dash
+                            };
+                            if (p.y - tt).min(bb - p.y) < stroke && on(p.x - ll, rr - ll)
+                                || (p.x - ll).min(rr - p.x) < stroke && on(p.y - tt, bb - tt)
+                            {
+                                coverage
+                            } else {
+                                0.
+                            }
+                        } else if let Some(mask) = &dashed {
+                            mask.pixel((x - l) as u32, (y - t) as u32).unwrap().alpha() as f32
+                                / 255.
+                        } else {
+                            coverage
+                        };
                         if stroke > 0.
                             && coverage > 0.
                             && let Some(color) = n

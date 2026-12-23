@@ -65,6 +65,10 @@ impl Scene {
                 .any(|s| s.blur != 0. || s.x != 0. || s.y != 0. || s.spread < 0.)
     }
     fn unsupported_transform(&self, d: &Draw) -> bool {
+        let style = &self.nodes[&d.node.1];
+        if style.background_image.is_some() || style.border_pattern != OutlinePattern::Solid {
+            return true;
+        }
         if self.effect_tile(d.node) {
             return self.texture_node(d.node);
         }

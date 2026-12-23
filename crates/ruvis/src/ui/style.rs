@@ -516,6 +516,36 @@ impl Scene {
         }
         Ok(())
     }
+    /// Set the line pattern on a uniform border without modifying the outline.
+    pub fn set_border_pattern(&mut self, h: Handle, pattern: OutlinePattern) -> Result<(), Error> {
+        self.check(h)?;
+        let node = self.nodes.get_mut(&h.1).unwrap();
+        if node.border_pattern != pattern {
+            node.border_pattern = pattern;
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
+    /// Set a non-repeating panel background, positioned relative to the padding box.
+    pub fn set_background_image(
+        &mut self,
+        h: Handle,
+        image: Option<Image>,
+        fit: ImageFit,
+        position: [f32; 2],
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if !position.iter().all(|x| x.is_finite()) {
+            return Err(Error::Invalid);
+        }
+        let node = self.nodes.get_mut(&h.1).unwrap();
+        let next = image.map(|image| (image, fit, position));
+        if node.background_image.as_deref() != next.as_ref() {
+            node.background_image = next.map(Box::new);
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
     /// Set the pattern independently of outline width, offset and ink.
     pub fn set_outline_pattern(&mut self, h: Handle, pattern: OutlinePattern) -> Result<(), Error> {
         self.check(h)?;

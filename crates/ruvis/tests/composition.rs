@@ -2815,3 +2815,78 @@ fn rounded_inset_keeps_square_hole_beyond_corner_radius() {
     assert_eq!(s.pixels()[4 * 28 + 5], 0);
     assert_eq!(s.pixels()[5 * 28 + 5], 0xffffff);
 }
+
+#[cfg(feature = "svg")]
+#[test]
+fn panel_media_preserves_padding_origin_and_independent_border() {
+    for z in [1, 2] {
+        let mut s = Scene::new(28 * z, 28 * z, z as f32).unwrap();
+        let mut style = at(0., 0., 28., 28.);
+        style.border = Rect::length(1.);
+        let h = s.append(s.root(), style, panel(0xf0f0f0)).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0x707070)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_border_pattern(h, OutlinePattern::Dashed).unwrap();
+        let img=Image::svg(br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="24"><path fill="#0078d4" d="M0 0h16v24H0z"/><path fill="#107c10" d="M16 0h16v24H16z"/></svg>"##).unwrap();
+        s.set_background_image(h, Some(img), ImageFit::Cover, [0., 0.])
+            .unwrap();
+        s.render().unwrap();
+        let pixel = |s: &Scene, x: u32, y: u32| s.pixels()[((y * 28 * z + x) * z) as usize];
+        // At the fractional boundary of two adjacent SVG rectangles the
+        // two coverages composite in source order on top of the panel fill.
+        let reference: u32 = if z == 1 { 0x409658 } else { 0x3b9598 };
+        for shift in [0, 8, 16] {
+            let channel = |v: u32| (v >> shift) & 255u32;
+            assert!(channel(pixel(&s, 18, 8)).abs_diff(channel(reference)) <= 2);
+        }
+        assert_eq!(pixel(&s, 0, 0), 0x707070);
+        assert_eq!(pixel(&s, 3, 0), 0xf0f0f0);
+        assert_eq!(pixel(&s, 5, 0), 0x707070);
+        assert_eq!(pixel(&s, 1, 8), 0x0078d4);
+        assert_eq!(pixel(&s, 20, 8), 0x107c10);
+        s.set_background_image(h, None, ImageFit::Cover, [0., 0.])
+            .unwrap();
+        s.set_border_pattern(h, OutlinePattern::Solid).unwrap();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 3, 0), 0x707070);
+        assert_eq!(pixel(&s, 20, 8), 0xf0f0f0);
+    }
+}
+
+#[test]
+fn patterned_panel_keeps_outline_and_transparent_gaps() {
+    let mut s = Scene::new(36, 36, 1.).unwrap();
+    let bg = s
+        .append(s.root(), at(0., 0., 36., 36.), panel(0xffffff))
+        .unwrap();
+    let mut style = at(4., 4., 28., 28.);
+    style.border = Rect::length(1.);
+    let h = s
+        .append(bg, style, Visual::Panel(Ink::Rgba(0), 0.))
+        .unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            border: Some(Ink::Rgb(0x707070)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_outer_outline(h, Some((2., Ink::Rgb(0x123456))))
+        .unwrap();
+    s.set_border_pattern(h, OutlinePattern::Dashed).unwrap();
+    s.render().unwrap();
+    for i in 0..28 {
+        let expected = if i % 5 < 3 { 0x707070 } else { 0xffffff };
+        for (x, y) in [(4 + i, 4), (4, 4 + i), (4 + i, 31), (31, 4 + i)] {
+            assert_eq!(s.pixels()[y * 36 + x], expected, "at {x},{y}");
+        }
+        assert_eq!(s.pixels()[3 * 36 + 4 + i], 0x123456);
+    }
+}
