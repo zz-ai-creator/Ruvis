@@ -3323,3 +3323,51 @@ fn positioned_text_in_caret_foreground_needs_an_overlapping_outline() {
     s.set_editor_selection(editor, 0, 3).unwrap();
     assert!(lcd(&mut s));
 }
+#[test]
+fn inline_prefix_wraps_and_clears_without_new_boxes() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(200, 160, scale).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                at(0., 0., 60., 60.),
+                Visual::Text("Hello".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                wrap: true,
+                line_height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let count = s.snapshot().unwrap().views.len();
+        let orig = s.text_metrics(h, None).unwrap();
+        let image = Image::from_rgba8(1, 1, &[255, 0, 0, 255]).unwrap();
+        s.set_inline_prefix(h, Some(image.clone()), [16., 16.])
+            .unwrap();
+        let m = s.text_metrics(h, None).unwrap();
+        assert!((m.width - orig.width - 16.).abs() < 0.01);
+        assert!(m.baseline >= 16.);
+        assert!(s.text_metrics(h, Some(orig.width + 2.)).unwrap().height >= 40.);
+        s.render().unwrap();
+        assert_eq!(s.snapshot().unwrap().views.len(), count);
+        assert_eq!(
+            s.pixels().iter().filter(|&&p| p == 0xff0000).count(),
+            (16. * scale) as usize * (16. * scale) as usize
+        );
+        s.set_inline_prefix(h, Some(image), [90., 16.]).unwrap();
+        s.render().unwrap();
+        assert_eq!(
+            s.pixels().iter().filter(|&&p| p == 0xff0000).count(),
+            (60. * scale) as usize * (16. * scale) as usize
+        );
+        s.set_inline_prefix(h, None, [0.; 2]).unwrap();
+        s.render().unwrap();
+        assert!(!s.pixels().contains(&0xff0000));
+        assert_eq!(s.text_metrics(h, None).unwrap().width, orig.width);
+    }
+}

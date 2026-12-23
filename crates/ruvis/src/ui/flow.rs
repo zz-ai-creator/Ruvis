@@ -189,6 +189,24 @@ pub(super) fn slice_styles(n: &Node, text: &str, part: &str) -> Option<std::rc::
     Some(std::rc::Rc::new(out))
 }
 impl Flow {
+    pub(super) fn prefixed(n: &Node, fonts: &mut paint::Fonts, width: Option<f32>) -> Self {
+        let mut f = Self {
+            width: width.unwrap_or(1_000_000.),
+            exclusions: vec![],
+            inline_style: None,
+            text: String::new(),
+            runs: vec![],
+            offsets: vec![],
+            starts: vec![],
+            height: 0.,
+            advance: 0.,
+            first: 0.,
+            last: 0.,
+        };
+        f.shape(n, fonts);
+        f
+    }
+
     pub(super) fn inline(
         n: &Node,
         parts: Vec<(std::ops::Range<usize>, [f32; 2])>,
@@ -286,12 +304,16 @@ impl Flow {
                 .next()
                 .map_or(*size, |line| line.line_height)
         });
+        let [pw, ph] = node.prefix.as_deref().map_or([0.; 2], |p| p.1);
+        self.advance = pw;
         let mut y = 0.;
         let mut used = 0.;
         for paragraph in text.split('\n') {
             let mut rest = paragraph;
-            loop {
-                let (left, right, next) = self.interval(y, height);
+            'lines: loop {
+                let prefix = if y == 0. { pw } else { 0. };
+                let (mut left, right, next) = self.interval(y, height);
+                left += prefix;
                 if right <= left && next.is_finite() {
                     y = next;
                     continue;
@@ -319,8 +341,22 @@ impl Flow {
                         .filter(|&n| n > start)
                         .unwrap_or(rest.len());
                     let part = rest[start..end].trim_matches([' ', '\t']);
+                    if prefix > 0. {
+                        let extra = (ph - run.line_y).max(0.);
+                        self.first = run.line_y + extra;
+                        if style.wrap
+                            && !rest.is_empty()
+                            && (run.line_w > right - left || right <= left)
+                        {
+                            y = extra + run.line_height;
+                            continue 'lines;
+                        }
+                        y += extra;
+                    }
                     if self.offsets.is_empty() {
-                        self.first = y + run.line_y;
+                        if pw == 0. {
+                            self.first = y + run.line_y;
+                        }
                     } else {
                         self.text.push('\n');
                         if let Some(r) = node.runs.first() {
@@ -366,13 +402,13 @@ impl Flow {
                         TextAlign::Center => (left + right - run.line_w) * 0.5,
                     };
                     self.offsets.push([x, y - used]);
-                    self.advance = self.advance.max(run.line_w);
+                    self.advance = self.advance.max(run.line_w + prefix);
                     self.last = y + run.line_y - run.line_top;
                     y += run.line_height;
                     used += run.line_height;
                     start = end;
                     let (new_left, new_right, _) = self.interval(y, height);
-                    if end == rest.len() || (left, right) != (new_left, new_right) {
+                    if prefix > 0. || end == rest.len() || (left, right) != (new_left, new_right) {
                         break;
                     }
                 }
@@ -389,6 +425,42 @@ impl Flow {
     }
 }
 impl Scene {
+    /// Place an atomic image before the first text run, aligned at its bottom to the baseline.
+    /// Size is in logical pixels. Passing None clears the prefix.
+    pub fn set_inline_prefix(
+        &mut self,
+        h: Handle,
+        image: Option<Image>,
+        size: [f32; 2],
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let n = &self.nodes[&h.1];
+        if image.is_some()
+            && (!matches!(n.visual, Visual::Text(..))
+                || n.has_editor()
+                || size.iter().any(|v| !v.is_finite() || *v <= 0.))
+        {
+            return Err(Error::Invalid);
+        }
+        let next = image.map(|im| (im, size));
+        if n.prefix.as_deref() == next.as_ref() {
+            return Ok(());
+        }
+        self.invalidate_style(h);
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        n.prefix = next.map(Box::new);
+        n.intrinsic = None;
+        n.flow = None;
+        if n.text_style.wrap || n.prefix.is_some() {
+            self.wrapped.insert(h.1);
+        } else {
+            self.wrapped.remove(&h.1);
+        }
+        self.layout.mark_dirty(h.1).unwrap();
+        self.dirty = true;
+        Ok(())
+    }
+
     fn exclusions(&self, key: NodeId) -> Option<Flow> {
         let parent = self.layout.parent(key)?;
         let style = self.layout.style(key).ok()?;
@@ -453,6 +525,19 @@ impl Scene {
         let mut changed = false;
         for key in self.wrapped.clone() {
             let n = &self.nodes[&key];
+            if n.prefix.is_some() {
+                let l = self.placed_layout(key);
+                let p = l.padding + l.border;
+                let width = (l.size.width - p.left - p.right).max(0.);
+                if n.flow.as_ref().is_none_or(|f| f.width != width) {
+                    let flow = Flow::prefixed(n, &mut self.fonts, Some(width));
+                    self.invalidate_style(Handle(self.id, key));
+                    self.nodes.get_mut(&key).unwrap().flow = Some(Box::new(flow));
+                    self.layout.mark_dirty(key).unwrap();
+                    changed = true;
+                }
+                continue;
+            }
             let mut next = if matches!(n.visual, Visual::Text(..)) && !n.has_editor() {
                 self.exclusions(key)
             } else {

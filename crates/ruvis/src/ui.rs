@@ -520,6 +520,7 @@ struct Node {
     text_shadows: Option<Box<[Shadow]>>,
     text_style: TextStyle,
     runs: Vec<TextRun>,
+    prefix: Option<Box<(Image, [f32; 2])>>,
     inline_flow: Option<Box<flow::Flow>>,
     flow: Option<Box<flow::Flow>>,
     shadows: Vec<Shadow>,
@@ -752,6 +753,7 @@ impl Node {
             text_shadows: None,
             text_style: Default::default(),
             runs: Vec::new(),
+            prefix: None,
             inline_flow: None,
             flow: None,
             shadows: Vec::new(),
@@ -1364,6 +1366,9 @@ impl Scene {
                         && (matches!(n.visual, Visual::Text(..) | Visual::Picture(_))
                             || matches!(v, Visual::Text(..) | Visual::Picture(_)))
                     {
+                        if !matches!(v, Visual::Text(..)) {
+                            n.prefix = None;
+                        }
                         n.flow = None;
                         n.intrinsic = None;
                         // Absolute generated rows have no baseline contribution.
@@ -2609,7 +2614,8 @@ impl Scene {
                                             }
                                         }
                                         if let Visual::Text(text, size, weight, _) = &n.visual
-                                            && (n.typography.is_some()
+                                            && (n.prefix.is_some()
+                                                || n.typography.is_some()
                                                 || n.text_style != TextStyle::default()
                                                 || !n.runs.is_empty())
                                         {
@@ -2623,6 +2629,14 @@ impl Scene {
                                                 }
                                                 _ => None,
                                             });
+                                            if n.prefix.is_some() {
+                                                let m =
+                                                    flow::Flow::prefixed(n, &mut self.fonts, width);
+                                                return Size {
+                                                    width: known.width.unwrap_or(m.advance),
+                                                    height: known.height.unwrap_or(m.height.ceil()),
+                                                };
+                                            }
                                             if let Some(flow) = &n.flow {
                                                 return Size {
                                                     width: known.width.unwrap_or(flow.width),

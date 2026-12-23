@@ -1021,6 +1021,14 @@ impl Scene {
         let Visual::Text(t, size, weight, _) = &n.visual else {
             return Err(Error::Invalid);
         };
+        if n.prefix.is_some() {
+            let f = flow::Flow::prefixed(n, &mut self.fonts, width);
+            return Ok(TextMetrics {
+                baseline: f.first,
+                width: f.advance,
+                height: f.height,
+            });
+        }
         if let Some(f) = &n.flow
             && width.is_none_or(|w| w == f.width)
         {
@@ -1521,6 +1529,25 @@ impl Fonts {
             }
             Visual::Text(_, _, _, ink) => {
                 let [left, top, _] = node.text_insets.map(|v| (v * scale).round());
+                if let Some((image, [w, h])) = node.prefix.as_deref()
+                    && let Some(flow) = &node.flow
+                {
+                    let [iw, ih] = image.intrinsic_size();
+                    let tr = Transform::from_scale(w * scale / iw, h * scale / ih)
+                        .post_translate(left, top + ((flow.first - h) * scale).round());
+                    match image.0.as_ref() {
+                        Source::Bitmap(data) => layer.draw_pixmap(
+                            0,
+                            0,
+                            data.as_ref(),
+                            &sk::PixmapPaint::default(),
+                            tr,
+                            None,
+                        ),
+                        #[cfg(feature = "svg")]
+                        Source::Vector(..) => primitives::images::draw_svg(image, tr, &mut layer),
+                    }
+                }
                 let limit = node.label_width(scale);
                 let buffer = node.label_buffer(self, scale, limit);
                 let mut p = sk::Paint {
@@ -4008,6 +4035,7 @@ impl Scene {
                     && ancestors.is_empty());
             #[cfg(windows)]
             if let Visual::Text(_, _, _, ink) = &n.visual
+                && n.prefix.is_none()
                 && (!transformed || translated)
                 && !n.has_editor()
                 && n.text_shadows.is_none()
