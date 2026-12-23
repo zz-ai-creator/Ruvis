@@ -805,6 +805,44 @@ impl Scene {
             false
         }
     }
+    // Limit only the platform accessibility projection. A manual overlay
+    // must still accept outside pointer presses and preserve their focus.
+    #[cfg(feature = "accessibility")]
+    pub(crate) fn manual_access_scope(&self) -> Option<usize> {
+        let index = self
+            .popup
+            .iter()
+            .rposition(|p| p.manual && p.trap_focus && !p.modal)?;
+        let root = self.popup[index].root;
+        let inside = |h| {
+            self.popup[index..]
+                .iter()
+                .any(|p| self.popup_contains(p.root, h))
+        };
+        if self.focused().is_some_and(|h| !inside(h)) {
+            return None;
+        }
+        self.semantic_order()
+            .any(|h| {
+                self.popup_contains(root, h)
+                    && self.aria_modal(h) == Some(true)
+                    && matches!(
+                        self.semantics(h),
+                        Some((_, crate::ui::Role::Dialog | crate::ui::Role::AlertDialog))
+                    )
+                    && !self.accessibility_hidden(h)
+                    && self.in_scope(h)
+            })
+            .then_some(index)
+    }
+    #[cfg(feature = "accessibility")]
+    pub(crate) fn in_manual_access_scope(&self, h: Handle, scope: Option<usize>) -> bool {
+        scope.is_none_or(|index| {
+            self.popup[index..]
+                .iter()
+                .any(|p| self.popup_contains(p.root, h))
+        })
+    }
     pub(crate) fn in_scope(&self, h: Handle) -> bool {
         if self.inert_subtree(h) {
             return false;

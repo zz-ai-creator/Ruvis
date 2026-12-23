@@ -9,8 +9,13 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
     let mut indices = std::collections::HashMap::<_, usize>::new();
     #[cfg(feature = "text-input")]
     let mut runs = Vec::new();
+    let scope = scene.manual_access_scope();
     for h in scene.semantic_order() {
-        if h == scene.root() || !scene.in_scope(h) || scene.accessibility_hidden(h) {
+        if h == scene.root()
+            || !scene.in_scope(h)
+            || !scene.in_manual_access_scope(h, scope)
+            || scene.accessibility_hidden(h)
+        {
             continue;
         }
         let mut push = |mut n: Node| {
@@ -555,6 +560,7 @@ pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
     };
     if scene.accessibility_hidden(h)
         || !scene.input_scope(h)
+        || !scene.in_manual_access_scope(h, scene.manual_access_scope())
         || !scene.control_state(h).is_ok_and(|s| !s.disabled)
     {
         return false;
@@ -651,7 +657,10 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
         .iter()
         .find(|d| d.node.access_id() == req.target_node)?
         .node;
-    if scene.accessibility_hidden(h) || !scene.input_scope(h) {
+    if scene.accessibility_hidden(h)
+        || !scene.input_scope(h)
+        || !scene.in_manual_access_scope(h, scene.manual_access_scope())
+    {
         return None;
     }
     if scene.control_state(h).ok()?.disabled
@@ -675,6 +684,50 @@ pub(super) fn input(scene: &Scene, req: ActionRequest) -> Option<Input> {
 mod tests {
     use super::*;
     use crate::ui::{Visual, taffy::prelude::*};
+    #[test]
+    fn manual_trap_projects_modal_dialog_only_and_restores_owner() {
+        let mut s = Scene::new(320, 200, 1.).unwrap();
+        let owner = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(owner, "Owner", Role::Button).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(owner));
+        let layer = s
+            .anchored_overlay(owner, 120., 64., 0., Visual::Empty, false, false)
+            .unwrap();
+        s.set_overlay_manual(layer, true).unwrap();
+        let dialog = s.append(layer, box_style(), Visual::Empty).unwrap();
+        s.control(dialog, "Tips", Role::Dialog).unwrap();
+        let item = s.append(dialog, box_style(), Visual::Empty).unwrap();
+        s.control(item, "Try", Role::Button).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(item));
+        let has = |s: &Scene, h: crate::ui::Handle| {
+            tree(s, "Test")
+                .nodes
+                .iter()
+                .any(|(id, _)| *id == h.access_id())
+        };
+        let focus = |h: crate::ui::Handle| ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            data: None,
+        };
+        s.set_aria_modal(dialog, Some(true)).unwrap();
+        assert!(has(&s, owner));
+        s.set_overlay_trap_focus(layer, true).unwrap();
+        assert!(!has(&s, owner));
+        assert!(has(&s, dialog) && has(&s, item));
+        assert!(input(&s, focus(owner)).is_none());
+        assert!(input(&s, focus(item)).is_some());
+        assert!(s.semantic_order().any(|h| h == owner));
+        s.set_aria_modal(dialog, Some(false)).unwrap();
+        assert!(has(&s, owner));
+        s.set_aria_modal(dialog, Some(true)).unwrap();
+        assert!(s.dismiss());
+        assert_eq!(s.focused(), Some(owner));
+        assert!(has(&s, owner));
+    }
     #[test]
     fn slider_requests_are_controlled_and_scoped() {
         use crate::ui::{SliderRequest, SliderValue};
