@@ -889,6 +889,11 @@ pub(super) fn round_stroke([l, t, r, b]: [f32; 4], radius: f32, width: f32, x: f
 
 /// Scale all corners together when adjacent radii overlap.
 pub(super) fn normalize_corners([l, t, r, b]: [f32; 4], c: [f32; 4]) -> [f32; 4] {
+    // Equal radii reduce to half the shorter side. Avoid dividing by a
+    // large radius and multiplying back, which can lose exact tangency.
+    if c == [c[0]; 4] {
+        return [c[0].min((r - l).min(b - t).max(0.) * 0.5); 4];
+    }
     let [tl, tr, br, bl] = c;
     let mut f = 1.0_f32;
     for (span, sum) in [
@@ -1909,5 +1914,16 @@ fn vector_strike_integrates_clipped_quadratic_spans() {
     for (i, p) in dst.pixels().iter().enumerate() {
         let j = (i as i32 / 6 - top) * strike.width + i as i32 % 6 - left;
         assert_eq!(p.alpha(), strike.transfer[raw[j as usize] as usize]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn equal_corner_radii_saturate_exactly_at_half_the_short_side() {
+    for (width, height) in [(24_f32, 24.), (48., 48.), (32., 80.), (65., 33.)] {
+        let edges = [0., 0., width, height];
+        let limit = width.min(height) * 0.5;
+        assert_eq!(normalize_corners(edges, [10000.; 4]), [limit; 4]);
+        assert_eq!(normalize_corners(edges, [4.; 4]), [4.; 4]);
     }
 }
