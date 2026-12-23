@@ -276,8 +276,10 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Some(value) = scene.accessible_value(d.node) {
             n.set_value(value);
         }
-        if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
+        if scene.accessible_disabled(d.node) {
             n.set_disabled();
+        }
+        if scene.control_state(d.node).is_ok_and(|s| s.disabled) {
             if scene.focus_role(d.node) && scene.focusable_disabled(d.node) {
                 n.add_action(Action::Focus);
             }
@@ -1847,6 +1849,47 @@ mod tests {
         assert!(!get(5).supports_action(Action::Focus));
         s.remove(nodes[1]).unwrap();
         assert_eq!(s.controls(nodes[0]), None);
+    }
+    #[test]
+    fn inherited_disabled_semantics_do_not_disable_buttons() {
+        let mut s = Scene::new(200, 80, 1.).unwrap();
+        let style = Style {
+            size: Size {
+                width: length(100.),
+                height: length(40.),
+            },
+            ..Default::default()
+        };
+        let bar = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+        let child = s.append(bar, style, Visual::Empty).unwrap();
+        s.control(bar, "Tags", Role::Toolbar).unwrap();
+        s.control(child, "Ada Remove", Role::Button).unwrap();
+        s.set_accessible_disabled(bar, Some(true)).unwrap();
+        s.render().unwrap();
+        let t = tree(&s, "Tags");
+        for h in [bar, child] {
+            let n = &t.nodes.iter().find(|v| v.0 == h.access_id()).unwrap().1;
+            assert!(n.is_disabled());
+            assert_eq!(n.supports_action(Action::Focus), h == child);
+            assert!(!s.control_state(h).unwrap().disabled);
+        }
+        use crate::ui::Input;
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(child));
+        s.dispatch(Input::Down(5, 5));
+        assert_eq!(s.dispatch(Input::Up(5, 5)), Some(child));
+        s.set_accessible_disabled(child, Some(false)).unwrap();
+        assert!(!s.accessible_disabled(child));
+        s.set_disabled(child, true).unwrap();
+        assert!(s.accessible_disabled(child));
+        s.set_disabled(child, false).unwrap();
+        s.set_accessible_disabled(child, None).unwrap();
+        assert!(s.accessible_disabled(child));
+        s.set_accessible_disabled(bar, None).unwrap();
+        assert!(!s.accessible_disabled(child));
+        s.remove(child).unwrap();
+        assert!(!s.accessible_disabled(child));
+        assert!(s.set_accessible_disabled(child, Some(true)).is_err());
     }
     #[test]
     fn toolbar_exposes_children_without_own_focus() {

@@ -254,6 +254,7 @@ pub(super) struct Interaction {
     sliders: HashMap<Handle, Slider>,
     labels: HashMap<Handle, Handle>,
     aria_sort: HashMap<Handle, AriaSort>,
+    accessible_disabled: HashMap<Handle, bool>,
     busy: HashMap<Handle, bool>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
@@ -908,6 +909,41 @@ impl Scene {
         self.input.busy.get(&h).copied()
     }
 
+    /// Set an inherited accessibility state without suppressing native input.
+    /// An explicit false stops inheritance. None removes the local declaration.
+    pub fn set_accessible_disabled(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
+        self.check(h)?;
+        let old = match value {
+            Some(v) => self.input.accessible_disabled.insert(h, v),
+            None => self.input.accessible_disabled.remove(&h),
+        };
+        if old != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// Effective accessibility state. A locally disabled control remains disabled.
+    pub fn accessible_disabled(&self, h: Handle) -> bool {
+        if self.check(h).is_err() {
+            return false;
+        }
+        if self.nodes[&h.1].disabled {
+            return true;
+        }
+        if self.input.accessible_disabled.is_empty() {
+            return false;
+        }
+        let mut id = Some(h.1);
+        while let Some(k) = id {
+            if let Some(&value) = self.input.accessible_disabled.get(&Handle(self.id, k)) {
+                return value;
+            }
+            id = self.layout.parent(k);
+        }
+        false
+    }
+
     /// Set an optional expanded state independent of the control role.
     pub fn set_expanded(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
         self.check(h)?;
@@ -1316,6 +1352,7 @@ impl Scene {
         }
         self.input.aria_sort.remove(&h);
         self.input.busy.remove(&h);
+        self.input.accessible_disabled.remove(&h);
         self.input.expanded.remove(&h);
         self.input.relations.retain(|k, v| *k != h && *v != h);
         self.input.menus.remove(&h);
