@@ -2895,6 +2895,48 @@ fn modeless_overlay_can_keep_tab_navigation_without_changing_dismissal() {
 }
 
 #[test]
+fn note_in_manual_overlay_can_take_focus_without_becoming_a_tab_stop() {
+    let mut s = Scene::new(400, 240, 1.).unwrap();
+    let owner = s.append(s.root(), at(0., 0., 80., 24.), panel()).unwrap();
+    s.control(owner, "Information", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(owner));
+    let layer = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(180.),
+                height: Some(48.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_overlay_manual(layer, true).unwrap();
+    s.set_overlay_dismiss_on_tab(layer, false).unwrap();
+    let note = s.append(layer, at(0., 0., 90., 32.), panel()).unwrap();
+    s.control(note, "", Role::Note).unwrap();
+    let link = s.append(layer, at(95., 0., 75., 32.), panel()).unwrap();
+    s.control(link, "Details", Role::Button).unwrap();
+    s.render().unwrap();
+    assert!(!s.focus_eligible(note));
+    s.set_focusable(note, Some(true)).unwrap();
+    s.set_tab_stop(note, false).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(link));
+    s.dispatch(Input::Tab(true));
+    assert_eq!(s.focused(), Some(owner));
+    s.focus_preserving_modality(note).unwrap();
+    assert_eq!(s.focused(), Some(note));
+    s.dispatch_escape();
+    assert_eq!(s.focused(), Some(note));
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(link));
+    assert_eq!(s.active_popup(), Some(layer));
+}
+
+#[test]
 fn manual_overlay_preserves_subtree_and_outside_activation() {
     let mut s = Scene::new(400, 240, 1.).unwrap();
     let button = |s: &mut Scene, parent, x, name: &str| {

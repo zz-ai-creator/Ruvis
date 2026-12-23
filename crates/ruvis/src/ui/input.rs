@@ -74,6 +74,8 @@ pub enum Role {
     TabUnspecified,
     /// A non-focusable group of tools. Keyboard navigation belongs to the host.
     Toolbar,
+    /// Ancillary content with no implicit focus or activation.
+    Note,
     /// Semantic group of tabs.
     TabList,
     /// Semantic group of radio buttons.
@@ -123,6 +125,7 @@ impl Role {
                 | Self::Label
                 | Self::Image
                 | Self::Toolbar
+                | Self::Note
                 | Self::TabList
                 | Self::RadioGroup
                 | Self::ProgressBar
@@ -305,6 +308,7 @@ impl Scene {
                         | Role::RowHeader(_)
                         | Role::Group
                         | Role::Toolbar
+                        | Role::Note
                         | Role::Separator
                         | Role::Dialog
                         | Role::AlertDialog
@@ -705,6 +709,7 @@ impl Scene {
                         | Role::ScrollArea
                         | Role::RadioGroup
                         | Role::Toolbar
+                        | Role::Note
                         | Role::TabList
                         | Role::Menu
                 ) || name.trim() == text.trim())

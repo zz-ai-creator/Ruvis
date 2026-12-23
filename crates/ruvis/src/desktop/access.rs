@@ -41,6 +41,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::Separator => accesskit::Role::Splitter,
             Role::Tab(_) | Role::TabUnspecified => accesskit::Role::Tab,
             Role::Toolbar => accesskit::Role::Toolbar,
+            Role::Note => accesskit::Role::Note,
             Role::TabList => accesskit::Role::TabList,
             Role::RadioGroup => accesskit::Role::RadioGroup,
             Role::ProgressBar => accesskit::Role::ProgressIndicator,
@@ -1198,6 +1199,29 @@ mod tests {
         assert_eq!(s.focused(), None);
         s.dispatch(Input::Focus(h));
         assert_eq!(s.focused(), Some(h));
+    }
+
+    #[test]
+    fn note_only_exposes_focus_when_requested() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.control(h, "", Role::Note).unwrap();
+        for enabled in [false, true, false] {
+            s.set_focusable(h, enabled.then_some(true)).unwrap();
+            s.set_tab_stop(h, false).unwrap();
+            s.render().unwrap();
+            let t = tree(&s, "Test");
+            let node = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(node.role(), accesskit::Role::Note);
+            assert!(node.label().is_none());
+            assert_eq!(node.supports_action(Action::Focus), enabled);
+            assert!(!node.supports_action(Action::Click));
+        }
     }
 
     #[test]

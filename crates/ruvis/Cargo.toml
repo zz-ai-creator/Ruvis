@@ -47,6 +47,7 @@ element-blur = 1
 aria-busy = 1
 aria-sort = 1
 toolbar = 1
+note = 1
 accessible-disabled = 1
 search-box = 1
 search-clear = 1
