@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum TabOrigin {
+    End,
     Before(Handle),
     After(Handle),
 }
@@ -2285,6 +2286,16 @@ impl Scene {
         Ok(())
     }
 
+    /// Direct the next Tab in either direction to the last eligible tab stop.
+    /// Resolve against the current navigation order at traversal time. This
+    /// neither moves nor overrides focus. Focus, pointer down, blur and
+    /// `set_tab_origin_after(None)` discard the pending origin.
+    pub fn set_tab_origin_end(&mut self) {
+        if self.focused().is_none() {
+            self.input.tab_origin = Some(TabOrigin::End);
+        }
+    }
+
     /// Start sequential navigation just before an unfocusable node
     /// pressed by the pointer. Off by default. Does not change tab boundaries.
     pub fn set_pointer_tab_origin(&mut self, enabled: bool) {
@@ -2296,6 +2307,7 @@ impl Scene {
 
     fn take_tab_gap(&mut self) -> Option<usize> {
         let root = match self.input.tab_origin.take()? {
+            TabOrigin::End => return Some(self.navigation.len()),
             TabOrigin::Before(h) => return self.navigation.iter().position(|&node| node == h),
             TabOrigin::After(h) => h,
         };
@@ -2424,10 +2436,14 @@ impl Scene {
                     .navigation
                     .iter()
                     .position(|&h| Some(h) == self.focused());
+                // Only the search direction changes. Boundary notifications
+                // still report the key direction when there are no candidates.
+                let backwards = reverse
+                    || (current.is_none() && matches!(self.input.tab_origin, Some(TabOrigin::End)));
                 let gap = self.take_tab_gap();
                 let start = current.unwrap_or_else(|| {
                     let edge = gap.unwrap_or(n);
-                    if reverse {
+                    if backwards {
                         edge
                     } else {
                         edge.checked_sub(1).unwrap_or_else(|| n.saturating_sub(1))
@@ -2442,14 +2458,14 @@ impl Scene {
                 };
                 let count = match (current, gap, policy) {
                     (None, Some(edge), TabBoundary::Stop | TabBoundary::Exit) => {
-                        if reverse {
+                        if backwards {
                             edge
                         } else {
                             n - edge
                         }
                     }
                     (Some(i), _, TabBoundary::Stop | TabBoundary::Exit) => {
-                        if reverse {
+                        if backwards {
                             i
                         } else {
                             n - i - 1
@@ -2459,7 +2475,7 @@ impl Scene {
                 };
                 let target = (1..=count)
                     .map(|offset| {
-                        let i = if reverse {
+                        let i = if backwards {
                             (start + n - offset) % n
                         } else {
                             (start + offset) % n

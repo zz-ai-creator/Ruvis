@@ -4236,3 +4236,98 @@ fn pointer_origin_on_nonfocusable_control() {
     s.dispatch(Input::Down(80, 12));
     assert_eq!(s.focused(), Some(list));
 }
+#[test]
+fn one_shot_end_origin_resolves_live_tab_stops_in_both_directions() {
+    for reverse in [false, true] {
+        let mut s = Scene::new(360, 120, 1.).unwrap();
+        s.set_tab_boundary(TabBoundary::Exit);
+        let add = |s: &mut Scene, x, name: &str| {
+            let h = s.append(s.root(), at(x, 0., 64., 28.), panel()).unwrap();
+            s.control(h, name, Role::Button).unwrap();
+            h
+        };
+        s.set_tab_origin_end();
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.take_tab_exit(), Some(reverse));
+        let first = add(&mut s, 0., "First");
+        let middle = add(&mut s, 80., "Middle");
+        s.render().unwrap();
+        s.set_tab_origin_end();
+        assert_eq!(s.focused(), None);
+        let last = add(&mut s, 160., "New");
+        let skip = add(&mut s, 240., "Excluded");
+        s.set_tab_stop(skip, false).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(last));
+        s.dispatch(Input::Tab(true));
+        assert_eq!(s.focused(), Some(middle));
+        s.blur_if_focused(middle).unwrap();
+        s.set_tab_origin_end();
+        s.set_disabled(last, true).unwrap();
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(middle));
+        s.blur_if_focused(middle).unwrap();
+        s.set_disabled(last, false).unwrap();
+        s.set_tab_origin_end();
+        s.remove(last).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(middle));
+        s.blur_if_focused(middle).unwrap();
+        s.set_tab_origin_end();
+        s.set_tab_origin_after(None).unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(first));
+        s.set_tab_origin_end();
+        s.dispatch(Input::Tab(true));
+        assert_eq!(s.take_tab_exit(), Some(true));
+        for reset in [Input::Blur, Input::Down(335, 60)] {
+            s.set_tab_origin_end();
+            s.dispatch(reset);
+            s.dispatch(Input::Tab(false));
+            assert_eq!(s.focused(), Some(first));
+            s.blur_if_focused(first).unwrap();
+        }
+    }
+}
+#[test]
+fn modal_close_can_request_the_last_stop_without_redirecting_restored_focus() {
+    for reverse in [false, true] {
+        for restore in [false, true] {
+            let mut s = Scene::new(320, 120, 1.).unwrap();
+            let root = s.root();
+            let add = |s: &mut Scene, parent, x, name: &str| {
+                let h = s.append(parent, at(x, 0., 60., 26.), panel()).unwrap();
+                s.control(h, name, Role::Button).unwrap();
+                h
+            };
+            let open = add(&mut s, root, 0., "Open");
+            let middle = add(&mut s, root, 80., "Middle");
+            s.render().unwrap();
+            if restore {
+                s.dispatch(Input::Focus(open));
+            }
+            let modal = s.modal_layer(open, Visual::Empty).unwrap();
+            s.set_modal_restore_focus(modal, restore).unwrap();
+            let close = add(&mut s, modal, 10., "Close");
+            s.render().unwrap();
+            assert_eq!(s.focused(), Some(close));
+            s.dispatch_escape();
+            s.render().unwrap();
+            s.set_tab_origin_end();
+            assert_eq!(s.focused(), restore.then_some(open));
+            let last = add(&mut s, root, 160., "Last");
+            s.render().unwrap();
+            if restore {
+                s.dispatch(Input::Tab(false));
+                assert_eq!(s.focused(), Some(middle));
+            } else {
+                s.dispatch(Input::Tab(reverse));
+                assert_eq!(s.focused(), Some(last));
+                s.dispatch(Input::Tab(false));
+                assert_eq!(s.focused(), Some(open));
+            }
+        }
+    }
+}

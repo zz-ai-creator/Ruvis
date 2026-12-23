@@ -81,6 +81,7 @@ overlay-gap = 1
 backdrop-focus = 1
 tab-origin = 1
 tab-origin-before = 1
+tab-origin-end = 1
 scroll-navigation = 1
 scroll-width = 1
 client-size = 1
