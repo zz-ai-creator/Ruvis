@@ -1850,12 +1850,49 @@ impl Scene {
                 id = self.layout.parent(k);
             }
         }
+        let mut promoted = HashSet::new();
+        // Even an invisible native control contributes focus ink to the
+        // composited layer bounds. Keep hit testing and layout unchanged.
+        if !self.compositing_hints.is_empty()
+            && let Some(h) = self.focused()
+            && self.native_focus(h)
+            && self.nodes[&h.1].opacity == 0.
+            && let Some(clip) = self.nodes[&h.1].shadow_clip
+            && !self.nodes[&h.1].transformed
+            && let Some(outline) = self.outer_outline(h, clip)
+            && let [l, t, r, b] = outline.edges
+            && let Some(ink) = Rect::new(
+                l.floor() as i32,
+                t.floor() as i32,
+                r.ceil() as i32,
+                b.ceil() as i32,
+            )
+            .and_then(|rect| rect.intersection(clip))
+        {
+            let mut ancestor = self.layout.parent(h.1);
+            while let Some(id) = ancestor {
+                let layer = &self.nodes[&id];
+                if self.compositing_hints.contains(&Handle(self.id, id))
+                    && let Some(draw) = layer.draw
+                {
+                    let overflow = draw.bounds.bounding_box(ink);
+                    if overflow != draw.bounds {
+                        for d in self.list.iter().skip(layer.end) {
+                            if self.nodes[&d.node.1].positioned_paint
+                                && d.clip.intersection(overflow).is_some()
+                                && d.clip.intersection(draw.bounds).is_none()
+                            {
+                                promoted.insert(d.node);
+                            }
+                        }
+                    }
+                    break;
+                }
+                ancestor = self.layout.parent(id);
+            }
+        }
         // An anchored surface overlapping a composited caret foreground
         // is painted onto a transparent layer even without will-change.
-        #[cfg(feature = "text-input")]
-        let mut promoted = HashSet::new();
-        #[cfg(not(feature = "text-input"))]
-        let promoted = HashSet::new();
         #[cfg(feature = "text-input")]
         if let Some((start, bounds)) = self.overlay_start
             && !self.popup.is_empty()

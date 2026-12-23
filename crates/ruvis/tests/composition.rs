@@ -3096,3 +3096,47 @@ fn positioned_chunk_needs_opaque_coverage_of_text_for_local_lcd() {
         assert!(!lcd(&mut s));
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn transparent_focus_ink_only_promotes_overlapping_positioned_content() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(320, 200, scale).unwrap();
+        let layer = s
+            .append(s.root(), at(0., 0., 140., 32.), Visual::Empty)
+            .unwrap();
+        s.set_compositing_hint(layer, true).unwrap();
+        s.set_overflow_visible(layer, true, true).unwrap();
+        let check = s
+            .append(layer, at(0., 0., 32., 32.), Visual::Empty)
+            .unwrap();
+        s.control(check, "Choice", Role::Radio(false)).unwrap();
+        s.set_native_appearance(check, true).unwrap();
+        s.set_opacity(check, 0.).unwrap();
+        let row = s
+            .append(s.root(), at(0., 34., 140., 32.), Visual::Empty)
+            .unwrap();
+        s.set_positioned_paint(row, true).unwrap();
+        s.append(
+            row,
+            at(40., 4., 90., 20.),
+            Visual::Text("Visible".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            s.pixels().iter().any(|&p| p & 255 != (p >> 16) & 255)
+        };
+        assert!(lcd(&mut s));
+        let bounds = s.bounds(check).unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(check));
+        assert!(!lcd(&mut s));
+        assert_eq!(s.bounds(check).unwrap(), bounds);
+        s.set_focus_ring(check, false).unwrap();
+        assert!(lcd(&mut s));
+        s.set_focus_ring(check, true).unwrap();
+        s.set_clip_children(layer, true).unwrap();
+        assert!(lcd(&mut s));
+    }
+}
