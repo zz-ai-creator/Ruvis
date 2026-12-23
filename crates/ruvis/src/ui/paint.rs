@@ -3550,7 +3550,7 @@ impl Scene {
             #[cfg(windows)]
             // A translated compositing surface keeps its glyph raster scale.
             // Preserve horizontal subpixel phase and snap the baseline once.
-            let translated =
+            let hinted_translation =
                 transformed && n.world.is_translate() && matches!(n.visual, Visual::Text(..)) && {
                     let mut key = Some(cmd.node.1);
                     while let Some(id) = key {
@@ -3561,6 +3561,15 @@ impl Scene {
                     }
                     key.is_some()
                 };
+            // A whole-device-pixel translation preserves the raster grid even
+            // without a promoted layer. Do not bypass transformed child clips.
+            #[cfg(windows)]
+            let translated = hinted_translation
+                || (transformed
+                    && n.world.is_translate()
+                    && n.world.tx.fract() == 0.
+                    && n.world.ty.fract() == 0.
+                    && ancestors.is_empty());
             #[cfg(windows)]
             if let Visual::Text(_, _, _, ink) = &n.visual
                 && (!transformed || translated)
@@ -3578,7 +3587,7 @@ impl Scene {
                         .iter()
                         .any(|g| g.mask.as_ref().is_some_and(|m| m.radial.is_some()))
                     || n.gray_foreground
-                    || !translated
+                    || !hinted_translation
                         && groups.iter().any(|g| {
                             g.backdrop
                                 .as_ref()

@@ -1270,3 +1270,49 @@ fn translated_parent_retains_only_pre_transform_clip_candidates() {
     s.set_inert(parent, true).unwrap();
     assert_ne!(s.focused(), Some(child));
 }
+
+#[cfg(windows)]
+#[test]
+fn integer_translation_keeps_text_on_the_device_grid_without_a_hint() {
+    for scale in [1., 2.] {
+        let mut scene = Scene::new(320, 180, scale).unwrap();
+        let style = Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(12.),
+                top: length(32.),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(90.),
+                height: length(26.),
+            },
+            ..Default::default()
+        };
+        let group = scene.append(scene.root(), style, Visual::Empty).unwrap();
+        scene
+            .append(
+                group,
+                Style::default(),
+                Visual::Text("Share".into(), 14., 400, Ink::Rgb(0x242424)),
+            )
+            .unwrap();
+        scene.render().unwrap();
+        let before = scene.pixels().to_vec();
+        scene
+            .set_transform(
+                group,
+                Affine {
+                    translate: [0., -12.],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.render().unwrap();
+        let strip = |y: f32| (y * scale) as usize * 320;
+        let reference = &before[strip(32.)..strip(58.)];
+        assert!(reference.iter().any(|pixel| *pixel != reference[0]));
+        assert!(reference == &scene.pixels()[strip(20.)..strip(46.)]);
+    }
+}
