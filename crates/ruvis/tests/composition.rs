@@ -3371,3 +3371,46 @@ fn inline_prefix_wraps_and_clears_without_new_boxes() {
         assert_eq!(s.text_metrics(h, None).unwrap().width, orig.width);
     }
 }
+#[test]
+fn inline_prefix_normal_keeps_long_first_word_whole() {
+    let mut s = Scene::new(120, 120, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            at(0., 0., 48., 80.),
+            Visual::Text("Preview".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            wrap: true,
+            line_height: Some(20.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let width = s.text_metrics(h, None).unwrap().width;
+    assert!(width > 48.);
+    let image = Image::from_rgba8(1, 1, &[255, 0, 0, 255]).unwrap();
+    s.set_inline_prefix(h, Some(image), [16., 16.]).unwrap();
+    let m = s.text_metrics(h, Some(48.)).unwrap();
+    assert_eq!(m.width, width);
+    assert!(m.height >= 40. && m.height < 60.);
+    s.render().unwrap();
+    assert!(
+        s.pixels()[..120 * 18]
+            .iter()
+            .all(|&p| p == 0xffffff || p == 0xff0000)
+    );
+    assert!(
+        s.pixels()[120 * 20..120 * 42]
+            .iter()
+            .any(|&p| p != 0xffffff)
+    );
+    assert!(
+        s.pixels()
+            .chunks_exact(120)
+            .all(|row| row[48..].iter().all(|&p| p == 0xffffff))
+    );
+}

@@ -320,8 +320,18 @@ impl Flow {
                 }
                 let width = (right - left).max(1.);
                 let spans = fragments(&node.runs, text, rest);
+                let mut shaping = slice_styles(node, text, rest);
+                // The atomic prefix is a break opportunity before the first word.
+                // Preserve explicit paragraph wrapping, including anywhere.
+                if pw > 0. && shaping.as_ref().is_none_or(|s| s.paragraph.is_none()) {
+                    std::rc::Rc::make_mut(shaping.get_or_insert_with(Default::default)).paragraph =
+                        Some(ParagraphStyle {
+                            overflow_wrap: OverflowWrap::Normal,
+                            ..Default::default()
+                        });
+                }
                 let buffer = fonts.styled_runs(
-                    &slice_styles(node, text, rest),
+                    &shaping,
                     rest,
                     *size,
                     *weight,
