@@ -1115,6 +1115,34 @@ mod tests {
     }
 
     #[test]
+    fn leaving_list_box_clears_selection_mode_until_explicitly_reset() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let list = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        for value in [true, false] {
+            s.control(list, "Items", Role::ListBox).unwrap();
+            s.set_aria_multiselectable(list, Some(value)).unwrap();
+            s.control(list, "Renamed", Role::ListBox).unwrap();
+            assert_eq!(s.aria_multiselectable(list), Some(value));
+            for role in [Role::List, Role::ListBox] {
+                s.control(list, "Items", role).unwrap();
+                s.render().unwrap();
+                assert_eq!(s.aria_multiselectable(list), None);
+                let snapshot = s.snapshot().unwrap();
+                let view = snapshot.views.iter().find(|v| v.draw.node == list).unwrap();
+                assert_eq!(view.aria_multiselectable, None);
+                let t = tree(&s, "Test");
+                let node = &t
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == list.access_id())
+                    .unwrap()
+                    .1;
+                assert!(!node.is_multiselectable());
+            }
+        }
+    }
+
+    #[test]
     fn unnamed_option_checkbox_keeps_its_state_and_skips_tab() {
         let mut s = Scene::new(180, 64, 1.).unwrap();
         let option = s.append(s.root(), box_style(), Visual::Empty).unwrap();

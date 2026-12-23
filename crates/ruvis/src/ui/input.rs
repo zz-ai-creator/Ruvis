@@ -391,6 +391,9 @@ impl Scene {
             if self.input.pointer_click.remove(&h) && self.captured() == Some(h) {
                 self.capture_control(None);
             }
+            if matches!(self.input.controls.get(&h), Some((_, Role::ListBox))) {
+                self.set_aria_multiselectable(h, None)?;
+            }
             self.input.vertical.remove(&h);
             self.input.aria_pressed.remove(&h);
             // Changing dialog urgency preserves explicit modality.
