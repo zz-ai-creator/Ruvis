@@ -23,6 +23,45 @@ impl Scene {
         Ok(())
     }
 
+    // Opaque collapsed rules own their entire strip, including the half inside
+    // the cell. Restrict only background paint, leaving focus, hits and layout intact.
+    pub(in crate::ui) fn table_background_clip(&self, cell: NodeId, clip: Rect) -> Option<Rect> {
+        if self.formatting.tables.is_empty()
+            || !matches!(self.nodes[&cell].visual, Visual::Panel(..))
+        {
+            return Some(clip);
+        }
+        let Some(row) = self.layout.parent(cell) else {
+            return Some(clip);
+        };
+        if !self
+            .layout
+            .parent(row)
+            .and_then(|g| self.layout.parent(g))
+            .is_some_and(|table| self.formatting.tables.contains_key(&table))
+        {
+            return Some(clip);
+        }
+        let n = &self.nodes[&row];
+        let ink = n
+            .border_colors
+            .map(|colors| colors[2])
+            .or(n.decoration.border);
+        if n.transformed
+            || !matches!(n.visual, Visual::Panel(..))
+            || !ink.is_some_and(|c| paint::alpha(c) == 255)
+        {
+            return Some(clip);
+        }
+        let Some(bounds) = n.local else {
+            return Some(clip);
+        };
+        let thickness = self.layout.layout(row).unwrap().border.bottom * self.scale;
+        let [l, t, r, b] = clip.edges();
+        let edge = bounds.edges()[3].saturating_sub(thickness.round() as i32);
+        Rect::new(l, t, r, b.min(edge))
+    }
+
     fn table_children(&self, id: NodeId) -> Vec<NodeId> {
         let mut children = self.layout.children(id).unwrap();
         children.retain(|&k| {

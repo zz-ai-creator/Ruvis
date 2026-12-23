@@ -1717,7 +1717,8 @@ impl Backend for Graphics {
                     .vector_fringe()
                     .and_then(|r| r.intersection(n.shadow_clip?))
                     .map_or(cmd.clip, |r| r.bounding_box(cmd.clip))
-                    .intersection(area);
+                    .intersection(area)
+                    .and_then(|clip| s.table_background_clip(cmd.node.1, clip));
                 let [l, t, _, _] = local.edges();
                 let bars: Vec<_> = s
                     .scrollbars(cmd.node)

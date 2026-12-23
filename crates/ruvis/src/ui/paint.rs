@@ -3018,7 +3018,10 @@ impl Scene {
                 .and_then(|bounds| bounds.intersection(node.shadow_clip?))
                 .map_or(cmd.clip, |r| cmd.clip.bounding_box(r));
             let pristine = pristine && node.shadows().is_empty();
-            let Some(clip) = paint_clip.intersection(area) else {
+            let Some(clip) = paint_clip
+                .intersection(area)
+                .and_then(|clip| self.table_background_clip(cmd.node.1, clip))
+            else {
                 // An off-damage command with no shadows left the clear untouched.
                 clear = pristine;
                 continue;

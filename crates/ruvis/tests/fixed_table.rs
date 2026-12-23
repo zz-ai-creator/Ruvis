@@ -44,7 +44,9 @@ fn equal_columns_and_shared_rules() {
                 if !rows.is_empty() {
                     st.size.height = length(44.);
                 }
-                let c = s.append(row, st, Visual::Empty).unwrap();
+                let c = s
+                    .append(row, st, Visual::Panel(Ink::Rgb(0xf5f5f5), 0.))
+                    .unwrap();
                 let cell = GridCell {
                     range: GridRange {
                         start: [rows.len(), j],
@@ -80,6 +82,7 @@ fn equal_columns_and_shared_rules() {
         .filter(|y| s.pixels()[y * 608 + 2] & 0xffffff == 0x123456)
         .collect();
     assert_eq!(lines, [32, 77, 122]);
+    assert_eq!(s.pixels()[31 * 608 + 2] & 0xffffff, 0xf5f5f5);
     s.resize(300, 300, 1.).unwrap();
     s.render().unwrap();
     assert_eq!(
