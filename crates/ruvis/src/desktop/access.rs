@@ -40,6 +40,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             Role::MenuItemRadio(_) => accesskit::Role::MenuItemRadio,
             Role::Separator => accesskit::Role::Splitter,
             Role::Tab(_) | Role::TabUnspecified => accesskit::Role::Tab,
+            Role::Toolbar => accesskit::Role::Toolbar,
             Role::TabList => accesskit::Role::TabList,
             Role::RadioGroup => accesskit::Role::RadioGroup,
             Role::ProgressBar => accesskit::Role::ProgressIndicator,
@@ -162,8 +163,10 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Role::Option(v) | Role::Tab(v) = role {
             n.set_selected(*v)
         }
-        if matches!(role, Role::Separator | Role::TabList | Role::RadioGroup)
-            && let Some(vertical) = scene.orientation_vertical(d.node)
+        if matches!(
+            role,
+            Role::Separator | Role::Toolbar | Role::TabList | Role::RadioGroup
+        ) && let Some(vertical) = scene.orientation_vertical(d.node)
         {
             n.set_orientation(if vertical {
                 accesskit::Orientation::Vertical
@@ -1844,6 +1847,54 @@ mod tests {
         assert!(!get(5).supports_action(Action::Focus));
         s.remove(nodes[1]).unwrap();
         assert_eq!(s.controls(nodes[0]), None);
+    }
+    #[test]
+    fn toolbar_exposes_children_without_own_focus() {
+        let mut s = Scene::new(200, 80, 1.).unwrap();
+        let style = Style {
+            size: Size {
+                width: length(100.),
+                height: length(40.),
+            },
+            ..Default::default()
+        };
+        let bar = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+        s.control(bar, "", Role::Toolbar).unwrap();
+        let mut buttons = Vec::new();
+        for name in ["Copy", "Paste"] {
+            let h = s.append(bar, style.clone(), Visual::Empty).unwrap();
+            s.control(h, name, Role::Button).unwrap();
+            buttons.push(h);
+        }
+        for (label, vertical) in [(None, false), (Some("Edit"), true), (None, false)] {
+            s.control(bar, label.unwrap_or(""), Role::Toolbar).unwrap();
+            if vertical || s.orientation_vertical(bar) == Some(true) {
+                s.set_orientation_vertical(bar, vertical).unwrap();
+            }
+            s.render().unwrap();
+            let t = tree(&s, "Panel");
+            let n = &t.nodes.iter().find(|v| v.0 == bar.access_id()).unwrap().1;
+            assert_eq!(n.role(), accesskit::Role::Toolbar);
+            assert_eq!(n.label(), label);
+            assert_eq!(
+                n.orientation(),
+                Some(if vertical {
+                    accesskit::Orientation::Vertical
+                } else {
+                    accesskit::Orientation::Horizontal
+                })
+            );
+            assert!(!n.supports_action(Action::Focus));
+            assert!(!n.supports_action(Action::Click));
+            assert_eq!(
+                n.children(),
+                &[buttons[0].access_id(), buttons[1].access_id()]
+            );
+        }
+        for (reverse, index) in [(false, 0), (false, 1), (true, 0)] {
+            s.dispatch(crate::ui::Input::Tab(reverse));
+            assert_eq!(s.focused(), Some(buttons[index]));
+        }
     }
     #[test]
     fn composite_and_mixed_states() {

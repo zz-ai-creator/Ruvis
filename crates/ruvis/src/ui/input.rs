@@ -70,6 +70,8 @@ pub enum Role {
     Tab(bool),
     /// A tab whose selection state is omitted by the host.
     TabUnspecified,
+    /// A non-focusable group of tools. Keyboard navigation belongs to the host.
+    Toolbar,
     /// Semantic group of tabs.
     TabList,
     /// Semantic group of radio buttons.
@@ -118,6 +120,7 @@ impl Role {
                 | Self::AlertDialog
                 | Self::Label
                 | Self::Image
+                | Self::Toolbar
                 | Self::TabList
                 | Self::RadioGroup
                 | Self::ProgressBar
@@ -297,6 +300,7 @@ impl Scene {
                         | Role::ColumnHeader(_)
                         | Role::RowHeader(_)
                         | Role::Group
+                        | Role::Toolbar
                         | Role::Separator
                         | Role::Dialog
                         | Role::AlertDialog
@@ -692,6 +696,7 @@ impl Scene {
                         | Role::Form
                         | Role::ScrollArea
                         | Role::RadioGroup
+                        | Role::Toolbar
                         | Role::TabList
                         | Role::Menu
                 ) || name.trim() == text.trim())
@@ -827,13 +832,16 @@ impl Scene {
         self.input.current.get(&h).copied()
     }
 
-    /// Set the accessibility orientation after registering a separator, tab list
+    /// Set the accessibility orientation after registering a separator, toolbar, tab list
     /// or radio group. This does not affect layout or keyboard navigation.
     pub fn set_orientation_vertical(&mut self, h: Handle, vertical: bool) -> Result<(), Error> {
         self.check(h)?;
         if !matches!(
             self.input.controls.get(&h),
-            Some((_, Role::Separator | Role::TabList | Role::RadioGroup))
+            Some((
+                _,
+                Role::Separator | Role::Toolbar | Role::TabList | Role::RadioGroup
+            ))
         ) {
             return Err(Error::Invalid);
         }
@@ -843,10 +851,12 @@ impl Scene {
         Ok(())
     }
 
-    /// Separators default to horizontal. Groups without an explicit axis return None.
+    /// Separators and toolbars default to horizontal. Other groups return None without an explicit axis.
     pub fn orientation_vertical(&self, h: Handle) -> Option<bool> {
         match self.semantics(h)?.1 {
-            Role::Separator => Some(self.input.vertical.get(&h).copied().unwrap_or(false)),
+            Role::Separator | Role::Toolbar => {
+                Some(self.input.vertical.get(&h).copied().unwrap_or(false))
+            }
             Role::TabList | Role::RadioGroup => self.input.vertical.get(&h).copied(),
             _ => None,
         }
