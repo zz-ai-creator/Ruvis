@@ -1152,6 +1152,44 @@ pub(super) struct Fonts {
     pub(super) cache: GlyphCache,
 }
 impl Fonts {
+    #[cfg(feature = "text-input")]
+    pub(super) fn input_width(
+        &mut self,
+        n: &Node,
+        columns: u16,
+        size: f32,
+        weight: u16,
+    ) -> Option<f32> {
+        // Resolve exactly the face used by the editor, including family fallback.
+        let sample = self.styled_runs(
+            &n.typography,
+            "x",
+            size,
+            weight,
+            &n.text_style,
+            None,
+            &[],
+            1.,
+        );
+        let glyph = sample.layout_runs().next()?.glyphs.first()?;
+        let face = self.system.as_ref()?.faces.get(glyph.font_id)?;
+        let font = face.font();
+        let head = font.table(u32::from_be_bytes(*b"head"))?;
+        let word = |i: usize| Some(i16::from_be_bytes(head.get(i..i + 2)?.try_into().ok()?));
+        let units = font.metrics(&face.coords).units_per_em;
+        if units == 0 {
+            return None;
+        }
+        let scale = size / f32::from(units);
+        let advance = font
+            .glyph_metrics(&face.coords)
+            .advance_width(glyph.glyph_id)
+            * scale;
+        // A single wide glyph supplies the final column, using the font bbox.
+        let widest = (f32::from(word(40)?) - f32::from(word(36)?)) * scale;
+        Some((f32::from(columns - 1) * advance.max(advance.round())).ceil() + widest.round())
+    }
+
     #[cfg(test)]
     pub(super) fn shape(&mut self, text: &str, size: f32, weight: u16) -> Rc<Buffer> {
         self.styled(text, size, weight, &TextStyle::default(), None)

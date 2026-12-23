@@ -2529,6 +2529,23 @@ impl Scene {
                                             l.depth.work(Handle(self.id, key), 1, 0);
                                         }
                                         stats.measurements += 1;
+                                        #[cfg(feature = "text-input")]
+                                        if let Some(e) = n.editor.as_ref()
+                                            && let Some(columns) = e.columns
+                                        {
+                                            let (size, weight) = e.font();
+                                            let width = known.width.or_else(|| {
+                                                self.fonts.input_width(n, columns, size, weight)
+                                            });
+                                            if let Some(width) = width {
+                                                return Size {
+                                                    width,
+                                                    height: known.height.unwrap_or_else(|| {
+                                                        self.fonts.measure(&n.visual).height
+                                                    }),
+                                                };
+                                            }
+                                        }
                                         if let Visual::Text(text, size, weight, _) = &n.visual
                                             && (n.typography.is_some()
                                                 || n.text_style != TextStyle::default()

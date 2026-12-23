@@ -178,6 +178,7 @@ pub struct Editor {
     pub(super) colors: EditorColors,
     pub(super) ink: Option<Ink>,
     font: Option<(f32, u16)>,
+    pub(super) columns: Option<u16>,
     pub(super) placeholder: Option<(String, Ink)>,
     read_only: bool,
     no_selection: bool,
@@ -835,6 +836,10 @@ impl Scene {
     fn mount_editor(&mut self, h: Handle, label: &str, editor: Editor) -> Result<(), Error> {
         self.control(h, label, Role::TextInput)?;
         self.wake_branch(h.1);
+        if self.editor(h).is_some_and(|e| e.columns.is_some()) {
+            self.invalidate_style(h);
+            self.layout.mark_dirty(h.1).unwrap();
+        }
         self.nodes.get_mut(&h.1).unwrap().editor = Some(Box::new(editor));
         self.record(Event::SetText(h));
         self.refresh_field(h);
@@ -939,6 +944,27 @@ impl Scene {
         }
         Ok(())
     }
+    /// Supply the intrinsic column count of a single-line editor. This is a
+    /// content measurement, not a definite width. None restores normal sizing.
+    pub fn set_input_columns(&mut self, h: Handle, columns: Option<u16>) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if columns == Some(0) || (columns.is_some() && e.multi) {
+            return Err(Error::Invalid);
+        }
+        if e.columns != columns {
+            e.columns = columns;
+            self.invalidate_style(h);
+            self.layout.mark_dirty(h.1).unwrap();
+        }
+        Ok(())
+    }
     /// Set the editor font size in logical pixels and weight without resetting history.
     pub fn set_editor_font(&mut self, h: Handle, size: f32, weight: u16) -> Result<(), Error> {
         self.check(h)?;
@@ -955,6 +981,10 @@ impl Scene {
         if e.font() != (size, weight) {
             e.font = Some((size, weight));
             e.stops.clear();
+            if e.columns.is_some() {
+                self.invalidate_style(h);
+                self.layout.mark_dirty(h.1).unwrap();
+            }
             self.refresh_field(h);
         }
         Ok(())

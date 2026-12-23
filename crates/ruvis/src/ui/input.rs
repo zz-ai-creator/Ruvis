@@ -454,6 +454,7 @@ impl Scene {
             Role::TextInput | Role::SearchBox | Role::EditableComboBox | Role::SpinButton
         ) && self.has_editor(h)
         {
+            self.set_input_columns(h, None)?;
             self.nodes.get_mut(&h.1).unwrap().editor = None;
             self.refresh_field(h);
         }

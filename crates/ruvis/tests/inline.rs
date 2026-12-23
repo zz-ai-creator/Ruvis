@@ -737,3 +737,85 @@ fn border_box_observer_can_restore_single_line_after_reflow() {
         assert_eq!(s.layout_bounds(action).unwrap().unwrap()[1] > 0., wrapped);
     }
 }
+
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn input_columns_follow_font_and_box_model() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(960, 240, scale).unwrap();
+        let mut style = fixed(0., 32.);
+        style.size.width = auto();
+        style.padding.left = length(8.);
+        style.padding.right = length(8.);
+        style.border.left = length(1.);
+        style.border.right = length(1.);
+        let h = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+        assert!(s.set_input_columns(h, Some(20)).is_err());
+        s.text_field(h, "Field", "value").unwrap();
+        assert!(s.set_input_columns(h, Some(0)).is_err());
+        s.set_input_columns(h, Some(20)).unwrap();
+        for (family, size, width) in [
+            ("Segoe UI", 12., 145.),
+            ("Segoe UI", 16., 181.),
+            ("Arial", 16., 195.),
+            ("Consolas", 16., 189.),
+        ] {
+            s.set_text_style(
+                h,
+                TextStyle {
+                    families: vec!["unavailable-font-for-test".into(), family.into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.set_editor_font(h, size, 400).unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_bounds(h).unwrap().unwrap()[2],
+                width + 18.,
+                "{family} {size}"
+            );
+        }
+        s.set_input_columns(h, Some(10)).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2], 99. + 18.);
+        style.size.width = length(80.);
+        s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2], 80.);
+        s.set_input_columns(h, None).unwrap();
+        s.text_area(h, "Many", "").unwrap();
+        assert!(s.set_input_columns(h, Some(20)).is_err());
+    }
+}
+
+#[cfg(feature = "text-input")]
+#[test]
+fn input_columns_do_not_override_stretch_or_survive_editor_removal() {
+    let mut s = Scene::new(480, 120, 1.).unwrap();
+    let mut col = fixed(310., 90.);
+    col.flex_direction = FlexDirection::Column;
+    let parent = s.append(s.root(), col, Visual::Empty).unwrap();
+    let mut item = fixed(0., 30.);
+    item.size.width = auto();
+    let h = s.append(parent, item.clone(), Visual::Empty).unwrap();
+    s.text_field(h, "Field", "hello").unwrap();
+    s.set_input_columns(h, Some(1)).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_boxes(h).unwrap().unwrap().border_size[0], 310.);
+    item.align_self = Some(AlignSelf::START);
+    s.apply(vec![Change::Layout(h, Box::new(item))]).unwrap();
+    s.render().unwrap();
+    let intrinsic = s.layout_boxes(h).unwrap().unwrap().border_size[0];
+    assert!(intrinsic < 310.);
+    s.set_input_columns(h, None).unwrap();
+    s.render().unwrap();
+    let normal = s.layout_boxes(h).unwrap().unwrap().border_size[0];
+    assert_eq!(normal, 0.);
+    s.set_input_columns(h, Some(20)).unwrap();
+    s.render().unwrap();
+    assert!(s.layout_boxes(h).unwrap().unwrap().border_size[0] > intrinsic);
+    s.control(h, "Other", Role::Button).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_boxes(h).unwrap().unwrap().border_size[0], normal);
+}
