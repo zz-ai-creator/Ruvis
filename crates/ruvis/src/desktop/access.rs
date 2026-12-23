@@ -1324,6 +1324,42 @@ mod tests {
             assert_eq!(s.focused(), Some(child));
             assert_eq!(s.dispatch(Input::Up(5, 5)), Some(child));
         }
+        for (index, value) in [(0, false), (1, true)] {
+            let mut style = box_style();
+            style.display = taffy::Display::None;
+            s.apply(vec![crate::ui::Change::Layout(grid, Box::new(style))])
+                .unwrap();
+            assert!(s.set_aria_selected(grid, Some(value)).is_err());
+            for h in [row, cell] {
+                s.set_aria_selected(h, Some(value)).unwrap();
+                assert!(s.semantics(h).is_none());
+            }
+            s.control(row, "Select", Role::Row(index)).unwrap();
+            s.render().unwrap();
+            let hidden = tree(&s, "Grid");
+            assert!(
+                !hidden
+                    .nodes
+                    .iter()
+                    .any(|(id, _)| *id == row.access_id() || *id == cell.access_id())
+            );
+            s.apply(vec![crate::ui::Change::Layout(grid, Box::new(box_style()))])
+                .unwrap();
+            s.render().unwrap();
+            let shown = tree(&s, "Grid");
+            for h in [row, cell] {
+                assert_eq!(
+                    shown
+                        .nodes
+                        .iter()
+                        .find(|(id, _)| *id == h.access_id())
+                        .unwrap()
+                        .1
+                        .is_selected(),
+                    Some(value)
+                );
+            }
+        }
         s.control(row, "Select", Role::Row(1)).unwrap();
         assert_eq!(s.aria_selected(row), Some(true));
         s.control(cell, "Select", Role::GridColumnHeader(range))
@@ -1331,6 +1367,7 @@ mod tests {
         assert_eq!(s.aria_selected(cell), None);
         s.remove(row).unwrap();
         assert_eq!(s.aria_selected(row), None);
+        assert!(s.set_aria_selected(cell, Some(true)).is_err());
     }
 
     #[test]

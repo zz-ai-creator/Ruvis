@@ -442,7 +442,7 @@ impl Scene {
         {
             if self.input.aria_selected.contains_key(&h)
                 && !matches!(
-                    (self.semantics(h), &role),
+                    (self.input.controls.get(&h), &role),
                     (Some((_, Role::Row(_))), Role::Row(_))
                         | (Some((_, Role::GridCell(_))), Role::GridCell(_))
                 )
@@ -1069,7 +1069,7 @@ impl Scene {
         self.check(h)?;
         if value.is_some()
             && !matches!(
-                self.semantics(h),
+                self.input.controls.get(&h),
                 Some((_, Role::Row(_) | Role::GridCell(_)))
             )
         {
