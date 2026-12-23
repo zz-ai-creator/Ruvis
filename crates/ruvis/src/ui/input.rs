@@ -1,5 +1,18 @@
 use super::*;
 
+/// Explicit sorting metadata on a row or column header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AriaSort {
+    /// Explicitly unsorted. An omitted attribute is represented by Option::None.
+    None,
+    /// Increasing order.
+    Ascending,
+    /// Decreasing order.
+    Descending,
+    /// An ordering other than ascending or descending.
+    Other,
+}
+
 /// Semantics for a scene node. Applications own the checked state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -237,6 +250,7 @@ pub(super) struct Interaction {
     spin: HashMap<Handle, SpinValue>,
     sliders: HashMap<Handle, Slider>,
     labels: HashMap<Handle, Handle>,
+    aria_sort: HashMap<Handle, AriaSort>,
     busy: HashMap<Handle, bool>,
     expanded: HashMap<Handle, bool>,
     vertical: HashMap<Handle, bool>,
@@ -350,6 +364,9 @@ impl Scene {
                 self.input.aria_modal.remove(&h);
             }
             self.input.backdrops.remove(&h);
+        }
+        if !matches!(role, Role::RowHeader(_) | Role::ColumnHeader(_)) {
+            self.input.aria_sort.remove(&h);
         }
         self.input.controls.insert(h, (label, role));
         Ok(())
@@ -835,6 +852,33 @@ impl Scene {
         }
     }
 
+    /// Describe the ordering of a registered header without reordering the data.
+    /// Pass None to remove the attribute, or Some(AriaSort::None) for explicit none.
+    pub fn set_aria_sort(&mut self, h: Handle, value: Option<AriaSort>) -> Result<(), Error> {
+        self.check(h)?;
+        let previous = match value {
+            Some(v) => {
+                if !matches!(
+                    self.input.controls.get(&h),
+                    Some((_, Role::RowHeader(_) | Role::ColumnHeader(_)))
+                ) {
+                    return Err(Error::Invalid);
+                }
+                self.input.aria_sort.insert(h, v)
+            }
+            None => self.input.aria_sort.remove(&h),
+        };
+        if previous != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+
+    /// Explicit sort attribute, including an explicitly unsorted header.
+    pub fn aria_sort(&self, h: Handle) -> Option<AriaSort> {
+        self.input.aria_sort.get(&h).copied()
+    }
+
     /// Set or clear the explicit busy state without changing role or input behavior.
     pub fn set_busy(&mut self, h: Handle, value: Option<bool>) -> Result<(), Error> {
         self.check(h)?;
@@ -1243,6 +1287,7 @@ impl Scene {
         if self.input.unfocused_modal == Some(h) {
             self.input.unfocused_modal = None;
         }
+        self.input.aria_sort.remove(&h);
         self.input.busy.remove(&h);
         self.input.expanded.remove(&h);
         self.input.relations.retain(|k, v| *k != h && *v != h);

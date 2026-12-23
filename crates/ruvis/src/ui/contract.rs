@@ -235,6 +235,8 @@ pub struct View {
     pub control: Option<(String, Role)>,
     /// Explicit busy state, if supplied.
     pub busy: Option<bool>,
+    /// Sorting metadata for a row or column header.
+    pub aria_sort: Option<AriaSort>,
     /// Expanded state, when applicable.
     pub expanded: Option<bool>,
     /// Current-item state, if specified.
@@ -349,6 +351,7 @@ impl Scene {
                         .semantics(draw.node)
                         .map(|(n, r)| (n.to_owned(), r.clone())),
                     busy: self.busy(draw.node),
+                    aria_sort: self.aria_sort(draw.node),
                     expanded: self.expanded(draw.node),
                     aria_current: self.aria_current(draw.node),
                     aria_modal: self.aria_modal(draw.node),

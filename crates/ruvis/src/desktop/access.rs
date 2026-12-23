@@ -1,4 +1,4 @@
-use crate::ui::{Input, Role, Scene};
+use crate::ui::{AriaSort, Input, Role, Scene};
 use accesskit::{Action, ActionRequest, Node, Rect, TreeId, TreeInfo, TreeUpdate};
 use std::prelude::rust_2021::*;
 pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
@@ -170,6 +170,15 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             } else {
                 accesskit::Orientation::Horizontal
             });
+        }
+        // AccessKit has no explicit unsorted value. Each update builds a fresh node.
+        match scene.aria_sort(d.node) {
+            Some(AriaSort::Ascending) => n.set_sort_direction(accesskit::SortDirection::Ascending),
+            Some(AriaSort::Descending) => {
+                n.set_sort_direction(accesskit::SortDirection::Descending)
+            }
+            Some(AriaSort::Other) => n.set_sort_direction(accesskit::SortDirection::Other),
+            Some(AriaSort::None) | None => {}
         }
         if scene.busy(d.node) == Some(true) {
             n.set_busy();
@@ -861,6 +870,32 @@ mod tests {
         s.scroll_xy(h, 300., 960.).unwrap();
         s.select_grid(h, Some(range)).unwrap();
         s.render().unwrap();
+        for position in [[0, 6], [41, 0]] {
+            let header = s.grid_cell(h, position).unwrap();
+            for (sort, expected) in [
+                (
+                    Some(AriaSort::Ascending),
+                    Some(accesskit::SortDirection::Ascending),
+                ),
+                (
+                    Some(AriaSort::Descending),
+                    Some(accesskit::SortDirection::Descending),
+                ),
+                (Some(AriaSort::None), None),
+                (Some(AriaSort::Other), Some(accesskit::SortDirection::Other)),
+                (None, None),
+            ] {
+                s.set_aria_sort(header, sort).unwrap();
+                let tree = tree(&s, "Grid");
+                let node = &tree
+                    .nodes
+                    .iter()
+                    .find(|v| v.0 == header.access_id())
+                    .unwrap()
+                    .1;
+                assert_eq!(node.sort_direction(), expected);
+            }
+        }
         let t = tree(&s, "Grid");
         let node = |id| &t.nodes.iter().find(|v| v.0 == id).unwrap().1;
         let root = node(h.access_id());

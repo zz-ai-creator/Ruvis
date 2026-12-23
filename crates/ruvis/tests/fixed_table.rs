@@ -153,3 +153,73 @@ fn empty_then_wrapped_cells_share_the_tallest_content() {
         }
     }
 }
+
+#[test]
+fn header_sort_distinguishes_absence_and_clears_on_role_change() {
+    let mut scene = Scene::new(120, 60, 1.).unwrap();
+    let h = scene
+        .append(
+            scene.root(),
+            Style {
+                size: Size {
+                    width: length(80.),
+                    height: length(30.),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let cell = GridCell {
+        range: GridRange {
+            start: [0, 0],
+            end: [1, 1],
+        },
+        selected: false,
+    };
+    assert!(scene.set_aria_sort(h, Some(AriaSort::Ascending)).is_err());
+    for role in [
+        Role::ColumnHeader(cell.clone()),
+        Role::RowHeader(cell.clone()),
+    ] {
+        scene.control(h, "Name", role.clone()).unwrap();
+        scene.render().unwrap();
+        scene.trace(32);
+        scene.drain_records().for_each(drop);
+        for value in [
+            None,
+            Some(AriaSort::None),
+            Some(AriaSort::Ascending),
+            Some(AriaSort::Ascending),
+            Some(AriaSort::Descending),
+            Some(AriaSort::Other),
+            None,
+        ] {
+            let old = scene.aria_sort(h);
+            scene.set_aria_sort(h, value).unwrap();
+            let events: Vec<_> = scene.drain_records().map(|r| r.event).collect();
+            assert_eq!(
+                events,
+                if old == value {
+                    vec![]
+                } else {
+                    vec![Event::Semantics(h)]
+                }
+            );
+            let snapshot = scene.snapshot().unwrap();
+            let view = snapshot.views.iter().find(|v| v.draw.node == h).unwrap();
+            assert_eq!(view.aria_sort, value);
+            assert_eq!(view.control, Some(("Name".into(), role.clone())));
+            assert_eq!(scene.focused(), None);
+        }
+        scene.set_aria_sort(h, Some(AriaSort::Other)).unwrap();
+        scene.control(h, "", Role::Cell(cell.clone())).unwrap();
+        assert_eq!(scene.aria_sort(h), None);
+        assert!(scene.set_aria_sort(h, Some(AriaSort::None)).is_err());
+    }
+    scene.control(h, "", Role::RowHeader(cell)).unwrap();
+    scene.set_aria_sort(h, Some(AriaSort::Descending)).unwrap();
+    scene.remove(h).unwrap();
+    assert_eq!(scene.aria_sort(h), None);
+    assert!(scene.set_aria_sort(h, None).is_err());
+}
