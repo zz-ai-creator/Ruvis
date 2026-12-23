@@ -96,17 +96,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         let key = &event.logical_key;
         let pressed = event.state == ElementState::Pressed;
         #[cfg(feature = "text-input")]
-        if self
+        let composing = self
             .scene
             .focused()
             .and_then(|h| self.scene.editor(h))
-            .is_some_and(|e| e.composing())
-        {
-            if pressed && matches!(key, Key::Named(NamedKey::Escape)) {
-                self.edit(Edit::Cancel)
-            }
-            return;
-        }
+            .is_some_and(|e| e.composing());
+        #[cfg(not(feature = "text-input"))]
+        let composing = false;
         let m = self.modifiers;
         let shift = m.shift_key();
         let shortcut = if cfg!(target_os = "macos") {
@@ -141,13 +137,20 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             if handled {
                 return;
             }
-            if let Some(activate) = self.scene.button_key(&edge) {
+            if !composing && let Some(activate) = self.scene.button_key(&edge) {
                 if activate {
                     self.route_native(Input::Activate);
                 }
                 self.window.as_ref().unwrap().request_redraw();
                 return;
             }
+        }
+        #[cfg(feature = "text-input")]
+        if composing {
+            if pressed && matches!(key, Key::Named(NamedKey::Escape)) {
+                self.edit(Edit::Cancel)
+            }
+            return;
         }
         if !pressed {
             return;

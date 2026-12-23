@@ -102,6 +102,12 @@ impl Scene {
         self.router.keys.insert(h, (id, Box::new(f)));
         Ok(id)
     }
+    /// Observe logical key edges received during IME preedit via [Self::on_raw_input].
+    /// Disabled by default. The preview reply is ignored and routing returns false.
+    /// Hosts must leave these keys to the IME instead of running ordinary defaults.
+    pub fn set_composing_key_preview(&mut self, enabled: bool) {
+        self.preview.composing_keys = enabled;
+    }
     /// Offer an event to the focused target and its ancestors. Returns whether
     /// consumed. IME composition keeps ownership of its keys. The caller runs
     /// any platform defaults for unconsumed presses.
@@ -111,7 +117,13 @@ impl Scene {
     /// Route a logical key with an optional physical code, preserving IME ownership.
     pub fn route_physical_key(&mut self, event: &KeyInput, code: Option<&str>) -> bool {
         let target = self.focused().unwrap_or(self.root());
-        if (target != self.root() && !self.eligible(target)) || self.editor_composing(target) {
+        if target != self.root() && !self.eligible(target) {
+            return false;
+        }
+        if self.editor_composing(target) {
+            if self.preview.composing_keys {
+                self.preview_key(target, event, code);
+            }
             return false;
         }
         // Input origin is observable during preview even when the default is canceled.

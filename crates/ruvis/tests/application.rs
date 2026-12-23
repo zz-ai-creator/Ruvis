@@ -322,6 +322,61 @@ fn unclaimed_motion_preserves_click_and_accepted_drag_suppresses_it() {
 }
 
 #[test]
+fn composing_edges_are_observable_only_and_opt_in() {
+    let mut s = Scene::new(180, 110, 1.).unwrap();
+    let field = s
+        .append(s.root(), at(2., 2., 120., 42.), Visual::Empty)
+        .unwrap();
+    s.text_field(field, "Name", "").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    s.edit(Edit::Preedit("ni".into(), Some((2, 2))));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let out = seen.clone();
+    s.on_raw_input(move |scene, raw| {
+        if let RawInput::Key {
+            target,
+            event,
+            code,
+        } = raw
+        {
+            assert_eq!(*target, field);
+            assert!(scene.editor(*target).unwrap().composing());
+            out.borrow_mut().push((event.clone(), code.clone()));
+        }
+        RawReply {
+            prevent_default: true,
+            ..Default::default()
+        }
+    });
+    s.on_key(field, |_, _| panic!("IME keys must not bubble"))
+        .unwrap();
+    let down = KeyInput {
+        key: "ArrowRight".into(),
+        pressed: true,
+        ..Default::default()
+    };
+    let up = KeyInput {
+        pressed: false,
+        ..down.clone()
+    };
+    assert!(!s.route_key(&down));
+    assert!(seen.borrow().is_empty());
+    s.set_composing_key_preview(true);
+    assert!(!s.route_physical_key(&down, Some("ArrowRight")));
+    assert!(!s.route_key(&up));
+    s.set_composing_key_preview(false);
+    assert!(!s.route_key(&down));
+    assert_eq!(
+        *seen.borrow(),
+        vec![(down, Some("ArrowRight".into())), (up, None)]
+    );
+    assert_eq!(s.editor(field).unwrap().display_text(), "ni");
+    s.edit(Edit::Commit("你".into()));
+    assert_eq!(s.editor(field).unwrap().text(), "你");
+}
+
+#[test]
 fn key_routing_preserves_edges_and_modifiers_and_respects_composition() {
     let mut s = Scene::new(180, 110, 1.).unwrap();
     let root = s.root();

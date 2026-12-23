@@ -71,6 +71,7 @@ type ActivationHook = Box<dyn FnMut(&Scene, Handle, Input, ActivationModifiers) 
 type Hook = Box<dyn FnMut(&Scene, &RawInput) -> RawReply>;
 #[derive(Default)]
 pub(super) struct Preview {
+    pub(super) composing_keys: bool,
     screen_origin: Option<[i32; 2]>,
     hook: Option<Hook>,
     activation: Option<ActivationHook>,
