@@ -3499,3 +3499,33 @@ fn inline_prefix_empty_text_and_recovery_do_not_reuse_old_pixels() {
         assert!(s.pixels().iter().all(|&p| p == 0xffffff));
     }
 }
+#[cfg(windows)]
+#[test]
+fn viewport_size_alone_does_not_establish_a_clipped_backing() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(240, 80, scale).unwrap();
+        let root = s.root();
+        let row = s
+            .append(root, at(0., 0., 240. / scale, 80. / scale), panel(0xffffff))
+            .unwrap();
+        s.append(
+            row,
+            at(0., 0., 100., 30.),
+            Visual::Text("Viewport".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            s.pixels().iter().any(|p| p & 255 != (p >> 16) & 255)
+        };
+        assert!(lcd(&mut s));
+        s.set_compositing_hint(root, true).unwrap();
+        assert!(!lcd(&mut s));
+        s.set_clip_children(root, true).unwrap();
+        assert!(lcd(&mut s));
+        s.set_clip_children(root, false).unwrap();
+        assert!(!lcd(&mut s));
+        s.set_compositing_hint(root, false).unwrap();
+        assert!(lcd(&mut s));
+    }
+}

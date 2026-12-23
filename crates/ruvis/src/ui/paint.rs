@@ -2088,6 +2088,9 @@ impl Scene {
                         if text
                             && !isolated
                             && !promoted.contains(&owner)
+                            // The root always fills the viewport. A matching descendant
+                            // rectangle alone does not establish an isolated clip there.
+                            && (id != self.root || panel.clip_children)
                             && panel.visible_axes == [false; 2]
                             && solid.is_some()
                             && solid == panel.draw.map(|d| d.bounds)
