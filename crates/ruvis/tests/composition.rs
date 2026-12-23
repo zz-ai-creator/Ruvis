@@ -3049,3 +3049,50 @@ fn clipped_hint_excludes_text_in_transparent_corners() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn positioned_chunk_needs_opaque_coverage_of_text_for_local_lcd() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(320, 200, scale).unwrap();
+        let layer = s
+            .append(s.root(), at(0., 0., 150., 90.), Visual::Empty)
+            .unwrap();
+        s.set_compositing_hint(layer, true).unwrap();
+        let row = s
+            .append(layer, at(0., 0., 120., 36.), Visual::Empty)
+            .unwrap();
+        let fill = s
+            .append(row, at(0., 0., 120., 36.), panel(0xffffff))
+            .unwrap();
+        s.append(
+            fill,
+            at(6., 6., 100., 22.),
+            Visual::Text("Coverage".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            s.pixels().iter().any(|&p| p & 255 != (p >> 16) & 255)
+        };
+        assert!(!lcd(&mut s));
+        s.set_positioned_paint(row, true).unwrap();
+        assert_eq!(lcd(&mut s), scale == 1.);
+        s.set_opacity(fill, 0.9).unwrap();
+        assert!(!lcd(&mut s));
+        s.set_opacity(fill, 1.).unwrap();
+        s.set_transform(
+            row,
+            Affine {
+                degrees: 5.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!lcd(&mut s));
+        s.set_transform(row, Affine::default()).unwrap();
+        s.apply(vec![Change::Layout(fill, Box::new(at(0., 0., 50., 36.)))])
+            .unwrap();
+        assert!(!lcd(&mut s));
+    }
+}

@@ -1912,6 +1912,7 @@ impl Scene {
                 let mut key = Some(cmd.node.1);
                 let mut backing = None;
                 let mut solid = None;
+                let mut positioned_backing = false;
                 let mut isolated = false;
                 while let Some(id) = key {
                     let part = &self.nodes[&id];
@@ -1931,6 +1932,15 @@ impl Scene {
                         // A configured but empty scroll range cannot split the layer.
                         let owner = Handle(self.id, id);
                         let panel = &self.nodes[&id];
+                        // A positioned paint chunk may retain a local opaque text backing.
+                        if split
+                            && text
+                            && !isolated
+                            && positioned_backing
+                            && !promoted.contains(&owner)
+                        {
+                            break;
+                        }
                         // A single opaque descendant spanning the clipped layer supplies
                         // a backing even when its own container is transparent.
                         if text
@@ -1992,6 +2002,8 @@ impl Scene {
                         break;
                     }
                     let parent = &self.nodes[&id];
+                    positioned_backing |=
+                        solid.is_some() && parent.positioned_paint && backing.is_none();
                     if text
                         && let Visual::Panel(ink, radius) = parent.visual
                         && alpha(ink) == 255
@@ -2024,6 +2036,7 @@ impl Scene {
                     {
                         solid = parent.draw.map(|d| d.bounds);
                     }
+
                     if (split || !sources.is_empty())
                         && backing.is_none()
                         && parent.positioned_paint
