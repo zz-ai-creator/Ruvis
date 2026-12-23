@@ -59,6 +59,7 @@ accessible-disabled = 1
 search-box = 1
 search-clear = 1
 button-activation = 1
+link-activation = 1
 focus-eligibility = 1
 inert = 1
 motion-max-height = 1

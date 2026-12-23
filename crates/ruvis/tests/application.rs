@@ -3825,3 +3825,93 @@ fn overlay_tab_trap_flips_above_center_and_retains_manual_restore() {
         }
     }
 }
+
+#[test]
+fn link_keys_keep_menu_semantics_and_do_not_arm_space() {
+    let mut s = Scene::new(220, 80, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 100., 32.), panel()).unwrap();
+    let next = s
+        .append(s.root(), at(110., 0., 100., 32.), panel())
+        .unwrap();
+    s.control(h, "Copy", Role::MenuItem).unwrap();
+    s.control(next, "After", Role::Link).unwrap();
+    s.set_tab_stop(h, false).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(next));
+    let edge = |key: &str, pressed| KeyInput {
+        key: key.into(),
+        pressed,
+        ..Default::default()
+    };
+    let check_link = |s: &mut Scene| {
+        assert_eq!(s.button_key(&edge("Enter", true)), Some(true));
+        assert_eq!(s.button_key(&edge("Enter", false)), Some(false));
+        for key in ["Space", " "] {
+            assert_eq!(s.button_key(&edge(key, true)), Some(false));
+            assert_eq!(s.button_key(&edge(key, false)), Some(false));
+        }
+        assert_eq!(s.button_key(&edge("ArrowDown", true)), None);
+    };
+    check_link(&mut s);
+    s.dispatch(Input::Focus(h));
+    assert_eq!(s.focused(), Some(h));
+    assert_eq!(s.button_key(&edge("Space", true)), Some(false));
+    s.set_link_activation(h, true).unwrap();
+    s.set_button_activation(h, false).unwrap();
+    assert_eq!(s.button_key(&edge("Space", false)), Some(false));
+    check_link(&mut s);
+    assert!(matches!(s.semantics(h), Some((_, Role::MenuItem))));
+    s.set_keyboard_activation(h, false).unwrap();
+    assert_eq!(s.button_key(&edge("Enter", true)), Some(false));
+    s.set_keyboard_activation(h, true).unwrap();
+    s.set_focusable_disabled(h, true).unwrap();
+    s.set_disabled(h, true).unwrap();
+    assert_ne!(s.button_key(&edge("Enter", true)), Some(true));
+    s.set_disabled(h, false).unwrap();
+    s.dispatch(Input::Focus(h));
+    s.set_link_activation(h, false).unwrap();
+    assert_eq!(s.button_key(&edge("Space", true)), Some(false));
+    assert_eq!(s.button_key(&edge("Space", false)), Some(true));
+}
+
+#[test]
+fn link_menu_key_and_click_defaults_are_cancelable() {
+    let mut s = Scene::new(120, 48, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 100., 32.), panel()).unwrap();
+    s.control(h, "Copy", Role::MenuItem).unwrap();
+    s.set_link_activation(h, true).unwrap();
+    s.set_tab_stop(h, false).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let enter = KeyInput {
+        key: "Enter".into(),
+        pressed: true,
+        ..Default::default()
+    };
+    for (cancel_key, cancel_click, disabled) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        s.set_disabled(h, disabled).unwrap();
+        s.on_raw_input(move |_, event| RawReply {
+            prevent_default: cancel_key && matches!(event, RawInput::Key { .. }),
+            capture: None,
+        });
+        s.on_activation_preview(move |_, target, _, _| {
+            assert_eq!(target, h);
+            cancel_click
+        });
+        let expected = (!disabled && !cancel_click).then_some(h);
+        let activation = if !s.route_key(&enter) && s.button_key(&enter) == Some(true) {
+            s.dispatch(Input::Activate)
+        } else {
+            None
+        };
+        assert_eq!(activation, if cancel_key { None } else { expected });
+        s.dispatch(Input::Down(12, 12));
+        assert_eq!(s.dispatch(Input::Up(12, 12)), expected);
+    }
+}

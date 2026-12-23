@@ -257,6 +257,12 @@ pub enum TabBoundary {
     /// Clear focus and notify the embedding host.
     Exit,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivationKeys {
+    Button,
+    Link,
+}
+
 #[derive(Default)]
 pub(super) struct Interaction {
     boundary: TabBoundary,
@@ -297,7 +303,7 @@ pub(super) struct Interaction {
     menus: std::collections::HashSet<Handle>,
     focusable_disabled: std::collections::HashSet<Handle>,
     focus_override: HashMap<Handle, bool>,
-    button_activation: std::collections::HashSet<Handle>,
+    activation_keys: HashMap<Handle, ActivationKeys>,
     no_keyboard_activation: std::collections::HashSet<Handle>,
     inert: std::collections::HashSet<Handle>,
     skip_tab: std::collections::HashSet<Handle>,
@@ -1250,11 +1256,30 @@ impl Scene {
     /// the semantic role. Disabled by default. Does not enable focus or
     /// bypass disabled state, keyboard suppression or key listeners.
     pub fn set_button_activation(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.set_activation_keys(h, ActivationKeys::Button, enabled)
+    }
+    /// Use link keys independently of the accessible role. Enter activates
+    /// on press. Space is left to key listeners without a default click.
+    /// Does not initiate navigation or bypass disabled or canceled input.
+    /// Enabling this replaces a button override and vice versa.
+    pub fn set_link_activation(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.set_activation_keys(h, ActivationKeys::Link, enabled)
+    }
+    fn set_activation_keys(
+        &mut self,
+        h: Handle,
+        keys: ActivationKeys,
+        enabled: bool,
+    ) -> Result<(), Error> {
         self.check(h)?;
+        let overrides = &mut self.input.activation_keys;
         let changed = if enabled {
-            self.input.button_activation.insert(h)
+            overrides.insert(h, keys) != Some(keys)
+        } else if overrides.get(&h) == Some(&keys) {
+            overrides.remove(&h);
+            true
         } else {
-            self.input.button_activation.remove(&h)
+            false
         };
         if changed && self.input.space == Some(h) {
             self.cancel_space();
@@ -1555,7 +1580,7 @@ impl Scene {
         self.input.current.remove(&h);
         self.input.focus_override.remove(&h);
         self.input.no_keyboard_activation.remove(&h);
-        self.input.button_activation.remove(&h);
+        self.input.activation_keys.remove(&h);
         self.input.skip_tab.remove(&h);
         self.input.pointer_click.remove(&h);
         self.input.vertical.remove(&h);
@@ -1752,8 +1777,12 @@ impl Scene {
             self.cancel_space();
             return matches!(event.key.as_str(), "Enter" | "Space" | " ").then_some(false);
         }
-        let enter = match self.semantics(h)?.1 {
-            _ if self.input.button_activation.contains(&h) => true,
+        let keys = match self.input.activation_keys.get(&h) {
+            Some(ActivationKeys::Link) => &Role::Link,
+            Some(ActivationKeys::Button) => &Role::Button,
+            None => self.semantics(h)?.1,
+        };
+        let enter = match keys {
             Role::Link => {
                 return match event.key.as_str() {
                     "Enter" => Some(event.pressed),
