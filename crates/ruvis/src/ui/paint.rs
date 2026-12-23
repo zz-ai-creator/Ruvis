@@ -3131,6 +3131,26 @@ impl Scene {
                     let radii = node.decoration.radii.map(|v| v * self.scale);
                     let blur = sh.blur * self.scale;
                     let profile = ShadowProfile::new(local, radii, blur);
+                    // For a circular blur the radial lookup begins at a texel
+                    // center. The mean recession of a circular boundary under
+                    // a tangential Gaussian is sigma squared over twice the
+                    // radius. At large radii the profile becomes a flat edge.
+                    let radius = (rr - ll) * 0.5;
+                    let sigma = blur * 0.5;
+                    let disk_offset = if sigma > 0.
+                        && sigma < radius
+                        && rr - ll == bb - tt
+                        && radii.iter().all(|r| *r >= radius)
+                        && sh.spread == 0.
+                    {
+                        0.5 + if sigma * 10. <= radius {
+                            0.
+                        } else {
+                            sigma * sigma / (2. * radius)
+                        }
+                    } else {
+                        0.
+                    };
                     // Small asymmetric masks use discrete filtering. Beyond the
                     // 64-device-pixel mask tile, retain the analytic profile.
                     let mask = if radii != [radii[0]; 4]
@@ -3218,7 +3238,7 @@ impl Scene {
                                 )
                             } else {
                                 profile.as_ref().map_or_else(
-                                    || shadow_coverage(d, sh.blur * self.scale),
+                                    || shadow_coverage(d + disk_offset, blur),
                                     |profile| {
                                         if radii[0] <= blur * 0.5 && spread == 0. {
                                             let x = px - sh.x * self.scale;

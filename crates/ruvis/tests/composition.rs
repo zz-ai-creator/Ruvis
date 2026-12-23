@@ -3208,3 +3208,52 @@ fn translated_opaque_ring_matches_unshifted_ring() {
         assert_eq!(a.iter().zip(b).filter(|(a, b)| **a != *b).count(), 0);
     }
 }
+
+#[test]
+fn circular_shadows_sample_across_the_radial_edge() {
+    // Chromium 159, black blur on white, first pixel outside the right edge.
+    for (scale, samples) in [
+        (1, [221, 215, 184, 176, 169]),
+        (2, [184, 176, 160, 152, 158]),
+    ] {
+        for ((radius, blur), expected) in [(6., 2.), (11., 2.), (11., 4.), (28., 4.), (11., 8.)]
+            .into_iter()
+            .zip(samples)
+        {
+            let mut s = Scene::new(100 * scale, 100 * scale, scale as f32).unwrap();
+            s.append(s.root(), at(0., 0., 100., 100.), panel(0xffffff))
+                .unwrap();
+            let h = s
+                .append(
+                    s.root(),
+                    at(50. - radius, 50. - radius, radius * 2., radius * 2.),
+                    Visual::Panel(Ink::Rgb(0xff0000), radius),
+                )
+                .unwrap();
+            s.set_decoration(
+                h,
+                Decoration {
+                    radii: [radius; 4],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.set_box_shadows(
+                h,
+                &[Shadow {
+                    blur,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            s.render().unwrap();
+            let i = (50 * scale * 100 * scale + (50 + radius as u32) * scale) as usize;
+            let channel = s.pixels()[i] & 255;
+            assert!(
+                channel.abs_diff(expected) <= 4,
+                "{scale} {radius} {blur} {channel}"
+            );
+        }
+    }
+}
