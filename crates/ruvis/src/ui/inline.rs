@@ -1,5 +1,7 @@
 //! Temporary box projection. The ownership tree is restored before input and paint.
 use super::*;
+#[path = "fixed_table.rs"]
+mod fixed_table;
 use std::collections::HashSet;
 use taffy::{BoxSizing, Dimension, Display, Position};
 /// Suppress descendant contributions to the intrinsic size of selected axes.
@@ -49,6 +51,7 @@ pub struct InlineLine {
 }
 #[derive(Default)]
 pub(super) struct Formatting {
+    tables: HashMap<NodeId, usize>,
     fragments: HashSet<NodeId>,
     contents: HashSet<NodeId>,
     sizes: HashMap<NodeId, SizeContainment>,
@@ -59,6 +62,7 @@ pub(super) struct Formatting {
 }
 impl Formatting {
     pub fn remove(&mut self, k: NodeId) {
+        self.tables.remove(&k);
         self.fragments.remove(&k);
         self.contents.remove(&k);
         self.sizes.remove(&k);
@@ -74,6 +78,7 @@ pub(super) struct Projection {
     isolated: Vec<(NodeId, Vec<NodeId>, SizeContainment, usize)>,
     styles: HashMap<NodeId, Style>,
     inline: Vec<NodeId>,
+    table_tracks: Vec<(NodeId, usize, Vec<NodeId>)>,
     prepared: bool,
     stale: HashSet<NodeId>,
 }
@@ -276,6 +281,7 @@ impl Scene {
             p.tree.push((k, kids));
             p.tree.push((parent, old));
         }
+        self.project_tables(&mut p);
         p.inline = self
             .formatting
             .lines
@@ -335,6 +341,9 @@ impl Scene {
                 self.projected_style(k, p, s);
             }
             self.detach_level(p);
+            return true;
+        }
+        if !p.table_tracks.is_empty() && self.resolve_table_tracks(p) {
             return true;
         }
         if p.inline.is_empty() {
