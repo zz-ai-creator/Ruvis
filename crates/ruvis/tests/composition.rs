@@ -2245,6 +2245,47 @@ fn split_foreground_prefers_larger_opaque_backing() {
         assert_eq!(lcd(&s), [false, true, height > 40.]);
     }
 }
+#[cfg(all(windows, feature = "svg"))]
+#[test]
+fn disjoint_viewports_restart_opaque_backing_selection() {
+    let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#).unwrap();
+    for height in [32., 40., 56.] {
+        let mut s = Scene::new(120, 180, 1.).unwrap();
+        let root = s.root();
+        s.set_compositing_hint(root, true).unwrap();
+        for i in 0..4 {
+            let row = s
+                .append(
+                    root,
+                    at(0., 40. * i as f32, 120., if i == 3 { height } else { 40. }),
+                    panel(0xffffff),
+                )
+                .unwrap();
+            s.set_positioned_paint(row, true).unwrap();
+            let icon = |s: &mut Scene| {
+                s.append(row, at(100., 0., 10., 10.), Visual::Picture(image.clone()))
+                    .unwrap()
+            };
+            if i == 3 {
+                icon(&mut s);
+            }
+            s.append(
+                row,
+                at(0., 0., 90., 32.),
+                Visual::Text("Label".into(), 16., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+            if i < 2 {
+                icon(&mut s);
+            }
+        }
+        s.render().unwrap();
+        let colored = s.pixels()[120 * 120..]
+            .iter()
+            .any(|&px| px & 255 != (px >> 16) & 255);
+        assert_eq!(colored, height > 40.);
+    }
+}
 #[test]
 fn nested_conic_masks_rotate_in_local_space() {
     for scale in [1usize, 2] {

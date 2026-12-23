@@ -1933,6 +1933,11 @@ impl Scene {
                             }
                         }
                     }
+                    if independent && chunk.vector.is_none() && !chunk.labels.is_empty() {
+                        // The first uninterrupted text backing after a split
+                        // starts a new largest-opaque-rectangle comparison.
+                        foreground.get_or_insert(area);
+                    }
                     foreground = foreground.map(|old| area.max(old));
                     if chunk.vector.is_some() {
                         foreground = None;
