@@ -3078,6 +3078,20 @@ fn positioned_chunk_needs_opaque_coverage_of_text_for_local_lcd() {
         assert!(!lcd(&mut s));
         s.set_positioned_paint(row, true).unwrap();
         assert_eq!(lcd(&mut s), scale == 1.);
+        s.set_box_shadows(
+            layer,
+            &[Shadow {
+                x: 0.,
+                y: 0.,
+                blur: 8.,
+                spread: 0.,
+                color: Ink::Rgb(0),
+            }],
+        )
+        .unwrap();
+        assert!(!lcd(&mut s));
+        s.set_box_shadows(layer, &[]).unwrap();
+        assert_eq!(lcd(&mut s), scale == 1.);
         s.set_opacity(fill, 0.9).unwrap();
         assert!(!lcd(&mut s));
         s.set_opacity(fill, 1.).unwrap();

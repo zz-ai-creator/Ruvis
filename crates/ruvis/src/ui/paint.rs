@@ -1974,6 +1974,12 @@ impl Scene {
                             && text
                             && !isolated
                             && positioned_backing
+                            // An outer shadow extending the layer beyond its opaque backing
+                            // requires grayscale text on the translucent surface.
+                            && !panel.shadow_clip.is_some_and(|clip| {
+                                panel.draw.is_some_and(|d| clip.intersection(d.bounds) != Some(clip))
+                                    && panel.shadows().iter().any(|sh| alpha(sh.color) != 0)
+                            })
                             && !promoted.contains(&owner)
                         {
                             break;
