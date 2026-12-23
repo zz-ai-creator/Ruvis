@@ -1783,6 +1783,45 @@ fn transparent_editor_recovers_lcd_after_caret_overlay() {
     s.set_editor_read_only(h, false).unwrap();
     s.render().unwrap();
     assert_eq!(right(&s), gray);
+    let backing = fields[1].0;
+    let mut frame = at(160., 0., 150., 36.);
+    frame.border = Rect {
+        left: length(1.),
+        right: length(1.),
+        top: length(1.),
+        bottom: length(1.),
+    };
+    s.apply(vec![
+        Change::Layout(backing, Box::new(frame)),
+        Change::Visual(backing, Visual::Panel(Ink::Rgb(0xffffff), 4.)),
+    ])
+    .unwrap();
+    for (border, expected) in [
+        (Ink::Rgba(0), false),
+        (Ink::Rgb(0xffffff), true),
+        (Ink::Rgba(0xfffffffe), false),
+    ] {
+        s.set_decoration(
+            backing,
+            Decoration {
+                border: Some(border),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(lcd(&right(&s)), expected);
+    }
+    s.apply(vec![Change::Visual(backing, panel(0xffffff))])
+        .unwrap();
+    s.render().unwrap();
+    assert!(lcd(&right(&s)));
+    s.apply(vec![
+        Change::Layout(backing, Box::new(at(160., 0., 150., 36.))),
+        Change::Visual(backing, Visual::Empty),
+    ])
+    .unwrap();
+    s.set_decoration(backing, Decoration::default()).unwrap();
     s.blur_if_focused(h).unwrap();
     s.render().unwrap();
     assert_eq!(right(&s), before);

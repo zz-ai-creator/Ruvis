@@ -2113,6 +2113,18 @@ impl Scene {
                     // A scrolling multiline text chunk can touch every edge
                     // of its viewport, including transparent rounded corners.
                     if !e.multi {
+                        // A translucent border on a rounded box clips the backing
+                        // separately. It cannot establish an opaque text layer.
+                        if radius > 0. || p.decoration.radii.iter().any(|&r| r > 0.) {
+                            let border = self.layout.layout(p.draw.unwrap().node.1).unwrap().border;
+                            let colors = p
+                                .border_colors
+                                .unwrap_or([p.decoration.border.unwrap_or(Ink::Rgba(0)); 4]);
+                            return [border.top, border.right, border.bottom, border.left]
+                                .into_iter()
+                                .zip(colors)
+                                .all(|(w, c)| w == 0. || alpha(c) == 255);
+                        }
                         return true;
                     }
                     let bounds = p.draw.unwrap().bounds;
