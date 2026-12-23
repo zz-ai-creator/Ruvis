@@ -54,7 +54,7 @@ fn quad(out: &mut Vec<P>, a: P, b: P, c: P) -> Option<()> {
     Some(())
 }
 
-// Each quadrant is a rational quadratic. Subdivide in angle until the
+// Split SVG sweeps into rational quadratics of at most 120 degrees. Subdivide in angle until the
 // device-space error of dropping its weight is below a quarter pixel.
 fn arc(
     curves: &mut Vec<[P; 3]>,
@@ -72,7 +72,7 @@ fn arc(
         let y = a.radii.y * t.sin() / w;
         map(a.center + kurbo::Vec2::new(c * x - s * y, s * x + c * y))
     };
-    let mut n = (a.sweep_angle.abs() / core::f64::consts::FRAC_PI_2)
+    let mut n = (a.sweep_angle.abs() / (core::f64::consts::TAU / 3.))
         .ceil()
         .max(1.) as usize;
     // Bound the deviation of the initial conics before subdivision.
@@ -534,6 +534,25 @@ mod tests {
         assert_eq!(a.pixel(3, 3).unwrap().alpha(), 255);
         assert_eq!(a.pixel(0, 0).unwrap().alpha(), 37);
         assert_eq!(a.pixel(1, 0).unwrap().alpha(), 185);
+    }
+    #[test]
+    fn wide_svg_arc_starts_with_two_conics_before_device_subdivision() {
+        let mut curves = Vec::new();
+        arc(
+            &mut curves,
+            &mut Vec::new(),
+            kurbo::SvgArc {
+                from: Point::new(4.5, 6.5),
+                to: Point::new(10.45, 9.),
+                radii: kurbo::Vec2::new(3.5, 3.5),
+                x_rotation: 0.,
+                large_arc: true,
+                sweep: true,
+            },
+            |p| [1.5 * p.x as f32, 1.5 * p.y as f32],
+        )
+        .unwrap();
+        assert_eq!(curves.len(), 4);
     }
     #[test]
     fn device_error_controls_quadratic_count() {
