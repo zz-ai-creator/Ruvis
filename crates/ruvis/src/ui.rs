@@ -2675,10 +2675,10 @@ impl Scene {
             stats.layout_time = t.elapsed();
         }
         self.notify_scroll();
-        #[cfg(windows)]
-        self.refresh_positioned_text();
         #[cfg(all(windows, feature = "text-input"))]
         self.refresh_caret_overlay(layout_changed);
+        #[cfg(windows)]
+        self.refresh_positioned_text();
         if (self.native_effects
             || !self.effects.is_empty()
             || !self.precise.is_empty()
