@@ -221,7 +221,7 @@ pub(super) struct Interaction {
     tab_origin: Option<Handle>,
     pointer: Option<(i32, i32)>,
     pub(super) retain_hover: bool,
-    pub(super) frozen_hover: Option<Option<Handle>>,
+    pub(super) frozen_hover: Option<(Handle, Option<Handle>)>,
     translating: Vec<Handle>,
     previous_hit: Option<Handle>,
     pub(super) native_hover: Option<Handle>,
@@ -1362,7 +1362,7 @@ impl Scene {
     pub fn retained_hovered_node(&self) -> Option<Handle> {
         self.input
             .frozen_hover
-            .unwrap_or_else(|| self.hovered_node())
+            .map_or_else(|| self.hovered_node(), |(_, target)| target)
     }
     pub(super) fn sample_hover(&mut self, owner: Handle) {
         if self.input.translating.is_empty() {
@@ -1379,18 +1379,18 @@ impl Scene {
         let old = self.input.previous_hit.take();
         let new = self.hovered_node();
         if old != new {
-            let affected = [old, new].into_iter().flatten().any(|h| {
+            let affected = [old, new].into_iter().flatten().find_map(|h| {
                 let mut node = Some(h.1);
                 while let Some(k) = node {
                     if self.input.translating.contains(&Handle(self.id, k)) {
-                        return true;
+                        return Some(Handle(self.id, k));
                     }
                     node = self.layout.parent(k);
                 }
-                false
+                None
             });
-            if affected {
-                self.input.frozen_hover.get_or_insert(old);
+            if let Some(owner) = affected {
+                self.input.frozen_hover.get_or_insert((owner, old));
             } else {
                 self.input.frozen_hover = None;
             }
@@ -1865,6 +1865,12 @@ pub struct ActivationModifiers {
 }
 
 impl Interaction {
+    pub(super) fn release_hover_layer(&mut self, owner: Handle) {
+        self.translating.retain(|h| *h != owner);
+        if self.frozen_hover.is_some_and(|(h, _)| h == owner) {
+            self.frozen_hover = None;
+        }
+    }
     pub(super) fn reset_hover(&mut self) {
         self.frozen_hover = None;
         self.translating.clear();

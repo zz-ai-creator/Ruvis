@@ -936,28 +936,6 @@ impl Scene {
         }
         owners.sort_unstable_by_key(|h| self.motions.owners[h][0]);
         for h in owners {
-            if self.input.tracks_hover() {
-                let mut translating = false;
-                'jobs: for id in &self.motions.owners[&h] {
-                    let job = &self.motions.jobs[id];
-                    if job.due.is_none() || job.last >= now {
-                        continue;
-                    }
-                    for track in &job.tracks {
-                        if track.translation_only() {
-                            translating = true;
-                        } else if geom(track.property) {
-                            // Rotation and scale can change hit regions independently.
-                            self.input.reset_hover();
-                            translating = false;
-                            break 'jobs;
-                        }
-                    }
-                }
-                if translating {
-                    self.sample_hover(h);
-                }
-            }
             self.compose_motion(h, now, true);
         }
         n
@@ -1009,6 +987,31 @@ impl Scene {
                 {
                     selected.insert(s.property, (j.timing.layer, id, s.value));
                 }
+            }
+        }
+        // Only winning tracks contribute. A non-filling endpoint or cancellation
+        // removes its channel even if the restored transform looks identical.
+        if self.input.tracks_hover() {
+            let mut translating = false;
+            for (property, (_, id, _)) in &selected {
+                if !geom(*property) {
+                    continue;
+                }
+                let job = &self.motions.jobs[id];
+                if !job
+                    .tracks
+                    .iter()
+                    .any(|t| t.property == *property && t.translation_only())
+                {
+                    translating = false;
+                    break;
+                }
+                translating = true;
+            }
+            if !translating {
+                self.input.release_hover_layer(h);
+            } else if tick {
+                self.sample_hover(h);
             }
         }
         let mut state = self.motions.nodes.remove(&h).unwrap_or_default();

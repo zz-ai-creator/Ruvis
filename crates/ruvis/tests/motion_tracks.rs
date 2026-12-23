@@ -1139,3 +1139,71 @@ fn retained_hover_yields_to_input_and_layout() {
         assert_eq!(s.hovered_node() == Some(h), action < 4);
     }
 }
+
+#[test]
+fn hover_release_follows_winning_translation_fill() {
+    for fill in [
+        MotionFill::None,
+        MotionFill::Backwards,
+        MotionFill::Forwards,
+        MotionFill::Both,
+    ] {
+        let (mut s, h, t) = fixture();
+        s.set_retained_hover(true);
+        s.play_motion(
+            h,
+            &[track(P::Translate, x(-60.), x(0.))],
+            MotionTiming {
+                fill,
+                ..timing(100)
+            },
+        )
+        .unwrap();
+        at(&mut s, t, 0);
+        s.pointer_move(10, 10);
+        let old = s.hovered_node();
+        at(&mut s, t, 75);
+        assert_eq!(s.hovered_node(), Some(h));
+        assert_eq!(s.retained_hovered_node(), old);
+        at(&mut s, t, 100);
+        let held = matches!(fill, MotionFill::Forwards | MotionFill::Both);
+        assert_eq!(s.retained_hovered_node(), if held { old } else { Some(h) });
+        s.pointer_move(10, 10);
+        assert_eq!(s.retained_hovered_node(), Some(h));
+    }
+}
+
+#[test]
+fn losing_translation_end_does_not_release_held_hover() {
+    let (mut s, h, t) = fixture();
+    s.set_retained_hover(true);
+    s.play_motion(
+        h,
+        &[track(P::Translate, x(-60.), x(0.))],
+        MotionTiming {
+            fill: MotionFill::None,
+            ..timing(150)
+        },
+    )
+    .unwrap();
+    let winner = s
+        .play_motion(
+            h,
+            &[track(P::Translate, x(-60.), x(0.))],
+            MotionTiming {
+                layer: 1,
+                ..timing(100)
+            },
+        )
+        .unwrap();
+    at(&mut s, t, 0);
+    s.pointer_move(10, 10);
+    let old = s.hovered_node();
+    at(&mut s, t, 100);
+    assert_eq!(s.retained_hovered_node(), old);
+    at(&mut s, t, 150);
+    assert_eq!(s.retained_hovered_node(), old);
+    assert!(s.cancel_motion(winner, MotionCancel::Restore));
+    s.render().unwrap();
+    assert_eq!(s.retained_hovered_node(), Some(h));
+}
