@@ -1,15 +1,21 @@
-//! Fixed equal tracks for grouped rows, with collapsed solid row separators.
+//! Shared fixed tracks for grouped rows, with collapsed solid row separators.
 use super::*;
 use taffy::{
     AlignContent, FlexDirection,
     style_helpers::{auto, length, percent},
 };
 
+pub(super) struct Tracks {
+    columns: usize,
+    rows: Vec<(NodeId, Vec<NodeId>)>,
+}
+
 impl Scene {
     /// Project table → row groups → rows → cells without reparenting or changing roles.
     /// Supply the logical column count (zero for an empty table), or None to reset.
     /// Cell heights are minimum content heights. Only row bottom rules participate
-    /// in collapsing. Spanning cells and explicit column widths are not supported.
+    /// in collapsing. Absolute first-row cell widths reserve their column's
+    /// outer width. Remaining tracks share the spare space. No spanning cells.
     pub fn set_fixed_table(&mut self, h: Handle, columns: Option<usize>) -> Result<(), Error> {
         self.check(h)?;
         if self.formatting.tables.get(&h.1).copied() != columns {
@@ -80,6 +86,10 @@ impl Scene {
             root.display = Display::Flex;
             root.flex_direction = FlexDirection::Column;
             root.align_items = taffy::AlignItems::STRETCH;
+            let mut tracks = Tracks {
+                columns: count,
+                rows: Vec::new(),
+            };
             let mut above = 0.;
             for group in self.table_children(table) {
                 let mut gs = self.layout.style(group).unwrap().clone();
@@ -93,7 +103,7 @@ impl Scene {
                     let below = rule * 0.5;
                     self.projected_style(row, p, rs);
                     let cells = self.table_children(row);
-                    let columns = count.max(cells.len());
+                    tracks.columns = tracks.columns.max(cells.len());
                     for &cell in &cells {
                         let mut cs = self.layout.style(cell).unwrap().clone();
                         // The cell stretches as a row item, but its children participate
@@ -105,7 +115,7 @@ impl Scene {
                         cs.flex_shrink = 0.;
                         cs.flex_basis = auto();
                         cs.min_size.width = length(0.);
-                        cs.size.width = percent(1. / columns as f32);
+                        cs.size.width = percent(1. / tracks.columns as f32);
                         // The row paints the whole rule. Each adjoining cell box
                         // accounts for only the half on its side of the centerline.
                         cs.margin.bottom = length(-rule);
@@ -122,11 +132,12 @@ impl Scene {
                         cs.box_sizing = BoxSizing::BorderBox;
                         self.projected_style(cell, p, cs);
                     }
-                    if !cells.is_empty() {
-                        p.table_tracks.push((row, columns, cells));
-                    }
+                    tracks.rows.push((row, cells));
                     above = below;
                 }
+            }
+            if tracks.rows.iter().any(|(_, cells)| !cells.is_empty()) {
+                p.table_tracks.push(tracks);
             }
             root.padding.bottom = length(Dimension::from(root.padding.bottom).value() + above);
             self.projected_style(table, p, root);
@@ -134,22 +145,71 @@ impl Scene {
     }
 
     pub(super) fn resolve_table_tracks(&mut self, p: &mut Projection) -> bool {
-        let mut changed = false;
-        for (row, count, cells) in std::mem::take(&mut p.table_tracks) {
-            let width = self.layout.layout(row).unwrap().content_box_size().width;
-            let track = (width * 64. / count as f32).floor() / 64.;
-            for (i, cell) in cells.into_iter().enumerate() {
-                let mut cs = self.layout.style(cell).unwrap().clone();
-                cs.size.width = length(if i + 1 == count {
-                    width - track * i as f32
-                } else {
-                    track
-                });
-                self.projected_style(cell, p, cs);
-                changed = true;
+        for tracks in std::mem::take(&mut p.table_tracks) {
+            let (first, cells) = &tracks.rows[0];
+            let width = self.layout.layout(*first).unwrap().content_box_size().width;
+            // Read the authored styles, not the equal-width measurement pass.
+            // Only materialize columns with mounted cells, even for sparse tables.
+            let mut widths = Vec::new();
+            let mut fixed = 0.;
+            let mut auto_count = tracks.columns;
+            for &id in cells {
+                let style = &p.styles[&id];
+                let dim = style.size.width;
+                if dim.tag() != Dimension::length(0.).tag() {
+                    widths.push(None);
+                    continue;
+                }
+                let layout = self.layout.layout(id).unwrap();
+                let inset = layout.padding.left
+                    + layout.padding.right
+                    + layout.border.left
+                    + layout.border.right;
+                let outer = match style.box_sizing {
+                    BoxSizing::ContentBox => dim.value() + inset,
+                    BoxSizing::BorderBox => dim.value().max(inset),
+                };
+                fixed += outer;
+                auto_count -= 1;
+                widths.push(Some(outer));
+            }
+            // Keep rounding residue on the last automatic track, even when
+            // explicit tracks follow it. Fully specified rows grow proportionally.
+            let grid = |v: f32| (v * 64.).floor() / 64.;
+            let max_cells = tracks.rows.iter().map(|(_, c)| c.len()).max().unwrap();
+            widths.resize(max_cells, None);
+            if auto_count > 0 {
+                let remaining = (width - fixed).max(0.);
+                let share = grid(remaining / auto_count as f32);
+                let mut left = remaining;
+                for col in widths.iter_mut().filter(|c| c.is_none()) {
+                    auto_count -= 1;
+                    *col = Some(if auto_count == 0 { left } else { share });
+                    left -= share;
+                }
+            } else if width > fixed {
+                let mut left = width;
+                for (i, col) in widths.iter_mut().enumerate() {
+                    let value = if i + 1 == tracks.columns {
+                        left
+                    } else if fixed == 0. {
+                        grid(width / tracks.columns as f32)
+                    } else {
+                        grid(width * (col.unwrap() / fixed))
+                    };
+                    *col = Some(value);
+                    left -= value;
+                }
+            }
+            for (_, cells) in tracks.rows {
+                for (cell, width) in cells.into_iter().zip(&widths) {
+                    let mut cs = self.layout.style(cell).unwrap().clone();
+                    cs.size.width = length(width.unwrap());
+                    self.projected_style(cell, p, cs);
+                }
             }
         }
-        changed
+        true
     }
 }
 

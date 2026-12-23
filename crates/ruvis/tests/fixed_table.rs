@@ -293,3 +293,115 @@ fn block_cells_center_intrinsic_content_and_ignore_child_flex_basis() {
         assert_eq!(s.properties(content).unwrap().1.flex_basis, length(0.));
     }
 }
+
+#[test]
+fn first_row_widths_are_shared_across_groups_and_resolved_after_resize() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new((608. * scale) as u32, 240, scale).unwrap();
+        let table = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: percent(1.),
+                        height: auto(),
+                    },
+                    align_self: Some(AlignSelf::START),
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        s.set_fixed_table(table, Some(4)).unwrap();
+        let mut cells = vec![];
+        for row in 0..2 {
+            let g = s.append(table, Style::default(), Visual::Empty).unwrap();
+            let mut rs = Style::default();
+            rs.border.bottom = length(1.);
+            let r = s.append(g, rs, Visual::Panel(Ink::Rgba(0), 0.)).unwrap();
+            s.set_decoration(
+                r,
+                Decoration {
+                    border: Some(Ink::Rgb(0x123456)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for col in 0..4 {
+                let mut style = Style::default();
+                style.size.height = length(32.);
+                style.padding.left = length(8.);
+                style.padding.right = length(8.);
+                if row == 0 && col == 0 {
+                    style.size.width = length(44.);
+                }
+                if row == 1 && col == 1 {
+                    style.size.width = length(90.);
+                }
+                cells.push(s.append(r, style, Visual::Empty).unwrap());
+            }
+        }
+        let verify = |s: &mut Scene, expected: [f32; 4]| {
+            s.render().unwrap();
+            for (row, items) in cells.chunks(4).enumerate() {
+                let mut x = 0.;
+                for (&c, w) in items.iter().zip(expected) {
+                    let [left, _, width, height] = s.layout_bounds(c).unwrap().unwrap();
+                    assert_eq!(
+                        [left, width, height],
+                        [x, w, if row == 0 { 32.5 } else { 33. }]
+                    );
+                    x += w;
+                }
+            }
+            let [_, _, width, height] = s.layout_bounds(table).unwrap().unwrap();
+            assert_eq!(height, 66.);
+            let stride = (width * scale).round() as usize;
+            for edge in [33., 66.] {
+                let y = (edge * scale).round() as usize - 1;
+                assert!(
+                    s.pixels()[y * stride..(y + 1) * stride]
+                        .iter()
+                        .all(|v| v & 0xffffff == 0x123456)
+                );
+            }
+        };
+        verify(&mut s, [44., 188., 188., 188.]);
+        s.resize((300. * scale) as u32, 240, scale).unwrap();
+        verify(&mut s, [44., 85.328125, 85.328125, 85.34375]);
+        let mut first = s.properties(cells[0]).unwrap().1.clone();
+        first.box_sizing = taffy::BoxSizing::ContentBox;
+        s.apply(vec![Change::Layout(cells[0], Box::new(first.clone()))])
+            .unwrap();
+        verify(&mut s, [60., 80., 80., 80.]);
+        first.size.width = auto();
+        let mut last = s.properties(cells[3]).unwrap().1.clone();
+        last.size.width = length(44.);
+        s.apply(vec![
+            Change::Layout(cells[0], Box::new(first)),
+            Change::Layout(cells[3], Box::new(last)),
+        ])
+        .unwrap();
+        verify(&mut s, [85.328125, 85.328125, 85.34375, 44.]);
+        let assign = |s: &mut Scene, widths: [Option<f32>; 4]| {
+            let changes = cells
+                .iter()
+                .take(4)
+                .zip(widths)
+                .map(|(&c, w)| {
+                    let mut st = s.properties(c).unwrap().1.clone();
+                    st.box_sizing = taffy::BoxSizing::BorderBox;
+                    st.size.width = w.map_or_else(auto, length);
+                    Change::Layout(c, Box::new(st))
+                })
+                .collect();
+            s.apply(changes).unwrap();
+        };
+        assign(&mut s, [Some(44.), Some(50.), None, None]);
+        verify(&mut s, [44., 50., 103., 103.]);
+        assign(&mut s, [Some(44.), Some(50.), Some(60.), Some(70.)]);
+        verify(&mut s, [58.921875, 66.953125, 80.34375, 93.78125]);
+        assign(&mut s, [None; 4]);
+        verify(&mut s, [75.; 4]);
+    }
+}

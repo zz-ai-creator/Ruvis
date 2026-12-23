@@ -78,7 +78,7 @@ pub(super) struct Projection {
     isolated: Vec<(NodeId, Vec<NodeId>, SizeContainment, usize)>,
     styles: HashMap<NodeId, Style>,
     inline: Vec<NodeId>,
-    table_tracks: Vec<(NodeId, usize, Vec<NodeId>)>,
+    table_tracks: Vec<fixed_table::Tracks>,
     prepared: bool,
     stale: HashSet<NodeId>,
 }
