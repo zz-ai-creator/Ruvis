@@ -1,5 +1,18 @@
 use super::*;
 
+/// Completion behavior advertised by an editable combo box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AriaAutoComplete {
+    /// Explicitly no completion.
+    None,
+    /// Suggestions appear inline.
+    Inline,
+    /// Suggestions appear in a separate list.
+    List,
+    /// Both inline and list suggestions.
+    Both,
+}
+
 /// Explicit sorting metadata on a row or column header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AriaSort {
@@ -34,6 +47,8 @@ pub enum Role {
     TextInput,
     /// Single-line search editor. Search commands are handled by the host.
     SearchBox,
+    /// A single-line editor with an application-managed popup.
+    EditableComboBox,
     /// A single-line numeric editor with application-defined stepping.
     SpinButton,
     /// A focusable range with host-controlled value and presentation.
@@ -263,6 +278,7 @@ pub(super) struct Interaction {
     spin: HashMap<Handle, SpinValue>,
     sliders: HashMap<Handle, Slider>,
     labels: HashMap<Handle, Handle>,
+    aria_autocomplete: HashMap<Handle, AriaAutoComplete>,
     aria_sort: HashMap<Handle, AriaSort>,
     accessible_disabled: HashMap<Handle, bool>,
     active_descendants: HashMap<Handle, Handle>,
@@ -339,7 +355,10 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
-        if matches!(role, Role::SpinButton | Role::SearchBox) {
+        if matches!(
+            role,
+            Role::SpinButton | Role::SearchBox | Role::EditableComboBox
+        ) {
             #[cfg(not(feature = "text-input"))]
             return Err(Error::Invalid);
             #[cfg(feature = "text-input")]
@@ -363,8 +382,10 @@ impl Scene {
             self.input.sliders.remove(&h);
         }
         #[cfg(feature = "text-input")]
-        if !matches!(role, Role::TextInput | Role::SearchBox | Role::SpinButton)
-            && self.has_editor(h)
+        if !matches!(
+            role,
+            Role::TextInput | Role::SearchBox | Role::EditableComboBox | Role::SpinButton
+        ) && self.has_editor(h)
         {
             self.nodes.get_mut(&h.1).unwrap().editor = None;
             self.refresh_field(h);
@@ -405,6 +426,9 @@ impl Scene {
         }
         if !matches!(role, Role::RowHeader(_) | Role::ColumnHeader(_)) {
             self.input.aria_sort.remove(&h);
+        }
+        if role != Role::EditableComboBox {
+            self.input.aria_autocomplete.remove(&h);
         }
         self.input.controls.insert(h, (label, role));
         Ok(())
@@ -925,12 +949,42 @@ impl Scene {
         self.input.aria_sort.get(&h).copied()
     }
 
-    // A select-only combobox may expose an option in its controlled list,
+    /// Set completion metadata without modifying the editor or its selection.
+    pub fn set_aria_autocomplete(
+        &mut self,
+        h: Handle,
+        value: Option<AriaAutoComplete>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let previous = if let Some(mode) = value {
+            if !matches!(
+                self.input.controls.get(&h),
+                Some((_, Role::EditableComboBox))
+            ) {
+                return Err(Error::Invalid);
+            }
+            self.input.aria_autocomplete.insert(h, mode)
+        } else {
+            self.input.aria_autocomplete.remove(&h)
+        };
+        if previous != value {
+            self.record(Event::Semantics(h));
+        }
+        Ok(())
+    }
+    /// Authored completion mode, distinct from an omitted attribute.
+    pub fn aria_autocomplete(&self, h: Handle) -> Option<AriaAutoComplete> {
+        self.input.aria_autocomplete.get(&h).copied()
+    }
+
+    // A combobox may expose an option in its controlled list,
     // including when the popup lives outside the trigger's physical subtree.
     fn controlled_option(&self, owner: Handle, item: Handle) -> bool {
         self.controls(owner).is_some_and(|list| {
-            matches!(self.input.controls.get(&owner), Some((_, Role::Select(_))))
-                && matches!(self.input.controls.get(&list), Some((_, Role::ListBox)))
+            matches!(
+                self.input.controls.get(&owner),
+                Some((_, Role::Select(_) | Role::EditableComboBox))
+            ) && matches!(self.input.controls.get(&list), Some((_, Role::ListBox)))
                 && matches!(
                     self.input.controls.get(&item),
                     Some((_, Role::Option(_) | Role::OptionUnspecified))
@@ -1510,6 +1564,7 @@ impl Scene {
         self.input
             .active_descendants
             .retain(|&owner, item| owner != h && *item != h);
+        self.input.aria_autocomplete.remove(&h);
         self.input.aria_multiselectable.remove(&h);
         self.input.busy.remove(&h);
         self.input.accessible_disabled.remove(&h);
@@ -1973,7 +2028,9 @@ impl Scene {
                 } else {
                     self.focus_control(h.and_then(|v| self.pointer_focus_target(v)));
                     #[cfg(feature = "text-input")]
-                    self.place_caret_at(x, y, false);
+                    if h.is_some() && self.focused() == h {
+                        self.place_caret_at(x, y, false);
+                    }
                     #[cfg(feature = "text-input")]
                     if self.router.extent > 1
                         && let Some(target) = h

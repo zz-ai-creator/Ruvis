@@ -846,7 +846,10 @@ impl Scene {
         self.check(h)?;
         if enabled
             && (self.spin_value(h).is_some()
-                || matches!(self.input.controls.get(&h), Some((_, Role::SearchBox))))
+                || matches!(
+                    self.input.controls.get(&h),
+                    Some((_, Role::SearchBox | Role::EditableComboBox))
+                ))
         {
             return Err(Error::Invalid);
         }

@@ -151,8 +151,8 @@ mod paint;
 mod runs;
 mod text;
 pub use input::{
-    ActivationModifiers, AriaCurrent, AriaSort, Input, InputModality, Role, SliderRequest,
-    SliderValue, SpinValue, TabBoundary,
+    ActivationModifiers, AriaAutoComplete, AriaCurrent, AriaSort, Input, InputModality, Role,
+    SliderRequest, SliderValue, SpinValue, TabBoundary,
 };
 pub use paint::TextMetrics;
 pub use runs::TextRun;

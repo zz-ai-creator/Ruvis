@@ -72,6 +72,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
             }
             Role::TextInput => accesskit::Role::TextInput,
             Role::SearchBox => accesskit::Role::SearchInput,
+            Role::EditableComboBox => accesskit::Role::EditableComboBox,
             Role::Slider => accesskit::Role::Slider,
             Role::SpinButton => accesskit::Role::SpinButton,
             Role::ScrollArea => accesskit::Role::ScrollView,
@@ -201,7 +202,16 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
         if let Some(text) = scene.accessible_description(d.node) {
             n.set_description(text);
         }
-        if matches!(role, Role::Select(_)) {
+        if let Some(mode) = scene.aria_autocomplete(d.node) {
+            use crate::ui::AriaAutoComplete as Mode;
+            match mode {
+                Mode::None => {}
+                Mode::Inline => n.set_auto_complete(accesskit::AutoComplete::Inline),
+                Mode::List => n.set_auto_complete(accesskit::AutoComplete::List),
+                Mode::Both => n.set_auto_complete(accesskit::AutoComplete::Both),
+            }
+        }
+        if matches!(role, Role::Select(_) | Role::EditableComboBox) {
             n.set_has_popup(accesskit::HasPopup::Listbox);
         } else if scene.has_popup(d.node) {
             n.set_has_popup(accesskit::HasPopup::Menu);
@@ -1477,6 +1487,95 @@ mod tests {
             assert_eq!(node.supports_action(Action::Focus), enabled);
             assert!(!node.supports_action(Action::Click));
         }
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
+    fn editable_combo_retains_selection_and_ime_through_popup_interaction() {
+        use crate::ui::{AriaAutoComplete as Mode, Edit, OverlayOptions};
+        let mut s = Scene::new(400, 240, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        assert!(s.control(h, "Colors", Role::EditableComboBox).is_err());
+        s.text_area(h, "Colors", "").unwrap();
+        assert!(s.control(h, "Colors", Role::EditableComboBox).is_err());
+        s.text_field(h, "Colors", "Blue").unwrap();
+        s.set_password(h, true).unwrap();
+        assert!(s.control(h, "Colors", Role::EditableComboBox).is_err());
+        s.set_password(h, false).unwrap();
+        s.control(h, "Colors", Role::EditableComboBox).unwrap();
+        assert!(s.set_password(h, true).is_err());
+        s.set_expanded(h, Some(true)).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(h));
+        s.set_editor_selection(h, 1, 3).unwrap();
+        let panel = s
+            .anchored_overlay_with(
+                h,
+                Visual::Empty,
+                OverlayOptions {
+                    width: Some(160.),
+                    height: Some(60.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.set_overlay_manual(panel, true).unwrap();
+        let list = s.append(panel, box_style(), Visual::Empty).unwrap();
+        let item = s.append(list, box_style(), Visual::Empty).unwrap();
+        s.control(list, "", Role::ListBox).unwrap();
+        s.control(item, "Blue", Role::Option(true)).unwrap();
+        s.set_focusable(item, Some(false)).unwrap();
+        s.set_controls(h, Some(list)).unwrap();
+        s.set_active_descendant(h, Some(item)).unwrap();
+        s.render().unwrap();
+        let [x, y, _, _] = s.bounds(item).unwrap().unwrap().edges();
+        s.dispatch(Input::Down(x + 2, y + 2));
+        assert_eq!(s.dispatch(Input::Up(x + 2, y + 2)), Some(item));
+        assert_eq!(s.focused(), Some(h));
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [1, 3]);
+        use accesskit::AutoComplete as Ax;
+        for (mode, expected) in [
+            (None, None),
+            (Some(Mode::Inline), Some(Ax::Inline)),
+            (Some(Mode::Both), Some(Ax::Both)),
+            (Some(Mode::None), None),
+            (Some(Mode::List), Some(Ax::List)),
+        ] {
+            s.set_aria_autocomplete(h, mode).unwrap();
+            s.render().unwrap();
+            let t = tree(&s, "Test");
+            let n = &t
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == h.access_id())
+                .unwrap()
+                .1;
+            assert_eq!(n.role(), accesskit::Role::EditableComboBox);
+            assert_eq!(n.auto_complete(), expected);
+            assert_eq!(n.value(), Some("Blue"));
+            assert!(n.supports_action(Action::SetValue));
+            assert!(n.supports_action(Action::SetTextSelection));
+            assert_eq!(n.active_descendant(), Some(item.access_id()));
+            assert_eq!(
+                s.snapshot()
+                    .unwrap()
+                    .views
+                    .iter()
+                    .find(|v| v.draw.node == h)
+                    .unwrap()
+                    .aria_autocomplete,
+                mode
+            );
+        }
+        s.edit(Edit::Preedit("候".into(), None));
+        s.control(h, "Colors", Role::EditableComboBox).unwrap();
+        assert!(s.editor(h).unwrap().composing());
+        s.edit(Edit::Commit("候".into()));
+        assert_eq!(s.accessible_value(h), Some("B候e"));
+        s.dismiss();
+        s.control(h, "Colors", Role::TextInput).unwrap();
+        assert_eq!(s.aria_autocomplete(h), None);
+        assert_eq!(s.accessible_value(h), Some("B候e"));
     }
 
     #[test]

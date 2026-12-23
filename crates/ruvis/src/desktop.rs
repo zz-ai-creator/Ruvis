@@ -984,7 +984,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 }
                 self.cursor = Some((position.x.floor() as i32, position.y.floor() as i32));
                 #[cfg(feature = "text-input")]
-                if self.scene.captured().is_some() && self.editing() {
+                if self.scene.captured().is_some()
+                    && self.scene.captured() == self.scene.focused()
+                    && self.editing()
+                {
                     self.scene.place_caret_at(
                         position.x.floor() as i32,
                         position.y.floor() as i32,

@@ -239,6 +239,8 @@ pub struct View {
     pub aria_multiselectable: Option<bool>,
     /// Explicit busy state, if supplied.
     pub busy: Option<bool>,
+    /// Completion mode of an editable combo box.
+    pub aria_autocomplete: Option<AriaAutoComplete>,
     /// Sorting metadata for a row or column header.
     pub aria_sort: Option<AriaSort>,
     /// Expanded state, when applicable.
@@ -357,6 +359,7 @@ impl Scene {
                     active_descendant: self.active_descendant(draw.node),
                     aria_multiselectable: self.aria_multiselectable(draw.node),
                     busy: self.busy(draw.node),
+                    aria_autocomplete: self.aria_autocomplete(draw.node),
                     aria_sort: self.aria_sort(draw.node),
                     expanded: self.expanded(draw.node),
                     aria_current: self.aria_current(draw.node),
