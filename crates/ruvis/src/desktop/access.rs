@@ -69,6 +69,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 accesskit::Role::PasswordInput
             }
             Role::TextInput => accesskit::Role::TextInput,
+            Role::SearchBox => accesskit::Role::SearchInput,
             Role::Slider => accesskit::Role::Slider,
             Role::SpinButton => accesskit::Role::SpinButton,
             Role::ScrollArea => accesskit::Role::ScrollView,
@@ -1197,6 +1198,46 @@ mod tests {
         assert_eq!(s.focused(), None);
         s.dispatch(Input::Focus(h));
         assert_eq!(s.focused(), Some(h));
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
+    fn search_box_preserves_editor_and_composition() {
+        use crate::ui::Edit;
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        assert!(s.control(h, "Query", Role::SearchBox).is_err());
+        s.text_area(h, "Query", "").unwrap();
+        assert!(s.control(h, "Query", Role::SearchBox).is_err());
+        assert!(s.editor(h).unwrap().is_multiline());
+        s.text_field(h, "Query", "").unwrap();
+        s.set_password(h, true).unwrap();
+        assert!(s.control(h, "Query", Role::SearchBox).is_err());
+        s.set_password(h, false).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(h));
+        s.edit(Edit::Preedit("候".into(), None));
+        s.control(h, "Query", Role::SearchBox).unwrap();
+        assert!(s.editor(h).unwrap().composing());
+        assert!(s.set_password(h, true).is_err());
+        s.edit(Edit::Commit("候选".into()));
+        s.render().unwrap();
+        let t = tree(&s, "Test");
+        assert_eq!(t.focus, h.access_id());
+        let node = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(node.role(), accesskit::Role::SearchInput);
+        assert_eq!(node.value(), Some("候选"));
+        assert!(node.supports_action(Action::Focus));
+        s.control(h, "Query", Role::TextInput).unwrap();
+        assert_eq!(s.focused(), Some(h));
+        assert_eq!(s.editor(h).unwrap().text(), "候选");
+        s.edit(Edit::Undo);
+        assert_eq!(s.editor(h).unwrap().text(), "");
     }
 
     #[test]

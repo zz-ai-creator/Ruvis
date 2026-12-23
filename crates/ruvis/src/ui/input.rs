@@ -32,6 +32,8 @@ pub enum Role {
     ColumnHeader(GridCell),
     /// Editable text field or area.
     TextInput,
+    /// Single-line search editor. Search commands are handled by the host.
+    SearchBox,
     /// A single-line numeric editor with application-defined stepping.
     SpinButton,
     /// A focusable range with host-controlled value and presentation.
@@ -314,7 +316,7 @@ impl Scene {
         {
             return Err(Error::Invalid);
         }
-        if role == Role::SpinButton {
+        if matches!(role, Role::SpinButton | Role::SearchBox) {
             #[cfg(not(feature = "text-input"))]
             return Err(Error::Invalid);
             #[cfg(feature = "text-input")]
@@ -325,8 +327,10 @@ impl Scene {
                 {
                     return Err(Error::Invalid);
                 }
-                self.input.spin.entry(h).or_default();
             }
+        }
+        if role == Role::SpinButton {
+            self.input.spin.entry(h).or_default();
         } else {
             self.input.spin.remove(&h);
         }
@@ -336,7 +340,9 @@ impl Scene {
             self.input.sliders.remove(&h);
         }
         #[cfg(feature = "text-input")]
-        if !matches!(role, Role::TextInput | Role::SpinButton) && self.has_editor(h) {
+        if !matches!(role, Role::TextInput | Role::SearchBox | Role::SpinButton)
+            && self.has_editor(h)
+        {
             self.nodes.get_mut(&h.1).unwrap().editor = None;
             self.refresh_field(h);
         }
