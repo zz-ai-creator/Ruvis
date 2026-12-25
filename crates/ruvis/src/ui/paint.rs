@@ -3582,12 +3582,31 @@ impl Scene {
                 } else {
                     None
                 };
+                // Restrict translated ring coverage to a promoted running animation.
+                let moving = stroke >= 1.
+                    && transformed
+                    && n.world.is_translate()
+                    && (n.world.tx.fract() != 0. || n.world.ty.fract() != 0.)
+                    && {
+                        let mut key = Some(cmd.node.1);
+                        while let Some(id) = key {
+                            let h = Handle(self.id, id);
+                            if self.compositing_hints.contains(&h)
+                                && self.motions.active_transforms().any(|m| m == h)
+                            {
+                                break;
+                            }
+                            key = self.layout.parent(id);
+                        }
+                        key.is_some()
+                    };
                 let uniform_ring = !patterned
                     && image.is_none()
                     && !button
                     && !bevel
                     && !single
                     && (!transformed
+                        || moving
                         || (n.world.is_translate()
                             && n.world.tx.fract() == 0.
                             && n.world.ty.fract() == 0.))
@@ -3648,6 +3667,8 @@ impl Scene {
                             && s.spread >= 0.
                             && (rounded_inset || s.spread * self.scale + stroke <= radii[0])
                     });
+                let filtered_rim =
+                    moving && transparent_rim && self.fractional_filter_motion(cmd.node);
                 if rings {
                     inset = None;
                 }
@@ -3850,6 +3871,8 @@ impl Scene {
                         } else {
                             coverage::edge(d)
                         };
+                        // The filtered surface clips its antialiased fill again at the transparent rim.
+                        let cover = if filtered_rim { cover * cover } else { cover };
                         if bevel
                             && (p.x - ll).min(rr - p.x) + (p.y - tt).min(bb - p.y)
                                 < 1.5 * self.scale

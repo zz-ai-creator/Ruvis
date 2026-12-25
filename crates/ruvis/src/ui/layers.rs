@@ -192,6 +192,18 @@ impl Scene {
         self.invalidate_effect(h, old_extent, had_viewport);
         Ok(())
     }
+    pub(super) fn fractional_filter_motion(&self, h: Handle) -> bool {
+        let n = &self.nodes[&h.1];
+        n.world.is_translate()
+            && (n.world.tx.fract() != 0. || n.world.ty.fract() != 0.)
+            && self.compositing_hints.contains(&h)
+            && self
+                .effects
+                .get(&h)
+                .is_some_and(|style| !style.filters.is_empty())
+            && self.motions.active_transforms().any(|owner| owner == h)
+    }
+
     pub(super) fn paint_effects(
         &mut self,
         commands: &[Draw],
@@ -457,6 +469,16 @@ impl Scene {
             Transform::identity(),
             None,
         );
+        // Apply the sampled alpha once, after filtering the translated surface.
+        let opacity =
+            if opacity < 1. && node.compositor_opacity && self.fractional_filter_motion(cmd.node) {
+                self.motions
+                    .sampled_opacity(cmd.node)
+                    .unwrap_or(opacity)
+                    .clamp(0., 1.)
+            } else {
+                opacity
+            };
         for (i, p) in back.pixels().iter().enumerate() {
             let mut color = u32::from_be_bytes([0, p.red(), p.green(), p.blue()]);
             if let Some(bg) = &original {

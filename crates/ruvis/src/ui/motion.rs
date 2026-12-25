@@ -1277,6 +1277,12 @@ impl Motions {
             })
             .map(|job| job.owner)
     }
+    pub(super) fn sampled_opacity(&self, h: Handle) -> Option<f32> {
+        match self.nodes.get(&h)?.active.get(&P::Opacity)? {
+            V::Scalar(a) => Some(*a),
+            _ => None,
+        }
+    }
     pub(super) fn geometry(&self, h: Handle) -> Option<&BTreeMap<P, V>> {
         self.nodes
             .get(&h)

@@ -1337,3 +1337,42 @@ fn integer_translation_keeps_text_on_the_device_grid_without_a_hint() {
         assert!(pixels.iter().any(|p| *p != reference[0]));
     }
 }
+
+#[test]
+fn promoted_fractional_translation_keeps_fill_under_opaque_rim() {
+    let (mut s, h, t) = fixture();
+    s.apply(vec![Change::Visual(h, Visual::Panel(Ink::Rgb(0), 0.))])
+        .unwrap();
+    s.set_compositing_hint(h, true).unwrap();
+    let child = s
+        .append(
+            h,
+            Style {
+                border: Rect::length(1.),
+                size: Size {
+                    width: length(20.),
+                    height: length(16.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 4.),
+        )
+        .unwrap();
+    s.set_decoration(
+        child,
+        Decoration {
+            border: Some(Ink::Rgb(0)),
+            radii: [4.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.play_motion(h, &[track(P::Translate, x(0.), x(1.))], timing(1000))
+        .unwrap();
+    at(&mut s, t, 0);
+    assert_eq!(s.pixels()[8 * 160 + 19] & 255, 0);
+    at(&mut s, t, 500);
+    // The trailing edge interpolates between a black rim and its black backing.
+    assert_eq!(s.pixels()[8 * 160 + 20] & 255, 0);
+    assert!((s.pixels()[8 * 160 + 19] & 255).abs_diff(128) <= 1);
+}
