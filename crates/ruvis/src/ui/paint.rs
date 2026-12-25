@@ -4043,6 +4043,69 @@ impl Scene {
                 && (n.has_editor() || matches!(n.visual, Visual::Text(..))))
             .then(std::time::Instant::now);
             #[cfg(windows)]
+            if transformed
+                && matches!(n.visual, Visual::Text(..))
+                && !n.has_editor()
+                && n.text_shadows.is_none()
+                && n.selected_text.is_none()
+                && n.prefix.is_none()
+                && ancestors.iter().all(|&(m, [l, t, r, b])| {
+                    let [x, y, right, bottom] = clip.edges();
+                    m.kx == 0.
+                        && m.ky == 0.
+                        && m.sx > 0.
+                        && m.sy > 0.
+                        && (x as f32 + 0.5) * m.sx + m.tx >= l
+                        && (y as f32 + 0.5) * m.sy + m.ty >= t
+                        && (right as f32 - 0.5) * m.sx + m.tx < r
+                        && (bottom as f32 - 0.5) * m.sy + m.ty < b
+                })
+                && n.world.sx == n.world.sy
+                && (0.0..1.).contains(&n.world.sx)
+                && n.world.kx == 0.
+                && n.world.ky == 0.
+                && {
+                    let mut key = Some(cmd.node.1);
+                    while let Some(id) = key {
+                        let h = Handle(self.id, id);
+                        if self.compositing_hints.contains(&h)
+                            && self.motions.active_transforms().any(|m| m == h)
+                        {
+                            break;
+                        }
+                        key = self.layout.parent(id);
+                    }
+                    key.is_some()
+                }
+            {
+                let scale = self.scale * n.world.sx;
+                let ox = (n.layout_bounds[0] + n.text_insets[0]) * scale + n.world.tx;
+                let oy = (n.layout_bounds[1] + n.text_insets[1]) * scale + n.world.ty;
+                if let Some(layer) = lcd::Layer::build(
+                    n,
+                    &mut self.fonts,
+                    scale,
+                    n.label_width(scale),
+                    true,
+                    [ox - ox.round(), oy - oy.round()],
+                    self.accent,
+                ) {
+                    let touched = layer.paint(
+                        &mut self.pixels,
+                        stride,
+                        clip,
+                        [ox.round() as i32, oy.round() as i32],
+                    );
+                    clear = pristine && !text_border && !touched;
+                    stats.painted += 1;
+                    stats.rasterized += 1;
+                    if let Some(t) = text_start {
+                        stats.text_paint_time += t.elapsed();
+                    }
+                    continue;
+                }
+            }
+            #[cfg(windows)]
             // A translated compositing surface keeps its glyph raster scale.
             // Preserve horizontal subpixel phase and snap the baseline once.
             let hinted_translation =
