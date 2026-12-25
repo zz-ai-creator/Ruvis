@@ -1376,3 +1376,90 @@ fn promoted_fractional_translation_keeps_fill_under_opaque_rim() {
     assert_eq!(s.pixels()[8 * 160 + 20] & 255, 0);
     assert!((s.pixels()[8 * 160 + 19] & 255).abs_diff(128) <= 1);
 }
+
+#[cfg(windows)]
+#[test]
+fn promoted_scale_rasterizes_shrinking_text_at_device_size() {
+    for dpr in [1., 2.] {
+        let render = |clip: bool, size: f32, active: bool, hint: bool| {
+            let mut s = Scene::new(400, 160, dpr).unwrap();
+            let factor = if size == 16. { 0.8 } else { 1. };
+            let group = s
+                .append(
+                    s.root(),
+                    Style {
+                        position: Position::Absolute,
+                        inset: Rect {
+                            left: length(100. - 80. * factor),
+                            top: length(40. - 20. * factor),
+                            right: auto(),
+                            bottom: auto(),
+                        },
+                        size: Size {
+                            width: length(160. * factor),
+                            height: length(40. * factor),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.set_compositing_hint(group, hint).unwrap();
+            s.set_overflow_visible(group, !clip, !clip).unwrap();
+            s.set_clip_children(group, clip).unwrap();
+            let label = s
+                .append(
+                    group,
+                    Style {
+                        size: Size {
+                            width: percent(1.),
+                            height: percent(1.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Text("Sample".into(), size, 600, Ink::Rgb(0x242424)),
+                )
+                .unwrap();
+            let t = Instant::now();
+            s.set_clock_time(Some(t));
+            s.render().unwrap();
+            let layout = s.layout_bounds(label).unwrap();
+            if active {
+                s.play_motion(
+                    group,
+                    &[track(P::Scale, V::Pair([0.6; 2]), V::Pair([1.; 2]))],
+                    timing(200),
+                )
+                .unwrap();
+                at(&mut s, t, 100);
+            } else if size == 20. {
+                s.set_transform(
+                    group,
+                    Affine {
+                        scale: [0.8; 2],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                s.render().unwrap();
+            }
+            assert_eq!(layout, s.layout_bounds(label).unwrap());
+            s.pixels().to_vec()
+        };
+        let reference = render(false, 16., false, true);
+        assert!(reference.iter().any(|p| *p != reference[0]));
+        for clip in [false, true] {
+            let animated = render(clip, 20., true, true);
+            assert!(
+                animated == reference,
+                "dpr={dpr}, clip={clip}, different={}",
+                animated
+                    .iter()
+                    .zip(&reference)
+                    .filter(|(a, b)| a != b)
+                    .count()
+            );
+            assert!(render(clip, 20., false, true) == render(clip, 20., false, false));
+        }
+    }
+}
