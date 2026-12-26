@@ -3041,6 +3041,53 @@ impl Scene {
                     && !self.has_fields(cmd.node)
                     && let Some((ink, radii)) = self.clipped_fill(cmd.node)
                 {
+                    let parent = &self.nodes[&commands[index - 1].node.1];
+                    if radii == [0.; 4]
+                        && alpha(ink) == 255
+                        && parent.clear_disk_surface()
+                        && let Some(env) = parent.disk_envelope()
+                        && let Some(clip) = parent
+                            .shadow_clip
+                            .and_then(|c| c.intersection(env))
+                            .and_then(|c| c.intersection(area))
+                        && let Some(local) = parent.local
+                        && mask.edges == parent.paint_edges()
+                        && mask.radii == [(mask.edges[2] - mask.edges[0]) * 0.5; 4]
+                        && cmd.clip == local
+                        && self.nodes[&cmd.node.1].shift_phase() == 0.
+                    {
+                        // Fragment centres use the half-open raster domain, including
+                        // the minimum edge. Axis tangencies belong to straight spans.
+                        let [l, t, r, b] = local.edges();
+                        let [x0, y0, x1, y1] = clip.edges();
+                        let radius = (r - l) as f32 * 0.5;
+                        let mut shade = |u: i32, v: i32| {
+                            let dx = (u - l) as f32 + 0.5 - radius;
+                            let dy = (v - t) as f32 + 0.5 - radius;
+                            if dx == 0. || dy == 0. {
+                                return;
+                            }
+                            let coverage = conic_clip([u as f32, v as f32], [dx, dy], radius, 1.);
+                            if coverage > 0. {
+                                blend(
+                                    &mut self.pixels[v as usize * stride + u as usize],
+                                    ink,
+                                    self.accent,
+                                    coverage,
+                                );
+                            }
+                        };
+                        if x0 < l {
+                            for y in t.max(y0)..b.min(y1) {
+                                shade(l - 1, y)
+                            }
+                        }
+                        if y0 < t {
+                            for x in l.max(x0)..r.min(x1) {
+                                shade(x, t - 1)
+                            }
+                        }
+                    }
                     if let Some(region) = cmd.clip.intersection(rect) {
                         let [l, t, r, b] = region.edges();
                         let bounds = self.nodes[&cmd.node.1].paint_edges();

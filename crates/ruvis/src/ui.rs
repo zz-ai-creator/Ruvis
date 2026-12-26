@@ -627,6 +627,48 @@ impl Node {
             b.saturating_add(1),
         )
     }
+    // A circular overflow mask may cover fragments outside the layout box.
+    // Track a conservative one-pixel paint envelope, never a pointer target.
+    fn disk_envelope(&self) -> Option<Rect> {
+        if !self.clip_children {
+            return None;
+        }
+        let r = match self.visual {
+            Visual::Panel(_, r) => r,
+            Visual::Empty => 0.,
+            _ => return None,
+        };
+        let [_, _, w, h] = self.layout_bounds;
+        let [x, y, u, v] = self.local?.edges();
+        if w != h || u - x != v - y || w <= 0. {
+            return None;
+        }
+        let radii = if self.decoration.radii == [0.; 4] {
+            [r; 4]
+        } else {
+            self.decoration.radii
+        };
+        if radii != [radii[0]; 4] || radii[0] < w * 0.5 {
+            return None;
+        }
+        Rect::new(x.saturating_sub(1), y.saturating_sub(1), u, v)
+    }
+    fn clear_disk_surface(&self) -> bool {
+        !(self.transformed
+            || self.opacity != 1.
+            || self.native
+            || self.shift_phase() != 0.
+            || self.decoration.border.is_some()
+            || self.border_colors.is_some()
+            || self.gradient.is_some()
+            || self.background_image.is_some()
+            || !self.shadows().is_empty()
+            || self.outer_outline.is_some()
+            || self.clip_radius != 0.
+            || self.radial_mask.is_some()
+            || !(matches!(self.visual, Visual::Empty)
+                || matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink)==0)))
+    }
     fn arc_bounds(&self) -> Option<Rect> {
         if let Some(rect) = self.vector_fringe() {
             return Some(rect);
@@ -857,6 +899,7 @@ pub struct Scene {
     #[cfg(all(windows, feature = "text-input"))]
     overlay_editors: Vec<usize>,
     list: Vec<Draw>,
+    disk_damage: Vec<Rect>,
     semantic_overflow: HashMap<Handle, Rect>,
     navigation: Vec<Handle>,
     scroll_navigation: bool,
@@ -975,6 +1018,7 @@ impl Scene {
             #[cfg(all(windows, feature = "text-input"))]
             overlay_editors: Vec::new(),
             list: Vec::new(),
+            disk_damage: Vec::new(),
             semantic_overflow: HashMap::new(),
             navigation: Vec::new(),
             scroll_navigation: false,
@@ -1387,9 +1431,9 @@ impl Scene {
                             style.breaks.clear();
                         }
                     }
-                    let previous_fringe = n.vector_fringe();
+                    let previous_fringe = n.vector_fringe().or_else(|| n.disk_envelope());
                     n.visual = v;
-                    if previous_fringe != n.vector_fringe() {
+                    if previous_fringe != n.vector_fringe().or_else(|| n.disk_envelope()) {
                         self.dirty = true;
                     }
                     if previous_fringe.is_some()
@@ -2157,6 +2201,11 @@ impl Scene {
                     n.arc_bounds()
                         .and_then(|bounds| bounds.intersection(parent?)),
                 )
+                .chain(
+                    n.disk_envelope()
+                        .and_then(|bounds| bounds.intersection(parent?))
+                        .inspect(|r| self.disk_damage.push(*r)),
+                )
                 .reduce(|a, b| a.bounding_box(b))
         });
         if moved || shadow_clip != n.shadow_clip || n.draw != draw {
@@ -2773,6 +2822,7 @@ impl Scene {
                 let phase = self.render_timing.then(std::time::Instant::now);
                 let motion = self.damage.motion.take();
                 self.list.clear();
+                self.disk_damage.clear();
                 self.navigation.clear();
                 self.semantic_overflow.clear();
                 self.collect(
@@ -2895,6 +2945,9 @@ impl Scene {
                     .collect();
                 self.damage.expand_effects(spans);
             }
+        }
+        if !self.disk_damage.is_empty() && self.damage.pending().is_some() {
+            self.damage.expand_effects(self.disk_damage.clone());
         }
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);

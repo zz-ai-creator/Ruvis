@@ -3720,3 +3720,57 @@ fn rotated_border_triangle_pixels() {
         }
     }
 }
+
+#[test]
+fn circle_child_exterior_is_ink_only_and_retires_after_changes() {
+    let mut s = Scene::new(72, 48, 1.).unwrap();
+    s.append(s.root(), at(0., 0., 72., 48.), panel(0)).unwrap();
+    let frame = s
+        .append(
+            s.root(),
+            at(8., 8., 24., 24.),
+            Visual::Panel(Ink::Rgba(0), 10000.),
+        )
+        .unwrap();
+    s.set_clip_children(frame, true).unwrap();
+    let child = s
+        .append(frame, at(0., 0., 24., 24.), panel(0xffffff))
+        .unwrap();
+    s.control(child, "Disc", Role::Button).unwrap();
+    let check = |s: &mut Scene, expected: u32| {
+        s.render().unwrap();
+        assert!((s.pixels()[19 * 72 + 7] & 255).abs_diff(expected) <= 1);
+        assert_eq!(s.pixels()[19 * 72 + 32], 0);
+        assert_eq!(s.pixels()[32 * 72 + 19], 0);
+        assert_eq!(s.hit_test(7, 19), None);
+    };
+    check(&mut s, 14);
+    s.set_opacity(frame, 0.5).unwrap();
+    check(&mut s, 0);
+    s.set_opacity(frame, 1.).unwrap();
+    check(&mut s, 14);
+    s.apply(vec![Change::Visual(frame, Visual::Panel(Ink::Rgba(0), 0.))])
+        .unwrap();
+    check(&mut s, 0);
+    s.apply(vec![Change::Visual(
+        frame,
+        Visual::Panel(Ink::Rgba(0), 10000.),
+    )])
+    .unwrap();
+    check(&mut s, 14);
+    s.set_opacity(child, 0.7).unwrap();
+    check(&mut s, 0);
+    s.set_opacity(child, 1.).unwrap();
+    check(&mut s, 14);
+    s.apply(vec![Change::Layout(child, Box::new(at(0., 0., 12., 24.)))])
+        .unwrap();
+    check(&mut s, 0);
+    s.apply(vec![Change::Layout(
+        child,
+        Box::new(at(-3., -3., 30., 30.)),
+    )])
+    .unwrap();
+    check(&mut s, 14);
+    s.remove(child).unwrap();
+    check(&mut s, 0);
+}
