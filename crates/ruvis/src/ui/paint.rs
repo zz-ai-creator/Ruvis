@@ -1892,6 +1892,91 @@ impl Scene {
     // siblings. A clipped ancestor bounds that motion. Ordinary in-flow
     // text in the originating group remains on its original backing.
     #[cfg(windows)]
+    fn overlap_text(&self, next: &mut std::collections::HashSet<Handle>) {
+        if self.compositing_hints.is_empty() {
+            return;
+        }
+        // A promoted transform separates subsequent positioned paint from normal flow.
+        let mut promoted = None;
+        let mut lower = None;
+        let mut skip = 0;
+        for (i, d) in self.list.iter().enumerate() {
+            if i < skip {
+                continue;
+            }
+            let n = &self.nodes[&d.node.1];
+            if self.compositing_hints.contains(&d.node) {
+                if n.visible_axes == [true; 2]
+                    && let Some(p) = self.layout.parent(d.node.1)
+                    && self.nodes[&p].positioned_paint
+                {
+                    promoted = Some(p);
+                }
+                lower = None;
+                skip = n.end;
+                continue;
+            }
+            if promoted.is_none()
+                || !matches!(n.visual, Visual::Panel(..))
+                || n.transformed
+                || n.opacity != 1.
+            {
+                continue;
+            }
+            let Some(t) = self.list.get(i + 1).filter(|t| {
+                n.end == i + 2 && matches!(self.nodes[&t.node.1].visual, Visual::Text(..))
+            }) else {
+                continue;
+            };
+            if n.positioned_paint && n.z_index == 0 {
+                lower = Some((n.layout_bounds, t.node));
+            }
+            if n.z_index > 0
+                && let Some((a, h)) = lower.take()
+            {
+                // Stay within one branch next to the higher stacking layer.
+                let Some(root) = self.layout.parent(d.node.1) else {
+                    continue;
+                };
+                let branch = |mut k| loop {
+                    let parent = self.layout.parent(k)?;
+                    if parent == root {
+                        break Some(k);
+                    }
+                    let ancestor = &self.nodes[&parent];
+                    if ancestor.z_index != 0
+                        || ancestor.opacity != 1.
+                        || ancestor.visible_axes != [true; 2]
+                        || ancestor.transformed
+                    {
+                        break None;
+                    }
+                    k = parent;
+                };
+                let Some(anchor) = promoted.and_then(branch) else {
+                    continue;
+                };
+                if self.layout.parent(h.1).and_then(branch) != Some(anchor) {
+                    continue;
+                }
+                let pad = n
+                    .outer_outline
+                    .map_or(0., |(w, _)| (w + n.outline_offset).max(0.));
+                let [x, y, w, height] = n.layout_bounds;
+                let b = [x - pad, y - pad, w + 2. * pad, height + 2. * pad];
+                let span = |j: usize| (a[j] + a[j + 2]).max(b[j] + b[j + 2]) - a[j].min(b[j]);
+                // Logical area includes outline ink. Below 1.5x lower text keeps LCD.
+                let waste = span(0) * span(1) - a[2] * a[3] - b[2] * b[3];
+                if waste > 0. && waste <= 10000. * self.scale * self.scale {
+                    if self.scale >= 1.5 {
+                        next.insert(h);
+                    }
+                    next.insert(t.node);
+                }
+            }
+        }
+    }
+
     pub(super) fn refresh_positioned_text(&mut self) {
         use std::collections::HashSet;
         let mut sources = HashMap::new();
@@ -2309,6 +2394,7 @@ impl Scene {
                 }
             }
         }
+        self.overlap_text(&mut next);
         for h in self.foreground_text.symmetric_difference(&next) {
             if let Some(n) = self.nodes.get_mut(&h.1) {
                 n.gray_foreground = next.contains(h);
