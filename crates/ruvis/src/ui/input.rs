@@ -317,6 +317,7 @@ pub(super) struct Interaction {
     disabled_blur: bool,
     pointer: Option<(i32, i32)>,
     pub(super) retain_hover: bool,
+    eligibility_hover: Option<(Handle, Option<Handle>)>,
     pub(super) frozen_hover: Option<(Handle, Option<Handle>)>,
     translating: Vec<Handle>,
     previous_hit: Option<Handle>,
@@ -1695,10 +1696,20 @@ impl Scene {
     /// Does not revoke capture, keyboard focus or accessibility actions.
     pub fn set_pointer_events(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
-        let n = self.nodes.get_mut(&h.1).unwrap();
-        if n.pointer_excluded == enabled {
-            self.input.reset_hover();
-            n.pointer_excluded = !enabled;
+        if self.nodes[&h.1].pointer_excluded == enabled {
+            // A newly eligible box under a stationary pointer changes raw hits
+            // immediately. Keep the previous style target until new input or
+            // geometry, including when several descendants become eligible.
+            let track = enabled && self.input.tracks_hover();
+            let old = track.then(|| self.retained_hovered_node());
+            self.nodes.get_mut(&h.1).unwrap().pointer_excluded = !enabled;
+            if let Some(old) = old {
+                if self.hovered_node() == Some(h) && old != Some(h) {
+                    self.input.eligibility_hover = Some((h, old));
+                }
+            } else {
+                self.input.reset_hover();
+            }
             self.sync_native_hover();
         }
         Ok(())
@@ -2010,8 +2021,14 @@ impl Scene {
             self.input.retain_hover = enabled;
         }
     }
-    /// Style target until pointer input, scrolling or layout changes.
+    /// Style target retained across translation or newly enabled pointer hits
+    /// until pointer input, scrolling or layout changes.
     pub fn retained_hovered_node(&self) -> Option<Handle> {
+        if let Some((hit, old)) = self.input.eligibility_hover
+            && self.hovered_node() == Some(hit)
+        {
+            return old;
+        }
         self.input
             .frozen_hover
             .map_or_else(|| self.hovered_node(), |(_, target)| target)
@@ -2594,6 +2611,7 @@ impl Interaction {
         }
     }
     pub(super) fn reset_hover(&mut self) {
+        self.eligibility_hover = None;
         self.frozen_hover = None;
         self.translating.clear();
         self.previous_hit = None;

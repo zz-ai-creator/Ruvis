@@ -4601,3 +4601,75 @@ fn key_value_batch_preserves_round_trips_and_ime_ownership() {
         }
     }
 }
+
+#[test]
+fn newly_eligible_hover_preserves_only_style_until_input_or_layout() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(320, 160, scale).unwrap();
+        let row = s.append(s.root(), at(0., 0., 140., 60.), panel()).unwrap();
+        let h = s.append(row, at(0., 0., 60., 40.), panel()).unwrap();
+        s.control(h, "Action", Role::Button).unwrap();
+        s.set_pointer_events(h, false).unwrap();
+        s.set_opacity(h, 0.).unwrap();
+        s.render().unwrap();
+        s.pointer_move(30, 20);
+        assert_eq!(s.hovered_node(), Some(row));
+        s.set_pointer_events(h, true).unwrap();
+        assert_eq!(s.retained_hovered_node(), Some(h));
+        s.set_retained_hover(true);
+        for action in 0..5 {
+            s.set_pointer_events(h, false).unwrap();
+            s.set_opacity(h, 0.).unwrap();
+            s.render().unwrap();
+            s.pointer_move(30, 20);
+            s.set_opacity(h, 1.).unwrap();
+            s.set_pointer_events(h, true).unwrap();
+            for _ in 0..2 {
+                s.render().unwrap();
+                assert_eq!(s.hovered_node(), Some(h));
+                assert_eq!(s.hovered(), Some(h));
+                assert_eq!(s.retained_hovered_node(), Some(row));
+            }
+            match action {
+                0 => s.pointer_move(30, 20),
+                1 => s.pointer_move(31, 20),
+                2 => {
+                    s.dispatch(Input::Down(30, 20));
+                    assert_eq!(s.retained_hovered_node(), Some(h));
+                    assert_eq!(s.dispatch(Input::Up(30, 20)), Some(h));
+                }
+                3 => {
+                    s.apply(vec![Change::Layout(h, Box::new(at(0., 0., 70., 40.)))])
+                        .unwrap();
+                    s.render().unwrap();
+                }
+                _ => {
+                    s.remove(h).unwrap();
+                    s.render().unwrap();
+                    assert_eq!(s.retained_hovered_node(), Some(row));
+                    break;
+                }
+            }
+            assert_eq!(s.retained_hovered_node(), Some(h));
+        }
+    }
+}
+
+#[test]
+fn stationary_hover_tracks_real_movement_and_resize() {
+    let mut s = Scene::new(160, 80, 1.).unwrap();
+    s.set_retained_hover(true);
+    let row = s.append(s.root(), at(0., 0., 140., 60.), panel()).unwrap();
+    let h = s.append(row, at(80., 0., 60., 40.), panel()).unwrap();
+    s.render().unwrap();
+    s.pointer_move(30, 20);
+    for outside in [at(80., 0., 60., 40.), at(0., 0., 6., 40.)] {
+        s.apply(vec![Change::Layout(h, Box::new(outside))]).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.retained_hovered_node(), Some(row));
+        s.apply(vec![Change::Layout(h, Box::new(at(0., 0., 60., 40.)))])
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.retained_hovered_node(), Some(h));
+    }
+}
