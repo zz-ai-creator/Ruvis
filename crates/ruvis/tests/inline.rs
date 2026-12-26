@@ -819,3 +819,108 @@ fn input_columns_do_not_override_stretch_or_survive_editor_removal() {
     s.render().unwrap();
     assert_eq!(s.layout_boxes(h).unwrap().unwrap().border_size[0], normal);
 }
+
+#[test]
+fn empty_text_collapse_is_opt_in_and_keeps_layout_constraints() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(840, 480, scale).unwrap();
+        let mut column = fixed(420., 0.);
+        column.size.height = auto();
+        column.flex_direction = FlexDirection::Column;
+        let parent = s.append(s.root(), column, Visual::Empty).unwrap();
+        s.append(parent, fixed(420., 128.), Visual::Empty).unwrap();
+        let h = s.append(parent, Style::default(), label("")).unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                line_height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let after = s.append(parent, fixed(1., 1.), label("")).unwrap();
+        s.set_empty_text_collapse(after, true).unwrap();
+        let check = |s: &mut Scene, height: f32| {
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_boxes(h).unwrap().unwrap().border_size,
+                [420., height]
+            );
+            assert_eq!(
+                s.layout_bounds(after).unwrap().unwrap(),
+                [0., 128. + height, 1., 1.]
+            );
+        };
+        check(&mut s, 20.);
+        s.set_empty_text_collapse(h, true).unwrap();
+        check(&mut s, 0.);
+        assert_eq!(s.text_metrics(h, None).unwrap().height, 20.);
+        for (value, height) in [
+            ("Private", 20.),
+            ("", 0.),
+            ("\n", 40.),
+            ("a\n\nb", 60.),
+            (" ", 20.),
+            ("", 0.),
+        ] {
+            s.apply(vec![Change::Visual(h, label(value))]).unwrap();
+            check(&mut s, height);
+        }
+        s.set_empty_text_collapse(h, false).unwrap();
+        check(&mut s, 20.);
+        s.set_empty_text_collapse(h, true).unwrap();
+        let mut style = Style::default();
+        style.margin.top = length(3.);
+        style.margin.bottom = length(5.);
+        style.padding.top = length(4.);
+        style.padding.bottom = length(6.);
+        style.border.bottom = length(1.);
+        for (min, height) in [(0., 11.), (18., 18.)] {
+            style.min_size.height = length(min);
+            s.apply(vec![Change::Layout(h, Box::new(style.clone()))])
+                .unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_boxes(h).unwrap().unwrap().border_size,
+                [420., height]
+            );
+            assert_eq!(s.layout_bounds(after).unwrap().unwrap()[1], 136. + height);
+        }
+    }
+}
+
+#[test]
+fn empty_text_collapse_preserves_editor_and_inline_prefix() {
+    let mut s = Scene::new(420, 240, 1.).unwrap();
+    let mut style = fixed(120., 0.);
+    style.size.height = auto();
+    style.align_self = Some(AlignSelf::START);
+    let h = s.append(s.root(), style.clone(), label("")).unwrap();
+    let editor = s.append(s.root(), style, label("")).unwrap();
+    s.text_field(editor, "Editor", "").unwrap();
+    s.set_inline_prefix(
+        h,
+        Some(Image::from_rgba8(1, 1, &[255; 4]).unwrap()),
+        [16., 16.],
+    )
+    .unwrap();
+    let size = |s: &Scene, h| s.layout_boxes(h).unwrap().unwrap().border_size;
+    s.render().unwrap();
+    let prefix = size(&s, h);
+    let field = size(&s, editor);
+    assert!(prefix[1] >= 16.);
+    s.set_empty_text_collapse(h, true).unwrap();
+    s.set_empty_text_collapse(editor, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(prefix, size(&s, h));
+    assert_eq!(field, size(&s, editor));
+    s.set_editor_placeholder(editor, Some("Hint".into()), Ink::Rgb(0))
+        .unwrap();
+    s.set_inline_prefix(h, None, [0.; 2]).unwrap();
+    s.render().unwrap();
+    assert_eq!(size(&s, h), [120., 0.]);
+    let hinted = size(&s, editor);
+    s.set_empty_text_collapse(editor, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(hinted, size(&s, editor));
+}

@@ -525,6 +525,7 @@ struct Node {
     typography: Option<std::rc::Rc<Shaping>>,
     text_shadows: Option<Box<[Shadow]>>,
     text_style: TextStyle,
+    collapse_empty_text: bool,
     runs: Vec<TextRun>,
     prefix: Option<Box<(PrefixSource, [f32; 2])>>,
     inline_flow: Option<Box<flow::Flow>>,
@@ -800,6 +801,7 @@ impl Node {
             typography: None,
             text_shadows: None,
             text_style: Default::default(),
+            collapse_empty_text: false,
             runs: Vec::new(),
             prefix: None,
             inline_flow: None,
@@ -2651,6 +2653,22 @@ impl Scene {
                                             l.depth.work(Handle(self.id, key), 1, 0);
                                         }
                                         stats.measurements += 1;
+                                        // Suppress only the intrinsic strut of a bare empty label.
+                                        // Taffy still resolves the box and all explicit constraints.
+                                        if n.collapse_empty_text
+                                            && matches!(&n.visual, Visual::Text(t, ..) if t.is_empty())
+                                            && !n.has_editor()
+                                            && n.prefix.is_none()
+                                            && n.flow.is_none()
+                                            && n.inline_flow.is_none()
+                                            && n.runs.is_empty()
+                                            && !self.formatting.lines.contains_key(&key)
+                                        {
+                                            return Size {
+                                                width: known.width.unwrap_or(0.),
+                                                height: known.height.unwrap_or(0.),
+                                            };
+                                        }
                                         #[cfg(feature = "text-input")]
                                         if let Some(e) = n.editor.as_ref()
                                             && let Some(columns) = e.columns

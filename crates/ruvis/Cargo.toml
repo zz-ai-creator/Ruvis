@@ -96,6 +96,7 @@ scroll-width = 1
 client-size = 1
 input-columns = 1
 reparent = 1
+empty-text-collapse = 1
 inline-prefix = 1
 inline-prefix-sources = 1
 paragraph-direction = 1

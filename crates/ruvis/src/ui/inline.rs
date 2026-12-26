@@ -55,7 +55,7 @@ pub(super) struct Formatting {
     fragments: HashSet<NodeId>,
     contents: HashSet<NodeId>,
     sizes: HashMap<NodeId, SizeContainment>,
-    lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
+    pub(super) lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
     bidi: HashMap<NodeId, InlineBidi>,
     directions: HashMap<NodeId, InlineDirection>,
     baselines: HashMap<NodeId, f32>,
