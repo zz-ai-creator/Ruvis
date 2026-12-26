@@ -4416,6 +4416,78 @@ impl Scene {
                     node.layer = None;
                 }
             }
+            // Keep the SVG viewport in local coordinates but rasterize its paths
+            // at the animated device phase. Filtering the snapped bitmap again
+            // softens both sides of diagonal strokes and holes.
+            #[cfg(feature = "svg")]
+            let n = &self.nodes[&cmd.node.1];
+            #[cfg(feature = "svg")]
+            if transformed
+                && n.world.is_translate()
+                && (n.world.tx.fract() != 0. || n.world.ty.fract() != 0.)
+                && let Visual::Picture(image) = &n.visual
+                && let Source::Vector(_, viewport, _) = image.0.as_ref()
+                && n.surface_base.is_none()
+                && n.image_background.is_none()
+                && n.image_box.is_none()
+                && n.decoration.border.is_none()
+                && n.border_colors.is_none()
+                && n.clip_radius == 0.
+                && n.fit != ImageFit::Cover
+                && std::iter::successors(Some(cmd.node.1), |id| self.layout.parent(*id)).any(|id| {
+                    let h = Handle(self.id, id);
+                    self.compositing_hints.contains(&h)
+                        && self.motions.active_transforms().any(|m| m == h)
+                })
+            {
+                #[cfg(not(windows))]
+                let Some(clip) = clip.intersection(cmd.bounds) else {
+                    continue;
+                };
+                let [l, t, r, b] = cmd.bounds.edges();
+                let mut layer = Pixmap::new(r.abs_diff(l), b.abs_diff(t)).ok_or(Error::Surface)?;
+                let [_, _, x2, y2] = local.edges();
+                let (w, h) = ((x2 - x) as f32, (y2 - y) as f32);
+                let natural = image.intrinsic_size();
+                let mut tr = n.fit.mapping(w, h, natural, self.scale, n.image_position);
+                if n.fit == ImageFit::Stretch
+                    && let Some(viewport) = viewport
+                {
+                    tr = viewport.mapping(natural, [w, h]);
+                }
+                primitives::images::draw_svg(
+                    image,
+                    tr.post_translate(
+                        (x - l) as f32 + n.world.tx + phase,
+                        (y - t) as f32 + n.world.ty,
+                    ),
+                    &mut layer,
+                );
+                let [left, top, right, bottom] = clip.edges();
+                for j in top..bottom {
+                    for i in left..right {
+                        if sample(i, j, false).is_none() {
+                            continue;
+                        }
+                        let c = layer.pixels()
+                            [(j - t) as usize * layer.width() as usize + (i - l) as usize]
+                            .demultiply();
+                        blend(
+                            &mut self.pixels[j as usize * stride + i as usize],
+                            Ink::Rgba(u32::from_be_bytes([
+                                c.red(),
+                                c.green(),
+                                c.blue(),
+                                c.alpha(),
+                            ])),
+                            self.accent,
+                            1.,
+                        );
+                    }
+                }
+                stats.painted += 1;
+                continue;
+            }
             let density = self.prepare_layer(cmd, local, transformed, focused, stats, true)?;
             stats.painted += 1;
             let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
