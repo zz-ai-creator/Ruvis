@@ -546,20 +546,12 @@ pub(super) fn source_over_a8(
 
 // A text layer rasterizes with the fractional device phase. Resolve the
 // border over its centerline-clipped fill in each texel before sampling.
-// Only the trailing texture edge interpolates with the preceding texel.
+// A standalone surface clamps its trailing sample to the nearest texel
+// center. The raster phase is independent of the outer quad coverage.
 fn translated_edge(fill: [u8; 4], rim: [u8; 4], stroke: f32, c: f32, trailing: bool) -> [u8; 4] {
-    let weights = |depth: f32| {
-        let outer = depth.min(1.);
-        let border = outer - (depth - stroke).clamp(0., 1.);
-        let face = (depth - stroke * 0.5).clamp(0., 1.) * (1. - border);
-        [face, border]
-    };
-    let [mut face, mut border] = weights(c);
-    if trailing {
-        let [f, b] = weights(c + 1.);
-        face = face * c + f * (1. - c);
-        border = border * c + b * (1. - c);
-    }
+    let depth = if trailing && c < 0.5 { c + 1. } else { c };
+    let border = depth.min(1.) - (depth - stroke).clamp(0., 1.);
+    let face = (depth - stroke * 0.5).clamp(0., 1.) * (1. - border);
     std::array::from_fn(|i| (face * f32::from(fill[i]) + border * f32::from(rim[i])).round() as u8)
 }
 
@@ -5285,6 +5277,32 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn translated_edge_samples_the_nearest_clamped_texel_before_quad_coverage() {
+        use super::translated_edge;
+        let white = [255; 4];
+        // At phase .4 the preceding texel straddles the inner border.
+        // At phase .6 the outer texel is nearer. A two-pixel rim covers
+        // the preceding texel entirely, even with a transparent fill.
+        for (phase, single, double) in [
+            (0.4, [153, 0, 92, 245], [255, 0, 0, 255]),
+            (0.5, [128, 0, 0, 128], [128, 0, 0, 128]),
+            (0.6, [153, 0, 10, 163], [153, 0, 0, 153]),
+            (0.8, [204, 0, 15, 219], [204, 0, 0, 204]),
+        ] {
+            let rim = [255, 0, 0, 255];
+            assert_eq!(
+                translated_edge([0, 0, 255, 255], rim, 1., phase, true),
+                single
+            );
+            assert_eq!(translated_edge([0; 4], rim, 2., phase, true), double);
+            assert_eq!(
+                translated_edge(white, rim, 0., phase, false),
+                [(255_f32 * phase).round() as u8; 4]
+            );
+        }
+    }
+
     #[test]
     fn span_shortcut_only_accepts_fully_covered_pixels() {
         use super::{GroupMask, Transform, coverage, distance_edges};

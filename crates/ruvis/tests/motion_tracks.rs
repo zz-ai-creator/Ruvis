@@ -1575,9 +1575,9 @@ fn phase_edges_follow_device_axis_and_require_promoted_text() {
                             [153, 102]
                         }
                     } else if dpr == 1. {
-                        [94, 62]
+                        [94, 76]
                     } else {
-                        [92, 77]
+                        [92, 102]
                     };
                     for (axis, value) in [first, last].into_iter().zip(expected) {
                         let actual = pixel(&s, axis as usize, (26. * dpr) as usize);
