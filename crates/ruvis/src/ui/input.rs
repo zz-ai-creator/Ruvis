@@ -2257,6 +2257,12 @@ impl Scene {
             }
             _ => {}
         }
+        // An unhandled key does not release an ordinary mouse press. Keep
+        // routing cancellation to keyboard defaults and the editor.
+        let keep_press = escape
+            && self.popup.is_empty()
+            && !self.focused().is_some_and(|h| self.editor_composing(h))
+            && self.ordinary_press();
         // Drag and scrollbar handlers may consume either edge before routing.
         match event {
             Input::Down(x, y) => {
@@ -2269,13 +2275,13 @@ impl Scene {
                 self.update_pointer(Some((x, y)));
                 self.input.pressed_node = None;
             }
-            Input::Cancel | Input::Blur | Input::Tab(_) => {
+            Input::Cancel | Input::Blur | Input::Tab(_) if !keep_press => {
                 self.input.preview_press = None;
                 self.input.pressed_node = None;
             }
             _ => {}
         }
-        if self.device_edge(event, now) || self.route_gesture(event, now) {
+        if self.device_edge(event, now) || (!keep_press && self.route_gesture(event, now)) {
             return None;
         }
         let keyboard = self.input.keyboard;
@@ -2296,7 +2302,7 @@ impl Scene {
             self.invalidate_control(self.focused());
         }
         self.record(Event::Input(event));
-        let action = self.route_input(event).filter(|&h| {
+        let action = self.route_input(event, keep_press).filter(|&h| {
             self.activatable(h)
                 && (matches!(event, Input::Up(..)) || !self.input.pointer_click.contains(&h))
         });
@@ -2411,7 +2417,7 @@ impl Scene {
     pub fn take_tab_exit(&mut self) -> Option<bool> {
         self.input.tab_exit.take()
     }
-    fn route_input(&mut self, event: Input) -> Option<Handle> {
+    fn route_input(&mut self, event: Input, keep_press: bool) -> Option<Handle> {
         if !self.popup.is_empty() {
             match event {
                 Input::Tab(_) if self.dismiss_on_tab() => {
@@ -2490,7 +2496,9 @@ impl Scene {
             }
             Input::Cancel => {
                 self.cancel_space();
-                self.capture_control(None);
+                if !keep_press {
+                    self.capture_control(None);
+                }
                 #[cfg(feature = "text-input")]
                 self.edit(Edit::Cancel);
             }

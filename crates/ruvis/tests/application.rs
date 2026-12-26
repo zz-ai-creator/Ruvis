@@ -4788,6 +4788,7 @@ fn style_press_is_independent_of_pointer_defaults() {
     for end in 0..6 {
         s.pointer_move(70, 10);
         assert!(s.preview_pointer(mouse, 0, Default::default()));
+        s.dispatch_escape();
         assert_eq!(s.style_pressed_node(), Some(icon));
         assert_eq!(s.pressed_node(), None);
         assert_eq!(s.focused(), Some(before));
@@ -4872,4 +4873,147 @@ fn style_press_is_independent_of_pointer_defaults() {
     assert_eq!(s.pressed_node(), Some(button));
     assert_eq!(s.dispatch(Input::Up(70, 10)), Some(button));
     assert_eq!(s.style_pressed_node(), None);
+}
+
+#[test]
+fn unconsumed_escape_preserves_an_ordinary_press() {
+    for button in [false, true] {
+        for mode in ["plain", "escape", "cancel", "blur"] {
+            let mut s = Scene::new(180, 110, 1.).unwrap();
+            let h = s
+                .append(s.root(), at(2., 2., 120., 42.), Visual::Empty)
+                .unwrap();
+            if button {
+                s.control(h, "Test", Role::Button).unwrap();
+            } else {
+                s.text_field(h, "Test", "abc").unwrap();
+            }
+            s.render().unwrap();
+            s.dispatch(Input::Down(12, 15));
+            assert_eq!(s.captured(), Some(h));
+            match mode {
+                "escape" => {
+                    let key = KeyInput {
+                        key: "Escape".into(),
+                        pressed: true,
+                        ..Default::default()
+                    };
+                    assert!(!s.route_physical_key(&key, Some("Escape")));
+                    s.dispatch_escape();
+                    s.route_physical_key(
+                        &KeyInput {
+                            pressed: false,
+                            ..key
+                        },
+                        Some("Escape"),
+                    );
+                }
+                "cancel" => {
+                    s.dispatch(Input::Cancel);
+                }
+                "blur" => {
+                    s.dispatch(Input::Blur);
+                }
+                _ => {}
+            }
+            let state = (
+                s.pressed_node() == Some(h),
+                s.captured() == Some(h),
+                s.focused() == Some(h),
+            );
+            let click = s.dispatch(Input::Up(12, 15)) == Some(h);
+            let kept = matches!(mode, "plain" | "escape");
+            assert_eq!(state, (kept, kept, mode != "blur"));
+            assert_eq!(click, kept);
+            assert_eq!(s.dispatch(Input::Up(12, 15)), None);
+        }
+    }
+}
+
+#[test]
+fn escape_does_not_create_clicks_or_preserve_drag_capture() {
+    for mode in [
+        "outside",
+        "drag",
+        "late_drag",
+        "selection",
+        "composition",
+        "cancel",
+        "blur",
+        "space",
+        "popup",
+    ] {
+        let mut s = Scene::new(180, 110, 1.).unwrap();
+        let root = s.root();
+        let base = s.append(root, at(140., 2., 30., 30.), panel()).unwrap();
+        s.control(base, "Open", Role::Button).unwrap();
+        let parent = if mode == "popup" {
+            s.modal_layer(base, Visual::Empty).unwrap()
+        } else {
+            root
+        };
+        let h = s.append(parent, at(2., 2., 120., 42.), panel()).unwrap();
+        if matches!(mode, "selection" | "composition") {
+            s.text_field(h, "Name", "abcdef").unwrap();
+        } else {
+            s.control(h, "Test", Role::Button).unwrap();
+        }
+        s.render().unwrap();
+        if mode == "space" {
+            s.dispatch(Input::Focus(h));
+            let mut key = KeyInput {
+                key: "Space".into(),
+                pressed: true,
+                ..Default::default()
+            };
+            assert_eq!(s.button_key(&key), Some(false));
+            s.dispatch_escape();
+            key.pressed = false;
+            assert_ne!(s.button_key(&key), Some(true));
+            assert_eq!(s.captured(), None);
+            key.key = "Enter".into();
+            key.pressed = true;
+            assert_eq!(s.button_key(&key), Some(true));
+            continue;
+        }
+        s.dispatch(Input::Down(12, 15));
+        assert_eq!(s.captured(), Some(h), "{mode}");
+        if matches!(mode, "drag" | "late_drag") {
+            s.on_gesture(h, |_, g| matches!(g, Gesture::Drag(..)))
+                .unwrap();
+            if mode == "drag" {
+                s.pointer_move(50, 15);
+            }
+        }
+        if mode == "selection" {
+            s.place_caret_at(90, 15, true);
+            assert!(!s.editor(h).unwrap().selected().is_empty());
+        }
+        if mode == "composition" {
+            s.edit(Edit::Preedit("ni".into(), None));
+            assert!(s.editor(h).unwrap().composing());
+        }
+        assert_eq!(s.dispatch_escape(), None);
+        match mode {
+            "outside" => {
+                assert_eq!(s.captured(), Some(h));
+                assert_eq!(s.dispatch(Input::Up(160, 15)), None);
+                continue;
+            }
+            "late_drag" => s.pointer_move(50, 15),
+            "cancel" => {
+                s.dispatch(Input::Cancel);
+            }
+            "blur" => {
+                s.dispatch(Input::Blur);
+            }
+            "popup" => assert_eq!(s.active_popup(), None),
+            "composition" => assert!(!s.editor(h).unwrap().composing()),
+            _ => {}
+        }
+        if mode != "late_drag" {
+            assert_eq!(s.captured(), None, "{mode}");
+        }
+        assert_eq!(s.dispatch(Input::Up(12, 15)), None, "{mode}");
+    }
 }

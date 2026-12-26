@@ -322,6 +322,29 @@ impl Scene {
         }
         false
     }
+    // Escape must still cancel an accepted gesture or a selection drag.
+    pub(super) fn ordinary_press(&self) -> bool {
+        if self.grid_drag.is_some()
+            || self.router.bar.is_some()
+            || self.devices.selection.anchor.is_some()
+        {
+            return false;
+        }
+        #[cfg(feature = "text-input")]
+        if self.router.resizing.is_some()
+            || self
+                .captured()
+                .and_then(|h| self.editor(h))
+                .is_some_and(|e| !e.selected().is_empty())
+        {
+            return false;
+        }
+        match self.router.press {
+            Some((h, _, _, None)) => self.captured() == Some(h) && self.pressed_node().is_some(),
+            None => self.captured().is_none() && self.input.preview_press.is_some(),
+            _ => false,
+        }
+    }
     pub(super) fn route_gesture(&mut self, event: Input, now: Instant) -> bool {
         if self.grid_drag.is_some() {
             match event {
