@@ -5246,3 +5246,127 @@ fn backdrop_press_can_leave_the_active_modal_unfocused() {
     assert_eq!(s.focused(), None);
     assert_eq!(s.active_popup(), None);
 }
+
+#[test]
+fn preedit_pointer_moves_display_selection_without_retargeting_commit() {
+    for multi in [false, true] {
+        for reverse in [false, true] {
+            for draft in ["e", "文😀"] {
+                let (mut s, h) = replacement_field(multi, "Blue");
+                let original = if reverse { [4, 3] } else { [3, 4] };
+                s.set_editor_selection(h, original[0], original[1]).unwrap();
+                s.edit(Edit::Preedit(draft.into(), None));
+                s.render().unwrap();
+                let end = 3 + draft.len();
+                s.dispatch(Input::Down(120, 15));
+                let e = s.editor(h).unwrap();
+                assert_eq!(e.preedit_offsets(), Some(([3, end], Some([end, end]))));
+                assert_eq!(e.selection_offsets(), original);
+                s.place_caret_at(2, 15, true);
+                let e = s.editor(h).unwrap();
+                assert_eq!(e.preedit_offsets(), Some(([3, end], Some([end, 0]))));
+                assert_eq!(e.text(), "Blue");
+                s.render().unwrap();
+                assert_eq!(s.dispatch(Input::Up(120, 15)), Some(h));
+                s.edit(Edit::Commit("e".into()));
+                let e = s.editor(h).unwrap();
+                assert_eq!(e.text(), "Blue");
+                assert_eq!(e.selection_offsets(), [4, 4]);
+                assert!(!e.composing());
+            }
+        }
+    }
+}
+
+#[test]
+fn preedit_pointer_update_replaces_display_cursor_and_preserves_history() {
+    for cancel in [false, true] {
+        let (mut s, h) = replacement_field(false, "A😀Z");
+        s.set_editor_selection(h, 5, 1).unwrap();
+        s.edit(Edit::Preedit("x".into(), Some((0, 1))));
+        s.place_caret(2, false);
+        s.place_caret(140, true);
+        assert_eq!(
+            s.editor(h).unwrap().preedit_offsets(),
+            Some(([1, 2], Some([0, 3])))
+        );
+        s.edit(Edit::Preedit("xyz".into(), Some((3, 1))));
+        assert_eq!(
+            s.editor(h).unwrap().preedit_offsets(),
+            Some(([1, 4], Some([4, 2])))
+        );
+        s.place_caret(140, false);
+        assert_eq!(
+            s.editor(h).unwrap().preedit_offsets(),
+            Some(([1, 4], Some([5, 5])))
+        );
+        if cancel {
+            assert!(s.cancel_composition_replacement());
+        } else {
+            s.edit(Edit::Commit("!".into()));
+        }
+        let output = if cancel { "AZ" } else { "A!Z" };
+        assert_eq!(s.editor(h).unwrap().text(), output);
+        s.edit(Edit::Undo);
+        assert_eq!(s.editor(h).unwrap().text(), "A😀Z");
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [5, 1]);
+        s.edit(Edit::Redo);
+        assert_eq!(s.editor(h).unwrap().text(), output);
+    }
+}
+
+#[test]
+fn preedit_pointer_inside_and_outside_preserves_insert_and_cancel_targets() {
+    for mode in ["commit", "cancel", "explicit", "blur", "update"] {
+        let (mut s, h) = replacement_field(false, "AZ");
+        s.set_editor_selection(h, 1, 1).unwrap();
+        s.edit(Edit::Preedit("abcdef".into(), None));
+        s.render().unwrap();
+        let mut inside = false;
+        for x in 2..120 {
+            s.place_caret_at(x, 15, false);
+            let (span, selection) = s.editor(h).unwrap().preedit_offsets().unwrap();
+            assert_eq!(span, [1, 7]);
+            if selection == Some([4, 4]) {
+                inside = true;
+                break;
+            }
+        }
+        assert!(inside);
+        s.place_caret_at(2, 15, true);
+        s.render().unwrap();
+        assert_eq!(
+            s.editor(h).unwrap().preedit_offsets(),
+            Some(([1, 7], Some([4, 0])))
+        );
+        match mode {
+            "commit" => {
+                s.edit(Edit::Commit("b".into()));
+            }
+            "cancel" => {
+                s.edit(Edit::Cancel);
+            }
+            "explicit" => {
+                s.cancel_composition_replacement();
+            }
+            "blur" => {
+                s.dispatch(Input::Blur);
+            }
+            _ => {
+                s.edit(Edit::Preedit("q".into(), None));
+                assert_eq!(s.editor(h).unwrap().preedit_offsets(), Some(([1, 2], None)));
+                s.edit(Edit::Preedit(String::new(), None));
+                s.edit(Edit::Commit("b".into()));
+            }
+        }
+        let e = s.editor(h).unwrap();
+        assert_eq!(e.preedit_offsets(), None);
+        if matches!(mode, "commit" | "update") {
+            assert_eq!(e.text(), "AbZ");
+            assert_eq!(e.selection_offsets(), [2, 2]);
+        } else {
+            assert_eq!(e.text(), "AZ");
+            assert_eq!(e.selection_offsets(), [1, 1]);
+        }
+    }
+}

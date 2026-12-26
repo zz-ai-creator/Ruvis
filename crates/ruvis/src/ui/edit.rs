@@ -176,6 +176,13 @@ enum ImeVeto {
     Suppressed,
     AwaitCommit,
 }
+struct PreeditState {
+    text: String,
+    cursor: Option<(usize, usize)>,
+    // Display coordinates can extend beyond the IME span. The committed
+    // State keeps the directed replacement range for commit and undo.
+    pointer: Option<[usize; 2]>,
+}
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
@@ -220,7 +227,7 @@ pub struct Editor {
     redo: Vec<Shared<State>>,
     controlled: bool,
     pending: Option<Box<Checkpoint>>,
-    composition: Option<(String, Option<(usize, usize)>)>,
+    composition: Option<PreeditState>,
     pub(super) scroll: f32,
     pub(super) caret: [i32; 3],
 }
@@ -270,7 +277,7 @@ impl Editor {
         });
         #[cfg(not(feature = "large-editor"))]
         let range = 0..text.len();
-        if let Some((v, _)) = &self.composition {
+        if let Some(PreeditState { text: v, .. }) = &self.composition {
             let mut result = String::from(&text[range.start..focus.start]);
             result.push_str(v);
             result.push_str(&text[focus.end..range.end]);
@@ -290,7 +297,7 @@ impl Editor {
             return offset;
         }
         let mut index = offset / MASK.len();
-        if let Some((pre, _)) = &self.composition {
+        if let Some(PreeditState { text: pre, .. }) = &self.composition {
             let range = self.state.range();
             let start = self.text()[..range.start].graphemes(true).count();
             let end = start + pre.graphemes(true).count();
@@ -446,17 +453,22 @@ impl Editor {
     }
     /// Return the half-open preedit range and optional directed IME cursor.
     /// Both pairs are UTF-8 byte offsets from the start of [Self::display_text].
-    /// A missing or invalid cursor stays absent. Protected editors and editors
+    /// Pointer placement overrides the cursor and may extend outside the span.
+    /// Otherwise a missing or invalid cursor stays absent. Protected editors and editors
     /// without a composition return `None`.
     pub fn preedit_offsets(&self) -> Option<([usize; 2], Option<[usize; 2]>)> {
         if self.password {
             return None;
         }
-        let (text, cursor) = self.composition.as_ref()?;
+        let PreeditState {
+            text,
+            cursor,
+            pointer,
+        } = self.composition.as_ref()?;
         let start = self.state.range().start;
         Some((
             [start, start + text.len()],
-            cursor.map(|(a, b)| [start + a, start + b]),
+            pointer.or_else(|| cursor.map(|(a, b)| [start + a, start + b])),
         ))
     }
     /// Display-safe text including any active composition.
@@ -468,7 +480,7 @@ impl Editor {
         if self.password {
             let count = self.text().graphemes(true).count();
             let visible = match &self.composition {
-                Some((pre, _)) => {
+                Some(PreeditState { text: pre, .. }) => {
                     count - self.selected().graphemes(true).count() + pre.graphemes(true).count()
                 }
                 None => count,
@@ -476,7 +488,7 @@ impl Editor {
             return MASK.repeat(visible);
         }
         let mut s = self.text().to_owned();
-        if let Some((v, _)) = &self.composition {
+        if let Some(PreeditState { text: v, .. }) = &self.composition {
             s.replace_range(self.state.range(), v)
         }
         s
@@ -485,7 +497,10 @@ impl Editor {
         let range = self.state.range();
         if self.password {
             let start = masked_len(&self.text()[..range.start]);
-            if let Some((pre, cursor)) = &self.composition {
+            if let Some(PreeditState {
+                text: pre, cursor, ..
+            }) = &self.composition
+            {
                 let (a, b) = cursor.unwrap_or_default();
                 let a = start + masked_len(&pre[..a]);
                 let b = start + masked_len(&pre[..b]);
@@ -503,7 +518,19 @@ impl Editor {
             };
             return (Some(pos), start..end, 0..0);
         }
-        if let Some((v, c)) = &self.composition {
+        if let Some(PreeditState {
+            text: v,
+            cursor: c,
+            pointer,
+        }) = &self.composition
+        {
+            if let Some([anchor, caret]) = *pointer {
+                return (
+                    Some(caret),
+                    anchor.min(caret)..anchor.max(caret),
+                    range.start..range.start + v.len(),
+                );
+            }
             let start = range.start;
             let (a, b) = c.unwrap_or_default();
             (
@@ -516,6 +543,18 @@ impl Editor {
         }
     }
     pub(super) fn place(&mut self, i: usize, extend: bool) {
+        if let Some((span, cursor)) = self.preedit_offsets() {
+            let anchor = if extend && !self.no_selection {
+                cursor.map_or(span[1], |pair| pair[0])
+            } else {
+                i
+            };
+            // Both hit-test paths supply display offsets from the shaped text.
+            if let Some(pre) = self.composition.as_mut() {
+                pre.pointer = Some([anchor, i]);
+            }
+            return;
+        }
         if self.composition.take().is_some() {
             self.stops.clear();
         }
@@ -670,7 +709,11 @@ impl Editor {
             Cancel => {}
             Preedit(v, c) if !v.is_empty() && clean(&v) == v => {
                 let cursor = c.filter(|(a, b)| v.is_char_boundary(*a) && v.is_char_boundary(*b));
-                self.composition = Some((v, cursor));
+                self.composition = Some(PreeditState {
+                    text: v,
+                    cursor,
+                    pointer: None,
+                });
             }
             Preedit(..) => {}
             Type(v) | Commit(v) | Paste(v) => {
@@ -1428,10 +1471,10 @@ impl Scene {
         }
         let [left, _, right, _] = e.padding(self.scale);
         let (size, weight) = e.font();
-        let mask = e.is_password().then(|| e.display());
+        let display = (e.is_password() || e.composing()).then(|| e.display());
         let buf = self.fonts.styled_runs(
             &n.typography,
-            mask.as_deref().unwrap_or_else(|| e.text()),
+            display.as_deref().unwrap_or_else(|| e.text()),
             size * self.scale,
             weight,
             &TextStyle {
