@@ -84,6 +84,7 @@ tab-origin-before = 1
 tab-origin-end = 1
 disabled-blur = 1
 composing-key-preview = 1
+preedit-offsets = 1
 scroll-navigation = 1
 scroll-width = 1
 client-size = 1

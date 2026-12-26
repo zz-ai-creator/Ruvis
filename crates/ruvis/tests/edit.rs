@@ -147,6 +147,71 @@ fn movement_and_deletion_use_clusters() {
     assert_eq!(e.text(), "C");
 }
 #[test]
+fn preedit_offsets_are_absolute_directed_and_preserve_the_committed_selection() {
+    let mut e = Editor::new("😀ab!");
+    e.apply(Left(false));
+    e.apply(Left(true));
+    e.apply(Left(true));
+    assert_eq!(e.selection_offsets(), [6, 4]);
+    assert_eq!(e.preedit_offsets(), None);
+    e.apply(Preedit("候😀x".into(), Some((7, 3))));
+    assert_eq!(e.display_text(), "😀候😀x!");
+    assert_eq!(e.preedit_offsets(), Some(([4, 12], Some([11, 7]))));
+    e.apply(Preedit("你".into(), Some((3, 3))));
+    assert_eq!(e.preedit_offsets(), Some(([4, 7], Some([7, 7]))));
+    e.apply(Preedit("你".into(), Some((1, 3))));
+    assert_eq!(e.preedit_offsets(), Some(([4, 7], None)));
+    e.apply(Preedit("ni".into(), None));
+    assert_eq!(e.preedit_offsets(), Some(([4, 6], None)));
+    assert_eq!(e.selection_offsets(), [6, 4]);
+    e.apply(Cancel);
+    assert_eq!(e.preedit_offsets(), None);
+    assert_eq!(e.text(), "😀ab!");
+}
+
+#[test]
+fn preedit_offsets_show_previous_range_to_preview_and_hide_protected_text() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut s = Scene::new(180, 64, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: length(160.),
+                    height: length(40.),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    s.text_field(h, "Field", "A").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    s.on_edit_preview(move |scene, target, _| {
+        log.borrow_mut()
+            .push(scene.editor(target).unwrap().preedit_offsets());
+        false
+    });
+    s.edit(Preedit("abc".into(), None));
+    s.edit(Preedit("你好".into(), Some((0, 3))));
+    s.edit(Commit("你".into()));
+    assert_eq!(
+        &*seen.borrow(),
+        &[None, Some(([1, 4], None)), Some(([1, 7], Some([1, 4])))]
+    );
+    assert_eq!(s.editor(h).unwrap().preedit_offsets(), None);
+    s.set_password(h, true).unwrap();
+    s.edit(Preedit("秘密".into(), Some((0, 6))));
+    let e = s.editor(h).unwrap();
+    assert!(e.composing());
+    assert_eq!(e.preedit_offsets(), None);
+}
+
+#[test]
 fn field_render_scroll_focus_and_disposal() {
     let mut s = Scene::new(320, 90, 1.).unwrap();
     let h = s

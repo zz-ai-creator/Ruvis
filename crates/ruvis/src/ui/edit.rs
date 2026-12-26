@@ -436,6 +436,21 @@ impl Editor {
     pub fn composing(&self) -> bool {
         self.composition.is_some()
     }
+    /// Return the half-open preedit range and optional directed IME cursor.
+    /// Both pairs are UTF-8 byte offsets from the start of [Self::display_text].
+    /// A missing or invalid cursor stays absent. Protected editors and editors
+    /// without a composition return `None`.
+    pub fn preedit_offsets(&self) -> Option<([usize; 2], Option<[usize; 2]>)> {
+        if self.password {
+            return None;
+        }
+        let (text, cursor) = self.composition.as_ref()?;
+        let start = self.state.range().start;
+        Some((
+            [start, start + text.len()],
+            cursor.map(|(a, b)| [start + a, start + b]),
+        ))
+    }
     /// Display-safe text including any active composition.
     pub fn display_text(&self) -> String {
         self.display()
