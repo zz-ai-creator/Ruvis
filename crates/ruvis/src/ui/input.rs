@@ -513,7 +513,10 @@ impl Scene {
             }
             self.input.backdrops.remove(&h);
         }
-        if !matches!(role, Role::RowHeader(_) | Role::ColumnHeader(_)) {
+        if !matches!(
+            role,
+            Role::RowHeader(_) | Role::ColumnHeader(_) | Role::GridColumnHeader(_)
+        ) {
             self.input.aria_sort.remove(&h);
         }
         if role != Role::EditableComboBox {
@@ -1020,7 +1023,10 @@ impl Scene {
             Some(v) => {
                 if !matches!(
                     self.input.controls.get(&h),
-                    Some((_, Role::RowHeader(_) | Role::ColumnHeader(_)))
+                    Some((
+                        _,
+                        Role::RowHeader(_) | Role::ColumnHeader(_) | Role::GridColumnHeader(_)
+                    ))
                 ) {
                     return Err(Error::Invalid);
                 }

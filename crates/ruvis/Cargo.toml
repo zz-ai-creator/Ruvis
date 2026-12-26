@@ -51,6 +51,7 @@ intersection-geometry = 1
 element-blur = 1
 aria-busy = 1
 aria-sort = 1
+grid-aria-sort = 1
 toolbar = 1
 list-box = 1
 active-descendant = 1

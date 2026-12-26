@@ -187,6 +187,7 @@ fn header_sort_distinguishes_absence_and_clears_on_role_change() {
     for role in [
         Role::ColumnHeader(cell.clone()),
         Role::RowHeader(cell.clone()),
+        Role::GridColumnHeader(cell.range),
     ] {
         scene.control(h, "Name", role.clone()).unwrap();
         scene.render().unwrap();
@@ -219,6 +220,8 @@ fn header_sort_distinguishes_absence_and_clears_on_role_change() {
             assert_eq!(scene.focused(), None);
         }
         scene.set_aria_sort(h, Some(AriaSort::Other)).unwrap();
+        scene.control(h, "Renamed", role.clone()).unwrap();
+        assert_eq!(scene.aria_sort(h), Some(AriaSort::Other));
         scene.control(h, "", Role::Cell(cell.clone())).unwrap();
         assert_eq!(scene.aria_sort(h), None);
         assert!(scene.set_aria_sort(h, Some(AriaSort::None)).is_err());
