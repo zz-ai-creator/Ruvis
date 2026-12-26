@@ -4755,3 +4755,121 @@ fn extra_hover_unrelated_sibling_disabled_later() {
     s.set_pointer_events(other, false).unwrap();
     assert_eq!(s.retained_hovered_node(), Some(base));
 }
+
+#[test]
+fn style_press_is_independent_of_pointer_defaults() {
+    use PointerPhase::*;
+    let mut s = Scene::new(200, 80, 1.).unwrap();
+    let before = s.append(s.root(), at(0., 0., 50., 40.), panel()).unwrap();
+    let button = s.append(s.root(), at(60., 0., 60., 40.), panel()).unwrap();
+    let icon = s.append(button, at(0., 0., 20., 20.), panel()).unwrap();
+    s.control(before, "Before", Role::Button).unwrap();
+    s.control(button, "Action", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    let mouse = Contact {
+        id: 1,
+        device: PointerDevice::Mouse,
+        phase: Start,
+        position: [70., 10.],
+        pressure: None,
+        tilt: None,
+    };
+    s.on_raw_input(|_, ev| RawReply {
+        prevent_default: matches!(
+            ev,
+            RawInput::Pointer {
+                contact: Contact { phase: Start, .. },
+                ..
+            }
+        ),
+        capture: None,
+    });
+    for end in 0..6 {
+        s.pointer_move(70, 10);
+        assert!(s.preview_pointer(mouse, 0, Default::default()));
+        assert_eq!(s.style_pressed_node(), Some(icon));
+        assert_eq!(s.pressed_node(), None);
+        assert_eq!(s.focused(), Some(before));
+        assert_eq!(s.captured(), None);
+        assert_eq!(s.pointer_capture(1), None);
+        assert!(!s.control_state(button).unwrap().pressed);
+        s.pointer_move(10, 10);
+        s.pointer_leave();
+        s.render().unwrap();
+        assert_eq!(s.style_pressed_node(), Some(icon));
+        match end {
+            0 => {
+                for phase in [Start, End] {
+                    s.preview_pointer(Contact { phase, ..mouse }, 2, Default::default());
+                    assert_eq!(s.style_pressed_node(), Some(icon));
+                }
+                for phase in [Start, End] {
+                    for id in [2, 3] {
+                        s.preview_pointer(
+                            Contact {
+                                phase,
+                                id,
+                                device: PointerDevice::Touch,
+                                ..mouse
+                            },
+                            0,
+                            Default::default(),
+                        );
+                        assert_eq!(s.style_pressed_node(), Some(icon));
+                    }
+                }
+                s.preview_pointer(mouse, 2, Default::default());
+                s.preview_pointer(
+                    Contact {
+                        phase: End,
+                        ..mouse
+                    },
+                    0,
+                    Default::default(),
+                );
+                assert_eq!(s.style_pressed_node(), None);
+                assert_eq!(s.dispatch(Input::Up(70, 10)), None);
+            }
+            1 => {
+                s.preview_pointer(
+                    Contact {
+                        phase: Cancel,
+                        ..mouse
+                    },
+                    -1,
+                    Default::default(),
+                );
+            }
+            2 => {
+                s.dispatch(Input::Cancel);
+            }
+            3 => {
+                s.cancel_raw_pointers();
+            }
+            4 => {
+                s.dispatch(Input::Blur);
+            }
+            _ => {
+                s.remove(icon).unwrap();
+                s.render().unwrap();
+            }
+        }
+        assert_eq!(s.style_pressed_node(), None);
+        s.cancel_raw_pointers();
+        if s.focused() != Some(before) {
+            s.focus_preserving_modality(before).unwrap();
+        }
+    }
+    assert!(s.preview_pointer(mouse, 2, Default::default()));
+    assert_eq!(s.style_pressed_node(), None);
+    assert!(s.preview_pointer(mouse, 0, Default::default()));
+    assert_eq!(s.style_pressed_node(), Some(button));
+    s.clear_raw_input();
+    assert_eq!(s.style_pressed_node(), None);
+    s.dispatch(Input::Down(70, 10));
+    assert_eq!(s.style_pressed_node(), Some(button));
+    assert_eq!(s.pressed_node(), Some(button));
+    assert_eq!(s.dispatch(Input::Up(70, 10)), Some(button));
+    assert_eq!(s.style_pressed_node(), None);
+}

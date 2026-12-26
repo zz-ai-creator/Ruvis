@@ -348,6 +348,24 @@ impl Scene {
             is_primary,
             modifiers,
         });
+        if contact.device == PointerDevice::Mouse {
+            match contact.phase {
+                PointerPhase::Start if button == 0 => {
+                    self.input.preview_press =
+                        hit.filter(|_| reply.prevent_default).map(|h| (id, h));
+                }
+                PointerPhase::End | PointerPhase::Cancel
+                    if buttons & 1 == 0
+                        && self
+                            .input
+                            .preview_press
+                            .is_some_and(|(owner, _)| owner == id) =>
+                {
+                    self.input.preview_press = None;
+                }
+                _ => {}
+            }
+        }
         if matches!(contact.phase, PointerPhase::End | PointerPhase::Cancel) && buttons == 0 {
             let _ = self.set_pointer_capture(id, None);
             self.preview.active.remove(&id);

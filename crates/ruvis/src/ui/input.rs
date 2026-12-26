@@ -324,6 +324,7 @@ pub(super) struct Interaction {
     pub(super) native_hover: Option<Handle>,
     pub(super) native_controls: std::collections::HashSet<Handle>,
     pressed_node: Option<Handle>,
+    pub(super) preview_press: Option<(u64, Handle)>,
     keyboard: bool,
     activation: ActivationModifiers,
     modality: Option<InputModality>,
@@ -1868,6 +1869,9 @@ impl Scene {
     }
     pub(super) fn forget(&mut self, h: Handle) {
         self.input.reset_hover();
+        if self.input.preview_press.is_some_and(|(_, node)| node == h) {
+            self.input.preview_press = None;
+        }
         if self.input.pressed_node == Some(h) {
             self.input.pressed_node = None;
         }
@@ -1942,6 +1946,10 @@ impl Scene {
         self.sync_native_hover();
         self.reconcile_devices();
         self.input.pressed_node = self.pressed_node();
+        self.input.preview_press = self
+            .input
+            .preview_press
+            .filter(|&(_, h)| self.press_visible(h));
         if self.captured().is_some_and(|h| {
             !self.activatable(h) || (self.scroll_navigation && self.nodes[&h.1].draw.is_none())
         }) {
@@ -2085,9 +2093,19 @@ impl Scene {
     }
     /// Original box under the primary press, independent of hover and capture.
     pub fn pressed_node(&self) -> Option<Handle> {
+        self.input.pressed_node.filter(|&h| self.press_visible(h))
+    }
+    fn press_visible(&self, h: Handle) -> bool {
+        self.input_scope(h) && !self.hidden(h) && self.nodes[&h.1].draw.is_some()
+    }
+    /// Style-only press, including a primary mouse down whose default was prevented.
+    /// Never use this projection for activation, focus or pointer capture.
+    pub fn style_pressed_node(&self) -> Option<Handle> {
         self.input
-            .pressed_node
-            .filter(|&h| self.input_scope(h) && !self.hidden(h) && self.nodes[&h.1].draw.is_some())
+            .preview_press
+            .map(|(_, h)| h)
+            .filter(|&h| self.press_visible(h))
+            .or_else(|| self.pressed_node())
     }
     /// Clear hover without releasing capture.
     pub fn pointer_leave(&mut self) {
@@ -2251,7 +2269,10 @@ impl Scene {
                 self.update_pointer(Some((x, y)));
                 self.input.pressed_node = None;
             }
-            Input::Cancel | Input::Blur | Input::Tab(_) => self.input.pressed_node = None,
+            Input::Cancel | Input::Blur | Input::Tab(_) => {
+                self.input.preview_press = None;
+                self.input.pressed_node = None;
+            }
             _ => {}
         }
         if self.device_edge(event, now) || self.route_gesture(event, now) {
