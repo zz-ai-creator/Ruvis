@@ -88,6 +88,7 @@ client-size = 1
 input-columns = 1
 reparent = 1
 inline-prefix = 1
+inline-prefix-sources = 1
 paragraph-direction = 1
 fixed-table = 1
 fixed-table-widths = 1

@@ -4,18 +4,24 @@ use std::{collections::VecDeque, rc::Rc};
 use tiny_skia::{self as sk, Transform};
 pub(super) fn draw_prefix(
     layer: &mut Pixmap,
-    image: &Image,
+    source: &PrefixSource,
     [w, h]: [f32; 2],
     scale: f32,
     left: f32,
     top: f32,
 ) {
+    let mut paint = sk::PixmapPaint::default();
+    let image = match source {
+        PrefixSource::Single(image) => image,
+        PrefixSource::Density(images) => {
+            paint.quality = sk::FilterQuality::Bilinear;
+            &images[usize::from(scale > 1.)]
+        }
+    };
     let [iw, ih] = image.intrinsic_size();
     let tr = Transform::from_scale(w * scale / iw, h * scale / ih).post_translate(left, top);
     match image.0.as_ref() {
-        Source::Bitmap(data) => {
-            layer.draw_pixmap(0, 0, data.as_ref(), &sk::PixmapPaint::default(), tr, None)
-        }
+        Source::Bitmap(data) => layer.draw_pixmap(0, 0, data.as_ref(), &paint, tr, None),
         #[cfg(feature = "svg")]
         Source::Vector(..) => primitives::images::draw_svg(image, tr, layer),
     }

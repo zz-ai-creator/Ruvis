@@ -45,6 +45,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | gpu-effects | 1 | `Scene::set_gpu_effects` | [Native GPU effects](gpu-effects.md) |
 | gpu-startup | 1 | `set_multiscale_blur`, `AngleRenderer::prewarm`, `trim_effects` | [Startup and recovery](gpu-start.md) |
 | top-layer | 1 | `set_top_layer`, `top_layers` | [Layer effects](effects.md) |
+| inline-prefix-sources | 1 | `set_inline_prefix_sources` | [Density-aware prefix images](inline.md#text-with-a-leading-image) |
 | inline-prefix | 1 | `set_inline_prefix` | [Text with a leading image](inline.md#text-with-a-leading-image) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [Horizontal lines and baselines](inline.md) |
 | display-contents | 1 | `set_display_contents` | [Box tree projection](inline.md) |

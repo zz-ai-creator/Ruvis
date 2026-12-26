@@ -3379,6 +3379,61 @@ fn inline_prefix_wraps_and_clears_without_new_boxes() {
     }
 }
 #[test]
+fn inline_prefix_density_resamples_after_resize_and_keeps_legacy_pixels() {
+    let mut s = Scene::new(96, 96, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            at(0., 0., 40., 36.),
+            Visual::Text("a".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    let a = Image::from_rgba8(2, 1, &[0, 0, 0, 255, 255, 0, 0, 255]).unwrap();
+    let b = Image::from_rgba8(
+        4,
+        1,
+        &[0, 0, 0, 255, 0, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255],
+    )
+    .unwrap();
+    let pair = [a.clone(), b];
+    s.set_inline_prefix(h, Some(a.clone()), [4., 4.]).unwrap();
+    s.render().unwrap();
+    let original = s.pixels().to_vec();
+    assert_eq!(&original[..4], &[0, 0, 0xff0000, 0xff0000]);
+    s.set_inline_prefix_sources(h, Some(pair.clone()), [4., 4.])
+        .unwrap();
+    for scale in [1., 1.5, 2., 1.] {
+        s.resize(96, 96, scale).unwrap();
+        s.render().unwrap();
+        let mid = (2. * scale) as usize;
+        let row = &s.pixels()[..2 * mid];
+        let color = if scale > 1. { 0x00ff00 } else { 0xff0000 };
+        assert_eq!(row[0], 0);
+        assert_eq!(row[2 * mid - 1], color);
+        assert!(
+            row[mid - 1] > 0 && row[mid - 1] < row[mid] && row[mid] < color,
+            "{row:x?}"
+        );
+        if scale != 1.5 {
+            let shift = if scale > 1. { 8 } else { 16 };
+            assert!((row[mid - 1] >> shift).abs_diff(64) <= 1);
+            assert!((row[mid] >> shift).abs_diff(191) <= 1);
+        }
+    }
+    s.set_inline_prefix(h, Some(a), [4., 4.]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels(), original);
+    s.set_inline_prefix_sources(h, Some(pair), [64., 8.])
+        .unwrap();
+    s.render().unwrap();
+    assert_ne!(s.pixels()[39], 0xffffff);
+    assert_eq!(s.pixels()[40], 0xffffff);
+    s.set_inline_prefix_sources(h, None, [0.; 2]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[39], 0xffffff);
+}
+
+#[test]
 fn inline_prefix_normal_keeps_long_first_word_whole() {
     let mut s = Scene::new(120, 120, 1.).unwrap();
     let h = s

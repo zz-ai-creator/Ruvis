@@ -479,6 +479,12 @@ pub struct LayoutBoxes {
     pub device_content_size: [u32; 2],
 }
 
+#[derive(PartialEq)]
+enum PrefixSource {
+    Single(Image),
+    Density([Image; 2]),
+}
+
 struct Node {
     grid_box: Option<Box<grid::GridBox>>,
     pointer_excluded: bool,
@@ -520,7 +526,7 @@ struct Node {
     text_shadows: Option<Box<[Shadow]>>,
     text_style: TextStyle,
     runs: Vec<TextRun>,
-    prefix: Option<Box<(Image, [f32; 2])>>,
+    prefix: Option<Box<(PrefixSource, [f32; 2])>>,
     inline_flow: Option<Box<flow::Flow>>,
     flow: Option<Box<flow::Flow>>,
     shadows: Vec<Shadow>,

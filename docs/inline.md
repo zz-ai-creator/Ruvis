@@ -47,6 +47,13 @@ moves it below the image when needed. Explicit paragraph rules take precedence.
 The leaf clips overflow. The prefix shares the label's hit target and accessibility
 node and adds no characters to the source string.
 
+For a density pair, call
+`set_inline_prefix_sources(label, Some([one, two]), [width, height])`.
+Rendering uses the first image through scale 1 and the second above scale 1.
+A scale change through `Scene::resize` refreshes the choice without a new
+binding. Both sources share the same logical size. Bitmap pairs use bilinear
+filtering. The single-image setter keeps nearest-neighbor sampling.
+
 Call `set_inline_prefix(label, None, [0., 0.])` when the image should disappear,
 including when the host suppresses a fallback for empty text. Replacing the text
 with a different visual kind clears the prefix. Text updates alone retain the image.

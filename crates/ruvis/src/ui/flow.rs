@@ -438,6 +438,27 @@ impl Scene {
         image: Option<Image>,
         size: [f32; 2],
     ) -> Result<(), Error> {
+        self.set_prefix(h, image.map(PrefixSource::Single), size)
+    }
+
+    /// Set 1x and 2x prefix images in a single logical box. At paint time
+    /// scales above 1 use the second image. Bitmaps use bilinear filtering.
+    /// Passing None clears either kind of prefix.
+    pub fn set_inline_prefix_sources(
+        &mut self,
+        h: Handle,
+        images: Option<[Image; 2]>,
+        size: [f32; 2],
+    ) -> Result<(), Error> {
+        self.set_prefix(h, images.map(PrefixSource::Density), size)
+    }
+
+    fn set_prefix(
+        &mut self,
+        h: Handle,
+        image: Option<PrefixSource>,
+        size: [f32; 2],
+    ) -> Result<(), Error> {
         self.check(h)?;
         let n = &self.nodes[&h.1];
         if image.is_some()
