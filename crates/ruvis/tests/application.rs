@@ -5370,3 +5370,93 @@ fn preedit_pointer_inside_and_outside_preserves_insert_and_cancel_targets() {
         }
     }
 }
+
+#[test]
+fn composing_key_decision_is_once_per_edge_and_separate_from_propagation() {
+    for mode in [
+        "prevent", "stop", "off", "rewrite", "redirect", "release", "arrow", "explicit", "legacy",
+    ] {
+        let (mut s, h) = replacement_field(false, "Blue");
+        let other = s
+            .append(s.root(), at(2., 55., 150., 40.), Visual::Empty)
+            .unwrap();
+        s.text_field(other, "Other", "Z").unwrap();
+        s.render().unwrap();
+        s.set_editor_selection(h, 3, 4).unwrap();
+        let key = if mode == "arrow" {
+            "ArrowRight"
+        } else {
+            "Escape"
+        };
+        let edge = KeyInput {
+            key: key.into(),
+            pressed: mode != "release",
+            ..Default::default()
+        };
+        s.set_composing_key_preview(mode != "off");
+        let count = Rc::new(std::cell::Cell::new(0));
+        let events = count.clone();
+        s.on_raw_input(move |scene, raw| {
+            if let RawInput::Key { target, code, .. } = raw {
+                assert_eq!(*target, h);
+                assert_eq!(code.as_deref(), Some(key));
+                assert!(scene.editor(h).unwrap().composing());
+                events.set(events.get() + 1);
+            }
+            RawReply {
+                prevent_default: matches!(mode, "prevent" | "explicit" | "legacy"),
+                ..Default::default()
+            }
+        });
+        s.on_key(h, |_, _| {
+            panic!("ordinary handlers must not receive composing keys")
+        })
+        .unwrap();
+        assert_eq!(s.route_composing_key(&edge, Some(key)), None);
+        s.edit(Edit::Preedit("x".into(), None));
+        if mode == "rewrite" {
+            s.on_key_value_requests(|_, _| vec!["new".into()]);
+        }
+        if mode == "legacy" {
+            assert!(!s.route_physical_key(&edge, Some(key)));
+            assert!(s.editor(h).unwrap().composing());
+            assert_eq!(count.get(), 1);
+            continue;
+        }
+        let original = s.focused();
+        let prevented = s.route_composing_key(&edge, Some(key)).unwrap();
+        assert_eq!(prevented, matches!(mode, "prevent" | "explicit"));
+        assert_eq!(count.get(), usize::from(mode != "off"));
+        if mode == "redirect" {
+            s.dispatch(Input::Focus(other));
+            s.edit(Edit::Preedit("q".into(), None));
+        }
+        if !prevented
+            && edge.pressed
+            && key == "Escape"
+            && s.focused() == original
+            && s.editor(h).unwrap().composing()
+        {
+            s.edit(Edit::Cancel);
+        }
+        if mode == "redirect" {
+            assert!(s.editor(other).unwrap().composing());
+        }
+        assert_eq!(
+            s.editor(h).unwrap().composing(),
+            matches!(mode, "prevent" | "explicit" | "release" | "arrow"),
+            "{mode}"
+        );
+        if mode == "explicit" {
+            assert!(s.cancel_composition_replacement());
+        }
+        assert_eq!(
+            s.editor(h).unwrap().text(),
+            match mode {
+                "explicit" => "Blu",
+                "rewrite" => "new",
+                _ => "Blue",
+            }
+        );
+    }
+}

@@ -103,10 +103,26 @@ impl Scene {
         Ok(id)
     }
     /// Observe logical key edges received during IME preedit via [Self::on_raw_input].
-    /// Disabled by default. The preview reply is ignored and routing returns false.
+    /// Disabled by default. [Self::route_key] and [Self::route_physical_key] still return false.
     /// Hosts must leave these keys to the IME instead of running ordinary defaults.
     pub fn set_composing_key_preview(&mut self, enabled: bool) {
         self.preview.composing_keys = enabled;
+    }
+    /// Preview an IME-owned key once. Returns None outside composition.
+    /// Some reports only prevent_default, never propagation. In either Some
+    /// case do not route the key again or apply ordinary keyboard defaults.
+    /// Before canceling on an unprevented Escape, verify that the original
+    /// editor is still focused and composing after any explicit value writes.
+    pub fn route_composing_key(&mut self, event: &KeyInput, code: Option<&str>) -> Option<bool> {
+        let target = self.focused()?;
+        if !self.editor_composing(target) {
+            return None;
+        }
+        Some(
+            self.preview.composing_keys
+                && self.eligible(target)
+                && self.preview_key(target, event, code),
+        )
     }
     /// Offer an event to the focused target and its ancestors. Returns whether
     /// consumed. IME composition keeps ownership of its keys. The caller runs
@@ -120,10 +136,7 @@ impl Scene {
         if target != self.root() && !self.eligible(target) {
             return false;
         }
-        if self.editor_composing(target) {
-            if self.preview.composing_keys {
-                self.preview_key(target, event, code);
-            }
+        if self.route_composing_key(event, code).is_some() {
             return false;
         }
         // Input origin is observable during preview even when the default is canceled.

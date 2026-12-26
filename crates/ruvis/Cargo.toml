@@ -84,6 +84,7 @@ tab-origin = 1
 tab-origin-before = 1
 tab-origin-end = 1
 disabled-blur = 1
+composing-key-decision = 1
 composing-key-preview = 1
 composition-cancel-replacement = 1
 composition-start = 1

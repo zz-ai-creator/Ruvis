@@ -101,8 +101,6 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             .focused()
             .and_then(|h| self.scene.editor(h))
             .is_some_and(|e| e.composing());
-        #[cfg(not(feature = "text-input"))]
-        let composing = false;
         let m = self.modifiers;
         let shift = m.shift_key();
         let shortcut = if cfg!(target_os = "macos") {
@@ -130,6 +128,23 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 winit::keyboard::PhysicalKey::Code(c) => Some(std::format!("{c:?}")),
                 _ => None,
             };
+            #[cfg(feature = "text-input")]
+            if composing {
+                let target = self.scene.focused();
+                if self.scene.route_composing_key(&edge, code.as_deref()) == Some(false)
+                    && edge.pressed
+                    && edge.key == "Escape"
+                    && self.scene.focused() == target
+                    && target
+                        .and_then(|h| self.scene.editor(h))
+                        .is_some_and(|e| e.composing())
+                {
+                    self.edit(Edit::Cancel);
+                } else if edge.pressed && edge.key == "Escape" {
+                    self.window.as_ref().unwrap().request_redraw();
+                }
+                return;
+            }
             let handled = self.scene.route_physical_key(&edge, code.as_deref());
             if handled || before != self.scene.last_input_modality() {
                 self.window.as_ref().unwrap().request_redraw();
@@ -137,7 +152,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             if handled {
                 return;
             }
-            if !composing && let Some(activate) = self.scene.button_key(&edge) {
+            if let Some(activate) = self.scene.button_key(&edge) {
                 if activate {
                     self.route_native(Input::Activate);
                 }
@@ -147,9 +162,6 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         }
         #[cfg(feature = "text-input")]
         if composing {
-            if pressed && matches!(key, Key::Named(NamedKey::Escape)) {
-                self.edit(Edit::Cancel)
-            }
             return;
         }
         if !pressed {
