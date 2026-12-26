@@ -169,9 +169,17 @@ impl RowIndex {
         start..end
     }
 }
+#[derive(Default, PartialEq)]
+enum ImeVeto {
+    #[default]
+    None,
+    Suppressed,
+    AwaitCommit,
+}
 /// Editor value, selection, composition and bounded undo history.
 #[derive(Default)]
 pub struct Editor {
+    ime_veto: ImeVeto,
     #[cfg(feature = "large-editor")]
     pub(super) window: Option<Box<RowIndex>>,
     pub(super) painted: Range<usize>,
@@ -1191,10 +1199,43 @@ impl Scene {
                 .editor(h)
                 .is_some_and(|e| !e.blocks(&Edit::ClearSearch))
     }
+    fn composition_veto(&mut self, h: Handle, cmd: &Edit, blocked: bool) -> bool {
+        let e = self.nodes.get_mut(&h.1).unwrap().editor.as_mut().unwrap();
+        match cmd {
+            Edit::Cancel => e.ime_veto = ImeVeto::None,
+            Edit::Commit(_) => return std::mem::take(&mut e.ime_veto) != ImeVeto::None,
+            Edit::Preedit(text, _) if text.is_empty() => {
+                if e.ime_veto != ImeVeto::None {
+                    e.ime_veto = ImeVeto::AwaitCommit;
+                    return true;
+                }
+            }
+            Edit::Preedit(..) if e.ime_veto == ImeVeto::Suppressed => return true,
+            Edit::Preedit(..) if !blocked && !e.composing() => {
+                e.ime_veto = ImeVeto::None;
+                if let Some(mut hook) = self.preview.composition_start.take() {
+                    let veto = hook(self, h);
+                    self.preview.composition_start = Some(hook);
+                    if veto {
+                        self.nodes
+                            .get_mut(&h.1)
+                            .unwrap()
+                            .editor
+                            .as_mut()
+                            .unwrap()
+                            .ime_veto = ImeVeto::Suppressed;
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
     fn edit_at(&mut self, h: Handle, cmd: Edit, apply: impl FnOnce(&mut Editor, Edit)) -> bool {
         let blocked = self.editor(h).unwrap().blocks(&cmd);
-        let mut prevented = false;
-        if let Some(mut preview) = self.preview.before.take() {
+        let mut prevented = self.composition_veto(h, &cmd, blocked);
+        if !prevented && let Some(mut preview) = self.preview.before.take() {
             prevented = preview(self, h, &cmd) && !matches!(cmd, Edit::Preedit(..) | Edit::Cancel);
             self.preview.before = Some(preview);
         }

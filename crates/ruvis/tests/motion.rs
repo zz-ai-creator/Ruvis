@@ -763,3 +763,137 @@ fn fixed_label_soak() {
     }
     println!("final bytes {} peak {peak}", s.pixel_bytes());
 }
+
+#[test]
+fn composition_veto_suppresses_direct_following_commit_then_allows_typing() {
+    use ruvis::ui::{Edit, EditOutcome};
+    let mut s = Scene::new(160, 100, 1.).unwrap();
+    let h = viewport(&mut s);
+    s.text_field(h, "Field", "").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let starts = Rc::new(Cell::new(0));
+    let count = starts.clone();
+    s.on_composition_start(move |_, _| {
+        count.set(count.get() + 1);
+        true
+    });
+    s.on_edit_preview(|_, _, cmd| {
+        assert!(matches!(cmd, Edit::Type(_)));
+        false
+    });
+    s.on_edit_result(|_, _, cmd, result| match cmd {
+        Edit::Preedit(..) | Edit::Commit(_) => assert_eq!(result, EditOutcome::Prevented),
+        Edit::Type(_) => assert_eq!(result, EditOutcome::Changed),
+        _ => unreachable!(),
+    });
+    for cmd in [
+        Edit::Preedit("n".into(), None),
+        Edit::Preedit("ni".into(), None),
+        Edit::Commit("你".into()),
+    ] {
+        assert!(s.edit(cmd));
+        let e = s.editor(h).unwrap();
+        assert_eq!(e.preedit_offsets(), None);
+        assert_eq!(e.display_text(), "");
+        assert_eq!(e.selection_offsets(), [0, 0]);
+    }
+    assert_eq!(starts.get(), 1);
+    s.edit(Edit::Type("B".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "B");
+}
+
+#[test]
+fn composition_start_veto_survives_empty_preedit_until_commit() {
+    use ruvis::ui::{Edit, EditOutcome::*};
+    let mut s = Scene::new(160, 100, 1.).unwrap();
+    let h = viewport(&mut s);
+    s.text_field(h, "field", "").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    s.on_composition_start(move |scene, target| {
+        assert_eq!(target, h);
+        assert!(!scene.editor(h).unwrap().composing());
+        count.set(count.get() + 1);
+        count.get() == 1
+    });
+    let seen = Rc::new(Cell::new(0));
+    let preview = seen.clone();
+    let started = calls.clone();
+    s.on_edit_preview(move |_, _, cmd| {
+        if matches!(cmd,Edit::Preedit(s,_) if !s.is_empty()) {
+            assert_eq!(started.get(), 2);
+        }
+        preview.set(preview.get() + 1);
+        false
+    });
+    let outcomes = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = outcomes.clone();
+    s.on_edit_result(move |_, _, _, result| log.borrow_mut().push(result));
+    s.edit(Edit::Preedit(String::new(), None));
+    assert_eq!(calls.get(), 0);
+    for t in ["a", "ab", ""] {
+        s.edit(Edit::Preedit(t.into(), None));
+    }
+    s.edit(Edit::Commit("拒".into()));
+    assert_eq!(calls.get(), 1);
+    assert_eq!(seen.get(), 1);
+    assert_eq!(
+        outcomes.take(),
+        [Unchanged, Prevented, Prevented, Prevented, Prevented]
+    );
+    assert_eq!(s.editor(h).unwrap().text(), "");
+    for t in ["b", "bc"] {
+        s.edit(Edit::Preedit(t.into(), None));
+    }
+    assert!(s.editor(h).unwrap().composing());
+    s.edit(Edit::Commit("许".into()));
+    assert_eq!(calls.get(), 2);
+    assert_eq!(s.editor(h).unwrap().text(), "许");
+    s.on_composition_start(|_, _| true);
+    s.edit(Edit::Preedit("v".into(), None));
+    s.clear_composition_start();
+    s.edit(Edit::Commit("拒".into()));
+    s.edit(Edit::Commit("A".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "许A");
+    s.on_composition_start(|_, _| true);
+    s.edit(Edit::Preedit("v".into(), None));
+    s.blur_if_focused(h).unwrap();
+    s.dispatch(Input::Focus(h));
+    s.edit(Edit::Commit("B".into()));
+    assert_eq!(s.editor(h).unwrap().text(), "许AB");
+}
+
+#[test]
+fn composition_veto_restart_after_empty_and_cancel() {
+    use ruvis::ui::Edit;
+    let mut s = Scene::new(160, 100, 1.).unwrap();
+    let h = viewport(&mut s);
+    s.text_field(h, "field", "").unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(h));
+    let calls = Rc::new(Cell::new(0));
+    let seen = calls.clone();
+    s.on_composition_start(move |_, _| {
+        seen.set(seen.get() + 1);
+        seen.get() != 2
+    });
+    s.set_editor_read_only(h, true).unwrap();
+    s.edit(Edit::Preedit("blocked".into(), None));
+    s.set_editor_read_only(h, false).unwrap();
+    s.edit(Edit::Commit("D".into()));
+    assert_eq!(calls.get(), 0);
+    for v in ["v", "", "", "a"] {
+        s.edit(Edit::Preedit(v.into(), None));
+    }
+    assert_eq!(calls.get(), 2);
+    assert!(s.editor(h).unwrap().composing());
+    s.edit(Edit::Commit("A".into()));
+    s.edit(Edit::Preedit("v".into(), None));
+    s.edit(Edit::Cancel);
+    s.edit(Edit::Commit("B".into()));
+    assert_eq!(calls.get(), 3);
+    assert_eq!(s.editor(h).unwrap().text(), "DAB");
+}

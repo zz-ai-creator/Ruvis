@@ -78,6 +78,8 @@ pub(super) struct Preview {
     clipboard: Option<ClipboardHook>,
     clipboard_error: Option<ClipboardErrorHook>,
     #[cfg(feature = "text-input")]
+    pub(super) composition_start: Option<CompositionStart>,
+    #[cfg(feature = "text-input")]
     pub(super) before: Option<Before>,
     #[cfg(feature = "text-input")]
     pub(super) after: Option<After>,
@@ -370,11 +372,25 @@ pub enum EditOutcome {
     Changed,
 }
 #[cfg(feature = "text-input")]
+type CompositionStart = Box<dyn FnMut(&Scene, Handle) -> bool>;
+#[cfg(feature = "text-input")]
 type Before = Box<dyn FnMut(&Scene, Handle, &Edit) -> bool>;
 #[cfg(feature = "text-input")]
 type After = Box<dyn FnMut(&Scene, Handle, &Edit, EditOutcome)>;
 #[cfg(feature = "text-input")]
 impl Scene {
+    /// Preview the first nonempty preedit before the ordinary edit hook.
+    /// True suppresses the session through commit or cancellation. An empty
+    /// preedit before commit does not release a veto. A new nonempty preedit
+    /// after that empty marker starts a fresh session. Direct commits bypass
+    /// this hook. This affects editor state, not the platform candidate UI.
+    pub fn on_composition_start(&mut self, f: impl FnMut(&Scene, Handle) -> bool + 'static) {
+        self.preview.composition_start = Some(Box::new(f));
+    }
+    /// Remove the start hook without revoking a pending veto.
+    pub fn clear_composition_start(&mut self) {
+        self.preview.composition_start = None;
+    }
     /// Install a trusted host observer. True vetoes commands except preedit and cancellation.
     /// Treat edit payloads as sensitive, including paste and password input.
     pub fn on_edit_preview(&mut self, f: impl FnMut(&Scene, Handle, &Edit) -> bool + 'static) {

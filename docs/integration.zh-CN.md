@@ -28,6 +28,7 @@
 | selection-events | 1 | `on_selection_change`, `editor_selection`, `text_selection` | 快照只含有向 UTF-8 字节端点及组合状态。选区变更后、编辑结果回调前通知。折叠仍保留光标，清空普通选区或卸载编辑器发送 None。注册与首次挂载不重放。 |
 | clipboard-preview | 1 | `on_clipboard_preview`, `dispatch_clipboard` | 仅粘贴成功读取后提供文本。Cancel 消费动作，Write 将复制或剪切替换为单独写入，并取消粘贴。适配器失败返回 Err 并通知 on_clipboard_error。密码框禁止复制和剪切，只读框禁止剪切和粘贴，均在读写前检查。适用于可信菜单命令及桌面快捷键。直接调用 Edit 或 Clipboard 会绕过该钩子。 |
 | activation-preview | 1 | `on_activation_preview`, `clear_activation_preview` | 确认有效释放、键盘激活或显式点击后，回调返回 true 会阻止激活记录和业务回调。此前的按压和聚焦效果保留。修饰键从回调参数读取。 |
+| composition-start | 1 | `on_composition_start`, `clear_composition_start` | 首次非空、可编辑预编先于 edit-preview 触发。返回 true 跳过该轮预编和提交的 edit-preview，结果为 Prevented。空预编后仍拦截紧接的提交，再次非空则新起一轮。取消或失焦结束拦截。未预编的直接提交沿用原钩子。系统候选窗由平台控制。 |
 | edit-preview | 1 | `on_edit_preview`、`on_edit_result` | 受信宿主在 `Scene::edit` 前后接收通知。预编辑和取消不可阻止。Changed 对应受控模型协调前的已提交文字变化。不得记录密码和剪贴板载荷。阻止剪贴板访问须在按键阶段完成。 |
 | motion-events | 1 | `on_motion_event`、`clear_motion_event` | 安装时可在返回 ID 前同步通知。比较相邻样本还原跨过的迭代边界。After 表示阶段，可能重复。取消、完全替换和卸载分别报告时刻。 |
 | click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
