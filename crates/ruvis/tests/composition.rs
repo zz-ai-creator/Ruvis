@@ -3536,3 +3536,86 @@ fn viewport_size_alone_does_not_establish_a_clipped_backing() {
         assert!(lcd(&mut s));
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn promoted_siblings_respect_sparse_layer_boundaries() {
+    for (scale, gap) in [(1., 19.), (1.5, 71.), (1.75, 105.), (2., 143.)] {
+        let mut s = Scene::new(640, 640, scale).unwrap();
+        let branch = s
+            .append(s.root(), at(0., 0., 280., 90.), Visual::Empty)
+            .unwrap();
+        let host = s
+            .append(branch, at(0., 0., 240., 20.), Visual::Empty)
+            .unwrap();
+        s.set_positioned_paint(host, true).unwrap();
+        let icon = s.append(host, at(2., 2., 16., 16.), panel(0)).unwrap();
+        let lower = s
+            .append(branch, at(20., 30., 240., 28.), panel(0xffffff))
+            .unwrap();
+        s.set_positioned_paint(lower, true).unwrap();
+        for h in [branch, host, icon, lower] {
+            s.set_overflow_visible(h, true, true).unwrap();
+        }
+        let style = |g: f32| at(20., 60. + g, 96., 32.);
+        let upper = s.append(s.root(), style(gap), panel(0xffffff)).unwrap();
+        s.set_z_index(upper, 1).unwrap();
+        s.set_outer_outline(upper, Some((2., Ink::Rgba(0))))
+            .unwrap();
+        for h in [lower, upper] {
+            s.append(
+                h,
+                at(4., 2., 80., 24.),
+                Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        }
+        let read = |s: &mut Scene| {
+            s.render().unwrap();
+            let split = s.physical_size()[0] as usize * (60. * scale) as usize;
+            let (a, b) = s.pixels().split_at(split);
+            [a, b].map(|row| row.iter().any(|p| p & 255 != (p >> 16) & 255))
+        };
+        assert_eq!(read(&mut s), [true, true]);
+        s.set_compositing_hint(icon, true).unwrap();
+        for delta in [0., 1., 0.] {
+            s.apply(vec![Change::Layout(upper, Box::new(style(gap + delta)))])
+                .unwrap();
+            assert_eq!(
+                read(&mut s),
+                [delta > 0. || scale < 1.5, delta > 0.],
+                "scale {scale} delta {delta}"
+            );
+        }
+        s.set_z_index(upper, 0).unwrap();
+        assert_eq!(read(&mut s), [true, true]);
+        s.set_z_index(upper, 1).unwrap();
+        s.set_overflow_visible(branch, false, false).unwrap();
+        assert_eq!(read(&mut s), [true, true]);
+        s.set_overflow_visible(branch, true, true).unwrap();
+        s.set_transform(
+            branch,
+            Affine {
+                translate: [1., 0.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let transformed = read(&mut s);
+        assert!(transformed[1]);
+        s.set_compositing_hint(icon, false).unwrap();
+        assert_eq!(read(&mut s), transformed);
+        s.set_compositing_hint(icon, true).unwrap();
+        s.set_transform(branch, Affine::default()).unwrap();
+        assert_eq!(read(&mut s), [scale < 1.5, false]);
+        s.set_compositing_hint(icon, false).unwrap();
+        assert_eq!(read(&mut s), [true, true]);
+        let separate = s
+            .append(s.root(), at(0., 0., 280., 90.), Visual::Empty)
+            .unwrap();
+        s.set_overflow_visible(separate, true, true).unwrap();
+        s.reparent(lower, separate).unwrap();
+        s.set_compositing_hint(icon, true).unwrap();
+        assert_eq!(read(&mut s), [true, true]);
+    }
+}

@@ -1888,9 +1888,6 @@ impl Scene {
         let count = count + self.fonts.lcd.len();
         (self.fonts.shapes.len(), count)
     }
-    // A separately animated transform can move across later positioned
-    // siblings. A clipped ancestor bounds that motion. Ordinary in-flow
-    // text in the originating group remains on its original backing.
     #[cfg(windows)]
     fn overlap_text(&self, next: &mut std::collections::HashSet<Handle>) {
         if self.compositing_hints.is_empty() {
@@ -1909,12 +1906,24 @@ impl Scene {
                 if n.visible_axes == [true; 2]
                     && let Some(p) = self.layout.parent(d.node.1)
                     && self.nodes[&p].positioned_paint
+                    && !self.nodes[&p].transformed
+                    && self.nodes[&p].visible_axes == [true; 2]
+                    && !self.nodes[&p].clip_children
                 {
                     promoted = Some(p);
                 }
                 lower = None;
                 skip = n.end;
                 continue;
+            }
+            // An intervening stacking context cannot be skipped when combining chunks.
+            if lower.is_some()
+                && (n.transformed
+                    || n.opacity != 1.
+                    || n.z_index < 0
+                    || (n.positioned_paint && n.z_index == 0))
+            {
+                lower = None;
             }
             if promoted.is_none()
                 || !matches!(n.visual, Visual::Panel(..))
@@ -1924,7 +1933,9 @@ impl Scene {
                 continue;
             }
             let Some(t) = self.list.get(i + 1).filter(|t| {
-                n.end == i + 2 && matches!(self.nodes[&t.node.1].visual, Visual::Text(..))
+                n.end == i + 2
+                    && !self.nodes[&t.node.1].transformed
+                    && matches!(self.nodes[&t.node.1].visual, Visual::Text(..))
             }) else {
                 continue;
             };
@@ -1944,7 +1955,8 @@ impl Scene {
                         break Some(k);
                     }
                     let ancestor = &self.nodes[&parent];
-                    if ancestor.z_index != 0
+                    if ancestor.clip_children
+                        || ancestor.z_index != 0
                         || ancestor.opacity != 1.
                         || ancestor.visible_axes != [true; 2]
                         || ancestor.transformed
@@ -1956,7 +1968,9 @@ impl Scene {
                 let Some(anchor) = promoted.and_then(branch) else {
                     continue;
                 };
-                if self.layout.parent(h.1).and_then(branch) != Some(anchor) {
+                if self.nodes[&anchor].end > i
+                    || self.layout.parent(h.1).and_then(branch) != Some(anchor)
+                {
                     continue;
                 }
                 let pad = n
@@ -1977,6 +1991,10 @@ impl Scene {
         }
     }
 
+    // A separately animated transform can move across later positioned
+    // siblings. A clipped ancestor bounds that motion. Ordinary in-flow
+    // text in the originating group remains on its original backing.
+    #[cfg(windows)]
     pub(super) fn refresh_positioned_text(&mut self) {
         use std::collections::HashSet;
         let mut sources = HashMap::new();
