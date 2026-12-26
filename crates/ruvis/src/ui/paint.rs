@@ -3877,21 +3877,36 @@ impl Scene {
                             && s.spread >= 0.
                             && (rounded_inset || s.spread * self.scale + stroke <= radii[0])
                     });
-                let phase_rim=if transformed && n.world.is_translate()
-                    && ((n.world.tx.fract()!=0.) != (n.world.ty.fract()!=0.))
-                    && image.is_none() && n.gradient.is_none() && !button && !bevel && !patterned
-                    && n.inset_shadows.is_empty() && n.shadows().is_empty() && !self.effects.contains_key(&cmd.node)
-                    && (concentric || (stroke==0. && widths==[0.;4] && radii==[radii[0];4]))
+                let phase_rim = if transformed
+                    && n.world.is_translate()
+                    && ((n.world.tx.fract() != 0.) != (n.world.ty.fract() != 0.))
+                    && image.is_none()
+                    && n.gradient.is_none()
+                    && !button
+                    && !bevel
+                    && !patterned
+                    && n.inset_shadows.is_empty()
+                    && n.shadows().is_empty()
+                    && !self.effects.contains_key(&cmd.node)
+                    && (concentric || (stroke == 0. && widths == [0.; 4] && radii == [radii[0]; 4]))
                     && self.compositing_hints.contains(&cmd.node)
-                    && self.motions.active_transforms().any(|h| h==cmd.node)
-                    && commands[index+1..n.end.min(commands.len())].iter().any(|child|matches!(&self.nodes[&child.node.1].visual, Visual::Text(text, ..) if !text.trim().is_empty()))
-                {
-                    let color=match n.border_colors {
-                        Some(cs)=>cs.iter().all(|v|*v==cs[0]).then_some(cs[0]),
-                        None=>n.decoration.border,
+                    && self.motions.active_transforms().any(|h| h == cmd.node)
+                    && commands[index + 1..n.end.min(commands.len())]
+                        .iter()
+                        .any(|child| {
+                            let visual = &self.nodes[&child.node.1].visual;
+                            matches!(visual, Visual::Text(text, ..) if !text.trim().is_empty())
+                        }) {
+                    let color = match n.border_colors {
+                        Some(cs) => cs.iter().all(|v| *v == cs[0]).then_some(cs[0]),
+                        None => n.decoration.border,
                     };
-                    color.or((stroke==0.).then_some(ink)).map(|c|(premultiplied(ink,accent,1.),premultiplied(c,accent,1.)))
-                }else{None};
+                    color
+                        .or((stroke == 0.).then_some(ink))
+                        .map(|c| (premultiplied(ink, accent, 1.), premultiplied(c, accent, 1.)))
+                } else {
+                    None
+                };
                 let filtered_rim =
                     moving && transparent_rim && self.fractional_filter_motion(cmd.node);
                 if rings {

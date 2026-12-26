@@ -1463,3 +1463,138 @@ fn promoted_scale_rasterizes_shrinking_text_at_device_size() {
         }
     }
 }
+
+#[test]
+fn phase_edges_follow_device_axis_and_require_promoted_text() {
+    for dpr in [1., 2.] {
+        for horizontal in [false, true] {
+            for (hint, text, clip) in [
+                (true, true, false),
+                (false, true, false),
+                (true, false, false),
+                (true, true, true),
+            ] {
+                let mut s = Scene::new(128, 128, dpr).unwrap();
+                let parent = s
+                    .append(
+                        s.root(),
+                        Style {
+                            size: Size {
+                                width: length(if clip && !horizontal { 32. } else { 56. }),
+                                height: length(if clip && horizontal { 32. } else { 56. }),
+                            },
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgb(0), 0.),
+                    )
+                    .unwrap();
+                let bar = s
+                    .append(
+                        parent,
+                        Style {
+                            position: Position::Absolute,
+                            inset: Rect {
+                                left: length(8.),
+                                top: length(8.),
+                                right: auto(),
+                                bottom: auto(),
+                            },
+                            size: Size {
+                                width: length(36.),
+                                height: length(36.),
+                            },
+                            border: Rect::length(1.),
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgb(0x666666), 4.),
+                    )
+                    .unwrap();
+                s.set_decoration(
+                    bar,
+                    Decoration {
+                        border: Some(Ink::Rgb(0xffffff)),
+                        radii: [4.; 4],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                s.set_compositing_hint(bar, hint).unwrap();
+                if text {
+                    s.append(
+                        bar,
+                        Style::default(),
+                        Visual::Text("x".into(), 10., 400, Ink::Rgb(0)),
+                    )
+                    .unwrap();
+                }
+                if clip {
+                    s.set_clip_children(parent, true).unwrap();
+                    s.set_overflow_visible(parent, false, false).unwrap();
+                }
+                let t = Instant::now();
+                s.set_clock_time(Some(t));
+                let shift = |n: f32| {
+                    let mut values = [MotionLength::default(); 2];
+                    values[usize::from(!horizontal)] = MotionLength::px(n / dpr);
+                    V::Position(values)
+                };
+                s.play_motion(
+                    bar,
+                    &[MotionTrack {
+                        property: P::Translate,
+                        frames: vec![
+                            key(0., shift(-1.)),
+                            key(0.5, shift(1.)),
+                            key(1., shift(-1.)),
+                        ],
+                    }],
+                    timing(1000),
+                )
+                .unwrap();
+                let pixel = |scene: &Scene, axis: usize, cross: usize| {
+                    let (x, y) = if horizontal {
+                        (axis, cross)
+                    } else {
+                        (cross, axis)
+                    };
+                    scene.pixels()[128 * y + x] & 255
+                };
+                for (ms, delta) in [(100, -1), (250, 0), (350, 0), (650, 0), (750, 0), (900, -1)] {
+                    at(&mut s, t, ms);
+                    let first = (8. * dpr) as i32 + delta;
+                    let last = first + (36. * dpr) as i32;
+                    let expected = if ms == 250 || ms == 750 {
+                        [255, 0]
+                    } else if !hint || !text {
+                        // Preserve the unpromoted and text-free paths.
+                        if !hint {
+                            [177, 126]
+                        } else if dpr == 1. {
+                            [157, 102]
+                        } else {
+                            [153, 102]
+                        }
+                    } else if dpr == 1. {
+                        [94, 62]
+                    } else {
+                        [92, 77]
+                    };
+                    for (axis, value) in [first, last].into_iter().zip(expected) {
+                        let actual = pixel(&s, axis as usize, (26. * dpr) as usize);
+                        assert!(
+                            actual.abs_diff(value) <= 2,
+                            "{dpr} {horizontal} {hint} {text} {ms} {axis}: {actual} vs {value}"
+                        );
+                    }
+                    assert_eq!(pixel(&s, first as usize, (8. * dpr) as usize), 0);
+                    let outside = pixel(&s, first as usize, (36. * dpr) as usize);
+                    if clip {
+                        assert_eq!(outside, pixel(&s, 0, (36. * dpr) as usize));
+                    } else {
+                        assert!(outside.abs_diff(expected[0]) <= 2);
+                    }
+                }
+            }
+        }
+    }
+}
