@@ -5017,3 +5017,156 @@ fn escape_does_not_create_clicks_or_preserve_drag_capture() {
         assert_eq!(s.dispatch(Input::Up(12, 15)), None, "{mode}");
     }
 }
+
+fn replacement_field(multi: bool, value: &str) -> (Scene, Handle) {
+    let mut s = Scene::new(180, 110, 1.).unwrap();
+    let h = s
+        .append(s.root(), at(2., 2., 150., 42.), Visual::Empty)
+        .unwrap();
+    if multi {
+        s.text_area(h, "Name", value).unwrap();
+    } else {
+        s.text_field(h, "Name", value).unwrap();
+    }
+    s.render().unwrap();
+    assert!(!s.cancel_composition_replacement());
+    s.dispatch(Input::Focus(h));
+    (s, h)
+}
+
+#[test]
+fn replacement_cancel_deletes_once_and_restores_directed_selection() {
+    for multi in [false, true] {
+        for (value, range, expected) in [
+            ("A😀文Z", [8, 1], "AZ"),
+            ("A😀文Z", [1, 8], "AZ"),
+            ("Blue", [3, 4], "Blu"),
+            ("b", [0, 1], ""),
+        ] {
+            let (mut s, h) = replacement_field(multi, value);
+            s.set_editor_selection(h, range[0], range[1]).unwrap();
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let out = seen.clone();
+            s.on_edit_result(move |_, _, cmd, result| {
+                if matches!(cmd, Edit::Cancel) {
+                    out.borrow_mut().push(result)
+                }
+            });
+            s.edit(Edit::Preedit("x".into(), None));
+            s.edit(Edit::Preedit("e".into(), Some((1, 1))));
+            assert!(s.cancel_composition_replacement());
+            let start = range[0].min(range[1]);
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [start, start]);
+            assert_eq!(s.editor(h).unwrap().text(), expected);
+            assert!(!s.editor(h).unwrap().composing());
+            s.cancel_composition_replacement();
+            assert_eq!(
+                *seen.borrow(),
+                [EditOutcome::Changed, EditOutcome::Unchanged]
+            );
+            s.edit(Edit::Undo);
+            assert_eq!(s.editor(h).unwrap().text(), value);
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), range);
+            s.edit(Edit::Redo);
+            assert_eq!(s.editor(h).unwrap().text(), expected);
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [start, start]);
+        }
+    }
+}
+
+#[test]
+fn replacement_cancel_reconcile_accept_reject_and_correct() {
+    for answer in ["ABC", "AC", "A!C"] {
+        let (mut s, h) = replacement_field(false, "ABC");
+        s.set_editor_controlled(h, true).unwrap();
+        s.set_editor_selection(h, 2, 1).unwrap();
+        s.edit(Edit::Preedit("x".into(), None));
+        s.cancel_composition_replacement();
+        assert_eq!(s.editor(h).unwrap().text(), "AC");
+        s.reconcile_editor(h, answer).unwrap();
+        assert_eq!(s.editor(h).unwrap().text(), answer);
+        assert!(!s.editor(h).unwrap().composing());
+        if answer == "ABC" {
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [2, 1]);
+            s.edit(Edit::Redo);
+            assert_eq!(s.editor(h).unwrap().text(), "ABC");
+        } else {
+            s.edit(Edit::Undo);
+            assert_eq!(s.editor(h).unwrap().text(), "ABC");
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [2, 1]);
+            s.reconcile_editor(h, "ABC").unwrap();
+            s.edit(Edit::Redo);
+            assert_eq!(s.editor(h).unwrap().text(), answer);
+        }
+    }
+}
+
+#[test]
+fn replacement_cancel_excludes_passive_and_protected_paths() {
+    for mode in [
+        "password",
+        "readonly",
+        "start_veto",
+        "commit_veto",
+        "cancel",
+        "blur",
+        "empty",
+        "caret",
+        "absent",
+        "set_value",
+        "empty_commit",
+    ] {
+        let (mut s, h) = replacement_field(false, "ABC");
+        if mode == "password" {
+            s.set_password(h, true).unwrap();
+        }
+        if mode == "readonly" {
+            s.set_editor_read_only(h, true).unwrap();
+        }
+        if mode == "start_veto" {
+            s.on_composition_start(|_, _| true);
+        }
+        if mode == "commit_veto" {
+            s.on_edit_preview(|_, _, cmd| matches!(cmd, Edit::Commit(_)));
+        }
+        s.set_editor_selection(h, 1, if mode == "caret" { 1 } else { 2 })
+            .unwrap();
+        if mode != "absent" {
+            s.edit(Edit::Preedit("x".into(), None));
+        }
+        match mode {
+            "empty" => {
+                s.edit(Edit::Preedit(String::new(), None));
+            }
+            "empty_commit" => {
+                s.edit(Edit::Commit(String::new()));
+            }
+            "cancel" => {
+                s.edit(Edit::Cancel);
+            }
+            "blur" => {
+                s.dispatch(Input::Blur);
+                assert!(!s.cancel_composition_replacement());
+                s.dispatch(Input::Focus(h));
+            }
+            "commit_veto" => {
+                s.edit(Edit::Commit("q".into()));
+            }
+            "set_value" => {
+                s.set_editor_value(h, "new").unwrap();
+            }
+            _ => {}
+        }
+        assert!(s.cancel_composition_replacement());
+        assert!(!s.editor(h).unwrap().composing(), "{mode}");
+        assert_eq!(
+            s.editor(h).unwrap().text(),
+            if mode == "set_value" { "new" } else { "ABC" },
+            "{mode}"
+        );
+        if mode == "empty" {
+            s.edit(Edit::Commit("q".into()));
+            assert_eq!(s.editor(h).unwrap().text(), "AqC");
+        }
+    }
+}

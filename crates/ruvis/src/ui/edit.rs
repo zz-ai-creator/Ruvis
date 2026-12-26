@@ -1220,6 +1220,32 @@ impl Scene {
         self.edit_at(h, cmd, Editor::apply);
         true
     }
+    /// Explicitly cancel an IME replacement, deleting the committed selection
+    /// underneath a live preedit as one undoable change. Only use for a known
+    /// cancellation, never for focus loss or an empty preedit before commit.
+    /// The preview and result hooks receive [Edit::Cancel]. As with [Scene::edit],
+    /// returns whether a focused editor received the command.
+    pub fn cancel_composition_replacement(&mut self) -> bool {
+        let Some(h) = self.focused() else {
+            return false;
+        };
+        let Some(e) = self.editor(h) else {
+            return false;
+        };
+        let delete = e.composing()
+            && e.ime_veto == ImeVeto::None
+            && !e.password
+            && !e.read_only
+            && !e.selected().is_empty();
+        self.edit_at(h, Edit::Cancel, |e, cmd| {
+            e.apply(cmd);
+            if delete {
+                let checkpoint = e.controlled && e.pending.is_none();
+                e.mutate(checkpoint, |e| e.replace(e.state.range(), "", None));
+            }
+        });
+        true
+    }
     /// Whether the focused search editor can consume an Escape press.
     pub fn can_clear_search(&self, h: Handle) -> bool {
         self.focused() == Some(h)
