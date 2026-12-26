@@ -4551,3 +4551,53 @@ fn key_value_request_precedes_default_without_replaying_canceled_or_ime_keys() {
         s.route_key(&key);
     }
 }
+
+#[test]
+fn key_value_batch_preserves_round_trips_and_ime_ownership() {
+    for ime in [false, true] {
+        for round_trip in [false, true] {
+            let mut s = Scene::new(180, 110, 1.).unwrap();
+            let h = s
+                .append(s.root(), at(2., 2., 120., 42.), Visual::Empty)
+                .unwrap();
+            s.text_field(h, "Name", "Base").unwrap();
+            s.render().unwrap();
+            s.dispatch(Input::Focus(h));
+            s.set_editor_selection(h, 1, 3).unwrap();
+            if ime {
+                s.edit(Edit::Preedit("as".into(), Some((1, 1))));
+            }
+            s.set_composing_key_preview(true);
+            s.on_raw_input(|_, _| RawReply::default());
+            s.on_key_value_request(|_, _| panic!("replaced"));
+            s.on_key_value_requests(move |s, target| {
+                assert_eq!(h, target);
+                assert_eq!(s.editor(h).unwrap().display_text(), "Base");
+                if round_trip {
+                    vec!["Q😀".into(), "Base".into()]
+                } else {
+                    vec!["Base".into(), "Base".into()]
+                }
+            });
+            let key = KeyInput {
+                key: "ArrowLeft".into(),
+                pressed: true,
+                ..Default::default()
+            };
+            assert!(!s.route_key(&key));
+            let e = s.editor(h).unwrap();
+            assert_eq!(e.text(), "Base");
+            assert_eq!(
+                e.selection_offsets(),
+                if round_trip { [4, 4] } else { [1, 3] }
+            );
+            assert_eq!(e.composing(), ime && !round_trip);
+            s.on_key_value_requests(|_, _| vec!["first".into(), "last".into()]);
+            s.route_key(&key);
+            assert_eq!(s.editor(h).unwrap().text(), "last");
+            s.on_key_value_requests(|_, _| panic!("cleared"));
+            s.clear_key_value_request();
+            s.route_key(&key);
+        }
+    }
+}

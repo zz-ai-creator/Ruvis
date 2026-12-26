@@ -174,9 +174,9 @@ impl Scene {
             && self.editor(target).is_some_and(|e| !e.is_password())
             && let Some(mut request) = self.preview.key_value.take()
         {
-            let value = request(self, target);
+            let values = request(self, target);
             self.preview.key_value = Some(request);
-            if let Some(value) = value {
+            for value in values {
                 // The immutable callback cannot remove or protect the checked editor.
                 self.set_editor_value(target, &value)
                     .expect("validated key target");
@@ -394,7 +394,7 @@ type CompositionStart = Box<dyn FnMut(&Scene, Handle) -> bool>;
 #[cfg(feature = "text-input")]
 type Before = Box<dyn FnMut(&Scene, Handle, &Edit) -> bool>;
 #[cfg(feature = "text-input")]
-type KeyValueRequest = Box<dyn FnMut(&Scene, Handle) -> Option<String>>;
+type KeyValueRequest = Box<dyn FnMut(&Scene, Handle) -> Vec<String>>;
 #[cfg(feature = "text-input")]
 type After = Box<dyn FnMut(&Scene, Handle, &Edit, EditOutcome)>;
 #[cfg(feature = "text-input")]
@@ -404,7 +404,16 @@ impl Scene {
     /// An IME-owned key stays IME-owned if the write clears its preedit.
     pub fn on_key_value_request(
         &mut self,
-        f: impl FnMut(&Scene, Handle) -> Option<String> + 'static,
+        mut f: impl FnMut(&Scene, Handle) -> Option<String> + 'static,
+    ) {
+        self.on_key_value_requests(move |scene, h| f(scene, h).into_iter().collect());
+    }
+    /// Replace the single or batch key assignment hook. Apply every value
+    /// in order before defaults: even a round trip can end a composition
+    /// or move a selection. An empty vector leaves the editor untouched.
+    pub fn on_key_value_requests(
+        &mut self,
+        f: impl FnMut(&Scene, Handle) -> Vec<String> + 'static,
     ) {
         self.preview.key_value = Some(Box::new(f));
     }

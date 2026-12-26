@@ -88,6 +88,7 @@ composition-start = 1
 preedit-offsets = 1
 editor-value = 1
 key-value-request = 1
+key-value-requests = 1
 scroll-navigation = 1
 scroll-width = 1
 client-size = 1
