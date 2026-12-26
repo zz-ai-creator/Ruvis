@@ -3304,6 +3304,7 @@ impl Scene {
                 && node.border_colors.is_none()
                 && !node.has_editor()
                 && node.gradient.is_none();
+            let rotated_mask = rotated && self.rotated_mask_size(cmd.node).is_some();
             let fringe = if aa_rect {
                 coverage::Quad::new(node.world, [ll + phase, tt, rr + phase, bb], footprint)
             } else {
@@ -3329,6 +3330,7 @@ impl Scene {
                 p.x -= phase;
                 if !shadow
                     && !aa_rect
+                    && !rotated_mask
                     && !animated_panel
                     && !fractional_panel
                     && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y))
@@ -3545,6 +3547,38 @@ impl Scene {
                     n.decoration.radii.map(|v| v * self.scale)
                 };
                 let radii = normalize_corners(local.edges().map(|v| v as f32), radii);
+                if rotated_mask {
+                    let mask = coverage::rotated::Mask::new(
+                        n.world,
+                        [ll + phase, tt, rr + phase, bb],
+                        radii,
+                    );
+                    let src = premultiplied(ink, accent, 1.);
+                    for y in t..b {
+                        for x in l..r {
+                            let Some(p) = sample(x, y, false) else {
+                                continue;
+                            };
+                            let d = (p.x - ll).min(rr - p.x).min(p.y - tt).min(bb - p.y);
+                            if d > -0.5 {
+                                // Integrate only the boundary band. The circular distance
+                                // leaves room for both chord error and device snapping.
+                                let amount = match distance(local, radii, p.x, p.y) {
+                                    v if v < -2. => 1.,
+                                    v if v > 2. => continue,
+                                    _ => (0.5 + d).min(1.) * mask.area(x as f32, y as f32),
+                                };
+                                blend_single(
+                                    &mut self.pixels[y as usize * stride + x as usize],
+                                    src,
+                                    amount,
+                                );
+                            }
+                        }
+                    }
+                    stats.painted += 1;
+                    continue;
+                }
                 let widths = widths(self.layout.layout(cmd.node.1).unwrap().border, self.scale);
                 // An opaque border matching the fill shares its outer coverage.
                 // Painting it twice would darken the antialiased silhouette.

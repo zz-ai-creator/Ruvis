@@ -3619,3 +3619,104 @@ fn promoted_siblings_respect_sparse_layer_boundaries() {
         assert_eq!(read(&mut s), [true, true]);
     }
 }
+
+#[test]
+fn rotated_border_triangle_pixels() {
+    // Chrome 159, isolated transparent border and triangular percentage clip.
+    // Each sample is a signed device-pixel offset from the centre and coverage.
+    for (d, w, deg, samples) in [
+        (
+            1,
+            11.296875,
+            -45.,
+            &[
+                (-8, 1, 138),
+                (6, 1, 143),
+                (-3, 6, 138),
+                (1, 6, 143),
+                (-1, 8, 23),
+            ][..],
+        ),
+        (
+            1,
+            8.46875,
+            135.,
+            &[(-5, -2, 135), (5, -2, 132), (0, -7, 23)][..],
+        ),
+        (
+            2,
+            11.296875,
+            -45.,
+            &[
+                (-17, 2, 9),
+                (-16, 2, 248),
+                (13, 2, 201),
+                (14, 2, 5),
+                (-6, 12, 243),
+                (3, 12, 193),
+                (-2, 16, 30),
+                (-1, 16, 12),
+            ][..],
+        ),
+        (
+            2,
+            8.46875,
+            135.,
+            &[
+                (-11, -3, 5),
+                (-10, -3, 198),
+                (11, -3, 248),
+                (12, -3, 9),
+                (0, -13, 32),
+                (1, -13, 50),
+            ][..],
+        ),
+    ] {
+        let mut s = Scene::new(40 * d, 40 * d, d as f32).unwrap();
+        let p = s
+            .append(
+                s.root(),
+                at(20. - w / 2., 20. - w / 2., w, w),
+                Visual::Panel(Ink::Rgba(0), 0.),
+            )
+            .unwrap();
+        s.set_overflow_visible(p, true, true).unwrap();
+        s.set_transform(
+            p,
+            Affine {
+                degrees: deg,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut style = at(-1., -1., w + 2., w + 2.);
+        style.border = Rect {
+            left: length(1.),
+            right: length(1.),
+            top: length(1.),
+            bottom: length(1.),
+        };
+        let h = s.append(p, style, panel(0)).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgba(0)),
+                radii: [0., 0., 0., 2.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_clip_polygon(h, Some(vec![[0., 0.], [1., 1.], [0., 1.]]))
+            .unwrap();
+        s.render().unwrap();
+        let mid = 20 * d as i32;
+        for &(dx, dy, expected) in samples {
+            let index = ((mid + dy) * mid * 2 + mid + dx) as usize;
+            let value = 255 - (s.pixels()[index] & 255);
+            assert!(
+                value.abs_diff(expected) <= 8,
+                "scale {d} width {w} offset {dx},{dy}: {value} vs {expected}"
+            );
+        }
+    }
+}

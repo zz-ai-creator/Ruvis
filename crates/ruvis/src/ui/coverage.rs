@@ -1,5 +1,6 @@
 //! Device-space coverage for curved edges, rings and joined strokes.
 pub(super) mod corner;
+pub(super) mod rotated;
 use std::{vec, vec::Vec};
 use tiny_skia as sk;
 type Point = [f32; 2];
@@ -82,18 +83,23 @@ fn quadratic_spans(a: Point, b: Point, c: Point, mut emit: impl FnMut(&[Point], 
     }
 }
 
+fn arc_parts(r: f32) -> usize {
+    let mut count = 1;
+    let mut error = r * std::f32::consts::SQRT_2 * (std::f32::consts::SQRT_2 - 1.)
+        / (4. * (std::f32::consts::SQRT_2 + 1.));
+    while error > 0.25 && count < 32 {
+        count *= 2;
+        error *= 0.25;
+    }
+    count
+}
+
 /// Quarter arc of a rounded padding clip. Walk the inner edge in
 /// scanline order, integrating its chords over the pixel footprint.
 pub(super) struct PaddingArc(Vec<Point>);
 impl PaddingArc {
     pub(super) fn new(r: f32) -> Self {
-        let mut count = 1;
-        let mut error = r * std::f32::consts::SQRT_2 * (std::f32::consts::SQRT_2 - 1.)
-            / (4. * (std::f32::consts::SQRT_2 + 1.));
-        while error > 0.25 && count < 32 {
-            count *= 2;
-            error *= 0.25;
-        }
+        let count = arc_parts(r);
         let step = std::f32::consts::FRAC_PI_2 / count as f32;
         let mut points = vec![[0., 0.]];
         for i in 0..count {

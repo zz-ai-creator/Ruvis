@@ -283,6 +283,9 @@ impl Scene {
         let [x0, y0, x1, y1] = local.edges();
         let size = [(x1 - x0) as f32, (y1 - y0) as f32];
         let polygon = self.polygons.get(&cmd.node);
+        // Percentages refer to continuous layout dimensions, even when the
+        // background itself snaps to physical pixel edges before rotation.
+        let triangle_size = polygon.and_then(|_| self.rotated_mask_size(cmd.node));
         let node = &self.nodes[&cmd.node.1];
         let point_at = |i: usize| {
             let px = l + (i % w as usize) as i32;
@@ -482,7 +485,9 @@ impl Scene {
         for (i, p) in back.pixels().iter().enumerate() {
             let mut color = u32::from_be_bytes([0, p.red(), p.green(), p.blue()]);
             if let Some(bg) = &original {
-                let opacity = if let Some(poly) = polygon {
+                let opacity = if let (Some(poly), Some(extent)) = (polygon, triangle_size) {
+                    opacity * polygon::triangle(poly, point_at(i), extent, node.inverse)
+                } else if let Some(poly) = polygon {
                     let (u, v) = uv(i);
                     opacity * polygon::coverage(poly, [u, v], size, node.inverse)
                 } else {
