@@ -544,6 +544,25 @@ pub(super) fn source_over_a8(
     .unwrap()
 }
 
+// A text layer rasterizes with the fractional device phase. Resolve the
+// border over its centerline-clipped fill in each texel before sampling.
+// Only the trailing texture edge interpolates with the preceding texel.
+fn translated_edge(fill: [u8; 4], rim: [u8; 4], stroke: f32, c: f32, trailing: bool) -> [u8; 4] {
+    let weights = |depth: f32| {
+        let outer = depth.min(1.);
+        let border = outer - (depth - stroke).clamp(0., 1.);
+        let face = (depth - stroke * 0.5).clamp(0., 1.) * (1. - border);
+        [face, border]
+    };
+    let [mut face, mut border] = weights(c);
+    if trailing {
+        let [f, b] = weights(c + 1.);
+        face = face * c + f * (1. - c);
+        border = border * c + b * (1. - c);
+    }
+    std::array::from_fn(|i| (face * f32::from(fill[i]) + border * f32::from(rim[i])).round() as u8)
+}
+
 fn blend_single(dst: &mut u32, src: [u8; 4], coverage: f32) {
     let inv = 255 - resolve_channel(src[3], coverage, src[3]);
     blend_premul(dst, src, coverage, inv);
@@ -3858,6 +3877,21 @@ impl Scene {
                             && s.spread >= 0.
                             && (rounded_inset || s.spread * self.scale + stroke <= radii[0])
                     });
+                let phase_rim=if transformed && n.world.is_translate()
+                    && ((n.world.tx.fract()!=0.) != (n.world.ty.fract()!=0.))
+                    && image.is_none() && n.gradient.is_none() && !button && !bevel && !patterned
+                    && n.inset_shadows.is_empty() && n.shadows().is_empty() && !self.effects.contains_key(&cmd.node)
+                    && (concentric || (stroke==0. && widths==[0.;4] && radii==[radii[0];4]))
+                    && self.compositing_hints.contains(&cmd.node)
+                    && self.motions.active_transforms().any(|h| h==cmd.node)
+                    && commands[index+1..n.end.min(commands.len())].iter().any(|child|matches!(&self.nodes[&child.node.1].visual, Visual::Text(text, ..) if !text.trim().is_empty()))
+                {
+                    let color=match n.border_colors {
+                        Some(cs)=>cs.iter().all(|v|*v==cs[0]).then_some(cs[0]),
+                        None=>n.decoration.border,
+                    };
+                    color.or((stroke==0.).then_some(ink)).map(|c|(premultiplied(ink,accent,1.),premultiplied(c,accent,1.)))
+                }else{None};
                 let filtered_rim =
                     moving && transparent_rim && self.fractional_filter_motion(cmd.node);
                 if rings {
@@ -3920,6 +3954,23 @@ impl Scene {
                         let Some(p) = sample(x, y, false) else {
                             continue;
                         };
+                        if let Some((fill, rim)) = phase_rim {
+                            let (near, far, cross) = if n.world.tx.fract() != 0. {
+                                (p.x - ll, rr - p.x, (p.y - tt).min(bb - p.y))
+                            } else {
+                                (p.y - tt, bb - p.y, (p.x - ll).min(rr - p.x))
+                            };
+                            let c = near.min(far) + 0.5;
+                            if c > 0. && c < 1. && cross >= radii[0].max(stroke) {
+                                let src = translated_edge(fill, rim, stroke, c, far < near);
+                                blend_single(
+                                    &mut self.pixels[y as usize * stride + x as usize],
+                                    src,
+                                    c,
+                                );
+                                continue;
+                            }
+                        }
                         if image.is_none()
                             && animated_panel
                             && radii == [radii[0]; 4]
