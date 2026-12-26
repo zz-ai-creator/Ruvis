@@ -4673,3 +4673,85 @@ fn stationary_hover_tracks_real_movement_and_resize() {
         assert_eq!(s.retained_hovered_node(), Some(h));
     }
 }
+
+#[test]
+fn extra_hover_nested_order_and_hit_changes() {
+    for reverse in [false, true] {
+        let mut s = Scene::new(140, 80, 1.).unwrap();
+        s.set_retained_hover(true);
+        let base = s.append(s.root(), at(0., 0., 120., 70.), panel()).unwrap();
+        let h = s.append(base, at(0., 0., 80., 60.), panel()).unwrap();
+        s.control(h, "Button", Role::Button).unwrap();
+        let icon = s.append(h, at(0., 0., 40., 40.), panel()).unwrap();
+        s.set_pointer_events(h, false).unwrap();
+        s.set_pointer_events(icon, false).unwrap();
+        s.render().unwrap();
+        s.pointer_move(20, 20);
+        for node in if reverse { [icon, h] } else { [h, icon] } {
+            s.set_pointer_events(node, true).unwrap();
+        }
+        s.render().unwrap();
+        assert_eq!(s.hovered_node(), Some(icon));
+        assert_eq!(s.retained_hovered_node(), Some(base));
+        s.dispatch(Input::Down(20, 20));
+        assert_eq!(s.captured(), Some(h));
+        s.set_pointer_events(icon, false).unwrap();
+        s.set_pointer_events(h, false).unwrap();
+        assert_eq!(s.captured(), Some(h));
+        assert_eq!(s.hovered_node(), Some(base));
+        assert_eq!(s.dispatch(Input::Up(20, 20)), None);
+        assert_eq!(s.captured(), None);
+    }
+}
+
+#[test]
+fn extra_hover_overlay_cannot_steal_press() {
+    let mut s = Scene::new(140, 80, 1.).unwrap();
+    s.set_retained_hover(true);
+    let base = s.append(s.root(), at(0., 0., 120., 70.), panel()).unwrap();
+    s.control(base, "Base", Role::Button).unwrap();
+    let top = s.append(s.root(), at(0., 0., 80., 60.), panel()).unwrap();
+    s.control(top, "Top", Role::Button).unwrap();
+    s.set_pointer_events(top, false).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Down(20, 20));
+    s.set_pointer_events(top, true).unwrap();
+    assert_eq!(s.captured(), Some(base));
+    assert_eq!(s.hovered_node(), Some(top));
+    assert_eq!(s.retained_hovered_node(), Some(base));
+    assert_eq!(s.dispatch(Input::Up(20, 20)), None);
+    assert_eq!(s.retained_hovered_node(), Some(top));
+}
+
+#[test]
+fn extra_hover_scroll() {
+    let mut s = Scene::new(140, 80, 1.).unwrap();
+    s.set_retained_hover(true);
+    let base = s.append(s.root(), at(0., 0., 120., 40.), panel()).unwrap();
+    s.scroll_area(base, 100.).unwrap();
+    let h = s.append(base, at(0., 0., 80., 40.), panel()).unwrap();
+    s.set_pointer_events(h, false).unwrap();
+    s.render().unwrap();
+    s.pointer_move(20, 20);
+    s.set_pointer_events(h, true).unwrap();
+    assert_eq!(s.retained_hovered_node(), Some(base));
+    s.scroll_to(base, 5.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.retained_hovered_node(), Some(h));
+}
+
+#[test]
+fn extra_hover_unrelated_sibling_disabled_later() {
+    let mut s = Scene::new(140, 80, 1.).unwrap();
+    s.set_retained_hover(true);
+    let base = s.append(s.root(), at(0., 0., 120., 70.), panel()).unwrap();
+    let top = s.append(base, at(0., 0., 40., 40.), panel()).unwrap();
+    let other = s.append(base, at(80., 0., 40., 40.), panel()).unwrap();
+    s.set_pointer_events(top, false).unwrap();
+    s.render().unwrap();
+    s.pointer_move(20, 20);
+    s.set_pointer_events(top, true).unwrap();
+    assert_eq!(s.retained_hovered_node(), Some(base));
+    s.set_pointer_events(other, false).unwrap();
+    assert_eq!(s.retained_hovered_node(), Some(base));
+}

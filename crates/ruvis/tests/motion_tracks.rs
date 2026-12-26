@@ -1598,3 +1598,20 @@ fn phase_edges_follow_device_axis_and_require_promoted_text() {
         }
     }
 }
+
+#[test]
+fn extra_hover_translation_after_eligibility() {
+    let (mut s, h, t) = fixture();
+    s.set_retained_hover(true);
+    s.set_pointer_events(h, false).unwrap();
+    at(&mut s, t, 0);
+    s.pointer_move(10, 10);
+    let prior = s.hovered_node();
+    s.set_pointer_events(h, true).unwrap();
+    assert_eq!(s.retained_hovered_node(), prior);
+    s.play_motion(h, &[track(P::Translate, x(0.), x(80.))], timing(100))
+        .unwrap();
+    at(&mut s, t, 50);
+    assert_ne!(s.hovered_node(), Some(h));
+    assert_eq!(s.retained_hovered_node(), prior);
+}

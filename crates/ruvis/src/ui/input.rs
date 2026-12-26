@@ -1707,7 +1707,11 @@ impl Scene {
                 if self.hovered_node() == Some(h) && old != Some(h) {
                     self.input.eligibility_hover = Some((h, old));
                 }
-            } else {
+            } else if self
+                .input
+                .eligibility_hover
+                .is_none_or(|(hit, prior)| hit == h || prior == Some(h))
+            {
                 self.input.reset_hover();
             }
             self.sync_native_hover();
@@ -2059,7 +2063,14 @@ impl Scene {
                 None
             });
             if let Some(owner) = affected {
-                self.input.frozen_hover.get_or_insert((owner, old));
+                // A translation must inherit the style target, even when a
+                // newly enabled hit was never hovered by a pointer event.
+                let prior = self
+                    .input
+                    .eligibility_hover
+                    .filter(|(hit, _)| Some(*hit) == old)
+                    .map_or(old, |(_, prior)| prior);
+                self.input.frozen_hover.get_or_insert((owner, prior));
             } else {
                 self.input.frozen_hover = None;
             }
