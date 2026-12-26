@@ -894,6 +894,9 @@ impl Scene {
         self.check(h)?;
         if self.nodes[&h.1].disabled != disabled {
             self.nodes.get_mut(&h.1).unwrap().disabled = disabled;
+            if disabled {
+                self.blur_on_disable(h);
+            }
             if self.nodes[&h.1].native {
                 self.invalidate_control(Some(h));
             }

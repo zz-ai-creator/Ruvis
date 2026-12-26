@@ -5,6 +5,7 @@ enum TabOrigin {
     End,
     Before(Handle),
     After(Handle),
+    Disabled(Handle),
 }
 
 /// Completion behavior advertised by an editable combo box.
@@ -313,6 +314,7 @@ pub(super) struct Interaction {
     tab_exit: Option<bool>,
     tab_origin: Option<TabOrigin>,
     pointer_tab_origin: bool,
+    disabled_blur: bool,
     pointer: Option<(i32, i32)>,
     pub(super) retain_hover: bool,
     pub(super) frozen_hover: Option<(Handle, Option<Handle>)>,
@@ -1867,7 +1869,8 @@ impl Scene {
         self.input.vertical.remove(&h);
         self.input.aria_pressed.remove(&h);
         self.input.aria_modal.remove(&h);
-        if matches!(self.input.tab_origin,Some(TabOrigin::After(v)|TabOrigin::Before(v)) if v==h) {
+        if matches!(self.input.tab_origin,Some(TabOrigin::After(v)|TabOrigin::Before(v)|TabOrigin::Disabled(v)) if v==h)
+        {
             self.input.tab_origin = None;
         }
         self.input.backdrops.remove(&h);
@@ -2302,10 +2305,32 @@ impl Scene {
         }
     }
 
-    fn take_tab_gap(&mut self) -> Option<usize> {
+    /// When a focused control becomes disabled and loses focus eligibility,
+    /// clear focus and resume sequential navigation from its position.
+    /// By default the first eligible control receives focus instead.
+    pub fn set_disabled_blur(&mut self, enabled: bool) {
+        self.input.disabled_blur = enabled;
+    }
+
+    pub(super) fn blur_on_disable(&mut self, h: Handle) {
+        if self.input.disabled_blur && self.focused() == Some(h) && !self.focusable_disabled(h) {
+            self.focus_control(None);
+            self.input.tab_origin = Some(TabOrigin::Disabled(h));
+            self.input.unfocused_modal = self.popup.iter().rev().find(|p| p.modal).map(|p| p.root);
+        }
+    }
+
+    fn take_tab_gap(&mut self, backwards: bool) -> Option<usize> {
         let root = match self.input.tab_origin.take()? {
             TabOrigin::End => return Some(self.navigation.len()),
             TabOrigin::Before(h) => return self.navigation.iter().position(|&node| node == h),
+            TabOrigin::Disabled(h) => {
+                return self
+                    .navigation
+                    .iter()
+                    .position(|&node| node == h)
+                    .map(|i| i + usize::from(!backwards));
+            }
             TabOrigin::After(h) => h,
         };
         self.navigation
@@ -2437,7 +2462,7 @@ impl Scene {
                 // still report the key direction when there are no candidates.
                 let backwards = reverse
                     || (current.is_none() && matches!(self.input.tab_origin, Some(TabOrigin::End)));
-                let gap = self.take_tab_gap();
+                let gap = self.take_tab_gap(backwards);
                 let start = current.unwrap_or_else(|| {
                     let edge = gap.unwrap_or(n);
                     if backwards {

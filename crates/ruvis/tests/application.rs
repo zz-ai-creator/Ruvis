@@ -4292,6 +4292,104 @@ fn one_shot_end_origin_resolves_live_tab_stops_in_both_directions() {
     }
 }
 #[test]
+fn disabled_blur_releases_pointer_and_forgets_removed_origin() {
+    let mut s = Scene::new(240, 64, 1.).unwrap();
+    let mut add = |x| {
+        let h = s.append(s.root(), at(x, 0., 48., 28.), panel()).unwrap();
+        s.control(h, "Command", Role::Button).unwrap();
+        h
+    };
+    let first = add(0.);
+    let pressed = add(60.);
+    let next = add(120.);
+    s.set_disabled_blur(true);
+    s.set_pointer_tab_origin(true);
+    s.render().unwrap();
+    s.dispatch(Input::Focus(first));
+    s.dispatch(Input::Down(68, 8));
+    assert_eq!(s.captured(), Some(pressed));
+    s.set_disabled(pressed, true).unwrap();
+    assert_eq!(s.captured(), None);
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.dispatch(Input::Up(68, 8)), None);
+    assert_eq!(s.focused(), None);
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(next));
+    s.set_disabled(pressed, false).unwrap();
+    s.dispatch(Input::Focus(pressed));
+    s.set_disabled(pressed, true).unwrap();
+    s.remove(pressed).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    assert_eq!(s.focused(), Some(first));
+}
+
+#[test]
+fn disabled_blur_keeps_tab_position_and_respects_modal_scope() {
+    for modal in [false, true] {
+        for reverse in [false, true] {
+            let mut s = Scene::new(320, 120, 1.).unwrap();
+            let add = |s: &mut Scene, parent, x, name: &str| {
+                let h = s.append(parent, at(x, 0., 50., 26.), panel()).unwrap();
+                s.control(h, name, Role::Button).unwrap();
+                h
+            };
+            let root = s.root();
+            let outside = add(&mut s, root, 240., "Outside");
+            s.render().unwrap();
+            let parent = if modal {
+                s.modal_layer(outside, Visual::Empty).unwrap()
+            } else {
+                root
+            };
+            let before = add(&mut s, parent, 0., "Before");
+            let current = add(&mut s, parent, 60., "Current");
+            let after = add(&mut s, parent, 120., "After");
+            s.render().unwrap();
+            s.dispatch(Input::Focus(current));
+            s.set_disabled(current, true).unwrap();
+            assert_eq!(s.focused(), Some(if modal { before } else { outside }));
+            s.set_disabled(current, false).unwrap();
+            s.set_disabled_blur(true);
+            for reenable in [false, true] {
+                s.dispatch(Input::Focus(current));
+                s.set_disabled(after, true).unwrap();
+                assert_eq!(s.focused(), Some(current));
+                s.set_disabled(after, false).unwrap();
+                s.set_disabled(current, true).unwrap();
+                assert_eq!(s.focused(), None);
+                if reenable {
+                    s.set_disabled(current, false).unwrap();
+                }
+                s.render().unwrap();
+                assert_eq!(s.focused(), None);
+                s.dispatch(Input::Tab(reverse));
+                assert_eq!(s.focused(), Some(if reverse { before } else { after }));
+                s.set_disabled(current, false).unwrap();
+            }
+            s.dispatch(Input::Focus(current));
+            s.set_disabled(current, true).unwrap();
+            s.dispatch(Input::Focus(before));
+            s.set_disabled(current, false).unwrap();
+            s.dispatch(Input::Tab(false));
+            assert_eq!(s.focused(), Some(current));
+            s.set_focusable_disabled(current, true).unwrap();
+            s.set_disabled(current, true).unwrap();
+            assert_eq!(s.focused(), Some(current));
+            if modal {
+                s.set_disabled(before, true).unwrap();
+                s.set_disabled(after, true).unwrap();
+                s.set_disabled(current, false).unwrap();
+                s.set_focusable_disabled(current, false).unwrap();
+                s.set_disabled(current, true).unwrap();
+                s.dispatch(Input::Tab(reverse));
+                assert_eq!(s.focused(), None);
+            }
+        }
+    }
+}
+
+#[test]
 fn modal_close_can_request_the_last_stop_without_redirecting_restored_focus() {
     for reverse in [false, true] {
         for restore in [false, true] {
