@@ -931,6 +931,8 @@ impl Scene {
     }
     /// Like set_modal_backdrop, but a backdrop click also clears focus when
     /// another modal remains. Its input scope stays active until dismissed.
+    /// A primary press on this nonfocusable backdrop also allows the top
+    /// viewport modal to remain unfocused even if the host keeps it open.
     /// Passing false removes either backdrop policy.
     pub fn set_modal_backdrop_within(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.configure_backdrop(h, enabled, true)
@@ -2468,6 +2470,18 @@ impl Scene {
                     self.focus_control(Some(owner));
                 } else {
                     self.focus_control(h.and_then(|v| self.pointer_focus_target(v)));
+                    // A backdrop may request dismissal without closing the modal.
+                    // Preserve the empty focus across layout, not a dismissal intent.
+                    if self.focused().is_none()
+                        && let Some(hit) = h
+                        && self.input.backdrops.get(&hit) == Some(&true)
+                        && let Some(layer) = self.popup.last()
+                        && layer.modal
+                        && layer.viewport
+                        && self.popup_contains(layer.root, hit)
+                    {
+                        self.input.unfocused_modal = Some(layer.root);
+                    }
                     // A pointer action can have a hit without a focusable owner.
                     if self.input.pointer_tab_origin
                         && self.focused().is_none()

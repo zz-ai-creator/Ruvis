@@ -5170,3 +5170,79 @@ fn replacement_cancel_excludes_passive_and_protected_paths() {
         }
     }
 }
+
+#[test]
+fn backdrop_press_can_leave_the_active_modal_unfocused() {
+    let mut s = Scene::new(320, 240, 1.).unwrap();
+    s.set_pointer_tab_origin(true);
+    let open = s.append(s.root(), at(0., 0., 60., 30.), panel()).unwrap();
+    s.control(open, "Open", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Focus(open));
+    let root = s.modal_layer(open, Visual::Empty).unwrap();
+    let bg = s.append(root, at(0., 0., 320., 240.), panel()).unwrap();
+    s.control(bg, "", Role::Group).unwrap();
+    s.set_pointer_click(bg, true).unwrap();
+    let first = s.append(root, at(0., 0., 60., 30.), panel()).unwrap();
+    let last = s.append(root, at(0., 40., 60., 30.), panel()).unwrap();
+    s.control(first, "First", Role::Button).unwrap();
+    s.control(last, "Last", Role::Button).unwrap();
+    s.set_modal_backdrop(bg, true).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Down(200, 100));
+    // Recompute layout to exercise modal focus reconciliation.
+    s.resize(321, 240, 1.).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.focused(), Some(first));
+    assert_eq!(s.dispatch(Input::Up(200, 100)), Some(bg));
+    s.set_modal_backdrop_within(bg, true).unwrap();
+    let mouse = Contact {
+        id: 1,
+        device: PointerDevice::Mouse,
+        phase: PointerPhase::Start,
+        position: [200., 100.],
+        pressure: None,
+        tilt: None,
+    };
+    s.on_raw_input(|_, _| RawReply {
+        prevent_default: true,
+        ..Default::default()
+    });
+    assert!(s.preview_pointer(mouse, 0, Default::default()));
+    s.render().unwrap();
+    assert_eq!(s.focused(), Some(first));
+    assert_eq!(s.captured(), None);
+    s.clear_raw_input();
+    for reverse in [false, true] {
+        for outside in [true, false, false] {
+            s.dispatch(Input::Down(200, 100));
+            s.resize(320, 240, 1.).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.focused(), None);
+            assert_eq!(s.captured(), Some(bg));
+            if outside {
+                s.pointer_move(10, 10);
+                assert_eq!(s.dispatch(Input::Up(10, 10)), None);
+            } else {
+                assert_eq!(s.dispatch(Input::Up(200, 100)), Some(bg));
+            }
+            s.resize(321, 240, 1.).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.active_popup(), Some(root));
+            assert_eq!(s.focused(), None);
+            assert_eq!(s.captured(), None);
+        }
+        s.dispatch(Input::Tab(reverse));
+        assert_eq!(s.focused(), Some(if reverse { last } else { first }));
+        s.dispatch(Input::Tab(!reverse));
+        assert_eq!(s.focused(), Some(if reverse { first } else { last }));
+    }
+    s.set_modal_restore_focus(root, false).unwrap();
+    s.dispatch(Input::Down(200, 100));
+    s.render().unwrap();
+    assert_eq!(s.dispatch(Input::Up(200, 100)), Some(bg));
+    s.remove(root).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.focused(), None);
+    assert_eq!(s.active_popup(), None);
+}
