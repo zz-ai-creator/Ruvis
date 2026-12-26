@@ -2372,6 +2372,59 @@ mod tests {
 
     #[test]
     #[cfg(feature = "text-input")]
+    fn spin_button_reports_editor_text_even_when_range_text_is_stale() {
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Count", "").unwrap();
+        s.control(h, "Count", Role::SpinButton).unwrap();
+        s.render().unwrap();
+        for (text, now) in [
+            ("", None),
+            ("Pending", None),
+            ("4 kg", Some(4.)),
+            ("4 kg", Some(5.)),
+            ("6", Some(6.)),
+            ("5", None),
+            ("", Some(6.)),
+            ("Invalid", None),
+        ] {
+            s.set_spin_value(h, Some(3.), Some(7.), now, Some("Pending".into()))
+                .unwrap();
+            assert!(s.set_accessible_editor_value(h, text));
+            for focused in [false, true] {
+                s.dispatch(if focused {
+                    Input::Focus(h)
+                } else {
+                    Input::Blur
+                });
+                s.render().unwrap();
+                let t = tree(&s, "Test");
+                assert_eq!(t.focus == h.access_id(), focused);
+                let node = &t
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == h.access_id())
+                    .unwrap()
+                    .1;
+                assert_eq!(node.value(), Some(text));
+                assert_eq!(node.numeric_value(), now);
+                assert_eq!(node.min_numeric_value(), Some(3.));
+                assert_eq!(node.max_numeric_value(), Some(7.));
+                assert_eq!(
+                    s.spin_value(h).unwrap().value_text.as_deref(),
+                    Some("Pending")
+                );
+                assert_eq!(s.accessible_value(h), Some(text));
+                let snapshot = s.snapshot().unwrap();
+                let view = snapshot.views.iter().find(|v| v.draw.node == h).unwrap();
+                assert_eq!(view.value.as_deref(), Some(text));
+                assert_eq!(view.spin_value.as_ref(), s.spin_value(h));
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
     fn spin_button_preserves_editor_and_exposes_optional_range() {
         use crate::ui::{Edit, KeyInput};
         let mut s = Scene::new(180, 64, 1.).unwrap();
@@ -2403,13 +2456,21 @@ mod tests {
         assert_eq!(node.min_numeric_value(), Some(-0.5));
         assert_eq!(node.max_numeric_value(), Some(20.));
         assert_eq!(node.numeric_value(), Some(12.));
-        assert_eq!(node.value(), Some("12 units"));
+        assert_eq!(node.value(), Some("12"));
+        assert_eq!(
+            s.spin_value(h).unwrap().value_text.as_deref(),
+            Some("12 units")
+        );
         assert!(node.supports_action(Action::Focus));
         assert_eq!(s.editor(h).unwrap().text(), "12");
         let snap = s.snapshot().unwrap();
         let view = snap.views.iter().find(|v| v.draw.node == h).unwrap();
         assert_eq!(view.spin_value.as_ref(), s.spin_value(h));
-        assert_eq!(view.value.as_deref(), Some("12 units"));
+        assert_eq!(view.value.as_deref(), Some("12"));
+        assert_eq!(
+            view.spin_value.as_ref().unwrap().value_text.as_deref(),
+            Some("12 units")
+        );
         s.on_key(h, |_, key| key.pressed && key.key == "ArrowUp")
             .unwrap();
         let up = KeyInput {

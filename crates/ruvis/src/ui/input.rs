@@ -257,7 +257,7 @@ pub struct SpinValue {
     pub max: Option<f64>,
     /// Current numeric value, if available.
     pub now: Option<f64>,
-    /// Accessible representation, including units or localized values.
+    /// Author-supplied range text, kept separately from the editor's accessible value.
     pub value_text: Option<String>,
 }
 
@@ -790,15 +790,12 @@ impl Scene {
     pub fn spin_value(&self, h: Handle) -> Option<&SpinValue> {
         self.input.spin.get(&h)
     }
-    /// Read the semantic value. Protected editors expose no value.
+    /// Editors expose committed text, even when a spin button has separate range text.
+    /// Protected editors expose no value. Other controls use their semantic value.
     pub fn accessible_value(&self, h: Handle) -> Option<&str> {
         #[cfg(feature = "text-input")]
         if let Some(e) = self.editor(h) {
-            return (!e.is_password()).then(|| {
-                self.spin_value(h)
-                    .and_then(|v| v.value_text.as_deref())
-                    .unwrap_or_else(|| e.text())
-            });
+            return (!e.is_password()).then(|| e.text());
         }
         self.input.values.get(&h).map(String::as_str)
     }
