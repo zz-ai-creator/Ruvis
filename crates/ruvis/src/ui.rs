@@ -2661,7 +2661,8 @@ impl Scene {
                                             && n.prefix.is_none()
                                             && n.flow.is_none()
                                             && n.inline_flow.is_none()
-                                            && n.runs.is_empty()
+                                            && (n.runs.is_empty()
+                                                || matches!(n.runs.as_slice(), [r] if r.text.is_empty()))
                                             && !self.formatting.lines.contains_key(&key)
                                         {
                                             return Size {

@@ -864,7 +864,9 @@ impl Scene {
     }
     /// Opt a label into zero intrinsic size for the empty string. Disabled by
     /// default. Explicit box constraints, text metrics, editors, prefixes and
-    /// inline formatting keep their own sizing. The setting survives text updates.
+    /// inline formatting keep their own sizing. A single empty style run is
+    /// allowed. Only opt in standalone labels, not flattened nested spans or
+    /// explicit breaks. The setting survives text updates.
     pub fn set_empty_text_collapse(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         if self.nodes[&h.1].collapse_empty_text != enabled {

@@ -924,3 +924,68 @@ fn empty_text_collapse_preserves_editor_and_inline_prefix() {
     s.render().unwrap();
     assert_eq!(hinted, size(&s, editor));
 }
+
+#[test]
+fn empty_text_collapse_keeps_single_binding_styles_and_rejects_multiple_runs() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(840, 480, scale).unwrap();
+        let mut column = fixed(420., 200.);
+        column.flex_direction = FlexDirection::Column;
+        let parent = s.append(s.root(), column, Visual::Empty).unwrap();
+        let h = s.append(parent, Style::default(), label("")).unwrap();
+        let sink = s.append(parent, fixed(1., 1.), label("")).unwrap();
+        s.set_text_style(
+            h,
+            TextStyle {
+                line_height: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bind = |s: &mut Scene, target, values: &[&str]| {
+            let runs = values
+                .iter()
+                .map(|text| TextRun {
+                    text: (*text).into(),
+                    size: 16.,
+                    weight: 400,
+                    ink: Ink::Rgb(0),
+                    italic: false,
+                    underline: false,
+                })
+                .collect();
+            s.set_text_runs(target, runs).unwrap();
+            s.set_run_styles(target, vec![RunStyle::default(); values.len()])
+                .unwrap();
+            s.set_run_typography(target, vec![Typography::default(); values.len()])
+                .unwrap();
+            s.set_run_paragraphs(target, vec![RunParagraph::default(); values.len()])
+                .unwrap();
+        };
+        s.set_empty_text_collapse(sink, true).unwrap();
+        bind(&mut s, sink, &[""]);
+        for (enabled, values, height) in [
+            (false, &[""][..], 20.),
+            (true, &[""][..], 0.),
+            (true, &["Private"][..], 20.),
+            (true, &[""][..], 0.),
+            (true, &["", ""][..], 20.),
+            (true, &["\n"][..], 40.),
+            (true, &[" "][..], 20.),
+            (true, &[""][..], 0.),
+            (false, &[""][..], 20.),
+        ] {
+            s.set_empty_text_collapse(h, enabled).unwrap();
+            bind(&mut s, h, values);
+            s.render().unwrap();
+            assert_eq!(
+                s.layout_boxes(h).unwrap().unwrap().border_size,
+                [420., height]
+            );
+            assert_eq!(
+                s.layout_bounds(sink).unwrap().unwrap(),
+                [0., height, 1., 1.]
+            );
+        }
+    }
+}
