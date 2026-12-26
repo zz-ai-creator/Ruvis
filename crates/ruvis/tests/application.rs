@@ -4484,3 +4484,70 @@ fn modal_close_can_request_the_last_stop_without_redirecting_restored_focus() {
         }
     }
 }
+
+#[test]
+fn key_value_request_precedes_default_without_replaying_canceled_or_ime_keys() {
+    for (cancel, ime) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut s = Scene::new(180, 110, 1.).unwrap();
+        let field = s
+            .append(s.root(), at(2., 2., 120., 42.), Visual::Empty)
+            .unwrap();
+        s.text_field(field, "Name", "Base").unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        if ime {
+            s.edit(Edit::Preedit("ni".into(), None));
+        }
+        s.set_composing_key_preview(true);
+        let slot = Rc::new(RefCell::new(None));
+        let out = slot.clone();
+        s.on_raw_input(move |_, raw| {
+            if let RawInput::Key { event, .. } = raw {
+                *out.borrow_mut() = Some(if event.pressed {
+                    "Q😀".to_owned()
+                } else {
+                    "Up".to_owned()
+                });
+            }
+            RawReply {
+                prevent_default: cancel,
+                ..Default::default()
+            }
+        });
+        s.on_key_value_request(move |_, h| {
+            assert_eq!(h, field);
+            slot.borrow_mut().take()
+        });
+        let mut key = KeyInput {
+            key: "ArrowLeft".into(),
+            pressed: true,
+            ..Default::default()
+        };
+        let composing = s.editor(field).unwrap().composing();
+        let handled = s.route_physical_key(&key, Some("ArrowLeft"));
+        assert_eq!(handled, cancel && !ime);
+        assert_eq!(s.editor(field).unwrap().selection_offsets(), [5, 5]);
+        // Desktop dispatches unhandled navigation after routing and preserves
+        // the IME ownership captured before preview.
+        if !handled && !composing {
+            s.edit(Edit::Left(false));
+        }
+        let e = s.editor(field).unwrap();
+        assert_eq!(e.text(), "Q😀");
+        assert!(!e.composing());
+        assert_eq!(
+            e.selection_offsets(),
+            if cancel || ime { [5, 5] } else { [1, 1] }
+        );
+        key.pressed = false;
+        s.route_key(&key);
+        assert_eq!(s.editor(field).unwrap().text(), "Up");
+        s.clear_key_value_request();
+        key.pressed = true;
+        s.route_key(&key);
+        assert_eq!(s.editor(field).unwrap().text(), "Up");
+        s.set_password(field, true).unwrap();
+        s.on_key_value_request(|_, _| panic!("protected editor"));
+        s.route_key(&key);
+    }
+}

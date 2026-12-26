@@ -78,6 +78,8 @@ pub(super) struct Preview {
     clipboard: Option<ClipboardHook>,
     clipboard_error: Option<ClipboardErrorHook>,
     #[cfg(feature = "text-input")]
+    key_value: Option<KeyValueRequest>,
+    #[cfg(feature = "text-input")]
     pub(super) composition_start: Option<CompositionStart>,
     #[cfg(feature = "text-input")]
     pub(super) before: Option<Before>,
@@ -157,14 +159,30 @@ impl Scene {
         event: &KeyInput,
         code: Option<&str>,
     ) -> bool {
-        self.has_raw_input()
-            && self
-                .emit_raw(RawInput::Key {
-                    target,
-                    event: event.clone(),
-                    code: code.map(String::from),
-                })
-                .prevent_default
+        if !self.has_raw_input() {
+            return false;
+        }
+        let prevented = self
+            .emit_raw(RawInput::Key {
+                target,
+                event: event.clone(),
+                code: code.map(String::from),
+            })
+            .prevent_default;
+        #[cfg(feature = "text-input")]
+        if self.preview.key_value.is_some()
+            && self.editor(target).is_some_and(|e| !e.is_password())
+            && let Some(mut request) = self.preview.key_value.take()
+        {
+            let value = request(self, target);
+            self.preview.key_value = Some(request);
+            if let Some(value) = value {
+                // The immutable callback cannot remove or protect the checked editor.
+                self.set_editor_value(target, &value)
+                    .expect("validated key target");
+            }
+        }
+        prevented
     }
     /// Current explicit capture for the preview stream, not OS mouse capture.
     pub fn pointer_capture(&self, id: u64) -> Option<Handle> {
@@ -376,9 +394,24 @@ type CompositionStart = Box<dyn FnMut(&Scene, Handle) -> bool>;
 #[cfg(feature = "text-input")]
 type Before = Box<dyn FnMut(&Scene, Handle, &Edit) -> bool>;
 #[cfg(feature = "text-input")]
+type KeyValueRequest = Box<dyn FnMut(&Scene, Handle) -> Option<String>>;
+#[cfg(feature = "text-input")]
 type After = Box<dyn FnMut(&Scene, Handle, &Edit, EditOutcome)>;
 #[cfg(feature = "text-input")]
 impl Scene {
+    /// Drain an explicit assignment to the unprotected editor targeted by a raw
+    /// key preview. Runs after key down or up, even if canceled, before defaults.
+    /// An IME-owned key stays IME-owned if the write clears its preedit.
+    pub fn on_key_value_request(
+        &mut self,
+        f: impl FnMut(&Scene, Handle) -> Option<String> + 'static,
+    ) {
+        self.preview.key_value = Some(Box::new(f));
+    }
+    /// Stop taking editor assignments from the key preview stream.
+    pub fn clear_key_value_request(&mut self) {
+        self.preview.key_value = None;
+    }
     /// Preview the first nonempty preedit before the ordinary edit hook.
     /// True suppresses the session through commit or cancellation. An empty
     /// preedit before commit does not release a veto. A new nonempty preedit
