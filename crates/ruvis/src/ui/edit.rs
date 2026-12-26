@@ -848,6 +848,37 @@ impl Scene {
         }
         Ok(changed)
     }
+    /// Explicit programmatic value assignment, without edit notifications.
+    /// Echoing the visible value preserves the IME session and pending batch.
+    /// An actual replacement ends preedit and collapses selection at the end.
+    /// Protected editors reject even equality checks. Use reconcile_editor
+    /// for model acknowledgements instead of this explicit assignment.
+    pub fn set_editor_value(&mut self, h: Handle, value: &str) -> Result<bool, Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .and_then(|n| n.editor.as_mut())
+            .filter(|e| !e.is_password())
+            .ok_or(Error::Invalid)?;
+        let value = if e.multi { lines(value) } else { clean(value) };
+        let unchanged = if e.composing() {
+            e.display_text() == value
+        } else {
+            e.text() == value
+        };
+        if unchanged {
+            return Ok(false);
+        }
+        e.composition = None;
+        e.reconcile(&value);
+        e.state.mov(value.len(), false);
+        e.typing = None;
+        e.stops.clear();
+        self.refresh_field(h);
+        Ok(true)
+    }
+
     /// Mount a wrapping editor with independent history.
     pub fn text_area(&mut self, h: Handle, label: &str, value: &str) -> Result<(), Error> {
         self.mount_editor(h, label, Editor::multiline(value))

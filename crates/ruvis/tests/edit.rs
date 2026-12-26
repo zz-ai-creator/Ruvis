@@ -900,3 +900,82 @@ fn window_stress() {
         assert_eq!(s.editor(h).unwrap().text().len(), text.len() + 1000);
     }
 }
+
+#[test]
+fn explicit_value_distinguishes_echo_replacement_and_model_ack() {
+    use std::{cell::Cell, rc::Rc};
+    for multi in [false, true] {
+        let mut s = Scene::new(200, 64, 1.).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(180.),
+                        height: length(54.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        if multi {
+            s.text_area(h, "Name", "Base").unwrap();
+        } else {
+            s.text_field(h, "Name", "Base").unwrap();
+        }
+        s.set_editor_controlled(h, true).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(h));
+        let starts = Rc::new(Cell::new(0));
+        let count = starts.clone();
+        s.on_composition_start(move |_, _| {
+            count.set(count.get() + 1);
+            false
+        });
+        s.set_editor_selection(h, 1, 3).unwrap();
+        s.edit(Preedit("n".into(), Some((0, 1))));
+        assert!(!s.reconcile_editor(h, "Base").unwrap());
+        assert!(!s.set_editor_value(h, "Bne").unwrap());
+        assert_eq!(
+            s.editor(h).unwrap().preedit_offsets(),
+            Some(([1, 2], Some([1, 2])))
+        );
+        assert!(s.set_editor_value(h, "Base").unwrap());
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [4, 4]);
+        assert!(!s.editor(h).unwrap().composing());
+        s.edit(Preedit("ni".into(), None));
+        assert_eq!(starts.get(), 2);
+        assert_eq!(s.editor(h).unwrap().display_text(), "Baseni");
+        assert!(s.set_editor_value(h, "Base").unwrap());
+        s.edit(Commit("你".into()));
+        assert_eq!(s.editor(h).unwrap().text(), "Base你");
+        assert!(!s.set_editor_value(h, "Base你").unwrap());
+        assert!(s.reconcile_editor(h, "Base").unwrap());
+        s.edit(Preedit("n".into(), None));
+        assert!(s.set_editor_value(h, "Q😀").unwrap());
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [5, 5]);
+        s.edit(Preedit("ni".into(), None));
+        assert_eq!(s.editor(h).unwrap().display_text(), "Q😀ni");
+        s.edit(Commit("你".into()));
+        assert_eq!(s.editor(h).unwrap().text(), "Q😀你");
+        s.reconcile_editor(h, "Q😀你").unwrap();
+        s.edit(Preedit("z".into(), None));
+        assert!(s.set_editor_value(h, "Q😀你").unwrap());
+        s.edit(Undo);
+        assert_eq!(s.editor(h).unwrap().text(), "Q😀");
+        s.reconcile_editor(h, "Q😀").unwrap();
+        assert!(s.set_editor_value(h, "A\r\nB").unwrap());
+        assert_eq!(
+            s.editor(h).unwrap().text(),
+            if multi { "A\nB" } else { "AB" }
+        );
+        if !multi {
+            s.set_password(h, true).unwrap();
+            assert!(s.set_editor_value(h, "AB").is_err());
+            assert!(s.set_editor_value(h, "other").is_err());
+            assert_eq!(s.editor(h).unwrap().text(), "AB");
+        }
+        assert!(s.set_editor_value(s.root(), "").is_err());
+    }
+}

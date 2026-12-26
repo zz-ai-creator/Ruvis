@@ -86,6 +86,7 @@ disabled-blur = 1
 composing-key-preview = 1
 composition-start = 1
 preedit-offsets = 1
+editor-value = 1
 scroll-navigation = 1
 scroll-width = 1
 client-size = 1
