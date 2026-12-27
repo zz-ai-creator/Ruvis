@@ -4222,3 +4222,107 @@ fn caret_editor_coverage_density_matrix() {
         }
     }
 }
+
+#[cfg(all(windows, feature = "text-input", feature = "svg"))]
+#[test]
+fn promoted_leading_opaque_row_precedes_transparent_foreground() {
+    for (d, popup) in [(1, false), (2, false), (1, true), (2, true)] {
+        let mut s = Scene::new(300 * d, 200 * d, d as f32).unwrap();
+        let field = s
+            .append(
+                s.root(),
+                at(0., 0., 280., if popup { 36. } else { 150. }),
+                panel(0xffffff),
+            )
+            .unwrap();
+        s.set_outer_outline(field, Some((2., Ink::Rgba(0))))
+            .unwrap();
+        let editor = s
+            .append(field, at(152., 0., 100., 32.), Visual::Empty)
+            .unwrap();
+        s.text_field(editor, "Input", "abc").unwrap();
+        s.focus_preserving_modality(editor).unwrap();
+        s.set_editor_selection(editor, 3, 3).unwrap();
+        s.render().unwrap();
+        let host = if popup {
+            let h = s
+                .anchored_overlay_with(
+                    editor,
+                    panel(0xffffff),
+                    OverlayOptions {
+                        width: Some(140.),
+                        height: Some(120.),
+                        gap: 4.,
+                        modal: false,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            s.set_overlay_manual(h, true).unwrap();
+            s.set_box_shadows(
+                h,
+                &[Shadow {
+                    blur: 16.,
+                    color: Ink::Rgba(0x00000040),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            h
+        } else {
+            s.append(field, at(0., 0., 140., 120.), panel(0xffffff))
+                .unwrap()
+        };
+        s.set_positioned_paint(host, true).unwrap();
+        let mut rows = vec![];
+        for y in [42., 2., 82.] {
+            let row = s.append(host, at(0., y, 140., 36.), Visual::Empty).unwrap();
+            s.set_positioned_paint(row, true).unwrap();
+            rows.push(row);
+        }
+        let image = Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/></svg>"#).unwrap();
+        let icon = s
+            .append(rows[0], at(2., 4., 12., 12.), Visual::Picture(image))
+            .unwrap();
+        s.set_visibility(icon, Some(false)).unwrap();
+        for &row in &rows {
+            s.append(
+                row,
+                at(20., 4., 105., 26.),
+                Visual::Text("Sample".into(), 16., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        }
+        let check = |s: &mut Scene, expected: bool| {
+            s.render().unwrap();
+            let k = d as usize;
+            let actual = [rows[0], rows[1], rows[2]].map(|row| {
+                let [x, y, _, _] = s.bounds(row).unwrap().unwrap().edges();
+                let x = x as usize;
+                let mut p = s
+                    .pixels()
+                    .chunks_exact(300 * k)
+                    .skip(y as usize)
+                    .take(36 * k)
+                    .flat_map(|line| &line[x + 20 * k..x + 125 * k]);
+                assert!(p.clone().any(|v| v & 255 < 128));
+                p.any(|v| v & 255 != (v >> 16) & 255)
+            });
+            assert_eq!(actual, [expected, false, false], "popup={popup} d={d}");
+        };
+        check(&mut s, false);
+        s.apply(vec![Change::Visual(rows[0], panel(0xf5f5f5))])
+            .unwrap();
+        check(&mut s, popup && d == 1);
+        s.set_visibility(icon, Some(true)).unwrap();
+        check(&mut s, false);
+        s.set_visibility(icon, Some(false)).unwrap();
+        check(&mut s, popup && d == 1);
+        s.apply(vec![
+            Change::Visual(rows[0], Visual::Empty),
+            Change::Visual(rows[1], panel(0xf5f5f5)),
+        ])
+        .unwrap();
+        check(&mut s, false);
+    }
+}

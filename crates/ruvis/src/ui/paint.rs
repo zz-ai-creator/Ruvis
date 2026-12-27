@@ -2210,6 +2210,10 @@ impl Scene {
                 Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
                 _ => false,
             };
+            // Preserve a leading opaque text backing when the rest of a
+            // promoted surface splits into transparent sibling foreground.
+            let mut first_ink = HashMap::new();
+            let mut trailing_rows = HashSet::new();
             let mut mixed_streams = HashSet::new();
             let mut streams: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
             let mut backings: HashMap<NodeId, Backing> = HashMap::new();
@@ -2234,6 +2238,7 @@ impl Scene {
                 let mut key = Some(cmd.node.1);
                 let mut backing = None;
                 let mut solid = None;
+                let mut positioned_row = None;
                 let mut positioned_backing = false;
                 let mut isolated = false;
                 while let Some(id) = key {
@@ -2312,6 +2317,28 @@ impl Scene {
                                 next.insert(cmd.node);
                             }
                         }
+                        if split && promoted.contains(&owner) && ((text && !empty) || vector) {
+                            let plain = text && !isolated && !n.has_editor();
+                            let first = first_ink.entry(id).or_insert_with(|| {
+                                let row = backing?;
+                                (plain
+                                    && positioned_row == Some(row)
+                                    && solid.is_some()
+                                    && solid == self.nodes[&row].draw.map(|d| d.bounds))
+                                .then_some((row, cmd.node))
+                            });
+                            if let Some((row, _)) = *first
+                                && plain
+                                && backing.is_none()
+                                && let Some(other) = positioned_row
+                                && self.layout.parent(row) == self.layout.parent(other)
+                                && let (Some(a), Some(b)) =
+                                    (self.nodes[&row].draw, self.nodes[&other].draw)
+                                && a.bounds.intersection(b.bounds).is_none()
+                            {
+                                trailing_rows.insert(id);
+                            }
+                        }
                         if split && backing.is_none() && ((text && !empty) || vector) {
                             mixed_streams.insert(id);
                         }
@@ -2346,6 +2373,9 @@ impl Scene {
                         break;
                     }
                     let parent = &self.nodes[&id];
+                    if parent.positioned_paint {
+                        positioned_row.get_or_insert(id);
+                    }
                     positioned_backing |=
                         solid.is_some() && parent.positioned_paint && backing.is_none();
                     if text
@@ -2394,6 +2424,17 @@ impl Scene {
                 }
             }
             for (&owner, stream) in &streams {
+                if let [row] = stream.as_slice()
+                    && trailing_rows.contains(&owner)
+                    && let Some(Some((bg, label))) = first_ink.get(&owner)
+                    && bg == row
+                    && !backings[row].complex
+                    && backings[row].vector.is_none()
+                    && next.remove(label)
+                    && !sources.is_empty()
+                {
+                    backed.insert(*label);
+                }
                 let Some(first) = stream.iter().position(|k| backings[k].vector.is_some()) else {
                     continue;
                 };
