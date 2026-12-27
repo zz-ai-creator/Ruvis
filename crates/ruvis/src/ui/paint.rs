@@ -2195,6 +2195,8 @@ impl Scene {
                 vector: Option<Rect>,
                 overlap: bool,
                 complex: bool,
+                glyph_run: Option<Handle>,
+                before_glyphs: bool,
             }
             struct PositionedRow {
                 area: u64,
@@ -2214,6 +2216,16 @@ impl Scene {
             for cmd in &self.list {
                 let n = &self.nodes[&cmd.node.1];
                 let text = matches!(n.visual, Visual::Text(..)) || n.has_editor();
+                // Empty labels can still own a positioned border or an
+                // inline box. Keep them in the legacy stream, but only
+                // actual text participates in subsequence opacity proofs.
+                let empty = matches!(&n.visual, Visual::Text(t, ..) if t.is_empty())
+                    && !n.has_editor()
+                    && n.prefix.is_none()
+                    && n.flow.is_none()
+                    && n.inline_flow.is_none()
+                    && n.runs.iter().all(|run| run.text.is_empty())
+                    && !self.formatting.lines.contains_key(&cmd.node.1);
                 let vector = viewport(&n.visual);
                 let split = self.scale < 1.5;
                 if !text && !(split && (vector || n.positioned_paint)) {
@@ -2300,7 +2312,7 @@ impl Scene {
                                 next.insert(cmd.node);
                             }
                         }
-                        if split && backing.is_none() && (text || vector) {
+                        if split && backing.is_none() && ((text && !empty) || vector) {
                             mixed_streams.insert(id);
                         }
                         if split && let Some(bg) = backing {
@@ -2309,10 +2321,15 @@ impl Scene {
                                 Backing::default()
                             });
                             if text {
-                                chunk.complex |= isolated || n.has_editor();
+                                if !empty {
+                                    chunk.complex |=
+                                        isolated || n.has_editor() || chunk.glyph_run.is_some();
+                                    chunk.glyph_run = Some(cmd.node);
+                                }
                                 chunk.labels.push(cmd.node);
                             }
                             if vector {
+                                chunk.before_glyphs |= chunk.glyph_run.is_none();
                                 chunk.leading |= chunk.labels.is_empty();
                                 chunk.vector = Some(cmd.bounds);
                             } else if n.positioned_paint
@@ -2402,14 +2419,13 @@ impl Scene {
                         let rect = row.draw?.bounds;
                         if self.layout.parent(*key) != Some(parent)
                             || chunk.complex
-                            || chunk.labels.len() != 1
                             || row.radial_mask.is_some()
                             || previous.is_some_and(|r| r.intersection(rect).is_some())
                         {
                             return None;
                         }
                         previous = Some(previous.map_or(rect, |r| r.bounding_box(rect)));
-                        let label = self.nodes[&chunk.labels[0].1].draw?.bounds;
+                        let label = self.nodes[&chunk.glyph_run?.1].draw?.bounds;
                         if rect.intersection(label) != Some(label) {
                             return None;
                         }
@@ -2441,8 +2457,8 @@ impl Scene {
                         rows.push(PositionedRow {
                             area,
                             subsequence: layers >= 2,
-                            leading: chunk.leading,
-                            trailing: chunk.vector.is_some() && !chunk.leading,
+                            leading: chunk.before_glyphs,
+                            trailing: chunk.vector.is_some() && !chunk.before_glyphs,
                         });
                     }
                     Some(rows)
@@ -2460,7 +2476,9 @@ impl Scene {
                             largest = row.area;
                         }
                         for key in &stream[start..end] {
-                            let label = backings[key].labels[0];
+                            let Some(label) = backings[key].glyph_run else {
+                                continue;
+                            };
                             if next.remove(&label) && !sources.is_empty() {
                                 backed.insert(label);
                             }

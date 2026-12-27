@@ -4009,6 +4009,9 @@ fn positioned_subsequences_distinguish_hidden_viewports_from_absent_boxes() {
         s.set_positioned_paint(row, true).unwrap();
         rows.push(row);
     }
+    let empty = || Visual::Text(String::new(), 16., 400, Ink::Rgb(0));
+    s.append(rows[0], at(0., 0., 16., 16.), empty()).unwrap();
+    s.append(rows[2], at(0., 0., 16., 16.), empty()).unwrap();
     let icon_style = at(2., 4., 12., 12.);
     let before = s
         .append(rows[0], icon_style.clone(), Visual::Picture(image.clone()))
@@ -4043,6 +4046,12 @@ fn positioned_subsequences_distinguish_hidden_viewports_from_absent_boxes() {
     // the following row even though its own backing has no child layers.
     check(&mut s, [false, false, true, true]);
     s.set_positioned_paint(marker, true).unwrap();
+    check(&mut s, [true; 4]);
+    s.apply(vec![
+        Change::Layout(marker, Box::new(at(-2., -2., 184., 40.))),
+        Change::Visual(marker, empty()),
+    ])
+    .unwrap();
     check(&mut s, [true; 4]);
     s.set_visibility(before, Some(true)).unwrap();
     check(&mut s, [false, true, true, true]);
