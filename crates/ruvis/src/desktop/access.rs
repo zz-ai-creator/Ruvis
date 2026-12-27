@@ -1492,6 +1492,108 @@ mod tests {
     }
 
     #[test]
+    fn controlled_menu_checkbox_rejects_unrelated_and_mismatched_targets() {
+        let mut s = Scene::new(400, 240, 1.).unwrap();
+        let root = s.root();
+        let mut add = |parent, role| {
+            let h = s.append(parent, box_style(), Visual::Empty).unwrap();
+            s.control(h, "Colors", role).unwrap();
+            h
+        };
+        let owner = add(root, Role::Select(true));
+        let button = add(root, Role::Button);
+        let menu = add(root, Role::Menu);
+        let group = add(menu, Role::Group);
+        let item = add(group, Role::MenuItemCheckbox(false));
+        let other = add(root, Role::Menu);
+        let nested = add(menu, Role::Menu);
+        let list = add(root, Role::ListBox);
+        let option = add(list, Role::OptionUnspecified);
+        let invalid = [
+            group,
+            add(other, Role::MenuItemCheckbox(true)),
+            add(nested, Role::MenuItemCheckbox(true)),
+            add(list, Role::MenuItemCheckbox(false)),
+            add(menu, Role::MenuItem),
+            add(menu, Role::MenuItemRadio(false)),
+            add(menu, Role::Option(false)),
+        ];
+        s.render().unwrap();
+        s.set_controls(button, Some(menu)).unwrap();
+        assert!(s.set_active_descendant(button, Some(item)).is_err());
+        for target in [None, Some(other), Some(group), Some(item), Some(list)] {
+            s.set_controls(owner, target).unwrap();
+            assert!(s.set_active_descendant(owner, Some(item)).is_err());
+        }
+        s.set_controls_list(owner, &[list, menu, list]).unwrap();
+        s.set_active_descendant(owner, Some(option)).unwrap();
+        s.set_active_descendant(owner, Some(item)).unwrap();
+        for wrong in invalid {
+            assert!(s.set_active_descendant(owner, Some(wrong)).is_err());
+            assert_eq!(s.active_descendant(owner), Some(item));
+        }
+        assert!(s.set_controls_list(owner, &[owner]).is_err());
+        assert_eq!(s.active_descendant(owner), Some(item));
+        for target in [None, Some(other)] {
+            s.set_controls(owner, target).unwrap();
+            s.set_controls(owner, Some(menu)).unwrap();
+            assert_eq!(s.active_descendant(owner), None);
+            s.set_active_descendant(owner, Some(item)).unwrap();
+        }
+        s.remove(menu).unwrap();
+        assert_eq!(s.controls(owner), None);
+        assert_eq!(s.active_descendant(owner), None);
+        assert!(s.set_active_descendant(owner, Some(item)).is_err());
+    }
+
+    #[cfg(feature = "text-input")]
+    #[test]
+    fn controlled_menu_checkbox_projects_visible_relations_without_moving_focus() {
+        for role in [Role::Select(true), Role::EditableComboBox] {
+            let mut s = Scene::new(400, 240, 1.).unwrap();
+            let owner = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            if role == Role::EditableComboBox {
+                s.text_field(owner, "Colors", "Blue").unwrap();
+            }
+            s.control(owner, "Colors", role).unwrap();
+            let menu = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            let item = s.append(menu, box_style(), Visual::Empty).unwrap();
+            s.control(menu, "Choices", Role::Menu).unwrap();
+            s.control(item, "Blue", Role::MenuItemCheckbox(true))
+                .unwrap();
+            s.set_controls(owner, Some(menu)).unwrap();
+            s.render().unwrap();
+            s.dispatch(Input::Focus(owner));
+            s.set_active_descendant(owner, Some(item)).unwrap();
+            for hidden in [false, true, false] {
+                s.set_accessibility_hidden(menu, hidden).unwrap();
+                let expected = (!hidden).then_some(item);
+                assert_eq!(s.active_descendant(owner), expected);
+                assert_eq!(s.controls(owner), Some(menu));
+                assert_eq!(s.focused(), Some(owner));
+                let t = tree(&s, "Test");
+                let n = &t
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == owner.access_id())
+                    .unwrap()
+                    .1;
+                assert_eq!(n.active_descendant(), expected.map(|h| h.access_id()));
+                assert_eq!(
+                    n.controls(),
+                    (!hidden).then_some(menu.access_id()).as_slice()
+                );
+            }
+            s.set_accessibility_hidden(item, true).unwrap();
+            assert_eq!(s.active_descendant(owner), None);
+            s.set_accessibility_hidden(item, false).unwrap();
+            assert_eq!(s.active_descendant(owner), Some(item));
+            s.control(item, "Blue", Role::MenuItemRadio(true)).unwrap();
+            assert_eq!(s.active_descendant(owner), None);
+        }
+    }
+
+    #[test]
     fn manual_listbox_routes_to_controlling_combo() {
         let mut s = Scene::new(400, 240, 1.).unwrap();
         let field = s.append(s.root(), box_style(), Visual::Empty).unwrap();

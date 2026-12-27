@@ -1076,23 +1076,36 @@ impl Scene {
         self.input.aria_autocomplete.get(&h).copied()
     }
 
-    // A combobox may expose an option in its controlled list,
-    // including when the popup lives outside the trigger's physical subtree.
+    // A controlled popup can be outside the combobox's physical subtree.
     fn controlled_option(&self, owner: Handle, item: Handle) -> bool {
-        self.controls_list(owner).iter().any(|&list| {
-            matches!(
-                self.input.controls.get(&owner),
-                Some((_, Role::Select(_) | Role::EditableComboBox))
-            ) && matches!(self.input.controls.get(&list), Some((_, Role::ListBox)))
-                && matches!(
-                    self.input.controls.get(&item),
-                    Some((_, Role::Option(_) | Role::OptionUnspecified))
-                )
-                && self.popup_contains(list, item)
-        })
+        if !matches!(
+            self.input.controls.get(&owner),
+            Some((_, Role::Select(_) | Role::EditableComboBox))
+        ) {
+            return false;
+        }
+        let targets = self.controls_list(owner);
+        match self.input.controls.get(&item) {
+            Some((_, Role::Option(_) | Role::OptionUnspecified)) => targets.iter().any(|&list| {
+                matches!(self.input.controls.get(&list), Some((_, Role::ListBox)))
+                    && self.popup_contains(list, item)
+            }),
+            // A group may wrap a checkbox, but a nested popup owns its own items.
+            Some((_, Role::MenuItemCheckbox(_))) if !targets.is_empty() => {
+                std::iter::successors(self.layout.parent(item.1), |id| self.layout.parent(*id))
+                    .map(|id| Handle(self.id, id))
+                    .find_map(|h| match self.input.controls.get(&h) {
+                        Some((_, Role::Menu)) => Some(targets.contains(&h)),
+                        Some((_, Role::ListBox)) => Some(false),
+                        _ => None,
+                    })
+                    .unwrap_or(false)
+            }
+            _ => false,
+        }
     }
 
-    /// Refer to a descendant or controlled list option without moving focus or selecting it.
+    /// Refer to a descendant or controlled popup item without moving focus or selecting it.
     pub fn set_active_descendant(
         &mut self,
         owner: Handle,
