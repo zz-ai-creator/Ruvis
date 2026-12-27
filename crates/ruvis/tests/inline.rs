@@ -1109,7 +1109,7 @@ fn absolute_flex_insets_resolve_against_padding_box() {
                         margin: Rect {
                             left: length(2.),
                             right: length(3.),
-                            ..Default::default()
+                            ..Rect::length(0.)
                         },
                         ..Default::default()
                     },
