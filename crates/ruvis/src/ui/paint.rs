@@ -2130,7 +2130,12 @@ impl Scene {
                 }
             }
         }
-        if sources.is_empty()
+        #[cfg(feature = "text-input")]
+        let caret_labels = self.overlay_labels.as_slice();
+        #[cfg(not(feature = "text-input"))]
+        let caret_labels: &[Handle] = &[];
+        if caret_labels.is_empty()
+            && sources.is_empty()
             && self.foreground_text.is_empty()
             && self.compositing_hints.is_empty()
             && promoted.is_empty()
@@ -2430,6 +2435,7 @@ impl Scene {
             }
         }
         self.overlap_text(&mut next);
+        next.extend(caret_labels.iter().copied());
         for h in self.foreground_text.symmetric_difference(&next) {
             if let Some(n) = self.nodes.get_mut(&h.1) {
                 n.gray_foreground = next.contains(h);
@@ -2487,6 +2493,7 @@ impl Scene {
         }
         self.overlay_start = start;
         self.overlay_editors.clear();
+        self.overlay_labels.clear();
         // Track the largest continuous opaque backing independently from
         // paint bounds. A smaller disjoint fill cannot extend that backing.
         struct Group {
@@ -2651,6 +2658,84 @@ impl Scene {
                 && let Some(area) = cmd.clip.intersection(cmd.bounds)
             {
                 self.damage.invalidate(area);
+            }
+        }
+
+        // A later positioned text run may share the transparent caret foreground.
+        // Only inspect trailing labels, so no editor's backing decision can change.
+        let Some((end, _)) = start else { return };
+        let Some(focus) = self.focused() else { return };
+        for cmd in self.list[end..].iter().rev() {
+            let n = &self.nodes[&cmd.node.1];
+            if n.has_editor() {
+                break;
+            }
+            let Visual::Text(text, size, weight, _) = &n.visual else {
+                continue;
+            };
+            if text.is_empty()
+                || n.prefix.is_some()
+                || n.inline_flow.is_some()
+                || n.transformed
+                || n.opacity != 1.
+                || n.z_index != 0
+                || self.layout.style(cmd.node.1).unwrap().position
+                    != taffy::prelude::Position::Absolute
+            {
+                continue;
+            }
+            // Require a shared paint ancestry. A separate positioned backing
+            // or intermediate clip needs its own layer accounting.
+            let Some(parent) = self.layout.parent(cmd.node.1) else {
+                continue;
+            };
+            if !self.popup_contains(Handle(self.id, parent), focus)
+                || cmd.bounds.intersection(cmd.clip) != Some(cmd.bounds)
+                || self.nodes[&parent].transformed
+                || self.nodes[&parent].clip_children
+            {
+                continue;
+            }
+            let [x, y, w, h] = n.layout_bounds;
+            let buf = self.fonts.styled_runs(
+                &n.typography,
+                text,
+                *size,
+                *weight,
+                &n.text_style,
+                Some(w),
+                &n.runs,
+                1.,
+            );
+            let mut lines = aligned_runs(&buf, 1.);
+            let Some(line) = lines.next() else { continue };
+            if lines.next().is_some()
+                || line.line_w.round() != w.round()
+                || line.line_height.round() != h.round()
+            {
+                continue;
+            }
+            // Glyph metrics can extend on both sides of the CSS line box.
+            let top = y + line.line_y - line.max_ascent.round();
+            let bottom = y + line.line_y + line.max_descent.round();
+            let Some(label) = Rect::new(
+                (x * self.scale).floor() as i32,
+                (top * self.scale).floor() as i32,
+                ((x + w) * self.scale).ceil() as i32,
+                (bottom * self.scale).ceil() as i32,
+            ) else {
+                continue;
+            };
+            for g in groups.iter().rev() {
+                if g.bounds.intersection(label).is_some() {
+                    break;
+                }
+                if area(g.bounds.bounding_box(label)) - area(g.bounds) - area(label) <= budget {
+                    if !prefer_lcd || g.lcd == Some(false) {
+                        self.overlay_labels.push(cmd.node);
+                    }
+                    break;
+                }
             }
         }
     }

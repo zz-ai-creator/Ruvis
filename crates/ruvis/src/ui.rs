@@ -906,6 +906,8 @@ pub struct Scene {
     foreground_text: std::collections::HashSet<Handle>,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_editors: Vec<usize>,
+    #[cfg(all(windows, feature = "text-input"))]
+    overlay_labels: Vec<Handle>,
     list: Vec<Draw>,
     disk_damage: Vec<Rect>,
     semantic_overflow: HashMap<Handle, Rect>,
@@ -1025,6 +1027,8 @@ impl Scene {
             foreground_text: Default::default(),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_editors: Vec::new(),
+            #[cfg(all(windows, feature = "text-input"))]
+            overlay_labels: Vec::new(),
             list: Vec::new(),
             disk_damage: Vec::new(),
             semantic_overflow: HashMap::new(),
