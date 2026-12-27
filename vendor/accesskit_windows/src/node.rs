@@ -615,6 +615,19 @@ impl NodeWrapper<'_> {
         self.node.is_read_only()
     }
 
+    // A client may retain a provider after the same node loses its number.
+    // Recheck on the resolved snapshot before invoking the infallible getter.
+    fn read_pattern_property<T>(
+        &mut self,
+        pattern: UIA_PATTERN_ID,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T> {
+        if pattern == UIA_RangeValuePatternId && !self.is_range_value_pattern_supported() {
+            return Err(not_supported());
+        }
+        Ok(read(self))
+    }
+
     fn numeric_value(&self) -> f64 {
         self.node.numeric_value().unwrap()
     }
@@ -1310,7 +1323,7 @@ macro_rules! patterns {
                     let mut buffer = StringBuffer::acquire();
                     #[allow(unused_mut)]
                     let mut wrapper = NodeWrapper { node: &node, string_buffer: &mut buffer };
-                    Ok(wrapper.$getter().into())
+                    wrapper.read_pattern_property($pattern_id, |w| w.$getter().into())
                 })
             })*
             $($extra_trait_method)*
@@ -1377,8 +1390,19 @@ patterns! {
         (UIA_RangeValueLargeChangePropertyId, LargeChange, numeric_value_jump, f64)
     ), (
         fn SetValue(&self, value: f64) -> Result<()> {
-            self.do_action(|| {
-                (Action::SetValue, Some(ActionData::NumericValue(value)))
+            self.do_complex_action(|node, target_node, target_tree| {
+                if node.is_disabled() {
+                    return Err(element_not_enabled());
+                }
+                if node.numeric_value().is_none() {
+                    return Err(not_supported());
+                }
+                Ok(Some(ActionRequest {
+                    action: Action::SetValue,
+                    target_tree,
+                    target_node,
+                    data: Some(ActionData::NumericValue(value)),
+                }))
             })
         }
     )),
@@ -1551,4 +1575,62 @@ patterns! {
 fn platform_node_impl_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<PlatformNode>();
+}
+
+#[cfg(test)]
+mod optional_range_tests {
+    use super::*;
+    use accesskit::{Node, TreeInfo, TreeUpdate};
+    use accesskit_consumer::TreeChangeHandler;
+
+    struct Ignore;
+    impl TreeChangeHandler for Ignore {
+        fn node_added(&mut self, _: &NodeRef) {}
+        fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
+        fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+        fn node_removed(&mut self, _: &NodeRef) {}
+    }
+
+    #[test]
+    fn retained_range_on_same_node_rechecks_each_snapshot_without_a_window() {
+        let id = NodeId(1);
+        let update = |value: Option<f64>, text: &str| {
+            let mut n = Node::new(Role::SpinButton);
+            n.set_value(text);
+            n.set_min_numeric_value(3.);
+            n.set_max_numeric_value(7.);
+            if let Some(v) = value {
+                n.set_numeric_value(v);
+            }
+            TreeUpdate {
+                tree: Some(TreeInfo::new(id)),
+                tree_id: TreeId::ROOT,
+                nodes: vec![(id, n)],
+                focus: id,
+            }
+        };
+        let mut tree = Tree::new(update(None, ""), true);
+        let retained_id = tree.state().root_id();
+        for (value, text) in [
+            (None, ""),
+            (Some(4.000000000000001_f64), "4 kg"),
+            (None, "Pending"),
+            (Some(6.), "6"),
+        ] {
+            tree.update_and_process_changes(update(value, text), &mut Ignore);
+            let node = tree.state().node_by_id(retained_id).unwrap();
+            let mut buf = Vec::new();
+            let mut w = NodeWrapper {
+                node: &node,
+                string_buffer: &mut buf,
+            };
+            assert!(w.is_value_pattern_supported());
+            assert_eq!(w.is_range_value_pattern_supported(), value.is_some());
+            let read = w.read_pattern_property(UIA_RangeValuePatternId, |w| w.numeric_value());
+            match value {
+                Some(v) => assert_eq!(read.unwrap().to_bits(), v.to_bits()),
+                None => assert_eq!(read.unwrap_err().code(), not_supported().code()),
+            }
+        }
+    }
 }
