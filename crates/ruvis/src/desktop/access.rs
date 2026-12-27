@@ -2046,6 +2046,81 @@ mod tests {
     }
 
     #[test]
+    fn grid_column_sort_with_nested_button_renumbered() {
+        use crate::ui::{GridRange, KeyInput};
+        let mut s = Scene::new(240, 100, 1.).unwrap();
+        let grid = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let row = s.append(grid, box_style(), Visual::Empty).unwrap();
+        let h = s.append(row, box_style(), Visual::Empty).unwrap();
+        let b = s.append(h, box_style(), Visual::Empty).unwrap();
+        let range = GridRange {
+            start: [0, 0],
+            end: [1, 1],
+        };
+        s.control(grid, "Files", Role::Grid([1, 2])).unwrap();
+        s.set_focusable(grid, Some(false)).unwrap();
+        s.control(row, "Name", Role::Row(0)).unwrap();
+        s.control(h, "Name", Role::GridColumnHeader(range)).unwrap();
+        s.control(b, "Sort", Role::Button).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(b));
+        for (sort, expected) in [
+            (
+                Some(AriaSort::Ascending),
+                Some(accesskit::SortDirection::Ascending),
+            ),
+            (
+                Some(AriaSort::Descending),
+                Some(accesskit::SortDirection::Descending),
+            ),
+            (Some(AriaSort::Other), Some(accesskit::SortDirection::Other)),
+            (Some(AriaSort::None), None),
+            (None, None),
+        ] {
+            s.control(h, "Name", Role::GridColumnHeader(range)).unwrap();
+            s.set_aria_sort(h, sort).unwrap();
+            let range = GridRange {
+                start: [0, 1],
+                end: [1, 2],
+            };
+            s.control(h, "Name", Role::GridColumnHeader(range)).unwrap();
+            assert_eq!(s.aria_sort(h), sort);
+            let t = tree(&s, "Grid");
+            let node = |id| &t.nodes.iter().find(|e| e.0 == id).unwrap().1;
+            let n = node(h.access_id());
+            assert_eq!(n.role(), accesskit::Role::ColumnHeader);
+            assert_eq!(n.sort_direction(), expected);
+            assert_eq!((n.row_index(), n.column_index()), (Some(0), Some(1)));
+            assert_eq!(n.is_selected(), None);
+            assert!(!n.supports_action(Action::Focus));
+            assert!(n.children().contains(&b.access_id()));
+            assert_eq!(node(b.access_id()).sort_direction(), None);
+            assert!(node(b.access_id()).supports_action(Action::Click));
+            assert_eq!(s.focused(), Some(b));
+        }
+        let edge = |key: &str, pressed| KeyInput {
+            key: key.into(),
+            pressed,
+            ..Default::default()
+        };
+        assert_eq!(s.button_key(&edge("Enter", true)), Some(true));
+        assert_eq!(s.dispatch(Input::Activate), Some(b));
+        assert_eq!(s.button_key(&edge("Enter", false)), Some(false));
+        assert_eq!(s.button_key(&edge("Space", true)), Some(false));
+        assert_eq!(s.button_key(&edge("Space", false)), Some(true));
+        assert_eq!(s.dispatch(Input::Activate), Some(b));
+        s.dispatch(Input::Down(5, 5));
+        assert_eq!(s.dispatch(Input::Up(5, 5)), Some(b));
+        s.set_aria_sort(h, Some(AriaSort::Ascending)).unwrap();
+        s.control(h, "Name", Role::GridCell(range)).unwrap();
+        assert_eq!(s.aria_sort(h), None);
+        for target in [h, b] {
+            assert!(s.set_aria_sort(target, Some(AriaSort::Ascending)).is_err());
+        }
+    }
+
+    #[test]
     fn structural_grid_pointer_focus_without_button_or_selection() {
         use crate::ui::{GridRange, KeyInput};
         let range = GridRange {

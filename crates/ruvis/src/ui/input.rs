@@ -1843,7 +1843,7 @@ impl Scene {
             self.invalidate_control(self.focused());
             self.input.keyboard = keyboard;
         }
-        self.focus_control(Some(h));
+        self.focus_control_from(Some(h), true);
         Ok(())
     }
     pub(super) fn note_pointer_source(&mut self) {
@@ -1857,9 +1857,14 @@ impl Scene {
         }
     }
     pub(super) fn focus_control(&mut self, h: Option<Handle>) {
+        self.focus_control_from(h, false);
+    }
+    fn focus_control_from(&mut self, h: Option<Handle>, _explicit: bool) {
         if self.input.focus != h {
             #[cfg(feature = "text-input")]
-            self.edit(Edit::Cancel);
+            if !_explicit || !self.finish_focus_composition() {
+                self.edit(Edit::Cancel);
+            }
             self.invalidate_control(self.input.focus);
             self.input.space = None;
             if h.is_some() {
@@ -2540,7 +2545,7 @@ impl Scene {
             Input::Click(h) if !self.interactive_role(h) => return None,
             Input::Click(h) if self.activatable(h) && !self.eligible(h) => return Some(h),
             Input::Focus(h) | Input::Click(h) if self.eligible(h) => {
-                self.focus_control(Some(h));
+                self.focus_control_from(Some(h), matches!(event, Input::Focus(_)));
                 if matches!(event, Input::Click(_)) {
                     return Some(h);
                 }

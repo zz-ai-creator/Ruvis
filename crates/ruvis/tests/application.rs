@@ -5604,3 +5604,580 @@ fn canceled_mouse_start_allows_host_write_and_focus_redirect() {
     assert_eq!(s.style_pressed_node(), None);
     assert_eq!(s.last_input_modality(), Some(InputModality::Pointer));
 }
+
+#[test]
+fn focus_transfer_commits_once_before_focus_without_input() {
+    for mode in [
+        "same",
+        "different",
+        "rejected",
+        "redirect",
+        "write",
+        "remove",
+        "undo",
+        "pointer_selection",
+    ] {
+        let (mut s, h) = replacement_field(false, "Blue");
+        let other = s
+            .append(s.root(), at(2., 60., 150., 40.), Visual::Empty)
+            .unwrap();
+        s.control(other, "After", Role::Button).unwrap();
+        s.render().unwrap();
+        s.set_editor_controlled(h, mode == "rejected").unwrap();
+        s.set_editor_selection(h, 4, 3).unwrap();
+        let draft = if mode == "same" { "e" } else { "😀" };
+        let expected = if mode == "same" { "Blue" } else { "Blu😀" };
+        s.edit(Edit::Preedit(draft.into(), None));
+        if mode == "pointer_selection" {
+            s.place_caret(140, false);
+            s.place_caret(2, true);
+        }
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let calls = seen.clone();
+        s.on_composition_focus_transfer(move |scene, target, text, changed, prior| {
+            assert_eq!(target, h);
+            assert_eq!(scene.focused(), Some(h));
+            let e = scene.editor(h).unwrap();
+            assert_eq!(e.text(), expected);
+            assert!(!e.composing());
+            assert_eq!((text, changed, prior), (draft, mode != "same", "Blue"));
+            if mode == "pointer_selection" {
+                assert_eq!(e.selection_offsets(), [7, 0]);
+            }
+            calls.set(calls.get() + 1);
+        });
+        s.on_edit_preview(|_, _, _| panic!("no extra beforeinput"));
+        s.on_edit_result(|_, _, _, _| panic!("no extra input"));
+        if mode == "different" {
+            s.focus_preserving_modality(other).unwrap();
+        } else {
+            s.dispatch(Input::Focus(other));
+        }
+        assert_eq!(s.focused(), Some(other));
+        assert_eq!(seen.get(), 1);
+        s.clear_edit_preview();
+        s.clear_edit_result();
+        match mode {
+            "rejected" => {
+                s.reconcile_editor(h, "Blue").unwrap();
+                assert_eq!(s.editor(h).unwrap().selection_offsets(), [4, 3]);
+            }
+            "write" => {
+                s.set_editor_value(h, "written").unwrap();
+                assert_eq!(s.editor(h).unwrap().text(), "written");
+            }
+            "remove" => {
+                s.remove(h).unwrap();
+                assert!(s.editor(h).is_none());
+            }
+            "redirect" => {
+                s.dispatch(Input::Focus(h));
+                assert_eq!(s.focused(), Some(h));
+            }
+            "undo" => {
+                s.dispatch(Input::Focus(h));
+                s.edit(Edit::Undo);
+                assert_eq!(s.editor(h).unwrap().text(), "Blue");
+                assert_eq!(s.editor(h).unwrap().selection_offsets(), [4, 3]);
+                s.edit(Edit::Redo);
+                assert_eq!(s.editor(h).unwrap().text(), expected);
+            }
+            _ => {}
+        }
+        assert_eq!(seen.get(), 1);
+    }
+}
+
+#[test]
+fn focus_transfer_excludes_pointer_blur_cancel_and_invalid_targets() {
+    for mode in [
+        "default", "off", "password", "blur", "clear", "pointer", "click", "tab", "cancel", "veto",
+        "same", "invalid", "removed",
+    ] {
+        let (mut s, h) = replacement_field(false, "b");
+        let other = s
+            .append(s.root(), at(2., 60., 150., 40.), Visual::Empty)
+            .unwrap();
+        if mode != "invalid" {
+            s.control(other, "After", Role::Button).unwrap();
+        }
+        s.render().unwrap();
+        if mode == "password" {
+            s.set_password(h, true).unwrap();
+        }
+        if mode == "veto" {
+            s.on_composition_start(|_, _| true);
+        }
+        s.set_editor_selection(h, 1, 1).unwrap();
+        s.edit(Edit::Preedit("l".into(), None));
+        if mode != "default" {
+            s.on_composition_focus_transfer(|_, _, _, _, _| panic!("unexpected transfer"));
+        }
+        if mode == "off" {
+            s.clear_composition_focus_transfer();
+        }
+        match mode {
+            "blur" => {
+                s.dispatch(Input::Blur);
+            }
+            "clear" => {
+                s.blur_if_focused(h).unwrap();
+            }
+            "pointer" => {
+                s.dispatch(Input::Down(20, 70));
+                assert_eq!(s.focused(), Some(other));
+            }
+            "click" => {
+                s.dispatch(Input::Click(other));
+            }
+            "tab" => {
+                s.dispatch(Input::Tab(false));
+            }
+            "same" => {
+                s.dispatch(Input::Focus(h));
+                s.focus_preserving_modality(h).unwrap();
+            }
+            "invalid" => {
+                s.dispatch(Input::Focus(other));
+                assert!(s.focus_preserving_modality(other).is_err());
+            }
+            "removed" => {
+                s.remove(other).unwrap();
+                assert!(s.focus_preserving_modality(other).is_err());
+            }
+            _ => {
+                if mode == "cancel" {
+                    s.cancel_composition_replacement();
+                }
+                s.dispatch(Input::Focus(other));
+            }
+        }
+        let e = s.editor(h).unwrap();
+        assert_eq!(e.text(), "b", "{mode}");
+        assert_eq!(
+            e.composing(),
+            matches!(mode, "same" | "invalid" | "removed"),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn focus_transfer_inserts_draft_before_moving_to_another_editor() {
+    for (prior, draft, expected) in [("", "b", "b"), ("b", "l", "bl")] {
+        let (mut s, h) = replacement_field(false, prior);
+        let next = s
+            .append(s.root(), at(2., 60., 150., 40.), Visual::Empty)
+            .unwrap();
+        s.text_field(next, "Next", "other").unwrap();
+        s.render().unwrap();
+        s.set_editor_selection(h, prior.len(), prior.len()).unwrap();
+        s.edit(Edit::Preedit(draft.into(), None));
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let seen = log.clone();
+        s.on_composition_focus_transfer(move |scene, target, text, changed, old| {
+            assert_eq!(scene.focused(), Some(h));
+            assert_eq!(target, h);
+            assert_eq!((text, changed, old), (draft, true, prior));
+            let editor = scene.editor(h).unwrap();
+            assert_eq!(editor.text(), expected);
+            assert_eq!(editor.selection_offsets(), [expected.len(); 2]);
+            seen.borrow_mut().push(target);
+        });
+        s.dispatch(Input::Focus(next));
+        assert_eq!(s.focused(), Some(next));
+        assert_eq!(s.editor(next).unwrap().text(), "other");
+        s.dispatch(Input::Focus(h));
+        s.edit(Edit::Undo);
+        assert_eq!(s.editor(h).unwrap().text(), prior);
+        assert_eq!(*log.borrow(), [h]);
+    }
+}
+
+#[test]
+fn before_focus_settles_once_and_rechecks_the_outer_target() {
+    for mode in [
+        "redirect", "refocus", "disabled", "removed", "write", "reject",
+    ] {
+        let (mut s, h) = replacement_field(false, "b");
+        let after = s
+            .append(s.root(), at(2., 55., 72., 35.), Visual::Empty)
+            .unwrap();
+        let inner = s
+            .append(s.root(), at(90., 55., 72., 35.), Visual::Empty)
+            .unwrap();
+        s.control(after, "After", Role::Button).unwrap();
+        s.control(inner, "Final", Role::Button).unwrap();
+        s.set_editor_controlled(h, mode == "reject").unwrap();
+        s.set_editor_selection(h, 1, 1).unwrap();
+        s.edit(Edit::Preedit("l".into(), None));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let queue = requests.clone();
+        s.on_composition_focus_transfer(move |scene, owner, text, changed, prior| {
+            assert_eq!(scene.focused(), Some(owner));
+            assert_eq!(scene.editor(owner).unwrap().text(), "bl");
+            assert_eq!((text, changed, prior), ("l", true, "b"));
+            queue
+                .borrow_mut()
+                .push(if mode == "refocus" { h } else { inner });
+        });
+        assert!(s.finish_composition_before_focus(after));
+        assert_eq!(s.focused(), Some(h));
+        assert!(!s.finish_composition_before_focus(after));
+        let nested = requests.borrow_mut().pop().unwrap();
+        if mode == "write" {
+            s.set_editor_value(h, "q").unwrap();
+        }
+        if mode == "reject" {
+            s.reconcile_editor(h, "b").unwrap();
+        }
+        assert!(!s.finish_composition_before_focus(nested));
+        s.focus_preserving_modality(nested).unwrap();
+        assert_eq!(s.focused(), Some(nested));
+        if mode == "disabled" {
+            s.set_disabled(after, true).unwrap();
+        }
+        if mode == "removed" {
+            s.remove(after).unwrap();
+        }
+        let invalid = matches!(mode, "disabled" | "removed");
+        assert_eq!(s.focus_preserving_modality(after).is_err(), invalid);
+        assert_eq!(s.focused(), Some(if invalid { inner } else { after }));
+        assert!(requests.borrow().is_empty());
+        assert_eq!(
+            s.editor(h).unwrap().text(),
+            match mode {
+                "write" => "q",
+                "reject" => "b",
+                _ => "bl",
+            }
+        );
+    }
+}
+
+#[test]
+fn before_focus_skips_ineligible_or_unarmed_transfers() {
+    for mode in [
+        "same",
+        "disabled",
+        "removed",
+        "foreign",
+        "nonfocusable",
+        "password",
+        "unregistered",
+        "cancel",
+        "empty",
+    ] {
+        let (mut s, h) = replacement_field(false, "b");
+        let foreign = Scene::new(80, 80, 1.).unwrap();
+        let other = s
+            .append(s.root(), at(2., 55., 80., 35.), Visual::Empty)
+            .unwrap();
+        if mode != "nonfocusable" {
+            s.control(other, "After", Role::Button).unwrap();
+        }
+        if mode == "password" {
+            s.set_password(h, true).unwrap();
+        }
+        s.set_editor_selection(h, 1, 1).unwrap();
+        s.edit(Edit::Preedit("l".into(), None));
+        if mode != "unregistered" {
+            s.on_composition_focus_transfer(|_, _, _, _, _| panic!("invalid transfer"));
+        }
+        let target = match mode {
+            "same" => h,
+            "foreign" => foreign.root(),
+            "removed" => {
+                s.remove(other).unwrap();
+                other
+            }
+            "disabled" => {
+                s.set_disabled(other, true).unwrap();
+                other
+            }
+            "cancel" => {
+                s.cancel_composition_replacement();
+                other
+            }
+            "empty" => {
+                s.edit(Edit::Preedit(String::new(), None));
+                other
+            }
+            _ => other,
+        };
+        assert!(!s.finish_composition_before_focus(target), "{mode}");
+        assert_eq!(s.focused(), Some(h));
+        let e = s.editor(h).unwrap();
+        assert_eq!(e.text(), "b");
+        assert_eq!(e.composing(), !matches!(mode, "cancel" | "empty"));
+    }
+}
+
+#[test]
+fn composing_key_route_keeps_the_original_editor_and_allows_nested_focus() {
+    for remove in [false, true] {
+        let (mut s, h) = replacement_field(false, "b");
+        let after = s
+            .append(s.root(), at(2., 55., 150., 40.), Visual::Empty)
+            .unwrap();
+        s.text_field(after, "After", "Z").unwrap();
+        s.render().unwrap();
+        s.set_editor_selection(h, 0, 1).unwrap();
+        s.edit(Edit::Preedit("x".into(), None));
+        let edge = KeyInput {
+            key: "Escape".into(),
+            pressed: true,
+            ..Default::default()
+        };
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        s.on_raw_input(move |_, raw| {
+            if matches!(raw, RawInput::Key { .. }) {
+                log.borrow_mut().push("raw");
+            }
+            RawReply::default()
+        });
+        let log = calls.clone();
+        s.on_composition_focus_transfer(move |scene, owner, _, _, _| {
+            assert_eq!(scene.focused(), Some(h));
+            assert_eq!(owner, h);
+            log.borrow_mut().push("end");
+        });
+        let log = calls.clone();
+        s.on_key_value_requests(move |_, owner| {
+            assert_eq!(owner, h);
+            log.borrow_mut().push("writes");
+            vec!["q".into(), "last".into()]
+        });
+        let log = calls.clone();
+        s.on_composing_key_route(move |scene, owner, key, code| {
+            assert_eq!(
+                (owner, key.key.as_str(), code),
+                (h, "Escape", Some("Escape"))
+            );
+            log.borrow_mut().push("inner");
+            assert!(scene.finish_composition_before_focus(after));
+            scene.focus_preserving_modality(after).unwrap();
+            assert_eq!(scene.editor(h).unwrap().text(), "x");
+            log.borrow_mut().push("outer");
+            if remove {
+                scene.remove(h).unwrap();
+            }
+            assert!(!scene.route_physical_key(key, code));
+            remove
+        });
+        assert_eq!(s.route_composing_key(&edge, None), Some(false));
+        assert!(calls.borrow().is_empty());
+        s.set_composing_key_preview(true);
+        assert_eq!(s.route_composing_key(&edge, Some("Escape")), Some(remove));
+        assert_eq!(s.focused(), Some(after));
+        assert_eq!(s.editor(after).unwrap().text(), "Z");
+        if remove {
+            assert_eq!(*calls.borrow(), ["inner", "end", "outer"]);
+        } else {
+            assert_eq!(*calls.borrow(), ["inner", "end", "outer", "writes"]);
+            assert_eq!(s.editor(h).unwrap().text(), "last");
+        }
+    }
+}
+
+#[test]
+fn composing_key_route_can_replace_and_clear_itself() {
+    let (mut s, _) = replacement_field(false, "b");
+    s.set_composing_key_preview(true);
+    s.edit(Edit::Preedit("x".into(), None));
+    let edge = KeyInput {
+        key: "ArrowRight".into(),
+        ..Default::default()
+    };
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    s.on_raw_input(move |_, _| {
+        log.borrow_mut().push("raw");
+        RawReply::default()
+    });
+    let log = calls.clone();
+    s.on_composing_key_route(move |scene, _, _, _| {
+        log.borrow_mut().push("first");
+        let second = log.clone();
+        scene.on_composing_key_route(move |scene, _, _, _| {
+            second.borrow_mut().push("second");
+            scene.clear_composing_key_route();
+            true
+        });
+        false
+    });
+    for expected in [false, true, false] {
+        assert_eq!(s.route_composing_key(&edge, None), Some(expected));
+    }
+    assert_eq!(*calls.borrow(), ["first", "second", "raw"]);
+}
+
+#[test]
+fn delayed_focus_settles_only_an_eligible_live_composition() {
+    for mode in [
+        "withdraw", "disable", "cancel", "explicit", "empty", "replace", "blur", "unhook",
+        "reject", "accept",
+    ] {
+        let (mut s, h) = replacement_field(false, "AB");
+        let to = s
+            .append(s.root(), at(2., 60., 150., 40.), Visual::Empty)
+            .unwrap();
+        s.control(to, "After", Role::Button).unwrap();
+        s.render().unwrap();
+        s.set_editor_controlled(h, true).unwrap();
+        s.set_editor_selection(h, 2, 2).unwrap();
+        s.edit(Edit::Type("C".into()));
+        s.reconcile_editor(h, "ABC").unwrap();
+        s.set_editor_selection(h, 2, 1).unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let out = seen.clone();
+        s.on_composition_focus_transfer(move |s, target, text, changed, old| {
+            assert_eq!(s.focused(), Some(h));
+            assert_eq!(target, h);
+            assert_eq!(old, "ABC");
+            assert!(changed);
+            out.borrow_mut().push(text.to_owned());
+        });
+        s.edit(Edit::Preedit("x".into(), None));
+        for _ in 0..3 {
+            assert!(!s.finish_composition_before_focus(h));
+            s.dispatch(Input::Focus(h));
+            s.render().unwrap();
+            assert_eq!(s.editor(h).unwrap().display_text(), "AxC");
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [2, 1]);
+            assert!(seen.borrow().is_empty());
+        }
+        match mode {
+            "withdraw" => continue,
+            "disable" => {
+                s.set_disabled(to, true).unwrap();
+            }
+            "cancel" => {
+                s.edit(Edit::Cancel);
+            }
+            "explicit" => {
+                s.cancel_composition_replacement();
+            }
+            "empty" => {
+                s.edit(Edit::Preedit(String::new(), None));
+                s.edit(Edit::Commit("v".into()));
+            }
+            "replace" => {
+                s.set_editor_value(h, "replaced").unwrap();
+            }
+            "blur" => {
+                s.dispatch(Input::Blur);
+            }
+            "unhook" => s.clear_composition_focus_transfer(),
+            _ => {
+                s.edit(Edit::Preedit("yz".into(), None));
+            }
+        }
+        let transferred = matches!(mode, "reject" | "accept");
+        assert_eq!(s.finish_composition_before_focus(to), transferred, "{mode}");
+        if mode == "disable" {
+            assert!(s.focus_preserving_modality(to).is_err());
+            assert_eq!(s.editor(h).unwrap().display_text(), "AxC");
+            continue;
+        }
+        if transferred {
+            assert_eq!(&*seen.borrow(), &["yz"]);
+            s.reconcile_editor(h, if mode == "reject" { "ABC" } else { "AyzC" })
+                .unwrap();
+        }
+        assert!(!s.finish_composition_before_focus(to));
+        s.focus_preserving_modality(to).unwrap();
+        assert_eq!(seen.borrow().len(), usize::from(transferred));
+        let expected = match mode {
+            "explicit" => "AC",
+            "empty" => "AvC",
+            "replace" => "replaced",
+            "accept" => "AyzC",
+            _ => "ABC",
+        };
+        assert_eq!(s.editor(h).unwrap().text(), expected, "{mode}");
+        if transferred {
+            s.dispatch(Input::Focus(h));
+            if mode == "reject" {
+                assert_eq!(s.editor(h).unwrap().selection_offsets(), [2, 1]);
+            }
+            s.edit(Edit::Undo);
+            let undo = if mode == "reject" { "AB" } else { "ABC" };
+            assert_eq!(s.editor(h).unwrap().text(), undo);
+            s.reconcile_editor(h, undo).unwrap();
+            s.edit(Edit::Redo);
+            assert_eq!(s.editor(h).unwrap().text(), expected);
+        }
+    }
+}
+
+#[test]
+fn controlled_tabs_delegate_navigation_and_preserve_selection() {
+    fn rect(w: f32) -> Style {
+        Style {
+            size: Size {
+                width: length(w),
+                height: length(32.),
+            },
+            ..Default::default()
+        }
+    }
+
+    for vertical in [false, true] {
+        let mut s = Scene::new(360, 180, 1.).unwrap();
+        let list = s.append(s.root(), rect(300.), Visual::Empty).unwrap();
+        s.control(list, "Tabs", Role::TabList).unwrap();
+        s.set_orientation_vertical(list, vertical).unwrap();
+        let [one, two, three] = [
+            ("One", Role::Tab(true)),
+            ("Two", Role::Tab(false)),
+            ("Three", Role::TabUnspecified),
+        ]
+        .map(|(label, role)| {
+            let h = s.append(list, rect(80.), Visual::Empty).unwrap();
+            s.control(h, label, role).unwrap();
+            h
+        });
+        s.set_disabled(three, true).unwrap();
+        s.set_tab_stop(two, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.orientation_vertical(list), Some(vertical));
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(one));
+        let key = |k: &str| KeyInput {
+            key: k.into(),
+            pressed: true,
+            ..Default::default()
+        };
+        for k in [
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown",
+            "Home",
+            "End",
+        ] {
+            assert!(!s.route_key(&key(k)));
+            assert_eq!(s.button_key(&key(k)), None);
+            assert_eq!(s.focused(), Some(one));
+        }
+        let next = if vertical { "ArrowDown" } else { "ArrowRight" };
+        s.on_key(list, move |h, e| h == one && e.key == next)
+            .unwrap();
+        assert!(s.route_key(&key(next)));
+        assert_eq!(s.focused(), Some(one));
+        s.focus_preserving_modality(two).unwrap();
+        assert!(s.focus_preserving_modality(three).is_err());
+        assert_eq!(s.focused(), Some(two));
+        assert_eq!(s.dispatch(Input::Click(three)), None);
+        assert_eq!(s.dispatch(Input::Activate), Some(two));
+        assert_eq!(s.semantics(one).unwrap().1, &Role::Tab(true));
+        assert_eq!(s.semantics(two).unwrap().1, &Role::Tab(false));
+        assert_eq!(s.semantics(three).unwrap().1, &Role::TabUnspecified);
+        s.set_tab_stop(one, false).unwrap();
+        s.set_tab_stop(two, true).unwrap();
+        s.dispatch(Input::Tab(true));
+        assert_eq!(s.focused(), Some(two));
+    }
+}

@@ -114,6 +114,9 @@ impl Scene {
     /// Before canceling on an unprevented Escape, verify that the original
     /// editor is still focused and composing after any explicit value writes.
     pub fn route_composing_key(&mut self, event: &KeyInput, code: Option<&str>) -> Option<bool> {
+        if self.preview.routing_composition {
+            return Some(true);
+        }
         let target = self.focused()?;
         if !self.editor_composing(target) {
             return None;
@@ -121,7 +124,7 @@ impl Scene {
         Some(
             self.preview.composing_keys
                 && self.eligible(target)
-                && self.preview_key(target, event, code),
+                && self.preview_composing_key(target, event, code),
         )
     }
     /// Offer an event to the focused target and its ancestors. Returns whether

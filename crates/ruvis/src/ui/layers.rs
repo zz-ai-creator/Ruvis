@@ -410,7 +410,15 @@ impl Scene {
             apply(&mut src, fx)
         }
         let stack = self.mask_stacks.get(&cmd.node);
-        if stack.is_some() || style.mask.is_some() || precise.is_some_and(|v| v.mask.is_some()) {
+        let radial = self
+            .relative_masks
+            .get(&cmd.node)
+            .map(|m| m.resolve(size, self.scale));
+        if radial.is_some()
+            || stack.is_some()
+            || style.mask.is_some()
+            || precise.is_some_and(|v| v.mask.is_some())
+        {
             for (i, p) in src.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (u, v) = uv(i);
                 let a = if (0.0..1.).contains(&u) && (0.0..1.).contains(&v) {
@@ -419,6 +427,7 @@ impl Scene {
                     }) * precise
                         .and_then(|v| v.mask.as_ref())
                         .map_or(1., |m| m.sample(u, v, size)[3])
+                        * radial.as_ref().map_or(1., |m| m.sample(u, v, size)[3])
                         * stack.map_or(1., |layers| {
                             layers.iter().enumerate().fold(0., |dst, (i, (op, fill))| {
                                 let src = fill.sample(u, v, size)[3];
@@ -542,6 +551,78 @@ pub struct PreciseFill {
     /// Repeat between the outer stops.
     pub repeat: bool,
 }
+/// Circular alpha mask reaching the farthest corner of the local border box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelativeRadialMask {
+    /// X and Y as `[logical pixels, fraction of the corresponding box dimension]`.
+    pub center: [[f32; 2]; 2],
+    /// Two to 256 stops pairing `[logical pixels, fraction of radius]` with straight sRGB RGBA.
+    /// Only alpha affects coverage. Coincident stops produce hard transitions.
+    pub stops: Vec<([f32; 2], [f32; 4])>,
+}
+
+impl RelativeRadialMask {
+    fn resolve(&self, [w, h]: [f32; 2], scale: f32) -> PreciseFill {
+        let position = |[px, fraction]: [f32; 2], length: f64| {
+            f64::from(px) * f64::from(scale) + f64::from(fraction) * length
+        };
+        let (w, h) = (f64::from(w), f64::from(h));
+        let x = position(self.center[0], w);
+        let y = position(self.center[1], h);
+        let radius = x.abs().max((w - x).abs()).hypot(y.abs().max((h - y).abs()));
+        let mut prev = f32::NEG_INFINITY;
+        let stops = self
+            .stops
+            .iter()
+            .map(|&(p, color)| {
+                prev = prev.max((position(p, radius) / radius) as f32);
+                (prev, color)
+            })
+            .collect();
+        PreciseFill {
+            field: Field::Radial {
+                center: [(x / w) as f32, (y / h) as f32],
+                radii: [(radius / w) as f32, (radius / h) as f32],
+            },
+            stops,
+            repeat: false,
+        }
+    }
+}
+
+impl Scene {
+    /// Multiply subtree alpha by a circle resolved at paint time. None removes
+    /// only this mask, preserving other masks, backgrounds and hit testing.
+    pub fn set_relative_mask(
+        &mut self,
+        h: Handle,
+        value: Option<RelativeRadialMask>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if value.as_ref().is_some_and(|m| {
+            !m.center.iter().flatten().all(|v| v.is_finite())
+                || !(2..=256).contains(&m.stops.len())
+                || !m.stops.iter().all(|(p, c)| {
+                    p.iter().all(|v| v.is_finite()) && c.iter().all(|v| (0.0..=1.).contains(v))
+                })
+        }) {
+            return Err(Error::Invalid);
+        }
+        if self.relative_masks.get(&h) == value.as_ref() {
+            return Ok(());
+        }
+        let had_viewport = self.has_field_viewport(h);
+        let old = self.effect_extent(h);
+        if let Some(mask) = value {
+            self.relative_masks.insert(h, mask);
+        } else {
+            self.relative_masks.remove(&h);
+        }
+        self.invalidate_effect(h, old, had_viewport);
+        Ok(())
+    }
+}
+
 /// Linear background resolved against the current local border box at paint time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelativeFill {
@@ -724,7 +805,8 @@ pub enum MaskComposite {
 }
 impl Scene {
     pub(super) fn has_fields(&self, h: Handle) -> bool {
-        self.relative.contains_key(&h)
+        self.relative_masks.contains_key(&h)
+            || self.relative.contains_key(&h)
             || self.precise.contains_key(&h)
             || self.polygons.contains_key(&h)
             || self.mask_stacks.contains_key(&h)

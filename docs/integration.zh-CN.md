@@ -28,6 +28,11 @@
 | selection-events | 1 | `on_selection_change`, `editor_selection`, `text_selection` | 快照只含有向 UTF-8 字节端点及组合状态。选区变更后、编辑结果回调前通知。折叠仍保留光标，清空普通选区或卸载编辑器发送 None。注册与首次挂载不重放。 |
 | clipboard-preview | 1 | `on_clipboard_preview`, `dispatch_clipboard` | 仅粘贴成功读取后提供文本。Cancel 消费动作，Write 将复制或剪切替换为单独写入，并取消粘贴。适配器失败返回 Err 并通知 on_clipboard_error。密码框禁止复制和剪切，只读框禁止剪切和粘贴，均在读写前检查。适用于可信菜单命令及桌面快捷键。直接调用 Edit 或 Clipboard 会绕过该钩子。 |
 | activation-preview | 1 | `on_activation_preview`, `clear_activation_preview` | 确认有效释放、键盘激活或显式点击后，回调返回 true 会阻止激活记录和业务回调。此前的按压和聚焦效果保留。修饰键从回调参数读取。 |
+| composition-focus-transfer | 1 | `on_composition_focus_transfer` | 显式转焦时在原焦点提交预编辑，密码、指针默认动作和失焦除外。 |
+| composition-before-focus | 1 | `finish_composition_before_focus` | 仅完成有效转焦前的预编辑提交，不移动焦点。回调后重新检查目标。 |
+| composing-key-route | 1 | `on_composing_key_route` | 启用组合按键预览时，每个按键边沿仅接管一次。返回 true 阻止默认动作。 |
+| drag-move-preview | 1 | `on_drag_move_preview` | 移动或释放时返回 true，在探测放置目标前取消拖动。 |
+| relative-mask | 1 | `set_relative_mask` | 按局部边框盒解析圆形透明度遮罩，保持布局与命中不变。 |
 | composition-start | 1 | `on_composition_start`, `clear_composition_start` | 首次非空、可编辑预编先于 edit-preview 触发。返回 true 跳过该轮预编和提交的 edit-preview，结果为 Prevented。空预编后仍拦截紧接的提交，再次非空则新起一轮。取消或失焦结束拦截。未预编的直接提交沿用原钩子。系统候选窗由平台控制。 |
 | edit-preview | 1 | `on_edit_preview`、`on_edit_result` | 受信宿主在 `Scene::edit` 前后接收通知。预编辑和取消不可阻止。Changed 对应受控模型协调前的已提交文字变化。不得记录密码和剪贴板载荷。阻止剪贴板访问须在按键阶段完成。 |
 | motion-events | 1 | `on_motion_event`、`clear_motion_event` | 安装时可在返回 ID 前同步通知。比较相邻样本还原跨过的迭代边界。After 表示阶段，可能重复。取消、完全替换和卸载分别报告时刻。 |

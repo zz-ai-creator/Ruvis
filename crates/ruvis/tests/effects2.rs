@@ -735,3 +735,52 @@ fn rounded_relative() {
         assert_eq!(s.pixels()[0] & 0xffffff, 0x123456);
     }
 }
+
+#[test]
+fn sequential_shadow_filters_follow_child_alpha_and_clear_damage() {
+    for scale in [1, 2] {
+        let w = 192 * scale;
+        let mut s = Scene::new(w, w, scale as f32).unwrap();
+        let root = s.root();
+        s.apply(vec![Change::Visual(root, panel(0xffffff))])
+            .unwrap();
+        let outer = add(&mut s, Visual::Empty, root, [56., 56., 80., 80.]);
+        let inner = add(&mut s, Visual::Empty, outer, [0., 0., 80., 80.]);
+        s.set_overflow_visible(outer, true, true).unwrap();
+        s.set_overflow_visible(inner, true, true).unwrap();
+        let face = add(&mut s, panel(0xffffff), inner, [12., 16., 56., 40.]);
+        add(&mut s, panel(0xffffff), inner, [36., 56., 8., 8.]);
+        let layer = |filters| {
+            Some(LayerStyle {
+                filters,
+                ..Default::default()
+            })
+        };
+        let a = Effect::Shadow([0., 0.], 4., Ink::Rgba(0x0000001f));
+        let b = Effect::Shadow([0., 8.], 32., Ink::Rgba(0x00000024));
+        s.set_layer_style(outer, layer(vec![a.clone(), b.clone()]))
+            .unwrap();
+        s.render().unwrap();
+        let chain = s.pixels().to_vec();
+        let at = |x: u32, y: u32| ((y * w + x) * scale) as usize;
+        assert_eq!(chain[at(96, 96)] & 0xffffff, 0xffffff);
+        assert!(chain[at(96, 137)] & 255 < 255);
+        assert!(chain[at(96, 121)] & 255 < chain[at(84, 121)] & 255);
+        s.set_layer_style(outer, layer(vec![b.clone()])).unwrap();
+        s.set_layer_style(inner, layer(vec![a.clone()])).unwrap();
+        s.render().unwrap();
+        assert!(chain == s.pixels());
+        s.set_layer_style(inner, None).unwrap();
+        s.set_layer_style(outer, layer(vec![b, a])).unwrap();
+        s.render().unwrap();
+        assert!(chain != s.pixels());
+        let previous = s.pixels()[at(67, 92)] & 255;
+        assert!(previous < 255);
+        s.remove(face).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels()[at(67, 92)] & 255 > previous);
+        s.set_layer_style(outer, None).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|p| p & 0xffffff == 0xffffff));
+    }
+}

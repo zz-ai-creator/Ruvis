@@ -68,10 +68,14 @@ struct ActivePointer {
     primary: bool,
 }
 type ActivationHook = Box<dyn FnMut(&Scene, Handle, Input, ActivationModifiers) -> bool>;
+type ComposingRoute = Box<dyn FnMut(&mut Scene, Handle, &KeyInput, Option<&str>) -> bool>;
 type Hook = Box<dyn FnMut(&Scene, &RawInput) -> RawReply>;
 #[derive(Default)]
 pub(super) struct Preview {
     pub(super) composing_keys: bool,
+    pub(super) routing_composition: bool,
+    composing_route: Option<ComposingRoute>,
+    route_changed: bool,
     screen_origin: Option<[i32; 2]>,
     hook: Option<Hook>,
     activation: Option<ActivationHook>,
@@ -81,6 +85,8 @@ pub(super) struct Preview {
     key_value: Option<KeyValueRequest>,
     #[cfg(feature = "text-input")]
     pub(super) composition_start: Option<CompositionStart>,
+    #[cfg(feature = "text-input")]
+    pub(super) composition_transfer: Option<CompositionTransfer>,
     #[cfg(feature = "text-input")]
     pub(super) before: Option<Before>,
     #[cfg(feature = "text-input")]
@@ -153,6 +159,42 @@ impl Scene {
         self.preview.hook = Some(hook);
         reply
     }
+    /// Replace raw key preview only during enabled composing-key preview.
+    /// Return true for preventDefault. Finish any nested focus changes before
+    /// resuming propagation. Remaining writes are polled for the original editor.
+    /// Recursive key routing during the callback is suppressed.
+    pub fn on_composing_key_route(
+        &mut self,
+        f: impl FnMut(&mut Scene, Handle, &KeyInput, Option<&str>) -> bool + 'static,
+    ) {
+        self.preview.composing_route = Some(Box::new(f));
+        self.preview.route_changed = true;
+    }
+    /// Restore the raw key preview for subsequent composing keys.
+    pub fn clear_composing_key_route(&mut self) {
+        self.preview.composing_route = None;
+        self.preview.route_changed = true;
+    }
+    pub(super) fn preview_composing_key(
+        &mut self,
+        target: Handle,
+        event: &KeyInput,
+        code: Option<&str>,
+    ) -> bool {
+        let Some(mut route) = self.preview.composing_route.take() else {
+            return self.preview_key(target, event, code);
+        };
+        self.preview.routing_composition = true;
+        self.preview.route_changed = false;
+        let prevented = route(self, target, event, code);
+        self.preview.routing_composition = false;
+        if !self.preview.route_changed {
+            self.preview.composing_route = Some(route);
+        }
+        #[cfg(feature = "text-input")]
+        self.apply_key_writes(target);
+        prevented
+    }
     pub(super) fn preview_key(
         &mut self,
         target: Handle,
@@ -170,6 +212,11 @@ impl Scene {
             })
             .prevent_default;
         #[cfg(feature = "text-input")]
+        self.apply_key_writes(target);
+        prevented
+    }
+    #[cfg(feature = "text-input")]
+    fn apply_key_writes(&mut self, target: Handle) {
         if self.preview.key_value.is_some()
             && self.editor(target).is_some_and(|e| !e.is_password())
             && let Some(mut request) = self.preview.key_value.take()
@@ -182,7 +229,6 @@ impl Scene {
                     .expect("validated key target");
             }
         }
-        prevented
     }
     /// Current explicit capture for the preview stream, not OS mouse capture.
     pub fn pointer_capture(&self, id: u64) -> Option<Handle> {
@@ -413,6 +459,8 @@ pub enum EditOutcome {
     Changed,
 }
 #[cfg(feature = "text-input")]
+type CompositionTransfer = Box<dyn FnMut(&Scene, Handle, &str, bool, &str)>;
+#[cfg(feature = "text-input")]
 type CompositionStart = Box<dyn FnMut(&Scene, Handle) -> bool>;
 #[cfg(feature = "text-input")]
 type Before = Box<dyn FnMut(&Scene, Handle, &Edit) -> bool>;
@@ -422,6 +470,22 @@ type KeyValueRequest = Box<dyn FnMut(&Scene, Handle) -> Vec<String>>;
 type After = Box<dyn FnMut(&Scene, Handle, &Edit, EditOutcome)>;
 #[cfg(feature = "text-input")]
 impl Scene {
+    /// Opt into committing live preedit on an explicit focus transfer to
+    /// another eligible control. Runs with the original focus after commit,
+    /// instead of ordinary edit callbacks. Receives the preedit text and
+    /// whether committed text changed, then the old committed text.
+    /// Never exposes password fields.
+    /// Pointer defaults, Tab, window blur and focus removal are unaffected.
+    pub fn on_composition_focus_transfer(
+        &mut self,
+        f: impl FnMut(&Scene, Handle, &str, bool, &str) + 'static,
+    ) {
+        self.preview.composition_transfer = Some(Box::new(f));
+    }
+    /// Restore ordinary cancellation on explicit focus transfer.
+    pub fn clear_composition_focus_transfer(&mut self) {
+        self.preview.composition_transfer = None;
+    }
     /// Drain an explicit assignment to the unprotected editor targeted by a raw
     /// key preview. Runs after key down or up, even if canceled, before defaults.
     /// An IME-owned key stays IME-owned if the write clears its preedit.

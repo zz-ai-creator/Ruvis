@@ -4326,3 +4326,64 @@ fn promoted_leading_opaque_row_precedes_transparent_foreground() {
         check(&mut s, false);
     }
 }
+
+#[test]
+fn relative_radial_clears_damage_after_resize_and_mask_toggle() {
+    let mut s = Scene::new(80, 40, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                size: Size {
+                    width: percent(1.),
+                    height: percent(1.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0), 0.),
+        )
+        .unwrap();
+    s.control(h, "Mask", Role::Button).unwrap();
+    let mask = RelativeRadialMask {
+        center: [[0., 0.5]; 2],
+        stops: vec![([0., 0.], [0., 0., 0., 1.]), ([0., 1.], [0., 0., 0., 0.])],
+    };
+    let mut invalid = mask.clone();
+    invalid.center[0][1] = f32::NAN;
+    assert!(s.set_relative_mask(h, Some(invalid)).is_err());
+    for (w, k) in [(80, 1), (120, 2), (80, 2), (80, 1)] {
+        s.resize(w * k, 40 * k, k as f32).unwrap();
+        s.render().unwrap();
+        let original = s.pixels().to_vec();
+        s.set_relative_mask(h, Some(mask.clone())).unwrap();
+        s.render().unwrap();
+        let shaded = s.pixels().to_vec();
+        assert_ne!(original, shaded);
+        assert_eq!(s.hit_test(1, 1), Some(h));
+        let x = w * k / 2;
+        let y = 20 * k;
+        let center = (y * w * k + x) as usize;
+        assert!((shaded[center] & 255) < 8);
+        assert!((shaded[0] & 255) > 240);
+        s.set_radial_mask(
+            h,
+            Some(RadialMask {
+                center: [0.5, 0.5],
+                offset: [0.; 2],
+                radii: [2., 4.],
+                alpha: [0., 1.],
+            }),
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels()[center] & 255, 255);
+        s.set_radial_mask(h, None).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == shaded);
+        s.set_relative_mask(h, None).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == original);
+    }
+    s.remove(h).unwrap();
+    assert!(s.set_relative_mask(h, Some(mask)).is_err());
+}

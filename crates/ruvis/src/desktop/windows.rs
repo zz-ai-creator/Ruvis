@@ -264,11 +264,20 @@ impl Windows {
                             p[1].saturating_add(from.y).saturating_sub(to.y),
                         ]
                     });
-                    self.clients[src]
+                    if !self.clients[src]
                         .as_mut()
                         .unwrap()
                         .scene
-                        .move_drag_source(source_point, modifiers);
+                        .move_drag_source(source_point, modifiers)
+                    {
+                        self.clear_transfer();
+                        let c = self.clients[src].as_mut().unwrap();
+                        c.scene.cancel_drag();
+                        if let Some(w) = &c.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    }
                 }
                 self.clients[src].as_mut().unwrap().scene.drag_leave();
                 let c = self.clients[k].as_mut().unwrap();
@@ -520,11 +529,12 @@ impl ApplicationHandler<Message> for Windows {
             let offer = self.clients[src]
                 .as_ref()
                 .and_then(|c| c.scene.drag_offer().cloned());
-            if let Some(c) = &mut self.clients[src] {
-                c.scene.move_drag_source(None, modifiers);
-            }
+            let allowed = self.clients[src]
+                .as_mut()
+                .is_some_and(|c| c.scene.move_drag_source(None, modifiers));
             let mut accepted = None;
-            if !self.blocked(dest)
+            if allowed
+                && !self.blocked(dest)
                 && let Some(o) = offer
                 && let Some(c) = self.clients[dest].as_mut()
             {
@@ -535,7 +545,10 @@ impl ApplicationHandler<Message> for Windows {
                     w.request_redraw()
                 }
             } else if let Some(c) = self.clients[dest].as_mut() {
-                c.scene.drag_leave()
+                c.scene.drag_leave();
+                if let Some(w) = &c.window {
+                    w.request_redraw();
+                }
             }
             if let Some(c) = &mut self.clients[src] {
                 c.scene.finish_drag_source(accepted);
@@ -583,7 +596,23 @@ impl ApplicationHandler<Message> for Windows {
             } else {
                 None
             };
+            let remote =
+                movement.is_some() && self.transfer.is_some_and(|(source, _, _, _)| source == i);
+            if remote {
+                c.scene.begin_remote_motion();
+            }
             c.window_event(e, id, event);
+            if remote && c.scene.take_remote_veto() {
+                self.clear_transfer();
+                if let Some(source) = self.clients[i].as_mut() {
+                    source.scene.cancel_drag();
+                    source.update_cursor(e);
+                    if let Some(w) = &source.window {
+                        w.request_redraw();
+                    }
+                }
+                return;
+            }
             // A deferred or occluded redraw must not consume a live device.
             #[cfg(all(windows, feature = "gles"))]
             if let Some(id) = key

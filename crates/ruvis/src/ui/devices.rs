@@ -253,7 +253,7 @@ struct ContactRoute {
 
 type Command = Box<dyn FnMut(Handle)>;
 type DragStart = Box<dyn FnMut(Handle, [i32; 2], &mut DragOffer, ActivationModifiers) -> bool>;
-type DragMove = Box<dyn FnMut(Handle, [i32; 2], ActivationModifiers)>;
+type DragMove = Box<dyn FnMut(Handle, [i32; 2], ActivationModifiers) -> bool>;
 type DragEnd = Box<dyn FnMut(Handle, [i32; 2], Option<DragEffect>, ActivationModifiers)>;
 type Receiver = Box<dyn FnMut(DropPhase, [i32; 2], DragView<'_>) -> Option<DragEffect>>;
 struct Arena {
@@ -278,6 +278,8 @@ pub(super) struct Devices {
     dragging: Option<(Handle, DragOffer, [i32; 2])>,
     start: Option<DragStart>,
     movement: Option<DragMove>,
+    // A target in another window must leave before the source ends.
+    remote_veto: Option<bool>,
     end: Option<DragEnd>,
     target: Option<(Handle, DragOffer, [i32; 2])>,
     source_modifiers: ActivationModifiers,
@@ -886,7 +888,25 @@ impl Scene {
         &mut self,
         f: impl FnMut(Handle, [i32; 2], ActivationModifiers) + 'static,
     ) {
+        let mut f = f;
+        self.on_drag_move_preview(move |h, p, m| {
+            f(h, p, m);
+            false
+        });
+    }
+    /// Replace the source movement hook, including any non-cancelable observer.
+    /// Return true to cancel before probing the target. Coordinates are physical
+    /// source-client pixels. The threshold crossing calls only the start hook.
+    /// Subsequent moves and the final release sample can veto the drag.
+    pub fn on_drag_move_preview(
+        &mut self,
+        f: impl FnMut(Handle, [i32; 2], ActivationModifiers) -> bool + 'static,
+    ) {
         self.devices.movement = Some(Box::new(f));
+    }
+    /// Clear the shared source movement slot.
+    pub fn clear_drag_move_preview(&mut self) {
+        self.clear_drag_move();
     }
     /// Remove the movement hook.
     pub fn clear_drag_move(&mut self) {
@@ -925,20 +945,29 @@ impl Scene {
     pub fn clear_drag_end(&mut self) {
         self.devices.end = None;
     }
+    #[cfg(feature = "window")]
+    pub(crate) fn begin_remote_motion(&mut self) {
+        self.devices.remote_veto = Some(false);
+    }
+    #[cfg(feature = "window")]
+    pub(crate) fn take_remote_veto(&mut self) -> bool {
+        self.devices.remote_veto.take().unwrap_or(false)
+    }
     pub(crate) fn move_drag_source(
         &mut self,
         point: Option<[i32; 2]>,
         modifiers: ActivationModifiers,
-    ) {
+    ) -> bool {
         if let Some((h, _, p)) = &mut self.devices.dragging {
             if let Some(point) = point {
                 *p = point;
             }
             self.devices.source_modifiers = modifiers;
             if let Some(f) = &mut self.devices.movement {
-                f(*h, *p, modifiers);
+                return !f(*h, *p, modifiers);
             }
         }
+        true
     }
     pub(crate) fn finish_drag_source(&mut self, accepted: Option<DragEffect>) {
         if let Some((h, _, p)) = self.devices.dragging.take() {
@@ -1004,7 +1033,10 @@ impl Scene {
                 self.devices.edge = None;
                 self.devices.selection.anchor = None;
                 if let Some(offer) = self.drag_offer().cloned() {
-                    self.move_drag_source(Some([x, y]), self.devices.modifiers);
+                    if !self.move_drag_source(Some([x, y]), self.devices.modifiers) {
+                        self.cancel_drag();
+                        return true;
+                    }
                     let accepted = self.drop_offer_effect(&offer, [x, y]);
                     self.finish_drag_source(accepted);
                     return true;
@@ -1034,8 +1066,13 @@ impl Scene {
             }
             self.devices.generation = self.devices.generation.wrapping_add(1);
             self.devices.dragging = Some((h, o, p));
-        } else {
-            self.move_drag_source(Some(p), self.devices.modifiers);
+        } else if !self.move_drag_source(Some(p), self.devices.modifiers) {
+            if let Some(veto) = &mut self.devices.remote_veto {
+                *veto = true;
+            } else {
+                self.cancel_drag();
+            }
+            return true;
         }
         if let Some(o) = self.drag_offer().cloned() {
             self.drag_over(&o, p);

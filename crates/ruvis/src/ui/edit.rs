@@ -1263,6 +1263,68 @@ impl Scene {
         self.edit_at(h, cmd, Editor::apply);
         true
     }
+    /// Settle a live preedit before an explicit focus transfer, without
+    /// requesting focus. Requires [Self::on_composition_focus_transfer].
+    /// True means the composition was committed and its callback ran.
+    /// Process nested requests, then revalidate the intended target before
+    /// applying focus. False does not imply that the target is invalid.
+    pub fn finish_composition_before_focus(&mut self, target: Handle) -> bool {
+        let Some(owner) = self.focused() else {
+            return false;
+        };
+        if owner == target
+            || self.preview.composition_transfer.is_none()
+            || !self.editor_composing(owner)
+            || self.check(target).is_err()
+        {
+            return false;
+        }
+        self.resolve_layout(&mut Stats::default()).is_ok()
+            && self.focused() == Some(owner)
+            && self.check(target).is_ok()
+            && self.eligible(target)
+            && self.finish_focus_composition()
+    }
+    pub(super) fn finish_focus_composition(&mut self) -> bool {
+        let Some(h) = self.focused() else {
+            return false;
+        };
+        if self.preview.composition_transfer.is_none() || !self.eligible(h) {
+            return false;
+        }
+        let Some(e) = self.nodes.get_mut(&h.1).and_then(|n| n.editor.as_mut()) else {
+            return false;
+        };
+        if e.password || e.read_only || e.ime_veto != ImeVeto::None {
+            return false;
+        }
+        let Some(pre) = e.composition.as_ref() else {
+            return false;
+        };
+        let prior = e.state.text.clone();
+        let text = pre.text.clone();
+        let pointer = pre.pointer;
+        let before = e.revision;
+        e.apply(Edit::Commit(text.clone()));
+        if let Some([a, b]) = pointer
+            && !e.no_selection
+            && selection::boundary(e.text(), a)
+            && selection::boundary(e.text(), b)
+        {
+            e.state.anchor = a;
+            e.state.pos = b;
+        }
+        let changed = e.revision != before;
+        if changed && self.tracing() {
+            self.record(Event::Edited(h));
+        }
+        self.refresh_field(h);
+        if let Some(mut f) = self.preview.composition_transfer.take() {
+            f(self, h, &text, changed, &prior);
+            self.preview.composition_transfer = Some(f);
+        }
+        true
+    }
     /// Explicitly cancel an IME replacement, deleting the committed selection
     /// underneath a live preedit as one undoable change. Only use for a known
     /// cancellation, never for focus loss or an empty preedit before commit.

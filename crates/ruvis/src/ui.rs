@@ -874,6 +874,7 @@ pub struct Scene {
     mask_stacks: HashMap<Handle, Vec<(MaskComposite, PreciseFill)>>,
     precise: HashMap<Handle, PreciseLayers>,
     relative: HashMap<Handle, RelativeFill>,
+    relative_masks: HashMap<Handle, RelativeRadialMask>,
     native_effects: bool,
     multiscale: bool,
     top_layers: Vec<Handle>,
@@ -997,6 +998,7 @@ impl Scene {
             mask_stacks: Default::default(),
             precise: Default::default(),
             relative: Default::default(),
+            relative_masks: Default::default(),
             native_effects: false,
             multiscale: false,
             top_layers: Vec::new(),
@@ -1283,6 +1285,7 @@ impl Scene {
         self.mask_stacks.remove(&h);
         self.precise.remove(&h);
         self.relative.remove(&h);
+        self.relative_masks.remove(&h);
         #[cfg(windows)]
         self.compositing_hints.remove(&h);
         self.top_layers.retain(|&k| k != h);
@@ -2954,6 +2957,7 @@ impl Scene {
             || !self.effects.is_empty()
             || !self.precise.is_empty()
             || !self.relative.is_empty()
+            || !self.relative_masks.is_empty()
             || !self.polygons.is_empty()
             || !self.mask_stacks.is_empty())
             && self.damage.pending().is_some()

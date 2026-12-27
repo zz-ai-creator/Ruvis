@@ -1591,3 +1591,57 @@ fn inert_subtree_retains_paint_and_revokes_only_its_own_input() {
     s.remove(parent).unwrap();
     assert_eq!(s.set_inert(h, true), Err(Error::Stale));
 }
+
+#[test]
+fn drag_move_preview_veto_leaves_before_end_and_never_drops() {
+    for release in [false, true] {
+        let mut s = Scene::new(400, 200, 1.25).unwrap();
+        let src = node(&mut s, 0., Visual::Empty);
+        let dst = node(&mut s, 50., Visual::Empty);
+        s.render().unwrap();
+        s.listen_drag_source(
+            src,
+            DragOffer::new(Transfer::Text("item".into()), None).unwrap(),
+        )
+        .unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let log = events.clone();
+        s.listen_drop(dst, move |phase, _, _| {
+            log.borrow_mut().push(match phase {
+                DropPhase::Enter => "enter",
+                DropPhase::Over => "over",
+                DropPhase::Leave => "leave",
+                DropPhase::Drop => panic!("vetoed drop"),
+            });
+            true
+        })
+        .unwrap();
+        s.on_drag_move(|_, _| panic!("replaced observer"));
+        let log = events.clone();
+        s.on_drag_move_preview(move |h, p, _| {
+            if p == [20, 72] {
+                return false;
+            }
+            assert_eq!((h, p), (src, [30, 75]));
+            log.borrow_mut().push("veto");
+            true
+        });
+        let log = events.clone();
+        s.on_drag_end(move |h, p, ok| {
+            assert_eq!((h, p, ok), (src, [30, 75], false));
+            log.borrow_mut().push("end");
+        });
+        s.dispatch(Input::Down(10, 10));
+        s.pointer_move(10, 70);
+        assert!(s.drag_offer().is_some());
+        s.pointer_move(20, 72);
+        if !release {
+            s.pointer_move(30, 75);
+            assert!(s.drag_offer().is_none());
+        }
+        assert_eq!(s.dispatch(Input::Up(30, 75)), None);
+        s.cancel_drag();
+        assert_eq!(events.take(), ["enter", "over", "veto", "leave", "end"]);
+        s.clear_drag_move_preview();
+    }
+}

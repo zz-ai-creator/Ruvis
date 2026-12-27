@@ -776,3 +776,50 @@ fn reparent_preserves_editor_and_allows_host_blur() {
     s.remove(branch).unwrap();
     assert!(s.reparent(branch, b).is_err());
 }
+
+#[test]
+fn repeat_move_order_and_hit() {
+    use ruvis::ui::{Input, Role};
+    let mut s = Scene::new(400, 120, 1.).unwrap();
+    let root = s.root();
+    let a = s.append(root, at(0., 120.), red()).unwrap();
+    let middle = s.append(root, at(120., 40.), red()).unwrap();
+    let b = s.append(root, at(180., 150.), red()).unwrap();
+    let existing = s.append(b, at(0., 20.), red()).unwrap();
+    let field = s.append(a, at(30., 80.), red()).unwrap();
+    s.control(middle, "Middle", Role::Button).unwrap();
+    s.control(existing, "Existing", Role::Button).unwrap();
+    s.text_field(field, "Draft", "hello").unwrap();
+    s.render().unwrap();
+    s.set_editor_selection(field, 1, 4).unwrap();
+    let counts = s.lifecycle_counts();
+    for i in 0..20 {
+        let (parent, x, old) = if i % 2 == 0 {
+            (b, 215, 35)
+        } else {
+            (a, 35, 215)
+        };
+        s.reparent(field, parent).unwrap();
+        s.reparent(field, parent).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hit_test(x, 24), Some(field));
+        assert_ne!(s.hit_test(old, 24), Some(field));
+        assert_eq!(s.editor(field).unwrap().selected(), "ell");
+        s.dispatch(Input::Focus(middle));
+        s.dispatch(Input::Tab(parent == a));
+        if parent == b {
+            assert_eq!(s.focused(), Some(existing));
+            s.dispatch(Input::Tab(false));
+        }
+        assert_eq!(s.focused(), Some(field));
+        s.blur_if_focused(field).unwrap();
+        s.set_editor_selection(field, 1, 4).unwrap();
+    }
+    assert_eq!(counts, s.lifecycle_counts());
+    s.reparent(field, b).unwrap();
+    s.remove(a).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.editor(field).unwrap().text(), "hello");
+    s.remove(b).unwrap();
+    assert!(s.editor(field).is_none());
+}
