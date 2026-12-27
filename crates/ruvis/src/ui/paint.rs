@@ -3707,7 +3707,23 @@ impl Scene {
                 .then(|| {
                     coverage::corner::Ring::new(local.edges().map(|v| v as f32), radii, stroke)
                 });
+                // A lone solid side is a strip clipped by the outer contour.
+                // A circular inset would leave ink on the absent adjacent side.
+                // Count transparent sides too: their widths still affect joins.
+                let strip = !patterned
+                    && !transformed
+                    && radii != [0.; 4]
+                    && widths.iter().filter(|&&w| w > 0.).count() == 1;
                 let inner = |x: f32, y: f32, d: f32| {
+                    if strip {
+                        let depth = match widths {
+                            [w, _, _, _] if w > 0. => x - ll,
+                            [_, w, _, _] if w > 0. => y - tt,
+                            [_, _, w, _] if w > 0. => rr - x,
+                            _ => bb - y,
+                        };
+                        return coverage::edge(d) * coverage::edge(stroke - depth);
+                    }
                     if widths == [stroke; 4] {
                         return coverage::edge(d + stroke);
                     }
@@ -5517,6 +5533,54 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn rounded_single_side_stays_in_its_strip() {
+        use taffy::prelude::*;
+        for side in 0..4 {
+            for width in [2., 2.5] {
+                let mut scene = Scene::new(24, 24, 1.).unwrap();
+                let mut edges = [0.; 4];
+                edges[side] = width;
+                let [left, top, right, bottom] = edges.map(length);
+                let node = scene
+                    .append(
+                        scene.root(),
+                        Style {
+                            size: Size {
+                                width: length(24.),
+                                height: length(24.),
+                            },
+                            border: Rect {
+                                left,
+                                top,
+                                right,
+                                bottom,
+                            },
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgba(0), 8.),
+                    )
+                    .unwrap();
+                scene
+                    .set_border_colors(node, Some([Ink::Rgb(0); 4]))
+                    .unwrap();
+                scene.render().unwrap();
+                let sample = |u: usize, v: usize| {
+                    let (x, y) = [(v, u), (u, v), (23 - v, u), (u, 23 - v)][side];
+                    scene.pixels()[24 * y + x] & 255
+                };
+                assert_eq!(sample(0, 0), 255);
+                assert_eq!(sample(1, 3), 255);
+                assert_eq!(sample(12, 1), 0);
+                if width == 2. {
+                    assert_eq!(sample(12, 2), 255);
+                } else {
+                    assert!((126..=129).contains(&sample(12, 2)));
+                }
+            }
+        }
+    }
+
     #[test]
     fn transparent_border_clips_disk_background_without_changing_its_radius() {
         use taffy::prelude::*;
