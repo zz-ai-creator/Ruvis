@@ -2194,18 +2194,27 @@ impl Scene {
                 leading: bool,
                 vector: Option<Rect>,
                 overlap: bool,
+                complex: bool,
             }
+            struct PositionedRow {
+                area: u64,
+                subsequence: bool,
+                leading: bool,
+                trailing: bool,
+            }
+            let viewport = |visual: &Visual| match visual {
+                Visual::Vector(_) => true,
+                #[cfg(feature = "svg")]
+                Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
+                _ => false,
+            };
+            let mut mixed_streams = HashSet::new();
             let mut streams: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
             let mut backings: HashMap<NodeId, Backing> = HashMap::new();
             for cmd in &self.list {
                 let n = &self.nodes[&cmd.node.1];
                 let text = matches!(n.visual, Visual::Text(..)) || n.has_editor();
-                let vector = match &n.visual {
-                    Visual::Vector(_) => true,
-                    #[cfg(feature = "svg")]
-                    Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
-                    _ => false,
-                };
+                let vector = viewport(&n.visual);
                 let split = self.scale < 1.5;
                 if !text && !(split && (vector || n.positioned_paint)) {
                     continue;
@@ -2291,12 +2300,16 @@ impl Scene {
                                 next.insert(cmd.node);
                             }
                         }
+                        if split && backing.is_none() && (text || vector) {
+                            mixed_streams.insert(id);
+                        }
                         if split && let Some(bg) = backing {
                             let chunk = backings.entry(bg).or_insert_with(|| {
                                 streams.entry(id).or_default().push(bg);
                                 Backing::default()
                             });
                             if text {
+                                chunk.complex |= isolated || n.has_editor();
                                 chunk.labels.push(cmd.node);
                             }
                             if vector {
@@ -2363,10 +2376,113 @@ impl Scene {
                     key = self.layout.parent(id);
                 }
             }
-            for stream in streams.values() {
+            for (&owner, stream) in &streams {
                 let Some(first) = stream.iter().position(|k| backings[k].vector.is_some()) else {
                     continue;
                 };
+                // A promoted surface with a sequence of sibling backings
+                // can retain opaque text chunks independently of the root.
+                // Keep display-list order, including reversed flex order.
+                let sibling_chunks = || -> Option<Vec<PositionedRow>> {
+                    use taffy::TraversePartialTree;
+                    if owner == self.root
+                        || stream.len() < 2
+                        || mixed_streams.contains(&owner)
+                        || !self.compositing_hints.contains(&Handle(self.id, owner))
+                    {
+                        return None;
+                    }
+                    let parent = self.layout.parent(stream[0])?;
+                    let mut rows = Vec::with_capacity(stream.len());
+                    let mut previous: Option<Rect> = None;
+                    let mut pending = Vec::new();
+                    for key in stream {
+                        let chunk = &backings[key];
+                        let row = &self.nodes[key];
+                        let rect = row.draw?.bounds;
+                        if self.layout.parent(*key) != Some(parent)
+                            || chunk.complex
+                            || chunk.labels.len() != 1
+                            || row.radial_mask.is_some()
+                            || previous.is_some_and(|r| r.intersection(rect).is_some())
+                        {
+                            return None;
+                        }
+                        previous = Some(previous.map_or(rect, |r| r.bounding_box(rect)));
+                        let label = self.nodes[&chunk.labels[0].1].draw?.bounds;
+                        if rect.intersection(label) != Some(label) {
+                            return None;
+                        }
+                        // Subsequence boundaries depend on paint-layer
+                        // descendants, even when they have no visible ink.
+                        // A display:none subtree contributes no boxes.
+                        let mut layers = 0;
+                        let mut vectors = 0;
+                        pending.extend(self.layout.child_ids(*key));
+                        while let Some(child) = pending.pop() {
+                            if self.layout.style(child).ok()?.display == taffy::Display::None {
+                                continue;
+                            }
+                            let item = self.nodes.get(&child)?;
+                            let viewport = viewport(&item.visual);
+                            if viewport {
+                                vectors += 1;
+                                if vectors > 1 {
+                                    return None;
+                                }
+                            }
+                            if viewport || item.positioned_paint {
+                                layers += 1;
+                            }
+                            pending.extend(self.layout.child_ids(child));
+                        }
+                        let [l, t, r, b] = rect.edges();
+                        let area = u64::from(r.abs_diff(l)) * u64::from(b.abs_diff(t));
+                        rows.push(PositionedRow {
+                            area,
+                            subsequence: layers >= 2,
+                            leading: chunk.leading,
+                            trailing: chunk.vector.is_some() && !chunk.leading,
+                        });
+                    }
+                    Some(rows)
+                };
+                if let Some(rows) = sibling_chunks() {
+                    // One unbacked glyph run disables LCD for its entire
+                    // chunk. Disjoint fills replace the known opaque rect
+                    // only when strictly larger, with ties keeping the first.
+                    let mut resolve = |start: usize, end: usize| {
+                        let mut largest = 0;
+                        for row in &rows[start..end] {
+                            if row.leading || row.area <= largest {
+                                return;
+                            }
+                            largest = row.area;
+                        }
+                        for key in &stream[start..end] {
+                            let label = backings[key].labels[0];
+                            if next.remove(&label) && !sources.is_empty() {
+                                backed.insert(label);
+                            }
+                        }
+                    };
+                    let mut start = 0;
+                    let mut after_vector = false;
+                    for (i, row) in rows.iter().enumerate() {
+                        let cut = row.subsequence || after_vector;
+                        after_vector = row.trailing;
+                        if cut || row.leading {
+                            resolve(start, i);
+                            start = i;
+                        }
+                        if cut || row.trailing {
+                            resolve(start, i + 1);
+                            start = i + 1;
+                        }
+                    }
+                    resolve(start, stream.len());
+                    continue;
+                }
                 // A vector before the first glyph separates it from its opaque
                 // backing. Retain an already opaque leading run independently.
                 // Adjacent, disjoint trailing viewports split the transparent

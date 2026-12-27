@@ -3982,3 +3982,80 @@ fn rounded_border_miters_composite_each_side_over_the_backing() {
         }
     }
 }
+
+#[cfg(all(windows, feature = "svg"))]
+#[test]
+fn positioned_subsequences_distinguish_hidden_viewports_from_absent_boxes() {
+    let mut s = Scene::new(180, 160, 1.).unwrap();
+    let host = s
+        .append(s.root(), at(0., 0., 180., 160.), panel(0xffffff))
+        .unwrap();
+    s.set_compositing_hint(host, true).unwrap();
+    s.set_box_shadows(
+        host,
+        &[Shadow {
+            blur: 8.,
+            color: Ink::Rgb(0),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    let image = Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/></svg>"#).unwrap();
+    let mut rows = Vec::new();
+    for y in [120., 80., 40., 0.] {
+        let row = s
+            .append(host, at(0., y, 180., 36.), panel(0xffffff))
+            .unwrap();
+        s.set_positioned_paint(row, true).unwrap();
+        rows.push(row);
+    }
+    let icon_style = at(2., 4., 12., 12.);
+    let before = s
+        .append(rows[0], icon_style.clone(), Visual::Picture(image.clone()))
+        .unwrap();
+    s.set_visibility(before, Some(false)).unwrap();
+    for &row in &rows {
+        s.append(
+            row,
+            at(20., 2., 120., 32.),
+            Visual::Text("Sample".into(), 16., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    }
+    s.append(rows[1], at(150., 4., 12., 12.), Visual::Picture(image))
+        .unwrap();
+    let marker = s
+        .append(rows[0], at(0., 0., 0., 0.), Visual::Empty)
+        .unwrap();
+    let check = |s: &mut Scene, expected: [bool; 4]| {
+        s.render().unwrap();
+        let actual = [120, 80, 40, 0].map(|y| {
+            s.pixels()
+                .chunks_exact(180)
+                .skip(y)
+                .take(36)
+                .flat_map(|line| &line[20..140])
+                .any(|&px| px & 255 != (px >> 16) & 255)
+        });
+        assert_eq!(actual, expected);
+    };
+    // Source paint order runs bottom to top. The trailing viewport isolates
+    // the following row even though its own backing has no child layers.
+    check(&mut s, [false, false, true, true]);
+    s.set_positioned_paint(marker, true).unwrap();
+    check(&mut s, [true; 4]);
+    s.set_visibility(before, Some(true)).unwrap();
+    check(&mut s, [false, true, true, true]);
+    s.set_visibility(before, Some(false)).unwrap();
+    check(&mut s, [true; 4]);
+    let mut hidden = icon_style.clone();
+    hidden.display = Display::None;
+    s.apply(vec![Change::Layout(before, Box::new(hidden))])
+        .unwrap();
+    check(&mut s, [false, false, true, true]);
+    s.apply(vec![Change::Layout(before, Box::new(icon_style))])
+        .unwrap();
+    check(&mut s, [true; 4]);
+    s.remove(marker).unwrap();
+    check(&mut s, [false, false, true, true]);
+}
