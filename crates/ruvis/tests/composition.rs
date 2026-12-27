@@ -3920,3 +3920,65 @@ fn caret_labels_expand_only_in_paint_order() {
         assert_eq!(lcd(480), reverse);
     }
 }
+
+#[test]
+fn rounded_border_miters_composite_each_side_over_the_backing() {
+    // Chrome 159, 160 x 24, radius 4, one CSS pixel per side. Each sample
+    // gives RGB on the bottom diagonal at depth 1 (1x) or 2 and 3 (2x).
+    // Independent red/green channels distinguish side coverage from the
+    // blue showing through the fill or the backdrop.
+    let red = 0xff0000;
+    let green = 0x00ff00;
+    let blue = 0x0000ff;
+    let cases = [
+        (0, 0, red, green, [[140, 55, 0], [118, 49, 0], [141, 49, 0]]),
+        (0, 0, green, red, [[55, 140, 0], [49, 118, 0], [49, 141, 0]]),
+        (
+            0,
+            blue,
+            red,
+            green,
+            [[140, 55, 28], [118, 49, 0], [141, 49, 65]],
+        ),
+        (
+            blue,
+            0,
+            red,
+            green,
+            [[140, 55, 32], [118, 49, 88], [141, 49, 0]],
+        ),
+        (0, 0, red, red, [[246, 0, 0], [184, 0, 0], [220, 0, 0]]),
+        (0, 0, red, 0xfe0000, [[195, 0, 0], [167, 0, 0], [190, 0, 0]]),
+    ];
+    for scale in [1u32, 2] {
+        let stride = 180 * scale;
+        let mut s = Scene::new(stride, cases.len() as u32 * 64 * scale, scale as f32).unwrap();
+        for (i, &(bg, fill, side, bottom, _)) in cases.iter().enumerate() {
+            let root = s
+                .append(s.root(), at(0., i as f32 * 64., 180., 64.), panel(bg))
+                .unwrap();
+            let mut style = at(16., 16., 160., 24.);
+            style.border = Rect::length(1.);
+            let h = s
+                .append(root, style, Visual::Panel(Ink::Rgb(fill), 4.))
+                .unwrap();
+            s.set_border_colors(h, Some([side, side, bottom, side].map(Ink::Rgb)))
+                .unwrap();
+        }
+        s.render().unwrap();
+        for (i, &(_, _, _, _, samples)) in cases.iter().enumerate() {
+            for depth in scale..2 * scale {
+                let expected: [u8; 3] = samples[(depth - 1) as usize];
+                let y = (i as u32 * 64 + 40) * scale - 1 - depth;
+                for x in [16 * scale + depth, 176 * scale - 1 - depth] {
+                    let [_, r, g, b] = s.pixels()[(y * stride + x) as usize].to_be_bytes();
+                    let actual = [r, g, b];
+                    assert!(
+                        actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 1),
+                        "row={i} scale={scale} x={x} y={y} actual={actual:?} expected={expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
