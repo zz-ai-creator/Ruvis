@@ -3713,6 +3713,9 @@ impl Scene {
             } else {
                 None
             };
+            let contour = node
+                .continuous_panel()
+                .then(|| node.panel_edges(self.scale));
             let fractional_panel = coverage::Quad::fractional_translation(inverse)
                 && matches!(node.visual, Visual::Panel(..));
             // A translation reuses local texels. Keep scaled contours at device resolution.
@@ -3733,6 +3736,7 @@ impl Scene {
                 p.x -= phase;
                 if !shadow
                     && !aa_rect
+                    && contour.is_none()
                     && !rotated_mask
                     && !animated_panel
                     && !fractional_panel
@@ -4358,6 +4362,17 @@ impl Scene {
                         let Some(p) = sample(x, y, false) else {
                             continue;
                         };
+                        if let Some(edges) = contour {
+                            let d = distance_edges(edges, radii, p.x, p.y);
+                            let amount = coverage::edge(d / footprint[0].max(footprint[1]));
+                            let dst = &mut self.pixels[y as usize * stride + x as usize];
+                            if let Some(src) = source {
+                                blend_single(dst, src, amount);
+                            } else {
+                                blend(dst, ink, accent, amount);
+                            }
+                            continue;
+                        }
                         if let Some((fill, rim)) = phase_rim {
                             let (near, far, cross) = if n.world.tx.fract() != 0. {
                                 (p.x - ll, rr - p.x, (p.y - tt).min(bb - p.y))

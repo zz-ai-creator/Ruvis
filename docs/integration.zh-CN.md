@@ -113,6 +113,10 @@
 
 运行 `cargo run --locked --features ui --example trace` 可观察 Down → Focus → Up → Activate → Semantics → Accent → Frame。[集成测试](../crates/ruvis/tests/contract.rs) 验证顺序、溢出、过期批次、物理边界和不依赖字体的像素快照。[桌面测量示例](../crates/ruvis/examples/settings/measure.rs) 验证延迟输入和关闭后拒绝更新。
 
+## 圆角面板的小数坐标
+
+旋转面板默认先对齐局部尺寸，再进行变换。在软件绘制中，可在渲染前调用 `Scene::set_panel_subpixel(h, true)`，让自身带有 `Affine` 旋转的纯色圆角 `Visual::Panel` 保留小数边界与旋转中心。损伤范围使用包住轮廓的整数框，指针按轮廓命中。装饰、阴影、渐变、图像、原生控件和编辑器沿用原有绘制方式。关闭此选项后恢复像素对齐。
+
 ## 选择 Cargo 特性
 
 无特性时仅支持几何和损伤追踪。`ui` 预设包含 `ui-core`、`text-input` 和四种静态图像格式。`desktop` 在此基础上加入原生窗口、系统无障碍及全部剪贴板格式。需要精简时直接选取单项特性。

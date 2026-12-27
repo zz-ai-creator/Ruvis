@@ -514,6 +514,7 @@ struct Node {
     paint_shift: f32,
     matrix: Option<Transform>,
     affine: Affine,
+    subpixel_panel: bool,
     world: Transform,
     inverse: Transform,
     transformed: bool,
@@ -714,6 +715,31 @@ impl Node {
         let device = |v: f32| (v + 0.5).floor() * scale;
         [device(x) + dx, device(y), device(x + w) + dx, device(y + h)]
     }
+    // Retain an integer envelope for damage but sample the logical contour.
+    fn continuous_panel(&self) -> bool {
+        self.subpixel_panel
+            && self.affine.degrees != 0.
+            && self.matrix.is_none()
+            && matches!(self.visual, Visual::Panel(_, r) if r > 0.)
+            && self.decoration == Decoration::default()
+            && self.border_colors.is_none()
+            && self.gradient.is_none()
+            && self.background_image.is_none()
+            && self.shadows().is_empty()
+            && self.inset_shadows.is_empty()
+            && !self.has_editor()
+            && !self.native
+    }
+    fn panel_edges(&self, scale: f32) -> [f32; 4] {
+        let [x, y, w, h] = self.layout_bounds;
+        let dx = Self::shift_pixels(self.paint_shift);
+        [
+            x * scale + dx,
+            y * scale,
+            (x + w) * scale + dx,
+            (y + h) * scale,
+        ]
+    }
     fn paint_edges(&self) -> [f32; 4] {
         let [l, t, r, b] = self.local.unwrap().edges().map(|v| v as f32);
         let phase = self.shift_phase();
@@ -788,6 +814,7 @@ impl Node {
             paint_shift: 0.,
             matrix: None,
             affine: Default::default(),
+            subpixel_panel: false,
             world: Transform::identity(),
             inverse: Transform::identity(),
             transformed: false,
@@ -1978,7 +2005,14 @@ impl Scene {
             || matches!(self.nodes[&key].visual, Visual::Picture(_));
         let rotated_panel = (affine.degrees != 0. || p.is_some_and(|parent| parent.world.ky != 0.))
             && matches!(self.nodes[&key].visual, Visual::Panel(..));
+        let continuous = self.nodes[&key].continuous_panel();
         let edges = |start: f32, size: f32, origin: f32| {
+            if continuous {
+                return (
+                    (start * s).floor() as i32,
+                    ((start + size) * s).ceil() as i32,
+                );
+            }
             if rotated_panel && size >= 1. {
                 let a = (start - origin).round() + origin;
                 return (
@@ -2014,7 +2048,18 @@ impl Scene {
             m.ty *= s;
             m.pre_translate(-x, -y).post_translate(x, y)
         } else {
-            if rotated_panel && affine.degrees != 0. {
+            if continuous {
+                let dx = dx as f32;
+                affine.logical_matrix(
+                    [
+                        x * s + dx,
+                        y * s,
+                        (x + l.size.width) * s + dx,
+                        (y + l.size.height) * s,
+                    ],
+                    s,
+                )
+            } else if rotated_panel && affine.degrees != 0. {
                 let (x, y) = (left as f32, top as f32);
                 affine.logical_matrix([x, y, x + l.size.width * s, y + l.size.height * s], s)
             } else {
@@ -2155,7 +2200,10 @@ impl Scene {
                 self.damage.invalidate(d.clip);
             }
         }
-        let moved = n.world != world || n.local != bounds || shifted;
+        let moved = n.world != world
+            || n.local != bounds
+            || shifted
+            || (continuous && n.layout_bounds != [x, y, l.size.width, l.size.height]);
         if moved {
             for r in [n.draw, draw].into_iter().flatten() {
                 if transformed || n.transformed || shifted {

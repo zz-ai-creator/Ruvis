@@ -4387,3 +4387,121 @@ fn relative_radial_clears_damage_after_resize_and_mask_toggle() {
     s.remove(h).unwrap();
     assert!(s.set_relative_mask(h, Some(mask)).is_err());
 }
+
+#[test]
+fn rotated_rounded_fill_preserves_fractional_edges() {
+    for k in [1, 2] {
+        let mut s = Scene::new(40 * k, 40 * k, k as f32).unwrap();
+        let half = 32f32.sqrt();
+        let h = s
+            .append(
+                s.root(),
+                at(20. - half, 20. - half, 2. * half, 2. * half),
+                Visual::Panel(Ink::Rgb(0), 1.),
+            )
+            .unwrap();
+        s.set_panel_subpixel(h, true).unwrap();
+        s.set_transform(
+            h,
+            Affine {
+                degrees: 45.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let c = (20 * k) as usize;
+        let row = (c + 2 * k as usize) * 2 * c;
+        let dx = (6 * k - 1) as usize;
+        for x in [c + dx, c - 1 - dx] {
+            let v = s.pixels()[row + x] & 255;
+            assert!((126..=129).contains(&v), "{k}x {x}: {v}");
+        }
+    }
+}
+
+#[test]
+fn rounded_pivot_contract_probe() {
+    for scale in [1., 2.] {
+        let draw = |edge, translate| {
+            let mut s = Scene::new(100, 100, scale).unwrap();
+            let p = s
+                .append(
+                    s.root(),
+                    at(16., 16.34375, edge, edge),
+                    Visual::Panel(Ink::Rgb(0), 1.),
+                )
+                .unwrap();
+            s.set_transform(
+                p,
+                Affine {
+                    degrees: -45.,
+                    translate,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            s.pixels().to_vec()
+        };
+        // Moving the pivot by d on both axes adds (I - R) * [d,d].
+        let d = 0.15625;
+        let actual = draw(11.3125, [0.; 2]);
+        let expected = draw(11., [d * (1. - std::f32::consts::SQRT_2), d]);
+        assert!(actual != draw(11., [0.; 2]));
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a & 255).abs_diff(b & 255) <= 1)
+        );
+    }
+}
+
+#[test]
+fn subpixel_panel_tracks_contour_hit_and_damage_across_toggles() {
+    for k in [1, 2] {
+        let scale = k as f32;
+        let mut s = Scene::new(48 * k, 48 * k, scale).unwrap();
+        let (x, y, w, h) = (15.25, 17.375, 14.375, 10.75);
+        let shape = s
+            .append(s.root(), at(x, y, w, h), Visual::Panel(Ink::Rgb(0), 2.))
+            .unwrap();
+        s.control(shape, "Rotating target", Role::Button).unwrap();
+        for degrees in [-32.0f32, 19., 71.] {
+            let affine = Affine {
+                degrees,
+                ..Default::default()
+            };
+            s.set_transform(shape, affine).unwrap();
+            s.render().unwrap();
+            let snapped = s.pixels().to_vec();
+            s.set_panel_subpixel(shape, true).unwrap();
+            s.render().unwrap();
+            let exact = s.pixels().to_vec();
+            assert_ne!(snapped, exact);
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            for j in 0..48 * k {
+                for i in 0..48 * k {
+                    let dx = (i as f32 + 0.5) / scale - x - w / 2.;
+                    let dy = (j as f32 + 0.5) / scale - y - h / 2.;
+                    let u = (dx * cos + dy * sin).abs() - w / 2. + 2.;
+                    let v = (dy * cos - dx * sin).abs() - h / 2. + 2.;
+                    let d = (u.max(0.).hypot(v.max(0.)) + u.max(v).min(0.) - 2.) * scale;
+                    let red = (exact[(j * 48 * k + i) as usize] & 255) as f32;
+                    let expected = (0.5 + d).clamp(0., 1.) * 255.;
+                    assert!(
+                        (expected - red).abs() <= 1.,
+                        "{k}x {degrees} at {i},{j}: {red} vs {expected}"
+                    );
+                    if d.abs() > 0.001 {
+                        assert_eq!(s.hit_test(i as i32, j as i32) == Some(shape), d < 0.);
+                    }
+                }
+            }
+            s.set_panel_subpixel(shape, false).unwrap();
+            s.render().unwrap();
+            assert_eq!(snapped, s.pixels());
+        }
+    }
+}

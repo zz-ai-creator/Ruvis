@@ -187,6 +187,19 @@ impl Scene {
         }
         Ok(())
     }
+    /// Keep the logical pivot and contour of a solid rounded panel rotated with
+    /// [Scene::set_transform]. Defaults to false (snap its local box first).
+    /// Decorated panels, images, gradients and editors keep their usual geometry.
+    pub fn set_panel_subpixel(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].subpixel_panel != enabled {
+            self.invalidate_overflow(h);
+            self.nodes.get_mut(&h.1).unwrap().subpixel_panel = enabled;
+            self.invalidate_style(h);
+        }
+        Ok(())
+    }
+
     /// Set a paint-only transform inherited by descendants. Singular nodes are invisible.
     pub fn set_transform(&mut self, h: Handle, value: Affine) -> Result<(), Error> {
         self.check(h)?;
@@ -331,6 +344,18 @@ impl Scene {
                 return false;
             }
             let [l, t, r, b] = n.local.unwrap().edges().map(|v| v as f32);
+            if k == h.1
+                && n.continuous_panel()
+                && let Visual::Panel(_, radius) = n.visual
+                && paint::distance_edges(
+                    n.panel_edges(self.scale),
+                    [radius * self.scale; 4],
+                    p.x,
+                    p.y,
+                ) > 0.
+            {
+                return false;
+            }
             if k == h.1
                 && n.decoration.radii != [0.; 4]
                 && paint::distance_edges(

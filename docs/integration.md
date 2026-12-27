@@ -112,6 +112,10 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | trace | 1 | `trace(limit)` starts a bounded session. Zero disables it. | `records` borrows, `drain_records` consumes. `snapshot` requires a flushed view. |
 | desktop | 1 | With `window`. Wait-driven window, `Wake::update`, synthetic `input`, resize and close. | Post-presentation callback receives scene, statistics and proxy. |
 
+## Fractional rounded panels
+
+By default rotated panels snap local dimensions before mapping them. For software rendering, call `Scene::set_panel_subpixel(h, true)` before rendering to retain fractional local edges and the rotation center on a solid rounded `Visual::Panel` with its own `Affine` rotation. The integer bounds enclose the local contour for damage. Pointer hits use the contour. Decorations, shadows, gradients, images, native controls and editor surfaces keep their ordinary rendering. Disable the option to restore snapping.
+
 ## Choosing Cargo features
 
 With no features, Ruvis provides only geometry and damage tracking. The `ui` preset includes `ui-core`, `text-input` and all four still-image formats. The `desktop` preset adds the window, system accessibility, and all clipboard formats. Use individual features instead of a preset to omit capabilities.
