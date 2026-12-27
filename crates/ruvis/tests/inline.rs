@@ -989,3 +989,221 @@ fn empty_text_collapse_keeps_single_binding_styles_and_rejects_multiple_runs() {
         }
     }
 }
+
+#[test]
+fn absolute_flex_auto_width_retains_intrinsic_contributions() {
+    let mut failures = Vec::new();
+    for k in [1, 2] {
+        for nested in [false, true] {
+            for (left, right, width) in [
+                (Some(10.), None, None),
+                (None, Some(10.), None),
+                (Some(10.), Some(20.), None),
+                (Some(10.), None, Some(140.)),
+            ] {
+                for text in [
+                    "Small",
+                    "A much longer text that will wrap across multiple lines if space runs out",
+                ] {
+                    let measure = |zero| {
+                        let mut s = Scene::new(300 * k, 240 * k, k as f32).unwrap();
+                        let h = s
+                            .append(
+                                s.root(),
+                                Style {
+                                    position: Position::Absolute,
+                                    inset: Rect {
+                                        left: left.map_or(auto(), length),
+                                        right: right.map_or(auto(), length),
+                                        top: length(0.),
+                                        bottom: auto(),
+                                    },
+                                    size: Size {
+                                        width: width.map_or(auto(), length),
+                                        height: auto(),
+                                    },
+                                    flex_direction: if nested {
+                                        FlexDirection::Column
+                                    } else {
+                                        FlexDirection::Row
+                                    },
+                                    ..Default::default()
+                                },
+                                Visual::Empty,
+                            )
+                            .unwrap();
+                        let line = if nested {
+                            s.append(h, Style::default(), Visual::Empty).unwrap()
+                        } else {
+                            h
+                        };
+                        s.append(
+                            line,
+                            Style {
+                                flex_grow: 1.,
+                                flex_basis: if zero { length(0.) } else { auto() },
+                                min_size: Size {
+                                    width: length(0.),
+                                    height: auto(),
+                                },
+                                ..Default::default()
+                            },
+                            Visual::Text(text.into(), 16., 400, Ink::Rgb(0)),
+                        )
+                        .unwrap();
+                        s.render().unwrap();
+                        s.layout_bounds(h).unwrap().unwrap()[2]
+                    };
+                    let natural = measure(false);
+                    let expected = width.unwrap_or(if left.is_some() && right.is_some() {
+                        270.
+                    } else {
+                        natural.min(290.)
+                    });
+                    let actual = measure(true);
+                    if (actual - expected).abs() > 0.02 || actual <= 0. {
+                        failures.push((
+                            k,
+                            nested,
+                            left,
+                            right,
+                            width,
+                            text.len(),
+                            natural,
+                            actual,
+                            expected,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn absolute_flex_insets_resolve_against_padding_box() {
+    for k in [1, 2] {
+        for (left, width) in [(percent(0.25), 205.), (length(-10.), 285.)] {
+            let mut s = Scene::new(400 * k, 200 * k, k as f32).unwrap();
+            let parent = s
+                .append(
+                    s.root(),
+                    Style {
+                        border: Rect::length(10.),
+                        padding: Rect::length(20.),
+                        ..fixed(300., 180.)
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            let h = s
+                .append(
+                    parent,
+                    Style {
+                        position: Position::Absolute,
+                        inset: Rect {
+                            left,
+                            ..Rect::auto()
+                        },
+                        margin: Rect {
+                            left: length(2.),
+                            right: length(3.),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.append(
+                h,
+                Style {
+                    flex_grow: 1.,
+                    flex_basis: length(0.),
+                    min_size: Size {
+                        width: length(0.),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
+                Visual::Text(
+                    "Wide content repeated to force overflow of the available inline space".into(),
+                    16.,
+                    400,
+                    Ink::Rgb(0),
+                ),
+            )
+            .unwrap();
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2], width);
+        }
+    }
+}
+
+#[test]
+fn absolute_flex_recomputes_on_resize_and_keeps_box_sizing() {
+    for sizing in [BoxSizing::ContentBox, BoxSizing::BorderBox] {
+        let mut scene = Scene::new(240, 200, 1.).unwrap();
+        let style = Style {
+            position: Position::Absolute,
+            box_sizing: sizing,
+            inset: Rect {
+                right: percent(0.25),
+                ..Rect::auto()
+            },
+            padding: Rect::length(4.),
+            border: Rect::length(2.),
+            ..Default::default()
+        };
+        let panel = scene
+            .append(scene.root(), style.clone(), Visual::Empty)
+            .unwrap();
+        scene
+            .append(
+                panel,
+                Style {
+                    flex_basis: length(0.),
+                    flex_grow: 1.,
+                    min_size: Size {
+                        width: length(0.),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
+                Visual::Text(
+                    "Long content that needs more room than any of these panels provide.".into(),
+                    16.,
+                    400,
+                    Ink::Rgb(0),
+                ),
+            )
+            .unwrap();
+        for width in [240, 320, 240] {
+            scene.resize(width, 200, 1.).unwrap();
+            scene.render().unwrap();
+            assert_eq!(
+                scene.layout_bounds(panel).unwrap().unwrap()[2],
+                width as f32 * 0.75
+            );
+        }
+        for (min, max, expected) in [(200., 250., 200.), (0., 120., 120.)] {
+            let mut next = style.clone();
+            next.min_size.width = length(min);
+            next.max_size.width = length(max);
+            scene
+                .apply(vec![Change::Layout(panel, Box::new(next))])
+                .unwrap();
+            scene.render().unwrap();
+            let outer = if sizing == BoxSizing::ContentBox {
+                12.
+            } else {
+                0.
+            };
+            assert_eq!(
+                scene.layout_bounds(panel).unwrap().unwrap()[2],
+                expected + outer
+            );
+        }
+    }
+}

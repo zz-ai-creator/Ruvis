@@ -164,3 +164,7 @@ Read the direct children with `Scene::child_order(parent)`. Pass a complete perm
 ## Gesture listener lifetime
 
 Keep the registration stable while a drag is active. Calling `on_gesture` or `listen_gesture` again replaces the listener even on the same handle. A replaced owner receives `Cancel` and loses capture. Ordinary painting and layout do not replace listeners. Update shared callback data in place for the same item, and detach when a recycled node changes identity. `Drag` carries physical deltas from the press. `Drop` carries the physical client position.
+
+## Absolute flex sizing
+
+Absolute flex containers with automatic width and at least one automatic horizontal inset measure growing zero-basis children by content before distributing space. The available width uses the containing padding box minus the scrollbar gutter, resolved horizontal insets and margins. Explicit widths and boxes constrained on both sides keep their normal layout.

@@ -354,8 +354,18 @@ impl Scene {
             while let Some(parent) = self.layout.parent(node) {
                 let child = self.layout.style(node).unwrap();
                 let outer = self.layout.style(parent).unwrap();
+                if child.position == Position::Absolute {
+                    // Auto-width absolute boxes shrink to fit unless both edges constrain them.
+                    if matches!(child.display, Display::Flex | Display::Block)
+                        && child.size.width == Dimension::auto()
+                        && (child.inset.left.is_auto() || child.inset.right.is_auto())
+                        && !self.formatting.sizes.contains_key(&node)
+                    {
+                        p.intrinsic.push((item, node));
+                    }
+                    break;
+                }
                 if !matches!(child.display, Display::Flex | Display::Block)
-                    || child.position == Position::Absolute
                     || child.size.width != Dimension::auto()
                     || !(outer.display == Display::Block
                         || (outer.display == Display::Flex && column(outer)))
@@ -393,8 +403,22 @@ impl Scene {
             let l = self.layout.layout(node).unwrap();
             let mut s = self.layout.style(node).unwrap().clone();
             let parent = self.layout.parent(node).unwrap();
-            let available = self.layout.layout(parent).unwrap().content_box_size().width
-                - l.margin.left
+            let container = self.layout.layout(parent).unwrap();
+            let available = if s.position == Position::Absolute {
+                use taffy::util::ResolveOrZero;
+                // Absolute insets resolve against the padding box, excluding the gutter.
+                let basis = (container.size.width
+                    - container.border.left
+                    - container.border.right
+                    - container.scrollbar_size.width)
+                    .max(0.);
+                let resolve = |edge: taffy::LengthPercentageAuto| {
+                    edge.resolve_or_zero(Some(basis), |_, _| 0.)
+                };
+                basis - resolve(s.inset.left) - resolve(s.inset.right)
+            } else {
+                container.content_box_size().width
+            } - l.margin.left
                 - l.margin.right;
             let width = l.size.width.min(available);
             let inset = if s.box_sizing == BoxSizing::BorderBox {
