@@ -3941,6 +3941,17 @@ impl Scene {
                         || n.decoration.border.is_some_and(|c| alpha(c) == 255),
                         |cs| cs.iter().all(|c| alpha(*c) == 255),
                     );
+                // A rounded, opaque ring with different inks is clipped per side.
+                // Keep degenerate inner arcs (smaller than a pixel diagonal)
+                // and transformed boxes on the original coverage path.
+                let miters = n.border_colors.filter(|cs| {
+                    concentric
+                        && !transformed
+                        && alpha(ink) == 255
+                        && radii[0] - stroke >= std::f32::consts::SQRT_2
+                        && n.inset_shadows.is_empty()
+                        && *cs != [cs[0]; 4]
+                });
                 // At a uniform rim at least one pixel wide, the outer AA
                 // band cannot overlap the inner edge. Mask the combined
                 // border and fill once to avoid darkening the silhouette.
@@ -4355,6 +4366,37 @@ impl Scene {
                         } else {
                             coverage
                         };
+                        if coverage > 0.
+                            && let Some(cs) = miters
+                        {
+                            let dx = (p.x - ll).min(rr - p.x);
+                            let dy = (p.y - tt).min(bb - p.y);
+                            let h = if p.y - tt < bb - p.y { 0 } else { 2 };
+                            let v = if p.x - ll < rr - p.x { 3 } else { 1 };
+                            if dx.max(dy) < radii[0]
+                                && solid(cs[h], self.accent) != solid(cs[v], self.accent)
+                            {
+                                // Blink BoxBorderPainter::ClipBorderSidePolygon:
+                                // dissimilar miter modes extend the soft clip along
+                                // the side by 0.1 logical pixels before projection.
+                                let clip = |side: usize, adjacent: usize, offset: f32| {
+                                    let extension = if solid(cs[side], self.accent)
+                                        == solid(cs[adjacent ^ 2], self.accent)
+                                    {
+                                        0.1 * self.scale
+                                    } else {
+                                        0.
+                                    };
+                                    coverage
+                                        * coverage::edge(
+                                            (offset - extension) * std::f32::consts::FRAC_1_SQRT_2,
+                                        )
+                                };
+                                blend(dst, cs[h], self.accent, clip(h, v, dy - dx));
+                                blend(dst, cs[v], self.accent, clip(v, h, dx - dy));
+                                continue;
+                            }
+                        }
                         if stroke > 0.
                             && coverage > 0.
                             && let Some(color) = n
