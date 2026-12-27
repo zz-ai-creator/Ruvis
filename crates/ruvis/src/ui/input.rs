@@ -420,6 +420,7 @@ impl Scene {
                         | Role::Tree
                         | Role::TreeItem
                         | Role::ListBox
+                        | Role::Menu
                         | Role::ListItem
                 ))
             || matches!(role, Role::Heading(0 | 7..))

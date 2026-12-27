@@ -1492,6 +1492,43 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_menu_keeps_container_focus_rules_and_named_commands() {
+        let mut s = Scene::new(300, 120, 1.).unwrap();
+        let menu = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        let item = s.append(menu, box_style(), Visual::Empty).unwrap();
+        s.control(menu, "", Role::Menu).unwrap();
+        for role in [
+            Role::MenuItem,
+            Role::MenuItemCheckbox(false),
+            Role::MenuItemRadio(false),
+            Role::Button,
+        ] {
+            assert!(s.control(item, "", role).is_err());
+        }
+        s.control(item, "Blue", Role::MenuItemCheckbox(false))
+            .unwrap();
+        s.render().unwrap();
+        assert!(!s.focus_eligible(menu));
+        let t = tree(&s, "Test");
+        let n = &t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == menu.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(n.role(), accesskit::Role::Menu);
+        assert_eq!(n.label(), None);
+        assert!(!n.supports_action(Action::Focus));
+        assert!(!n.supports_action(Action::Click));
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(item));
+        s.set_focusable(menu, Some(true)).unwrap();
+        assert!(s.focus_eligible(menu));
+        s.set_focusable(menu, None).unwrap();
+        assert!(!s.focus_eligible(menu));
+    }
+
+    #[test]
     fn controlled_menu_checkbox_rejects_unrelated_and_mismatched_targets() {
         let mut s = Scene::new(400, 240, 1.).unwrap();
         let root = s.root();
@@ -1558,7 +1595,7 @@ mod tests {
             s.control(owner, "Colors", role).unwrap();
             let menu = s.append(s.root(), box_style(), Visual::Empty).unwrap();
             let item = s.append(menu, box_style(), Visual::Empty).unwrap();
-            s.control(menu, "Choices", Role::Menu).unwrap();
+            s.control(menu, "", Role::Menu).unwrap();
             s.control(item, "Blue", Role::MenuItemCheckbox(true))
                 .unwrap();
             s.set_controls(owner, Some(menu)).unwrap();
