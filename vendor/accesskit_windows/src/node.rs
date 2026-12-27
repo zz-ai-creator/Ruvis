@@ -949,16 +949,7 @@ impl PlatformNode {
         F: FnOnce() -> (Action, Option<ActionData>),
     {
         self.do_complex_action(|node, target_node, target_tree| {
-            if node.is_disabled() {
-                return Err(element_not_enabled());
-            }
-            let (action, data) = f();
-            Ok(Some(ActionRequest {
-                action,
-                target_tree,
-                target_node,
-                data,
-            }))
+            prepare_action(&node, target_node, target_tree, f).map(Some)
         })
     }
 
@@ -1270,6 +1261,37 @@ macro_rules! properties {
     };
 }
 
+// Use the same snapshot that provided the local node and tree identifiers.
+// A retained range provider may outlive the current numeric value.
+fn prepare_action(
+    node: &NodeRef<'_>,
+    target_node: NodeId,
+    target_tree: TreeId,
+    build: impl FnOnce() -> (Action, Option<ActionData>),
+) -> Result<ActionRequest> {
+    if node.is_disabled() {
+        return Err(element_not_enabled());
+    }
+    let (action, data) = build();
+    if matches!(
+        (action, &data),
+        (Action::SetValue, Some(ActionData::NumericValue(_)))
+    ) && node.numeric_value().is_none()
+    {
+        return Err(not_supported());
+    }
+    Ok(ActionRequest {
+        action,
+        target_tree,
+        target_node,
+        data,
+    })
+}
+
+fn range_value_action(value: f64) -> (Action, Option<ActionData>) {
+    (Action::SetValue, Some(ActionData::NumericValue(value)))
+}
+
 macro_rules! patterns {
     ($(($pattern_id:ident, $provider_interface:ident, $provider_interface_impl:ident, $is_supported:ident, (
         $(($property_id:ident, $com_getter:ident, $getter:ident, $com_type:ident)),*
@@ -1390,20 +1412,7 @@ patterns! {
         (UIA_RangeValueLargeChangePropertyId, LargeChange, numeric_value_jump, f64)
     ), (
         fn SetValue(&self, value: f64) -> Result<()> {
-            self.do_complex_action(|node, target_node, target_tree| {
-                if node.is_disabled() {
-                    return Err(element_not_enabled());
-                }
-                if node.numeric_value().is_none() {
-                    return Err(not_supported());
-                }
-                Ok(Some(ActionRequest {
-                    action: Action::SetValue,
-                    target_tree,
-                    target_node,
-                    data: Some(ActionData::NumericValue(value)),
-                }))
-            })
+            self.do_action(|| range_value_action(value))
         }
     )),
     (UIA_ScrollItemPatternId, IScrollItemProvider, IScrollItemProvider_Impl, is_scroll_item_pattern_supported, (), (
@@ -1591,24 +1600,91 @@ mod optional_range_tests {
         fn node_removed(&mut self, _: &NodeRef) {}
     }
 
+    fn snapshot(id: NodeId, value: Option<f64>, text: &str, disabled: bool) -> TreeUpdate {
+        let mut n = Node::new(Role::SpinButton);
+        n.set_value(text);
+        if disabled {
+            n.set_disabled();
+        }
+        n.set_min_numeric_value(3.);
+        n.set_max_numeric_value(7.);
+        if let Some(v) = value {
+            n.set_numeric_value(v);
+        }
+        TreeUpdate {
+            tree: Some(TreeInfo::new(id)),
+            tree_id: TreeId::ROOT,
+            nodes: vec![(id, n)],
+            focus: id,
+        }
+    }
+
+    #[test]
+    fn range_requests_recheck_retained_node_and_preserve_location_and_precision() {
+        let id = NodeId(37);
+        let subtree = TreeId(accesskit::Uuid::from_bytes([17; 16]));
+        let mut tree = Tree::new(snapshot(id, None, "", false), true);
+        let retained_id = tree.state().root_id();
+        for (now, disabled) in [
+            (None, false),
+            (Some(4.), false),
+            (None, true),
+            (Some(4.), true),
+            (None, false),
+            (Some(6.), false),
+        ] {
+            tree.update_and_process_changes(snapshot(id, now, "Pending", disabled), &mut Ignore);
+            let node = tree.state().node_by_id(retained_id).unwrap();
+            let send = |value| prepare_action(&node, id, subtree, || range_value_action(value));
+            if disabled {
+                let err =
+                    prepare_action(&node, id, subtree, || panic!("disabled action constructed"))
+                        .unwrap_err();
+                assert_eq!(err.code(), element_not_enabled().code());
+                assert_eq!(send(5.).unwrap_err().code(), element_not_enabled().code());
+                continue;
+            }
+            for value in [4.000000000000001_f64, -4.000000000000001_f64] {
+                // The adapter carries the requested double; range policy belongs to the app.
+                let req = send(value);
+                if now.is_none() {
+                    assert_eq!(req.unwrap_err().code(), not_supported().code());
+                } else {
+                    let req = req.unwrap();
+                    assert_eq!(
+                        (req.target_node, req.target_tree, req.action),
+                        (id, subtree, Action::SetValue)
+                    );
+                    let Some(ActionData::NumericValue(v)) = req.data else {
+                        panic!("expected number")
+                    };
+                    assert_eq!(v.to_bits(), value.to_bits());
+                }
+            }
+            let req = prepare_action(&node, id, subtree, || {
+                (Action::SetValue, Some(ActionData::Value("4 kg".into())))
+            })
+            .unwrap();
+            assert_eq!(
+                (req.target_node, req.target_tree, req.action),
+                (id, subtree, Action::SetValue)
+            );
+            assert!(matches!(req.data,Some(ActionData::Value(v)) if &*v=="4 kg"));
+            for action in [Action::Click, Action::Focus] {
+                let req = prepare_action(&node, id, subtree, || (action, None)).unwrap();
+                assert_eq!(
+                    (req.target_node, req.target_tree, req.action),
+                    (id, subtree, action)
+                );
+                assert!(req.data.is_none());
+            }
+        }
+    }
+
     #[test]
     fn retained_range_on_same_node_rechecks_each_snapshot_without_a_window() {
         let id = NodeId(1);
-        let update = |value: Option<f64>, text: &str| {
-            let mut n = Node::new(Role::SpinButton);
-            n.set_value(text);
-            n.set_min_numeric_value(3.);
-            n.set_max_numeric_value(7.);
-            if let Some(v) = value {
-                n.set_numeric_value(v);
-            }
-            TreeUpdate {
-                tree: Some(TreeInfo::new(id)),
-                tree_id: TreeId::ROOT,
-                nodes: vec![(id, n)],
-                focus: id,
-            }
-        };
+        let update = |value, text: &str| snapshot(id, value, text, false);
         let mut tree = Tree::new(update(None, ""), true);
         let retained_id = tree.state().root_id();
         for (value, text) in [

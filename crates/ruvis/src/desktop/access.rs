@@ -2761,6 +2761,48 @@ mod tests {
 
     #[test]
     #[cfg(feature = "text-input")]
+    fn spin_range_role_alone_does_not_authorize_numeric_writes() {
+        let mut s = Scene::new(200, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Amount", "4").unwrap();
+        s.control(h, "Amount", Role::SpinButton).unwrap();
+        s.render().unwrap();
+        let send = |s: &mut Scene, data| {
+            range_action(
+                s,
+                &ActionRequest {
+                    target_node: h.access_id(),
+                    target_tree: TreeId::ROOT,
+                    action: Action::SetValue,
+                    data: Some(data),
+                },
+            )
+        };
+        let numeric = accesskit::ActionData::NumericValue;
+        let precise = 4.000000000000001_f64;
+        assert!(!send(&mut s, numeric(precise)));
+        assert_eq!(s.accessible_value(h), Some("4"));
+        s.set_spin_value(h, None, None, Some(4.), None).unwrap();
+        for value in [-precise, precise] {
+            assert!(send(&mut s, numeric(value)));
+            assert_eq!(
+                s.accessible_value(h)
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+                    .to_bits(),
+                value.to_bits()
+            );
+        }
+        s.set_spin_value(h, None, None, None, None).unwrap();
+        assert!(!send(&mut s, numeric(-precise)));
+        assert!(send(&mut s, accesskit::ActionData::Value("Pending".into())));
+        assert_eq!(s.accessible_value(h), Some("Pending"));
+        assert_eq!(s.spin_value(h).unwrap().now, None);
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
     fn spin_range_and_string_share_edit_outcomes_without_synthetic_submission() {
         use crate::ui::{Edit, EditOutcome};
         use accesskit::ActionData;
