@@ -673,6 +673,43 @@ impl ShadowProfile {
     }
 }
 
+// Unlike a stretched corner, a short mask receives contributions from
+// opposing edges. Cache the Gaussian masses along each device axis.
+struct ShadowAxis {
+    full: f32,
+    bands: [f32; 4],
+    gaps: [f32; 4],
+}
+
+impl ShadowAxis {
+    fn new(lo: f32, hi: f32, radius: f32, blur: f32) -> Self {
+        let mass = |d: f32| (shadow_coverage(lo + d, blur) - shadow_coverage(hi - d, blur)).max(0.);
+        let full = mass(0.);
+        let mut last = full;
+        let bands = std::array::from_fn(|i| {
+            let next = mass(radius * (i + 1) as f32 / 4.);
+            let band = last - next;
+            last = next;
+            band
+        });
+        let gaps = std::array::from_fn(|i| {
+            let t = 1. - (i as f32 + 0.5) / 4.;
+            full - mass(radius * (1. - (1. - t * t).sqrt()))
+        });
+        Self { full, bands, gaps }
+    }
+
+    fn coverage(&self, other: &Self) -> f32 {
+        // Subtract the four corner gaps in strips as in ShadowProfile.
+        // Average both sweep directions to preserve axis symmetry.
+        let mut missing = 0.;
+        for i in 0..4 {
+            missing += self.bands[i] * other.gaps[i] + other.bands[i] * self.gaps[i];
+        }
+        (self.full * other.full - missing * 0.5).clamp(0., 1.)
+    }
+}
+
 // A rectangle's blurred mask is the product of two one-dimensional
 // Gaussian integrals. Quantize the integral before bilinear sampling, as
 // for an A8 coverage texture. Small rectangles need both opposing edges.
@@ -3553,6 +3590,27 @@ impl Scene {
                         .then(|| RectShadow::new([ll, tt, rr, bb], blur, sh.spread * self.scale));
                     let shadow_color = premultiplied(sh.color, self.accent, 1.);
                     let [l, t, r, b] = region.edges();
+                    let radius = radii[0];
+                    let axes = (profile.is_none()
+                        && !transformed
+                        && sh.spread == 0.
+                        && sigma > 4.
+                        && radii == [radius; 4]
+                        && radius > 0.
+                        && radius <= sigma
+                        && 2. * radius < (rr - ll).min(bb - tt))
+                    .then(|| {
+                        let axis = |lo: f32, hi: f32, pos: f32| {
+                            ShadowAxis::new(lo - pos, hi - pos, radius, blur)
+                        };
+                        let xs: Vec<_> = (l..r)
+                            .map(|x| axis(ll, rr, x as f32 + 0.5 - phase - sh.x * self.scale))
+                            .collect();
+                        let ys: Vec<_> = (t..b)
+                            .map(|y| axis(tt, bb, y as f32 + 0.5 - sh.y * self.scale))
+                            .collect();
+                        (xs, ys)
+                    });
                     for y in t..b {
                         for x in l..r {
                             let Some(p) = sample(x, y, true) else {
@@ -3599,6 +3657,16 @@ impl Scene {
                                     shadow_color,
                                     coverage,
                                     inv,
+                                );
+                                continue;
+                            }
+                            if let Some((xs, ys)) = &axes {
+                                let coverage = xs[(x - l) as usize].coverage(&ys[(y - t) as usize]);
+                                blend(
+                                    &mut self.pixels[y as usize * stride + x as usize],
+                                    sh.color,
+                                    self.accent,
+                                    coverage * cutout,
                                 );
                                 continue;
                             }
@@ -5870,6 +5938,23 @@ mod tests {
                 assert!((scene.pixels()[x] & 255).abs_diff(ref_gray) <= 3);
                 scene.remove(h).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn short_rounded_shadow_integrates_opposing_edges() {
+        for scale in [1., 2.] {
+            let axis =
+                |lo: f32, hi: f32| ShadowAxis::new(lo * scale, hi * scale, 6. * scale, 40. * scale);
+            let x = axis(0., 200.);
+            let y = axis(0., 20.);
+            let corner = x.coverage(&y);
+            assert_eq!(corner, y.coverage(&x));
+            // Gaussian mass over [0, inf) x [0, sigma], minus two corner gaps.
+            assert!(corner < 0.17068 && corner > 0.16);
+            assert!(corner < x.coverage(&axis(0., 40.)));
+            assert!((corner - x.coverage(&axis(-20., 0.))).abs() < 1e-6);
+            assert!((x.coverage(&axis(-200., 200.)) - 0.5).abs() < 1e-5);
         }
     }
 
