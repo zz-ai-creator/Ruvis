@@ -1832,6 +1832,9 @@ impl Scene {
         self.focus_control(Some(h));
         Ok(())
     }
+    pub(super) fn note_pointer_source(&mut self) {
+        self.input.modality = Some(InputModality::Pointer);
+    }
     pub(super) fn use_keyboard(&mut self) {
         self.input.modality = Some(InputModality::Keyboard);
         if !self.input.keyboard {
@@ -2268,7 +2271,7 @@ impl Scene {
         // Drag and scrollbar handlers may consume either edge before routing.
         match event {
             Input::Down(x, y) => {
-                self.input.modality = Some(InputModality::Pointer);
+                self.note_pointer_source();
                 self.update_pointer(Some((x, y)));
                 self.input.pressed_node =
                     self.hit_where(x, y, |h| self.input_scope(h) && !self.hidden(h));

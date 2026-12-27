@@ -5460,3 +5460,147 @@ fn composing_key_decision_is_once_per_edge_and_separate_from_propagation() {
         );
     }
 }
+
+#[test]
+fn canceled_mouse_start_changes_only_the_navigation_source() {
+    use InputModality::{Keyboard, Pointer};
+    use PointerDevice::{Mouse, Pen, Touch};
+    use PointerPhase::{Cancel, End, Move, Start};
+    let mut s = Scene::new(160, 60, 1.).unwrap();
+    let h = s.append(s.root(), at(0., 0., 60., 40.), panel()).unwrap();
+    s.control(h, "Action", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    s.on_raw_input(move |scene, ev| {
+        if let RawInput::Pointer { contact, .. } = ev {
+            log.borrow_mut().push(scene.last_input_modality());
+            return RawReply {
+                prevent_default: contact.id != 5,
+                capture: None,
+            };
+        }
+        RawReply::default()
+    });
+    let sample = |id, device, phase| Contact {
+        id,
+        device,
+        phase,
+        position: [10., 10.],
+        pressure: None,
+        tilt: None,
+    };
+    for (id, device, phase, button) in [
+        (1, Mouse, Move, -1),
+        (1, Mouse, Start, 2),
+        (1, Mouse, End, 2),
+        (2, Touch, Start, 0),
+        (3, Touch, Start, 0),
+        (2, Touch, Cancel, 0),
+        (3, Touch, End, 0),
+        (4, Pen, Start, 0),
+        (4, Pen, Cancel, 0),
+        (5, Mouse, Start, 0),
+        (5, Mouse, End, 0),
+    ] {
+        assert_eq!(
+            s.preview_pointer(sample(id, device, phase), button, Default::default()),
+            id != 5
+        );
+        assert_eq!(s.last_input_modality(), Some(Keyboard));
+        assert_eq!(s.style_pressed_node(), None);
+    }
+    seen.borrow_mut().clear();
+    assert!(s.preview_pointer(
+        sample(1, Mouse, Start),
+        0,
+        ActivationModifiers {
+            shift: true,
+            ..Default::default()
+        }
+    ));
+    assert_eq!(&*seen.borrow(), &[Some(Keyboard)]);
+    assert_eq!(s.last_input_modality(), Some(Pointer));
+    assert_eq!(s.focused(), Some(h));
+    assert!(s.control_state(h).unwrap().focus_visible);
+    assert_eq!(s.style_pressed_node(), Some(h));
+    assert_eq!(s.pressed_node(), None);
+    assert_eq!(s.captured(), None);
+    assert_eq!(s.pointer_capture(1), None);
+    assert!(s.preview_pointer(sample(1, Mouse, Cancel), 0, Default::default()));
+    assert_eq!(s.style_pressed_node(), None);
+    assert_eq!(seen.borrow().len(), 2);
+    for key in ["Shift", "ArrowRight"] {
+        s.route_key(&KeyInput {
+            key: key.into(),
+            pressed: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            s.last_input_modality(),
+            Some(if key == "Shift" { Pointer } else { Keyboard })
+        );
+    }
+}
+
+#[cfg(feature = "text-input")]
+#[test]
+fn canceled_mouse_start_allows_host_write_and_focus_redirect() {
+    use PointerPhase::{End, Start};
+    let mut s = Scene::new(180, 60, 1.).unwrap();
+    let field = s.append(s.root(), at(0., 0., 70., 40.), panel()).unwrap();
+    let button = s.append(s.root(), at(80., 0., 60., 40.), panel()).unwrap();
+    s.text_field(field, "Field", "a").unwrap();
+    s.control(button, "Action", Role::Button).unwrap();
+    s.render().unwrap();
+    s.dispatch(Input::Tab(false));
+    let pending = Rc::new(RefCell::new(None));
+    let out = pending.clone();
+    s.on_raw_input(move |scene, ev| {
+        if let RawInput::Pointer {
+            contact: Contact { phase: Start, .. },
+            ..
+        } = ev
+        {
+            assert_eq!(scene.focused(), Some(field));
+            *out.borrow_mut() = Some(("b", button));
+            return RawReply {
+                prevent_default: true,
+                capture: Some(Some(field)),
+            };
+        }
+        RawReply::default()
+    });
+    let mouse = Contact {
+        id: 1,
+        device: PointerDevice::Mouse,
+        phase: Start,
+        position: [90., 10.],
+        pressure: None,
+        tilt: None,
+    };
+    assert!(s.preview_pointer(mouse, 0, Default::default()));
+    assert_eq!(s.pointer_capture(1), Some(field));
+    assert_eq!(s.focused(), Some(field));
+    // The host applies synchronous listener requests after releasing &Scene.
+    let (text, target) = pending.borrow_mut().take().unwrap();
+    s.set_editor_value(field, text).unwrap();
+    s.focus_preserving_modality(field).unwrap();
+    assert!(!s.control_state(field).unwrap().focus_visible);
+    s.focus_preserving_modality(target).unwrap();
+    assert_eq!(s.focused(), Some(button));
+    assert!(!s.control_state(button).unwrap().focus_visible);
+    assert_eq!(s.editor(field).unwrap().text(), "b");
+    assert!(!s.preview_pointer(
+        Contact {
+            phase: End,
+            ..mouse
+        },
+        0,
+        Default::default()
+    ));
+    assert_eq!(s.pointer_capture(1), None);
+    assert_eq!(s.style_pressed_node(), None);
+    assert_eq!(s.last_input_modality(), Some(InputModality::Pointer));
+}

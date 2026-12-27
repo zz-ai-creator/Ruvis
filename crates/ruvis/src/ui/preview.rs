@@ -351,6 +351,11 @@ impl Scene {
         if contact.device == PointerDevice::Mouse {
             match contact.phase {
                 PointerPhase::Start if button == 0 => {
+                    // Veto skips Input::Down, but the physical navigation source
+                    // still changes. Leave focus visibility and capture independent.
+                    if is_primary && reply.prevent_default {
+                        self.note_pointer_source();
+                    }
                     self.input.preview_press =
                         hit.filter(|_| reply.prevent_default).map(|h| (id, h));
                 }
