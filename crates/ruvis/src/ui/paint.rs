@@ -2696,10 +2696,12 @@ impl Scene {
         let budget = 10000. * f64::from(self.scale).powi(4);
         // WidgetBase::ComputeLCDTextPreference prefers compositing at high DPI.
         let prefer_lcd = self.scale < 1.5;
+        // At high density the merged editors share one pending foreground.
+        // An uncovered later run also disqualifies the earlier glyphs.
+        let mut retain_lcd = !prefer_lcd;
         for (i, cmd) in self.list.iter().enumerate() {
             let n = &self.nodes[&cmd.node.1];
             let Some(e) = &n.editor else { continue };
-            let mut gray = false;
             if start.is_some_and(|(s, _)| i >= s)
                 && let Some(clip) = cmd.bounds.intersection(cmd.clip)
             {
@@ -2766,7 +2768,21 @@ impl Scene {
                     if covered {
                         g.opaque = area(guest);
                     }
-                    if prefer_lcd && g.lcd == Some(true) && !covered {
+                    if retain_lcd {
+                        retain_lcd = covered
+                            && !e.multi
+                            && !e.is_password()
+                            && !e.composing()
+                            && (!e.text().is_empty()
+                                || e.placeholder.as_ref().is_some_and(|v| !v.0.is_empty()))
+                            && clip == cmd.bounds
+                            && self.can_defer_editor_lcd(cmd.node)
+                            && std::iter::successors(Some(cmd.node.1), |id| {
+                                self.layout.parent(*id)
+                            })
+                            .all(|id| !self.compositing_hints.contains(&Handle(self.id, id)));
+                    }
+                    let gray = if prefer_lcd && g.lcd == Some(true) && !covered {
                         // Splitting the glyphs from the background protects
                         // earlier LCD text. Only the ink run joins the new layer.
                         let mut bounds = clip;
@@ -2822,18 +2838,26 @@ impl Scene {
                             opaque: 0.,
                             lcd: Some(false),
                         });
-                        gray = true;
+                        true
                     } else {
-                        gray = !*g.lcd.get_or_insert(prefer_lcd && covered);
-                    }
+                        !*g.lcd.get_or_insert(prefer_lcd && covered)
+                    };
                     if gray {
                         self.overlay_editors.push(i);
                     }
                     break;
                 }
             }
-            if e.deferred_lcd
-                && e.grayscale_layer != gray
+        }
+        if retain_lcd {
+            self.overlay_editors.clear();
+        }
+        // Invalidate against the final group decision, including recovery
+        // when an uncovered sibling is removed or gains an opaque backing.
+        for (i, cmd) in self.list.iter().enumerate() {
+            if let Some(e) = &self.nodes[&cmd.node.1].editor
+                && e.deferred_lcd
+                && e.grayscale_layer != self.overlay_editors.binary_search(&i).is_ok()
                 && let Some(area) = cmd.clip.intersection(cmd.bounds)
             {
                 self.damage.invalidate(area);

@@ -1886,6 +1886,75 @@ fn caret_groups_preserve_first_opaque_backing_at_low_density() {
 
 #[cfg(windows)]
 #[test]
+fn caret_editor_coverage_follows_paint_order_and_recovers_after_damage() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(760 * scale, 48 * scale, scale as f32).unwrap();
+        let root = s
+            .append(s.root(), at(0., 0., 760., 48.), panel(0xffffff))
+            .unwrap();
+        let mut fields = Vec::new();
+        for (x, width) in [(4., 120.), (144., 140.), (304., 170.), (494., 210.)] {
+            let owner = s
+                .append(root, at(x, 4., width, 32.), panel(0xffffff))
+                .unwrap();
+            let field = s
+                .append(
+                    owner,
+                    at(0., 0., width, 32.),
+                    Visual::Panel(Ink::Rgba(0), 0.),
+                )
+                .unwrap();
+            s.text_field(field, "Label", "Colors").unwrap();
+            s.set_editor_color(field, Ink::Rgb(0x242424)).unwrap();
+            s.set_editor_layout_padding(field, true).unwrap();
+            s.set_editor_subpixel(field, true).unwrap();
+            s.set_focus_ring(field, false).unwrap();
+            fields.push((owner, field));
+        }
+        s.render().unwrap();
+        s.focus_preserving_modality(fields[0].1).unwrap();
+        s.set_outer_outline(fields[0].0, Some((2., Ink::Rgba(0))))
+            .unwrap();
+        let check = |s: &Scene, expected: [bool; 3]| {
+            let z = scale as usize;
+            for (x, lcd) in [144, 304, 494].into_iter().zip(expected) {
+                let pixels = s
+                    .pixels()
+                    .chunks_exact(760 * z)
+                    .flat_map(|row| &row[x * z..(x + 120) * z]);
+                assert!(pixels.clone().any(|p| p & 255 < 128));
+                assert_eq!(
+                    pixels.into_iter().any(|p| p & 255 != (p >> 8) & 255),
+                    lcd,
+                    "{x} at {z}x"
+                );
+            }
+        };
+        s.render().unwrap();
+        check(&s, [true; 3]);
+        s.apply(vec![Change::Visual(fields[2].0, Visual::Empty)])
+            .unwrap();
+        s.render().unwrap();
+        check(&s, [scale == 1, false, false]);
+        s.apply(vec![Change::Visual(fields[2].0, panel(0xffffff))])
+            .unwrap();
+        s.render().unwrap();
+        check(&s, [true; 3]);
+        s.apply(vec![
+            Change::Layout(fields[3].0, Box::new(at(494., 4., 130., 32.))),
+            Change::Layout(fields[3].1, Box::new(at(0., 0., 130., 32.))),
+        ])
+        .unwrap();
+        s.render().unwrap();
+        check(&s, [scale == 1, scale == 1, false]);
+        s.set_outer_outline(fields[0].0, None).unwrap();
+        s.render().unwrap();
+        check(&s, [true; 3]);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn readonly_multiline_caret_and_rounded_scrollport() {
     let mut s = Scene::new(340, 72, 1.).unwrap();
     let root = s
@@ -4067,4 +4136,89 @@ fn positioned_subsequences_distinguish_hidden_viewports_from_absent_boxes() {
     check(&mut s, [true; 4]);
     s.remove(marker).unwrap();
     check(&mut s, [false, false, true, true]);
+}
+#[cfg(windows)]
+#[test]
+fn caret_editor_coverage_density_matrix() {
+    for z in [1, 2] {
+        let all = [true; 3];
+        let split = [true, z == 1, false];
+        let equal = [250, 250, 250];
+        for (tag, focus, widths, expected) in [
+            ("base", None, equal, all),
+            ("first", Some(0), equal, split),
+            ("second", Some(1), equal, all),
+            ("last", Some(2), equal, all),
+            ("one", Some(0), [250, 250, 0], all),
+            ("narrow", Some(0), [250, 180, 0], all),
+            ("wide", Some(0), [180, 320, 0], all),
+            ("grow", Some(0), [200, 180, 300], all),
+            ("shrink", Some(0), [200, 300, 180], split),
+            ("equal", Some(0), [200, 200, 200], split),
+            ("transparent", Some(1), equal, [true, true, false]),
+            ("outlineOff", Some(0), equal, all),
+            // Separately promoted siblings retain the previous conservative
+            // fallback. Their independent foreground needs separate accounting.
+            ("separate", Some(0), equal, split),
+            ("secondAgain", Some(1), equal, all),
+        ] {
+            let mut s = Scene::new(848 * z, 72 * z, z as f32).unwrap();
+            let root = s
+                .append(s.root(), at(0., 0., 848., 72.), panel(0xffffff))
+                .unwrap();
+            let mut x = 24;
+            let mut origins = Vec::new();
+            for (i, width) in widths.into_iter().enumerate() {
+                if width == 0 {
+                    continue;
+                }
+                let visual = if tag == "transparent" && i == 2 {
+                    Visual::Empty
+                } else {
+                    panel(0xffffff)
+                };
+                let parent = s
+                    .append(root, at(x as f32, 24., width as f32, 32.), visual)
+                    .unwrap();
+                let field = s
+                    .append(
+                        parent,
+                        at(1., 1., (width - 36) as f32, 30.),
+                        Visual::Panel(Ink::Rgba(0), 0.),
+                    )
+                    .unwrap();
+                s.text_field(field, "Field", "").unwrap();
+                s.set_editor_placeholder(field, Some("Colors".into()), Ink::Rgb(0x616161))
+                    .unwrap();
+                s.set_editor_layout_padding(field, true).unwrap();
+                s.set_editor_subpixel(field, true).unwrap();
+                s.set_focus_ring(field, false).unwrap();
+                if tag == "separate" && i == 2 {
+                    s.set_compositing_hint(parent, true).unwrap();
+                }
+                origins.push((x, parent, field));
+                x += width + 24;
+            }
+            s.render().unwrap();
+            if let Some(i) = focus {
+                let (_, parent, field) = origins[i];
+                s.focus_preserving_modality(field).unwrap();
+                if tag != "outlineOff" {
+                    s.set_outer_outline(parent, Some((2., Ink::Rgba(0))))
+                        .unwrap();
+                }
+                s.render().unwrap();
+            }
+            let scale = z as usize;
+            for ((x, _, _), lcd) in origins.into_iter().zip(expected) {
+                let pixels = s
+                    .pixels()
+                    .chunks_exact(848 * scale)
+                    .flat_map(|row| &row[x * scale..(x + 100) * scale]);
+                assert!(pixels.clone().any(|p| p & 255 < 180));
+                let actual = pixels.into_iter().any(|p| p & 255 != (p >> 8) & 255);
+                assert_eq!(actual, lcd, "{tag} x={x} scale={scale}");
+            }
+        }
+    }
 }
