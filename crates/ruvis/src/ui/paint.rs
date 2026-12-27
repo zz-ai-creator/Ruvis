@@ -2088,8 +2088,11 @@ impl Scene {
             let mut key = Some(editor.1);
             while let Some(id) = key {
                 let ancestor = &self.nodes[&id];
-                if ancestor.end == end && ancestor.outer_outline.is_some() {
-                    for cmd in self.list[..end].iter().rev() {
+                if ancestor.end == end
+                    && ancestor.outer_outline.is_some()
+                    && let Some(prefix) = self.list.get(..end)
+                {
+                    for cmd in prefix.iter().rev() {
                         if cmd.node.1 == id {
                             break;
                         }
@@ -2480,7 +2483,9 @@ impl Scene {
                         r.saturating_add(margin),
                         b.saturating_add(margin),
                     )?;
-                    return Some((n.end, bounds));
+                    // A lost anchor or hint can shorten the list after collect.
+                    // Treat a stale range as no foreground, including cache cleanup.
+                    return (n.end <= self.list.len()).then_some((n.end, bounds));
                 }
                 id = self.layout.parent(k);
             }
@@ -2498,6 +2503,7 @@ impl Scene {
         // paint bounds. A smaller disjoint fill cannot extend that backing.
         struct Group {
             bounds: Rect,
+            with_labels: Option<Rect>,
             opaque: f64,
             lcd: Option<bool>,
         }
@@ -2505,6 +2511,7 @@ impl Scene {
         if let Some((_, bounds)) = start {
             groups.push(Group {
                 bounds,
+                with_labels: None,
                 opaque: 0.,
                 lcd: None,
             });
@@ -2640,6 +2647,7 @@ impl Scene {
                         }
                         groups.push(Group {
                             bounds,
+                            with_labels: None,
                             opaque: 0.,
                             lcd: Some(false),
                         });
@@ -2665,15 +2673,20 @@ impl Scene {
         // Only inspect trailing labels, so no editor's backing decision can change.
         let Some((end, _)) = start else { return };
         let Some(focus) = self.focused() else { return };
-        for cmd in self.list[end..].iter().rev() {
+        let Some(tail) = self.list.get(end..) else {
+            return;
+        };
+        let after_editor = tail
+            .iter()
+            .rposition(|d| self.nodes[&d.node.1].has_editor())
+            .map_or(0, |i| i + 1);
+        for cmd in tail.iter().skip(after_editor) {
             let n = &self.nodes[&cmd.node.1];
-            if n.has_editor() {
-                break;
-            }
             let Visual::Text(text, size, weight, _) = &n.visual else {
                 continue;
             };
             if text.is_empty()
+                || self.compositing_hints.contains(&cmd.node)
                 || n.prefix.is_some()
                 || n.inline_flow.is_some()
                 || n.transformed
@@ -2726,12 +2739,17 @@ impl Scene {
             ) else {
                 continue;
             };
-            for g in groups.iter().rev() {
+            for g in groups.iter_mut().rev() {
                 if g.bounds.intersection(label).is_some() {
                     break;
                 }
-                if area(g.bounds.bounding_box(label)) - area(g.bounds) - area(label) <= budget {
+                // Earlier labels extend the pending layer in paint order, but
+                // never enlarge its opaque backing or another group's bounds.
+                let prior = g.with_labels.unwrap_or(g.bounds);
+                let merged = prior.bounding_box(label);
+                if area(merged) - area(prior) - area(label) <= budget {
                     if !prefer_lcd || g.lcd == Some(false) {
+                        g.with_labels = Some(merged);
                         self.overlay_labels.push(cmd.node);
                     }
                     break;
@@ -5618,6 +5636,104 @@ mod tests {
     }
 
     use super::*;
+    #[cfg(all(windows, feature = "text-input"))]
+    #[test]
+    fn caret_stale_end_after_anchor_and_hint_loss_clears_cached_labels() {
+        use taffy::prelude::*;
+        let at = |x: f32, y: f32, w: f32, h: f32| Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(x),
+                top: length(y),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(w),
+                height: length(h),
+            },
+            ..Default::default()
+        };
+        for hint in [false, true] {
+            let mut s = Scene::new(640, 400, 2.).unwrap();
+            let panel = || Visual::Panel(Ink::Rgb(0xffffff), 0.);
+            let owner = s
+                .append(s.root(), at(245., 130., 40., 20.), panel())
+                .unwrap();
+            let field = s
+                .append(s.root(), at(10., 10., 220., 32.), panel())
+                .unwrap();
+            let editor = s
+                .append(field, at(4., 2., 150., 24.), Visual::Empty)
+                .unwrap();
+            s.text_field(editor, "Entry", "abc").unwrap();
+            let mut style = at(10., 80., 0., 0.);
+            style.size = Size::auto();
+            let label = s
+                .append(
+                    s.root(),
+                    style,
+                    Visual::Text("Output".into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_positioned_paint(label, true).unwrap();
+            s.set_outer_outline(field, Some((2., Ink::Rgba(0))))
+                .unwrap();
+            s.focus_preserving_modality(editor).unwrap();
+            s.set_editor_selection(editor, 3, 3).unwrap();
+            s.render().unwrap();
+            assert!(s.foreground_text.contains(&label));
+            let floating = if hint {
+                s.anchored_hint(
+                    owner,
+                    panel(),
+                    HintOptions {
+                        width: Some(40.),
+                        height: Some(20.),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            } else {
+                s.anchored_overlay_with(
+                    owner,
+                    panel(),
+                    OverlayOptions {
+                        width: Some(40.),
+                        height: Some(20.),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+            s.render().unwrap();
+            let previous_len = s.list.len();
+            s.apply(vec![Change::Layout(
+                owner,
+                Box::new(Style {
+                    display: Display::None,
+                    ..Default::default()
+                }),
+            )])
+            .unwrap();
+            s.resolve_layout(&mut Stats::default()).unwrap();
+            assert!(!s.nodes.contains_key(&floating.1));
+            assert!(previous_len > s.list.len());
+            // Force the stale boundary independently of popup stacking order.
+            let valid = s.nodes[&field.1].end;
+            s.nodes.get_mut(&field.1).unwrap().end = previous_len;
+            s.refresh_caret_overlay(true);
+            s.refresh_positioned_text();
+            assert!(s.overlay_start.is_none());
+            assert!(s.overlay_labels.is_empty());
+            assert!(!s.foreground_text.contains(&label));
+            s.nodes.get_mut(&field.1).unwrap().end = valid;
+            s.refresh_caret_overlay(true);
+            s.refresh_positioned_text();
+            assert!(s.foreground_text.contains(&label));
+        }
+    }
+
     #[test]
     fn rounded_single_side_stays_in_its_strip() {
         use taffy::prelude::*;

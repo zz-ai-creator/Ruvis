@@ -3877,3 +3877,46 @@ fn trailing_label_caret_group_tracks_distance_selection_and_outline() {
         assert!(lcd(&mut s));
     }
 }
+
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn caret_labels_expand_only_in_paint_order() {
+    for reverse in [false, true] {
+        let mut s = Scene::new(640, 620, 2.).unwrap();
+        let field = s
+            .append(s.root(), at(10., 10., 260., 32.), panel(0xffffff))
+            .unwrap();
+        let editor = s
+            .append(field, at(4., 2., 200., 28.), Visual::Empty)
+            .unwrap();
+        s.text_field(editor, "Field", "abc").unwrap();
+        s.set_outer_outline(field, Some((2., Ink::Rgba(0))))
+            .unwrap();
+        let mut labels = [(10., 130.), (140., 240.)];
+        if reverse {
+            labels.reverse();
+        }
+        for (x, y) in labels {
+            let mut style = at(x, y, 0., 0.);
+            style.size = Size::auto();
+            let h = s
+                .append(
+                    s.root(),
+                    style,
+                    Visual::Text("Output".into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_positioned_paint(h, true).unwrap();
+        }
+        s.focus_preserving_modality(editor).unwrap();
+        s.set_editor_selection(editor, 3, 3).unwrap();
+        s.render().unwrap();
+        let lcd = |row| {
+            let mut pixels = s.pixels().chunks_exact(640).skip(row).take(44).flatten();
+            assert!(pixels.clone().any(|p| p & 255 < 128));
+            pixels.any(|p| p & 255 != (p >> 8) & 255)
+        };
+        assert!(!lcd(260));
+        assert_eq!(lcd(480), reverse);
+    }
+}
