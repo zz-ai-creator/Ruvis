@@ -3509,6 +3509,60 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "text-input")]
+    #[test]
+    fn popup_projection_distinguishes_scene_flag_from_accesskit_kind() {
+        use accesskit::HasPopup;
+        for role in [Role::Select(false), Role::EditableComboBox, Role::Button] {
+            let mut s = Scene::new(600, 400, 1.).unwrap();
+            let owner = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            if role == Role::EditableComboBox {
+                s.text_field(owner, "People", "").unwrap();
+            }
+            let combo = role != Role::Button;
+            s.control(owner, "People", role).unwrap();
+            let target = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+            for kind in [Role::ListBox, Role::Menu] {
+                s.control(target, "Choices", kind).unwrap();
+                for (flag, open, hidden, linked) in [
+                    (false, false, false, false),
+                    (false, true, false, true),
+                    (true, true, false, true),
+                    (true, false, true, true),
+                    (false, false, false, false),
+                ] {
+                    s.set_has_popup(owner, flag).unwrap();
+                    s.set_expanded(owner, Some(open)).unwrap();
+                    s.set_controls(owner, linked.then_some(target)).unwrap();
+                    s.set_accessibility_hidden(target, hidden).unwrap();
+                    s.render().unwrap();
+                    assert_eq!(s.has_popup(owner), flag);
+                    let snapshot = s.snapshot().unwrap();
+                    let view = snapshot
+                        .views
+                        .iter()
+                        .find(|v| v.draw.node == owner)
+                        .unwrap();
+                    assert_eq!(view.has_popup, flag);
+                    assert_eq!(view.controls, linked.then_some(target));
+                    let t = tree(&s, "Test");
+                    let n = &t.nodes.iter().find(|n| n.0 == owner.access_id()).unwrap().1;
+                    let expected = if combo {
+                        Some(HasPopup::Listbox)
+                    } else {
+                        flag.then_some(HasPopup::Menu)
+                    };
+                    assert_eq!(n.has_popup(), expected);
+                    assert_eq!(n.is_expanded(), Some(open));
+                    assert_eq!(
+                        n.controls(),
+                        (linked && !hidden).then_some(target.access_id()).as_slice()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn menu_relationships_and_disabled_actions() {
         let mut s = Scene::new(360, 90, 1.).unwrap();
