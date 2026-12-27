@@ -316,6 +316,7 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 && !e.is_read_only()
                 && !e.composing()
                 && scene.control_state(h).is_ok_and(|s| !s.disabled)
+                && (scene.spin_value(h).is_none() || !scene.accessible_disabled(h))
             {
                 n.add_action(Action::SetValue);
             }
@@ -609,10 +610,26 @@ pub(super) fn range_action(scene: &mut Scene, req: &ActionRequest) -> bool {
             return false;
         };
         if req.action == Action::SetValue {
-            let Some(accesskit::ActionData::Value(v)) = &req.data else {
+            let spin = scene.spin_value(h);
+            if spin.is_some() && scene.accessible_disabled(h) {
                 return false;
+            }
+            return match (&req.data, spin) {
+                (Some(accesskit::ActionData::Value(v)), _) => {
+                    scene.set_accessible_editor_value(h, v)
+                }
+                // RangeValue is only advertised for a present numeric value.
+                // Recheck stale requests and leave model acceptance to the host.
+                (Some(accesskit::ActionData::NumericValue(v)), Some(range))
+                    if range.now.is_some()
+                        && v.is_finite()
+                        && range.min.is_none_or(|min| *v >= min)
+                        && range.max.is_none_or(|max| *v <= max) =>
+                {
+                    scene.set_accessible_editor_value(h, &v.to_string())
+                }
+                _ => false,
             };
-            return scene.set_accessible_editor_value(h, v);
         }
         if req.action != Action::SetTextSelection {
             return false;
@@ -2577,6 +2594,226 @@ mod tests {
         assert_eq!(s.editor(h).unwrap().text(), "候选");
         s.edit(Edit::Undo);
         assert_eq!(s.editor(h).unwrap().text(), "");
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
+    fn spin_range_request_edits_once_without_committing_the_model() {
+        use crate::ui::Edit;
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Amount", "4 kg").unwrap();
+        s.control(h, "Amount", Role::SpinButton).unwrap();
+        s.set_spin_value(h, Some(3.), Some(7.), Some(4.), Some("4 kg".into()))
+            .unwrap();
+        s.render().unwrap();
+        let request = |value| ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            action: Action::SetValue,
+            data: Some(accesskit::ActionData::NumericValue(value)),
+        };
+        let tree = tree(&s, "App");
+        let node = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == h.access_id())
+            .unwrap()
+            .1;
+        assert_eq!(node.numeric_value(), Some(4.));
+        assert!(node.supports_action(Action::SetValue));
+        let value = 4.000000000000001_f64;
+        assert!(range_action(&mut s, &request(value)));
+        assert_eq!(
+            s.editor(h)
+                .unwrap()
+                .text()
+                .parse::<f64>()
+                .unwrap()
+                .to_bits(),
+            value.to_bits()
+        );
+        assert_eq!(s.focused(), None);
+        assert_eq!(s.spin_value(h).unwrap().now, Some(4.));
+        assert_eq!(s.spin_value(h).unwrap().value_text.as_deref(), Some("4 kg"));
+        s.dispatch(Input::Focus(h));
+        assert!(range_action(&mut s, &request(value)));
+        s.edit(Edit::Undo);
+        assert_eq!(s.editor(h).unwrap().text(), "4 kg");
+        s.edit(Edit::Redo);
+        assert_eq!(s.editor(h).unwrap().text(), value.to_string());
+        assert_eq!(s.focused(), Some(h));
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
+    fn spin_range_rechecks_eligibility_and_preserves_controlled_selection() {
+        use crate::ui::Edit;
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Amount", "").unwrap();
+        s.control(h, "Amount", Role::SpinButton).unwrap();
+        s.set_spin_value(h, Some(3.), Some(7.), None, Some("Pending".into()))
+            .unwrap();
+        s.render().unwrap();
+        let request = |value| ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: h.access_id(),
+            action: Action::SetValue,
+            data: Some(accesskit::ActionData::NumericValue(value)),
+        };
+        assert!(!range_action(&mut s, &request(4.)));
+        assert_eq!(s.accessible_value(h), Some(""));
+        assert_eq!(s.spin_value(h).unwrap().now, None);
+        let mut string = request(4.);
+        string.data = Some(accesskit::ActionData::Value("4 kg".into()));
+        assert!(range_action(&mut s, &string));
+        s.set_spin_value(h, Some(3.), Some(7.), Some(4.), None)
+            .unwrap();
+        s.set_editor_controlled(h, true).unwrap();
+        s.dispatch(Input::Focus(h));
+        s.set_editor_selection(h, 4, 1).unwrap();
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 2.99, 7.01] {
+            assert!(!range_action(&mut s, &request(invalid)));
+        }
+        s.on_edit_preview(move |_, _, cmd| matches!(cmd, Edit::Commit(text) if text == "5"));
+        assert!(!range_action(&mut s, &request(5.)));
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [4, 1]);
+        assert!(range_action(&mut s, &request(3.)));
+        assert_eq!(s.accessible_value(h), Some("3"));
+        assert!(s.reconcile_editor(h, "4 kg").unwrap());
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [4, 1]);
+        assert!(range_action(&mut s, &request(7.)));
+        assert!(!s.reconcile_editor(h, "7").unwrap());
+        s.edit(Edit::Preedit("文".into(), None));
+        assert!(!range_action(&mut s, &request(6.)));
+        assert!(!range_action(&mut s, &string));
+        assert!(s.editor(h).unwrap().composing());
+        s.edit(Edit::Cancel);
+        s.set_editor_read_only(h, true).unwrap();
+        assert!(!range_action(&mut s, &request(6.)));
+        assert!(!range_action(&mut s, &string));
+        s.set_editor_read_only(h, false).unwrap();
+        s.set_accessible_disabled(h, Some(true)).unwrap();
+        assert!(!range_action(&mut s, &request(6.)));
+        assert!(!range_action(&mut s, &string));
+        s.set_accessible_disabled(h, None).unwrap();
+        s.set_disabled(h, true).unwrap();
+        assert!(!range_action(&mut s, &request(6.)));
+        assert!(!range_action(&mut s, &string));
+        s.set_disabled(h, false).unwrap();
+        s.control(h, "Amount", Role::TextInput).unwrap();
+        assert!(!range_action(&mut s, &request(6.)));
+        assert_eq!(s.accessible_value(h), Some("7"));
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
+    fn spin_range_same_node_tracks_optional_number_independently_of_editor_value() {
+        use accesskit::ActionData;
+        let mut s = Scene::new(200, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Amount", "").unwrap();
+        s.control(h, "Amount", Role::SpinButton).unwrap();
+        s.render().unwrap();
+        let id = h.access_id();
+        let request = |data| ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            action: Action::SetValue,
+            data: Some(data),
+        };
+        let precise = 4.000000000000001_f64;
+        let old_request = request(ActionData::NumericValue(precise));
+        for (now, display) in [
+            (None, ""),
+            (Some(precise), "4 kg"),
+            (None, "Pending"),
+            (Some(6.), "6"),
+        ] {
+            s.set_spin_value(h, Some(3.), Some(7.), now, Some("Pending".into()))
+                .unwrap();
+            assert!(range_action(
+                &mut s,
+                &request(ActionData::Value(display.into()))
+            ));
+            s.render().unwrap();
+            let t = tree(&s, "App");
+            let n = &t.nodes.iter().find(|(k, _)| *k == id).unwrap().1;
+            assert_eq!(n.role(), accesskit::Role::SpinButton);
+            assert_eq!(n.numeric_value().map(f64::to_bits), now.map(f64::to_bits));
+            assert_eq!(
+                (n.min_numeric_value(), n.max_numeric_value()),
+                (Some(3.), Some(7.))
+            );
+            assert_eq!(n.value(), Some(display));
+            assert!(n.supports_action(Action::SetValue));
+            if now.is_none() {
+                assert!(!range_action(&mut s, &old_request));
+                assert_eq!(s.accessible_value(h), Some(display));
+            }
+            assert_eq!(s.focused(), None);
+        }
+        assert!(range_action(&mut s, &old_request));
+        assert_eq!(s.spin_value(h).unwrap().now, Some(6.));
+        assert_eq!(s.editor(h).unwrap().text(), precise.to_string());
+    }
+
+    #[test]
+    #[cfg(feature = "text-input")]
+    fn spin_range_and_string_share_edit_outcomes_without_synthetic_submission() {
+        use crate::ui::{Edit, EditOutcome};
+        use accesskit::ActionData;
+        use std::{cell::RefCell, rc::Rc};
+        let mut s = Scene::new(180, 64, 1.).unwrap();
+        let h = s.append(s.root(), box_style(), Visual::Empty).unwrap();
+        s.text_field(h, "Amount", "4").unwrap();
+        s.control(h, "Amount", Role::SpinButton).unwrap();
+        s.set_spin_value(h, Some(3.), Some(7.), Some(4.), None)
+            .unwrap();
+        s.render().unwrap();
+        let send = |s: &mut Scene, data| {
+            range_action(
+                s,
+                &ActionRequest {
+                    target_tree: TreeId::ROOT,
+                    target_node: h.access_id(),
+                    action: Action::SetValue,
+                    data: Some(data),
+                },
+            )
+        };
+        let log = Rc::new(RefCell::new(std::vec::Vec::new()));
+        let out = log.clone();
+        s.on_edit_preview(|_, _, cmd| matches!(cmd,Edit::Commit(v) if v=="5"));
+        s.on_edit_result(move |_, target, cmd, result| {
+            assert_eq!(target, h);
+            if let Edit::Commit(v) = cmd {
+                out.borrow_mut().push((v.clone(), result));
+            }
+        });
+        for v in [ActionData::NumericValue(5.), ActionData::Value("5".into())] {
+            assert!(!send(&mut s, v));
+        }
+        assert!(send(&mut s, ActionData::NumericValue(6.)));
+        assert!(send(&mut s, ActionData::Value("6".into())));
+        assert!(send(&mut s, ActionData::Value("6 kg".into())));
+        assert_eq!(
+            log.borrow().as_slice(),
+            &[
+                ("5".into(), EditOutcome::Prevented),
+                ("5".into(), EditOutcome::Prevented),
+                ("6".into(), EditOutcome::Changed),
+                ("6 kg".into(), EditOutcome::Changed),
+            ]
+        );
+        assert_eq!(s.focused(), None);
+        assert_eq!(s.spin_value(h).unwrap().now, Some(4.));
+        s.dispatch(Input::Focus(h));
+        s.edit(Edit::Undo);
+        assert_eq!(s.accessible_value(h), Some("6"));
+        s.edit(Edit::Undo);
+        assert_eq!(s.accessible_value(h), Some("4"));
     }
 
     #[test]
