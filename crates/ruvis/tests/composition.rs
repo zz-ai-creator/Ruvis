@@ -3829,3 +3829,51 @@ fn circle_child_exterior_is_ink_only_and_retires_after_changes() {
     s.remove(child).unwrap();
     check(&mut s, 0);
 }
+
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn trailing_label_caret_group_tracks_distance_selection_and_outline() {
+    for y in [80., 260.] {
+        let mut s = Scene::new(640, 620, 2.).unwrap();
+        let field = s
+            .append(s.root(), at(10., 10., 260., 32.), panel(0xffffff))
+            .unwrap();
+        let editor = s
+            .append(field, at(4., 2., 200., 28.), Visual::Empty)
+            .unwrap();
+        s.text_field(editor, "Field", "abc").unwrap();
+        let mut style = at(10., y, 0., 0.);
+        style.size = Size::auto();
+        let label = s
+            .append(
+                s.root(),
+                style,
+                Visual::Text("Output".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_positioned_paint(label, true).unwrap();
+        s.focus_preserving_modality(editor).unwrap();
+        s.set_editor_selection(editor, 3, 3).unwrap();
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            let mut pixels = s
+                .pixels()
+                .chunks_exact(640)
+                .skip(2 * y as usize)
+                .take(44)
+                .flatten();
+            assert!(pixels.clone().any(|p| p & 255 < 128));
+            pixels.any(|p| p & 255 != (p >> 8) & 255)
+        };
+        assert!(lcd(&mut s));
+        s.set_outer_outline(field, Some((2., Ink::Rgba(0))))
+            .unwrap();
+        assert_eq!(lcd(&mut s), y == 260.);
+        s.set_editor_selection(editor, 0, 3).unwrap();
+        assert!(lcd(&mut s));
+        s.set_editor_selection(editor, 3, 3).unwrap();
+        assert_eq!(lcd(&mut s), y == 260.);
+        s.set_outer_outline(field, None).unwrap();
+        assert!(lcd(&mut s));
+    }
+}
