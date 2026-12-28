@@ -69,6 +69,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("disclosure", 1),
     ("height-transition", 1),
     ("motion-tracks", 1),
+    ("motion-translate3d-zero", 1),
     ("box-shadows", 1),
     ("text-metrics", 1),
     ("fractional-advances", 1),

@@ -1615,3 +1615,216 @@ fn extra_hover_translation_after_eligibility() {
     assert_ne!(s.hovered_node(), Some(h));
     assert_eq!(s.retained_hovered_node(), prior);
 }
+
+#[test]
+fn zero_depth_translation_retains_source_across_tracks_and_restore() {
+    use MotionTransform::{Translate, Translate3d};
+    let (mut s, h, t) = fixture();
+    let base = V::Transform(vec![Translate3d([
+        MotionLength::fraction(0.5),
+        MotionLength::default(),
+    ])]);
+    s.set_motion_base(h, P::Transform, base.clone()).unwrap();
+    let translate = |x| [MotionLength::px(x), MotionLength::default()];
+    let two = V::Transform(vec![Translate(translate(4.))]);
+    let three = V::Transform(vec![Translate3d(translate(16.))]);
+    let id = s
+        .play_motion(
+            h,
+            &[
+                track(P::Transform, two.clone(), three.clone()),
+                track(P::Translate, x(2.), x(2.)),
+            ],
+            MotionTiming {
+                fill: MotionFill::Both,
+                ..timing(100)
+            },
+        )
+        .unwrap();
+    for (ms, expected, left) in [
+        (0, two, 6),
+        (50, V::Transform(vec![Translate3d(translate(10.))]), 12),
+        (100, three, 18),
+    ] {
+        at(&mut s, t, ms);
+        assert_eq!(s.presented_motion(id).unwrap().tracks[0].value, expected);
+        assert_eq!(s.motion_base(h, P::Transform), Some(base.clone()));
+        assert_eq!(s.hit_test(left, 10), Some(h));
+        assert_ne!(s.hit_test(left - 1, 10), Some(h));
+    }
+    assert!(s.cancel_motion(id, MotionCancel::Restore));
+    s.render().unwrap();
+    assert_eq!(s.hit_test(20, 10), Some(h));
+    assert_ne!(s.hit_test(19, 10), Some(h));
+    assert!(
+        s.set_motion_base(
+            h,
+            P::Transform,
+            V::Transform(vec![Translate3d(translate(f32::NAN))])
+        )
+        .is_err()
+    );
+    assert!(
+        s.play_motion(
+            h,
+            &[track(
+                P::Transform,
+                base.clone(),
+                V::Transform(vec![MotionTransform::Rotate(0.)])
+            )],
+            timing(50)
+        )
+        .is_err()
+    );
+    assert_eq!(s.motion_base(h, P::Transform), Some(base));
+}
+
+#[cfg(windows)]
+#[test]
+fn filtered_translation_clips_only_at_its_own_text_surface_edges() {
+    use MotionTransform::{Translate, Translate3d};
+    // A zero-radius filter isolates the coverage from the blur kernel.
+    for dpr in [1., 1.25, 1.5, 2.] {
+        for horizontal in [false, true] {
+            let mut s = Scene::new(144, 144, dpr).unwrap();
+            let parent = s
+                .append(
+                    s.root(),
+                    Style {
+                        size: Size {
+                            width: length(68.),
+                            height: length(68.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0), 0.),
+                )
+                .unwrap();
+            let absolute = |x, y, w, h| Style {
+                position: Position::Absolute,
+                inset: Rect {
+                    left: length(x),
+                    top: length(y),
+                    right: auto(),
+                    bottom: auto(),
+                },
+                size: Size {
+                    width: length(w),
+                    height: length(h),
+                },
+                ..Default::default()
+            };
+            let h = s
+                .append(
+                    parent,
+                    absolute(12., 12., 40., 40.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                )
+                .unwrap();
+            s.set_overflow_visible(h, true, true).unwrap();
+            s.set_layer_style(
+                h,
+                Some(LayerStyle {
+                    filters: vec![Effect::Blur(0.)],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            let text = s
+                .append(
+                    h,
+                    absolute(14., 14., 14., 14.),
+                    Visual::Text("T".into(), 10., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            let t = Instant::now();
+            s.set_clock_time(Some(t));
+            let shift = |n: f32| {
+                let mut p = [MotionLength::default(); 2];
+                p[usize::from(!horizontal)] = MotionLength::px(n / dpr);
+                V::Position(p)
+            };
+            let id = s
+                .play_motion(h, &[track(P::Translate, shift(0.), shift(1.))], timing(100))
+                .unwrap();
+            let read = |scene: &Scene| {
+                let byte = |i: usize| {
+                    let j = (20. * dpr) as usize;
+                    let (x, y) = if horizontal { (i, j) } else { (j, i) };
+                    scene.pixels()[144 * y + x] & 255
+                };
+                [byte((12. * dpr) as usize), byte((52. * dpr) as usize)]
+            };
+            let check = |scene: &mut Scene, expected: [u32; 2]| {
+                scene.render().unwrap();
+                let actual = read(scene);
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(a, b)| a.abs_diff(b) <= 1),
+                    "{dpr} {horizontal} {actual:?} vs {expected:?}"
+                );
+            };
+            let zero = [MotionLength::default(); 2];
+            let depth = V::Transform(vec![Translate3d(zero)]);
+            let flat = V::Transform(vec![Translate(zero)]);
+            s.set_motion_base(parent, P::Transform, depth.clone())
+                .unwrap();
+            s.set_motion_base(h, P::Transform, flat.clone()).unwrap();
+            at(&mut s, t, 75);
+            check(&mut s, [64, 191]);
+            s.set_motion_base(h, P::Transform, depth.clone()).unwrap();
+            // The leading quad covers 1/4, the trailing quad covers 3/4.
+            // A source boundary applies coverage twice, an interior edge once.
+            check(&mut s, [16, 143]);
+            let mut bordered = absolute(12., 12., 40., 40.);
+            bordered.border = Rect::length(1.);
+            s.apply(vec![Change::Layout(h, Box::new(bordered))])
+                .unwrap();
+            s.set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgba(0)),
+                    radii: [4.; 4],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            check(&mut s, [16, 143]);
+            s.set_opacity(text, 0.).unwrap();
+            check(&mut s, [64, 191]);
+            s.set_opacity(text, 1.).unwrap();
+            let rect = |offset| {
+                if horizontal {
+                    absolute(offset, 25., 8., 8.)
+                } else {
+                    absolute(25., offset, 8., 8.)
+                }
+            };
+            let extra = s
+                .append(h, rect(36.), Visual::Panel(Ink::Rgb(0x888888), 0.))
+                .unwrap();
+            check(&mut s, [16, 191]);
+            s.apply(vec![Change::Layout(extra, Box::new(rect(-4.)))])
+                .unwrap();
+            check(&mut s, [64, 143]);
+            s.set_overflow_visible(h, false, false).unwrap();
+            check(&mut s, [16, 143]);
+            s.set_motion_base(h, P::Transform, flat).unwrap();
+            check(&mut s, [64, 191]);
+            // A requested compositing hint has its own raster policy.
+            s.set_compositing_hint(h, true).unwrap();
+            s.render().unwrap();
+            let hinted = read(&s);
+            s.set_motion_base(h, P::Transform, depth).unwrap();
+            check(&mut s, hinted);
+            s.set_compositing_hint(h, false).unwrap();
+            at(&mut s, t, 100);
+            // Default forwards fill holds the last pixel until explicitly restored.
+            check(&mut s, [0, 255]);
+            assert!(s.cancel_motion(id, MotionCancel::Restore));
+            check(&mut s, [255, 0]);
+        }
+    }
+}

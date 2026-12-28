@@ -1040,6 +1040,67 @@ impl Scene {
         }
         Ok(())
     }
+    // The texture quad clips the rasterized contour only where the panel
+    // reaches the source layer boundary. Use the full pre-filter draw list:
+    // damage and the filter kernel can both change the scratch rectangle.
+    fn filtered_text_edges(&self, commands: &[Draw], index: usize) -> Option<[bool; 2]> {
+        let cmd = commands[index];
+        let n = &self.nodes[&cmd.node.1];
+        let style = self.effects.get(&cmd.node)?;
+        if style.filters.is_empty()
+            || style.mask.is_some()
+            || !style.backgrounds.is_empty()
+            || style.backdrop_blur != 0.
+            || style.blend != BlendMode::SourceOver
+            || !cfg!(windows)
+            || self.has_compositing_hint(cmd.node)
+            || !self.motions.translates_depth_layer(cmd.node)
+        {
+            return None;
+        }
+        let axis = usize::from(n.world.ty.fract() != 0.);
+        let mut extent = cmd.clip;
+        let mut text = false;
+        let mut next = index + 1;
+        let subtree = commands.get(..n.end)?;
+        while next < subtree.len() {
+            let child = &subtree[next];
+            let c = &self.nodes[&child.node.1];
+            next += 1;
+            if c.opacity == 0. {
+                next = next.max(c.end);
+                continue;
+            }
+            let paints = match &c.visual {
+                Visual::Empty => false,
+                Visual::Text(label, _, _, ink) => {
+                    let visible = !label.trim().is_empty() && alpha(*ink) != 0;
+                    text |= visible;
+                    visible || c.text_border() || c.prefix.is_some()
+                }
+                Visual::Panel(ink, _) => {
+                    alpha(*ink) != 0
+                        || c.decoration.border.is_some()
+                        || c.border_colors.is_some()
+                        || c.gradient.is_some()
+                }
+                _ => true,
+            };
+            if paints {
+                extent = extent.bounding_box(child.clip);
+            }
+            if let Some(shadow) = c.shadow_clip {
+                extent = extent.bounding_box(shadow);
+            }
+        }
+        let edges = extent.edges();
+        let bounds = cmd.bounds.edges();
+        text.then_some([
+            edges[axis] == bounds[axis],
+            edges[axis + 2] == bounds[axis + 2],
+        ])
+    }
+
     pub(super) fn paint_region(&self, commands: &[Draw], index: usize) -> Rect {
         let cmd = commands[index];
         let n = &self.nodes[&cmd.node.1];
@@ -4550,11 +4611,11 @@ impl Scene {
                     .filter(|_| radii[0] > stroke && radii[0].fract() == 0. && stroke.fract() == 0.)
                     .map(|_| coverage::PaddingArc::new(radii[0] - stroke));
                 // Composite concentric inset rings before the border.
-                let transparent_rim = uniform_ring
-                    && n.border_colors.map_or_else(
-                        || n.decoration.border.is_some_and(|c| alpha(c) == 0),
-                        |cs| cs.iter().all(|c| alpha(*c) == 0),
-                    );
+                let clear_border = n.border_colors.map_or_else(
+                    || n.decoration.border.is_some_and(|c| alpha(c) == 0),
+                    |cs| cs.iter().all(|c| alpha(*c) == 0),
+                );
+                let transparent_rim = uniform_ring && clear_border;
                 // Borderless rounded boxes also clip each inset layer to the corner conic.
                 let rounded_inset = !transformed
                     && radii[0] > 0.
@@ -4573,7 +4634,7 @@ impl Scene {
                             && s.spread >= 0.
                             && (rounded_inset || s.spread * self.scale + stroke <= radii[0])
                     });
-                let phase_rim = if transformed
+                let phase_candidate = transformed
                     && n.world.is_translate()
                     && ((n.world.tx.fract() != 0.) != (n.world.ty.fract() != 0.))
                     && image.is_none()
@@ -4582,7 +4643,16 @@ impl Scene {
                     && !bevel
                     && !patterned
                     && n.inset_shadows.is_empty()
-                    && n.shadows().is_empty()
+                    && n.shadows().is_empty();
+                let phase_rim = if phase_candidate
+                    && radii == [radii[0]; 4]
+                    && alpha(ink) == 255
+                    && (widths == [0.; 4] || clear_border)
+                    && let Some(edges) = self.filtered_text_edges(commands, index)
+                {
+                    // A transparent border exposes the same fill as a bare edge.
+                    Some((premultiplied(ink, accent, 1.), [0; 4], 0., edges))
+                } else if phase_candidate
                     && !self.effects.contains_key(&cmd.node)
                     && (concentric || (stroke == 0. && widths == [0.; 4] && radii == [radii[0]; 4]))
                     && self.hinted_transform_active(cmd.node)
@@ -4591,14 +4661,20 @@ impl Scene {
                         .any(|child| {
                             let visual = &self.nodes[&child.node.1].visual;
                             matches!(visual, Visual::Text(text, ..) if !text.trim().is_empty())
-                        }) {
+                        })
+                {
                     let color = match n.border_colors {
                         Some(cs) => cs.iter().all(|v| *v == cs[0]).then_some(cs[0]),
                         None => n.decoration.border,
                     };
-                    color
-                        .or((stroke == 0.).then_some(ink))
-                        .map(|c| (premultiplied(ink, accent, 1.), premultiplied(c, accent, 1.)))
+                    color.or((stroke == 0.).then_some(ink)).map(|c| {
+                        (
+                            premultiplied(ink, accent, 1.),
+                            premultiplied(c, accent, 1.),
+                            stroke,
+                            [true; 2],
+                        )
+                    })
                 } else {
                     None
                 };
@@ -4675,15 +4751,19 @@ impl Scene {
                             }
                             continue;
                         }
-                        if let Some((fill, rim)) = phase_rim {
+                        if let Some((fill, rim, edge_stroke, edges)) = phase_rim {
                             let (near, far, cross) = if n.world.tx.fract() != 0. {
                                 (p.x - ll, rr - p.x, (p.y - tt).min(bb - p.y))
                             } else {
                                 (p.y - tt, bb - p.y, (p.x - ll).min(rr - p.x))
                             };
                             let c = near.min(far) + 0.5;
-                            if c > 0. && c < 1. && cross >= radii[0].max(stroke) {
-                                let src = translated_edge(fill, rim, stroke, c, far < near);
+                            if c > 0.
+                                && c < 1.
+                                && cross >= radii[0].max(edge_stroke)
+                                && edges[usize::from(far < near)]
+                            {
+                                let src = translated_edge(fill, rim, edge_stroke, c, far < near);
                                 blend_single(
                                     &mut self.pixels[y as usize * stride + x as usize],
                                     src,

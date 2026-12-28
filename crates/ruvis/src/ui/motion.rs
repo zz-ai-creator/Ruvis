@@ -33,6 +33,9 @@ impl MotionLength {
 pub enum MotionTransform {
     /// Logical offsets relative to the current border box.
     Translate([MotionLength; 2]),
+    /// Translation from a three-dimensional operation with zero depth.
+    /// Retains the source operation even at the origin. Geometry is planar.
+    Translate3d([MotionLength; 2]),
     /// Unwrapped clockwise radians.
     Rotate(f32),
     /// Signed horizontal and vertical factors.
@@ -292,9 +295,14 @@ fn valid(p: P, v: &V, first: &V) -> bool {
         (P::Transform, V::Transform(a), V::Transform(b)) => {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
-                    core::mem::discriminant(a) == core::mem::discriminant(b)
+                    (core::mem::discriminant(a) == core::mem::discriminant(b)
+                        || matches!(
+                            (a, b),
+                            (Op::Translate(_), Op::Translate3d(_))
+                                | (Op::Translate3d(_), Op::Translate(_))
+                        ))
                         && match a {
-                            Op::Translate(x) => x.iter().all(|v| v.valid()),
+                            Op::Translate(x) | Op::Translate3d(x) => x.iter().all(|v| v.valid()),
                             Op::Rotate(r) => r.is_finite(),
                             Op::Scale(x) => x.iter().all(|v| v.is_finite()),
                             Op::Matrix(x) => x.iter().all(|v| v.is_finite()),
@@ -418,6 +426,8 @@ fn mix(a: &V, b: &V, t: f32, accent: u32) -> V {
                 .zip(b)
                 .map(|(a, b)| match (a, b) {
                     (Op::Translate(a), Op::Translate(b)) => Op::Translate(pos(a, b)),
+                    (Op::Translate3d(a), Op::Translate3d(b) | Op::Translate(b))
+                    | (Op::Translate(a), Op::Translate3d(b)) => Op::Translate3d(pos(a, b)),
                     (Op::Rotate(a), Op::Rotate(b)) => Op::Rotate(f(*a, *b)),
                     (Op::Scale(a), Op::Scale(b)) => Op::Scale(pair(a, b)),
                     (Op::Matrix(a), Op::Matrix(b)) => Op::Matrix(six(a, b)),
@@ -479,7 +489,10 @@ impl MotionTrack {
             P::Translate => true,
             P::Transform => self.frames.iter().all(|key| match &key.value {
                 V::Transform(ops) => {
-                    !ops.is_empty() && ops.iter().all(|op| matches!(op, Op::Translate(_)))
+                    !ops.is_empty()
+                        && ops
+                            .iter()
+                            .all(|op| matches!(op, Op::Translate(_) | Op::Translate3d(_)))
                 }
                 _ => false,
             }),
@@ -1277,6 +1290,17 @@ impl Motions {
             })
             .map(|job| job.owner)
     }
+    // Only the winning, presented transform list on this node owns the
+    // source operation. An inherited matrix cannot distinguish the two forms.
+    pub(super) fn translates_depth_layer(&self, h: Handle) -> bool {
+        self.nodes.get(&h).is_some_and(|state| {
+            state.active.contains_key(&P::Translate)
+                && matches!(state.geometry.get(&P::Transform), Some(V::Transform(ops))
+                    if ops.iter().any(|op| matches!(op, Op::Translate3d(_)))
+                        && ops.iter().all(|op| matches!(op, Op::Translate(_) | Op::Translate3d(_))))
+        })
+    }
+
     pub(super) fn sampled_opacity(&self, h: Handle) -> Option<f32> {
         match self.nodes.get(&h)?.active.get(&P::Opacity)? {
             V::Scalar(a) => Some(*a),
@@ -1317,7 +1341,7 @@ pub(super) fn local_matrix(g: &BTreeMap<P, V>, size: Size<f32>, s: f32) -> Trans
     if let Some(V::Transform(ops)) = g.get(&P::Transform) {
         for op in ops {
             m = m.pre_concat(match op {
-                Op::Translate(v) => translation(v),
+                Op::Translate(v) | Op::Translate3d(v) => translation(v),
                 Op::Scale([a, b]) => Transform::from_scale(*a, *b),
                 Op::Rotate(r) => Transform::from_rotate(r.to_degrees()),
                 Op::Matrix([a, b, c, d, e, f]) => {

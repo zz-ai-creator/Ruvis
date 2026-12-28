@@ -25,6 +25,7 @@ carousel = 1
 semantic-ancestor = 1
 inspector-provider = 1
 motion-tracks = 1
+motion-translate3d-zero = 1
 listener-lifecycle = 1
 list-navigation = 1
 keyed-patches = 1
