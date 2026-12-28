@@ -2353,6 +2353,16 @@ impl Scene {
                 Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
                 _ => false,
             };
+            let opaque_insets = |node: &Node, radius: f32, edges| {
+                let radii = if node.decoration.radii == [0.; 4] {
+                    [radius; 4]
+                } else {
+                    node.decoration.radii
+                };
+                let [a, b, c, d] = normalize_corners(edges, radii.map(|v| v * self.scale));
+                [a.max(d), a.max(b), b.max(c), c.max(d)]
+                    .map(|r| r * (1. - std::f32::consts::FRAC_1_SQRT_2))
+            };
             // Preserve a leading opaque text backing when the rest of a
             // promoted surface splits into transparent sibling foreground.
             let mut first_ink = HashMap::new();
@@ -2556,26 +2566,14 @@ impl Scene {
                         && {
                             // Use the inscribed opaque rectangle, reserving one logical
                             // pixel around text for raster overhang at curved corners.
-                            let radii = if parent.decoration.radii == [0.; 4] {
-                                [radius; 4]
-                            } else {
-                                parent.decoration.radii
-                            };
                             let edges = draw.bounds.edges().map(|v| v as f32);
-                            let [a, b, c, d] =
-                                normalize_corners(edges, radii.map(|v| v * self.scale));
+                            let [a, b, c, d] = opaque_insets(parent, radius, edges)
+                                .map(|v| if v > 0. { v + self.scale } else { 0. });
                             let [l, t, r, bottom] = cmd.bounds.edges().map(|v| v as f32);
-                            let inset = |v: f32| {
-                                if v > 0. {
-                                    v * (1. - std::f32::consts::FRAC_1_SQRT_2) + self.scale
-                                } else {
-                                    0.
-                                }
-                            };
-                            l >= edges[0] + inset(a.max(d))
-                                && t >= edges[1] + inset(a.max(b))
-                                && r <= edges[2] - inset(b.max(c))
-                                && bottom <= edges[3] - inset(c.max(d))
+                            l >= edges[0] + a
+                                && t >= edges[1] + b
+                                && r <= edges[2] - c
+                                && bottom <= edges[3] - d
                         }
                     {
                         solid = parent.draw.map(|d| d.bounds);
@@ -2605,20 +2603,20 @@ impl Scene {
                 {
                     backed.insert(*label);
                 }
-                let Some(first) = stream.iter().position(|k| backings[k].vector.is_some()) else {
-                    continue;
-                };
+                let mut vector_rows = stream
+                    .iter()
+                    .map(|k| &backings[k])
+                    .filter(|row| row.vector.is_some());
+                let vector_row = vector_rows.next();
                 // The prefix separates the glyphs from their backing. The suffix
                 // starts a new chunk which can independently retain LCD below
                 // the high-density threshold. Neither split changes paint order.
-                let vector_row = &backings[&stream[first]];
-                let split_around_text = split && vector_row.prefix.is_some() && vector_row.suffix;
+                let split_around_text =
+                    split && vector_row.is_some_and(|row| row.prefix.is_some() && row.suffix);
                 let translated = anchored.contains(&owner)
                     && !promoted.contains(&Handle(self.id, owner))
-                    && (vector_row.prefix.is_none() || split_around_text)
-                    && stream[first + 1..]
-                        .iter()
-                        .all(|k| backings[k].vector.is_none())
+                    && vector_row.is_none_or(|row| row.prefix.is_none() || split_around_text)
+                    && vector_rows.next().is_none()
                     && stream.iter().all(|k| {
                         let chunk = &backings[k];
                         !chunk.unproven
@@ -2627,7 +2625,8 @@ impl Scene {
                                     && chunk.prefix.is_none_or(|v| v.intersection(ink).is_none())
                             })
                     });
-                if !split && !translated {
+                let split_vector = vector_row.filter(|_| split);
+                if split_vector.is_none() && !translated {
                     continue;
                 }
                 // A promoted surface with a sequence of sibling backings
@@ -2696,7 +2695,25 @@ impl Scene {
                             pending.extend(self.layout.child_ids(child));
                         }
                         let [l, t, r, b] = rect.edges();
-                        let area = u64::from(r.abs_diff(l)) * u64::from(b.abs_diff(t));
+                        let (mut width, mut height) = (r.abs_diff(l), b.abs_diff(t));
+                        if vector_row.is_none() {
+                            // Only prove an uninterrupted text chunk. Hidden viewports
+                            // and extra paint layers can split it.
+                            if vectors != 0 || layers >= 2 {
+                                return None;
+                            }
+                            let Visual::Panel(_, radius) = row.visual else {
+                                return None;
+                            };
+                            // Compare opaque areas in paint order. Round each curved
+                            // corner inset inward in logical units before rasterization.
+                            let [left, top, right, bottom] =
+                                opaque_insets(row, radius, rect.edges().map(|v| v as f32))
+                                    .map(|v| ((v / self.scale).ceil() * self.scale).ceil() as u32);
+                            width = width.saturating_sub(left).saturating_sub(right);
+                            height = height.saturating_sub(top).saturating_sub(bottom);
+                        }
+                        let area = u64::from(width) * u64::from(height);
                         rows.push(PositionedRow {
                             area,
                             subsequence: boundary || layers >= 2,
@@ -2749,7 +2766,7 @@ impl Scene {
                         }
                         continue;
                     }
-                    if split && !stream.iter().any(|k| backings[k].complex) {
+                    if split_vector.is_some() && !stream.iter().any(|k| backings[k].complex) {
                         for key in covered {
                             if let Some(label) = backings[&key].glyph_run
                                 && next.remove(&label)
@@ -2761,9 +2778,9 @@ impl Scene {
                         continue;
                     }
                 }
-                if !split {
+                let Some(vector_row) = split_vector else {
                     continue;
-                }
+                };
                 // A vector before the first glyph separates it from its opaque
                 // backing. Retain an already opaque leading run independently.
                 // Adjacent, disjoint trailing viewports split the transparent
@@ -2776,7 +2793,7 @@ impl Scene {
                         .filter(|_| !chunk.leading && !chunk.labels.is_empty())
                 };
                 let mut independent = false;
-                let mut opaque = backings[&stream[first]].leading;
+                let mut opaque = vector_row.leading;
                 let mut split_seen = false;
                 let mut prior_text = false;
                 let mut foreground = None;

@@ -4286,6 +4286,133 @@ fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn text_only_overlay_requires_growing_opaque_backings_in_paint_order() {
+    for z in [1, 2] {
+        let mut s = Scene::new(320 * z, 200 * z, z as f32).unwrap();
+        let anchor = s.append(s.root(), at(8., 4., 24., 20.), panel(0)).unwrap();
+        let base = s
+            .anchored_overlay(anchor, 60., 80., 0., panel(0xffffff), false, false)
+            .unwrap();
+        let root = s
+            .anchored_overlay(base, 192., 136., 0., Visual::Empty, false, true)
+            .unwrap();
+        let white = Visual::Panel(Ink::Rgb(0xffffff), 4.);
+        let host = s
+            .append(root, at(0., 0., 192., 136.), white.clone())
+            .unwrap();
+        s.set_compositing_hint(host, true).unwrap();
+        s.set_box_shadows(
+            host,
+            &[Shadow {
+                blur: 8.,
+                color: Ink::Rgb(0),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let list = s
+            .append(host, at(4., 4., 184., 128.), Visual::Empty)
+            .unwrap();
+        let mut rows = Vec::new();
+        let mut labels = Vec::new();
+        for y in [0., 36.] {
+            let row = s.append(list, at(0., y, 184., 32.), white.clone()).unwrap();
+            rows.push(row);
+            s.set_positioned_paint(row, true).unwrap();
+            let h = s
+                .append(
+                    row,
+                    at(8., 6., 94., 20.),
+                    Visual::Text("Example".into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_text_style(h, lcd_style()).unwrap();
+            labels.push(h);
+        }
+        let last = rows[1];
+        let detail = s
+            .append(
+                last,
+                at(106., 6., 32., 20.),
+                Visual::Text("Alt".into(), 12., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_text_style(detail, lcd_style()).unwrap();
+        labels.push(detail);
+        let check = |s: &mut Scene, expected: bool| {
+            s.render().unwrap();
+            for &label in &labels {
+                let [x, y, w, h] = s
+                    .layout_bounds(label)
+                    .unwrap()
+                    .unwrap()
+                    .map(|v| (v * z as f32) as usize);
+                let mut ink = false;
+                let mut lcd = false;
+                for pixel in s
+                    .pixels()
+                    .chunks_exact(320 * z as usize)
+                    .skip(y)
+                    .take(h)
+                    .flat_map(|line| &line[x..x + w])
+                {
+                    ink |= *pixel != 0xffffff;
+                    lcd |= pixel & 255 != (pixel >> 16) & 255;
+                }
+                assert!(ink);
+                assert_eq!(lcd, expected, "z={z} label={label:?}");
+            }
+        };
+        let resize = |s: &mut Scene, y, h| {
+            s.apply(vec![Change::Layout(last, Box::new(at(0., y, 184., h)))])
+                .unwrap()
+        };
+        check(&mut s, false);
+        resize(&mut s, 36., 33.);
+        check(&mut s, true);
+        resize(&mut s, 36., 64.);
+        check(&mut s, true);
+        s.set_z_index(rows[0], 1).unwrap();
+        check(&mut s, false);
+        s.set_z_index(rows[0], 0).unwrap();
+        check(&mut s, true);
+        resize(&mut s, 30., 64.);
+        check(&mut s, false);
+        resize(&mut s, 36., 64.);
+        s.set_opacity(last, 0.75).unwrap();
+        check(&mut s, false);
+        s.set_opacity(last, 1.).unwrap();
+        check(&mut s, true);
+        s.apply(vec![Change::Visual(last, Visual::Empty)]).unwrap();
+        check(&mut s, false);
+        s.apply(vec![Change::Visual(last, white)]).unwrap();
+        let ring = s
+            .append(
+                last,
+                at(-2., -2., 188., 68.),
+                Visual::Text(String::new(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_positioned_paint(ring, true).unwrap();
+        check(&mut s, true);
+        s.remove(ring).unwrap();
+        // With a four-unit radius the inscribed rectangles are inset by two.
+        // 180 * 28 and 140 * 36 tie, even though the outer areas differ.
+        for (width, expected) in [(144., false), (145., true)] {
+            s.apply(vec![Change::Layout(
+                last,
+                Box::new(at(0., 36., width, 40.)),
+            )])
+            .unwrap();
+            check(&mut s, expected);
+        }
+        resize(&mut s, 36., 32.);
+        check(&mut s, false);
+    }
+}
+
 #[cfg(all(windows, feature = "svg"))]
 #[test]
 fn translated_surface_requires_opaque_coverage_across_all_text_chunks() {
