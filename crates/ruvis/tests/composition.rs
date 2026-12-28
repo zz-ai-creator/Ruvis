@@ -4378,6 +4378,37 @@ fn text_only_overlay_requires_growing_opaque_backings_in_paint_order() {
         check(&mut s, false);
         s.set_z_index(rows[0], 0).unwrap();
         check(&mut s, true);
+        // A separate positive border must not raise its opaque ancestor.
+        s.set_overflow_visible(rows[0], true, true).unwrap();
+        s.set_positioned_z_index(rows[0], None).unwrap();
+        let border = s
+            .append(
+                rows[0],
+                Style {
+                    border: Rect::length(2.),
+                    ..at(-2., -2., 188., 36.)
+                },
+                Visual::Text(String::new(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_decoration(
+            border,
+            Decoration {
+                border: Some(Ink::Rgb(0)),
+                radii: [4.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_positioned_paint(border, true).unwrap();
+        s.set_pointer_events(border, false).unwrap();
+        s.set_positioned_z_index(border, Some(1)).unwrap();
+        check(&mut s, true);
+        s.set_positioned_z_index(rows[0], Some(1)).unwrap();
+        check(&mut s, false);
+        s.set_positioned_z_index(rows[0], None).unwrap();
+        check(&mut s, true);
+        s.remove(border).unwrap();
         resize(&mut s, 30., 64.);
         check(&mut s, false);
         resize(&mut s, 36., 64.);

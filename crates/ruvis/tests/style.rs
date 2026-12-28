@@ -876,3 +876,131 @@ fn tab_order_survives_raising_focused_subtree() {
     s.dispatch(Input::Tab(true));
     assert_eq!(s.focused(), Some(b));
 }
+
+#[test]
+fn positioned_decoration_crosses_auto_ancestors_without_reordering_input() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(80 * scale, 80 * scale, scale as f32).unwrap();
+        let group = s
+            .append(s.root(), at(0., 0., 60., 30.), Visual::Empty)
+            .unwrap();
+        let first = s.append(group, at(0., 0., 60., 30.), panel()).unwrap();
+        let stripe = s
+            .append(
+                first,
+                at(0., 28., 60., 6.),
+                Visual::Panel(Ink::Rgb(0x00ff00), 0.),
+            )
+            .unwrap();
+        let next = s
+            .append(
+                s.root(),
+                at(0., 30., 60., 30.),
+                Visual::Panel(Ink::Rgb(0xff0000), 0.),
+            )
+            .unwrap();
+        for h in [first, next] {
+            s.control(h, "Entry", Role::Button).unwrap();
+            s.set_focus_ring(h, false).unwrap();
+        }
+        for h in [first, group] {
+            s.set_overflow_visible(h, true, true).unwrap();
+            s.set_positioned_z_index(h, None).unwrap();
+        }
+        s.set_positioned_paint(stripe, true).unwrap();
+        s.set_pointer_events(stripe, false).unwrap();
+        s.set_positioned_z_index(stripe, Some(1)).unwrap();
+        let check = |s: &mut Scene, above| {
+            s.render().unwrap();
+            let (x, y) = (20 * scale, 31 * scale);
+            assert_eq!(
+                s.pixels()[(y * 80 * scale + x) as usize],
+                if above { 0x00ff00 } else { 0xff0000 }
+            );
+            assert_eq!(s.hit_test(x as i32, y as i32), Some(next));
+        };
+        check(&mut s, true);
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(first));
+        s.set_positioned_z_index(group, Some(0)).unwrap();
+        check(&mut s, false);
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(next));
+        s.set_positioned_z_index(group, None).unwrap();
+        check(&mut s, true);
+        s.set_z_index(first, 0).unwrap();
+        check(&mut s, false);
+        s.set_positioned_z_index(first, None).unwrap();
+        check(&mut s, true);
+        s.set_opacity(first, 0.8).unwrap();
+        check(&mut s, false);
+        s.set_opacity(first, 1.).unwrap();
+        check(&mut s, true);
+        s.set_clip_children(group, true).unwrap();
+        check(&mut s, false);
+        s.set_clip_children(group, false).unwrap();
+        check(&mut s, true);
+        s.set_transform(
+            first,
+            Affine {
+                translate: [1., 0.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        check(&mut s, false);
+        s.set_transform(first, Affine::default()).unwrap();
+        check(&mut s, true);
+        s.set_pointer_events(stripe, true).unwrap();
+        check(&mut s, false);
+        s.set_pointer_events(stripe, false).unwrap();
+        check(&mut s, true);
+        s.set_positioned_paint(stripe, false).unwrap();
+        check(&mut s, false);
+        s.set_positioned_paint(stripe, true).unwrap();
+        check(&mut s, true);
+        s.remove(stripe).unwrap();
+        check(&mut s, false);
+    }
+}
+
+#[test]
+fn positioned_decorations_merge_with_atomic_siblings_in_source_order() {
+    assert!(CAPABILITIES.contains(&("positioned-stacking", 1)));
+    let mut s = Scene::new(60, 60, 1.).unwrap();
+    let rect = || at(0., 0., 40., 40.);
+    let early = s.append(s.root(), rect(), panel()).unwrap();
+    let contents = s.append(early, rect(), panel()).unwrap();
+    let host = s.append(s.root(), rect(), Visual::Empty).unwrap();
+    let leaf = s.append(host, rect(), panel()).unwrap();
+    let late = s.append(s.root(), rect(), panel()).unwrap();
+    for h in [early, leaf, late] {
+        s.set_positioned_z_index(h, Some(2)).unwrap();
+    }
+    s.set_pointer_events(leaf, false).unwrap();
+    s.set_positioned_paint(leaf, true).unwrap();
+    s.set_overflow_visible(host, true, true).unwrap();
+    s.set_positioned_z_index(host, None).unwrap();
+    let check = |s: &mut Scene, order: &[Handle]| {
+        s.render().unwrap();
+        let ids: Vec<_> = s
+            .display_list()
+            .iter()
+            .map(|d| d.node)
+            .filter(|h| *h != s.root())
+            .collect();
+        assert_eq!(ids, order);
+    };
+    check(&mut s, &[host, early, contents, leaf, late]);
+    s.reorder_children(s.root(), &[late, host, early]).unwrap();
+    check(&mut s, &[host, late, leaf, early, contents]);
+    s.set_positioned_z_index(leaf, Some(3)).unwrap();
+    check(&mut s, &[host, late, early, contents, leaf]);
+    s.set_positioned_z_index(leaf, Some(-1)).unwrap();
+    check(&mut s, &[host, leaf, late, early, contents]);
+    s.set_positioned_z_index(leaf, Some(3)).unwrap();
+    s.reparent(leaf, early).unwrap();
+    check(&mut s, &[host, late, early, contents, leaf]);
+    s.remove(leaf).unwrap();
+    check(&mut s, &[host, late, early, contents]);
+}

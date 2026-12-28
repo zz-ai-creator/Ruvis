@@ -448,13 +448,25 @@ impl Scene {
     /// Set the local stacking level. Equal levels retain insertion order.
     /// Each subtree stays together. The active popup stays above its siblings.
     pub fn set_z_index(&mut self, h: Handle, value: i32) -> Result<(), Error> {
+        self.set_positioned_z_index(h, Some(value))
+    }
+    /// Set a stacking level, distinguishing an automatic level from explicit zero.
+    /// `Some` keeps the subtree together as in [Scene::set_z_index]. With `None`,
+    /// positive [positioned](Scene::set_positioned_paint) pointer-excluded leaf
+    /// decorations may paint with the nearest enclosing stack's positive children.
+    /// Set this on each passing ancestor. Clipping, transforms, opacity groups,
+    /// effects, fixed tables and overlay roots retain local order. Tab and hit
+    /// eligibility are unchanged. Nodes default to an independent zero level.
+    pub fn set_positioned_z_index(&mut self, h: Handle, level: Option<i32>) -> Result<(), Error> {
+        let value = level.unwrap_or(0);
         self.check(h)?;
         let parent = self.layout.parent(h.1).ok_or(Error::Invalid)?;
         let n = self.nodes.get_mut(&h.1).unwrap();
         let old = n.z_index;
-        if old == value {
+        if old == value && n.stacking_auto == level.is_none() {
             return Ok(());
         }
+        n.stacking_auto = level.is_none();
         n.z_index = value;
         for area in [n.draw.map(|d| d.clip), n.shadow_clip]
             .into_iter()
@@ -818,6 +830,7 @@ impl Scene {
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.positioned_paint != enabled {
             n.positioned_paint = enabled;
+            self.dirty |= n.z_index > 0 && n.pointer_excluded;
             self.invalidate_paint(h);
         }
         Ok(())
@@ -836,6 +849,7 @@ impl Scene {
                 self.compositing_hints.remove(&h)
             };
             if changed {
+                self.dirty |= self.nodes[&h.1].stacking_auto;
                 self.invalidate_paint(h);
             }
         }

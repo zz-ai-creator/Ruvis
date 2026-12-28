@@ -1725,7 +1725,9 @@ impl Scene {
             // geometry, including when several descendants become eligible.
             let track = enabled && self.input.tracks_hover();
             let old = track.then(|| self.retained_hovered_node());
-            self.nodes.get_mut(&h.1).unwrap().pointer_excluded = !enabled;
+            let n = self.nodes.get_mut(&h.1).unwrap();
+            n.pointer_excluded = !enabled;
+            self.dirty |= n.z_index > 0 && n.positioned_paint;
             if let Some(old) = old {
                 if self.hovered_node() == Some(h) && old != Some(h) {
                     self.input.eligibility_hover = Some((h, old));

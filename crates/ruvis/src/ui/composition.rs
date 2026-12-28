@@ -183,7 +183,9 @@ impl Scene {
         if self.nodes[&h.1].opacity != value {
             self.invalidate_overflow(h);
             self.invalidate_paint(h);
-            self.nodes.get_mut(&h.1).unwrap().opacity = value;
+            let n = self.nodes.get_mut(&h.1).unwrap();
+            self.dirty |= n.stacking_auto && (n.opacity == 1. || value == 1.);
+            n.opacity = value;
         }
         Ok(())
     }

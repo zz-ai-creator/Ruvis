@@ -13,6 +13,7 @@ include = ["src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "L
 
 [package.metadata.ruvis.capabilities]
 positioned-paint = 1
+positioned-stacking = 1
 compositing-hint = 1
 native-indicator = 1
 border-paint = 1

@@ -85,6 +85,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | semantics | 1 | `semantic_parent`, `Role` | Scoped hierarchy. |
 | windows | 1 | `desktop::run_windows`, `WindowSpec`, `Wake::command` | Requires `window`. |
 | composition | 1 | `ui` provides group opacity, two-stop linear gradients, affine transforms and frame-clock transitions. | `local_point` and `Stats::composition_bytes`. See [composition rules](style-api.md). |
+| positioned-stacking | 1 | `Scene::set_positioned_z_index(handle, Option<i32>)` distinguishes automatic levels from explicit zero. | Only positive, positioned, pointer-excluded leaf decorations may cross automatic ancestors. Clips, effects, transforms, opacity groups, fixed tables and overlays bound the projection. |
 | stacking | 1 | `ui` provides `Scene::set_z_index(handle, i32)`, initially zero. | Painting, hit testing and Tab traversal follow the display list. |
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `window`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `window`. | [Calls and limits](style-api.md) |

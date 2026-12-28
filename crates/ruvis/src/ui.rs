@@ -3,6 +3,7 @@ mod composition;
 mod polygon;
 pub use composition::*;
 use tiny_skia::Transform;
+mod stacking;
 mod style;
 pub use style::*;
 mod regions;
@@ -522,6 +523,7 @@ struct Node {
     local: Option<Rect>,
     end: usize,
     z_index: i32,
+    stacking_auto: bool,
     ordered_children: usize,
     decoration: Decoration,
     typography: Option<std::rc::Rc<Shaping>>,
@@ -823,6 +825,7 @@ impl Node {
             local: None,
             end: 0,
             z_index: 0,
+            stacking_auto: false,
             ordered_children: 0,
             #[cfg(feature = "text-input")]
             editor: None,
@@ -942,6 +945,7 @@ pub struct Scene {
     #[cfg(all(windows, feature = "text-input"))]
     overlay_labels: Vec<Handle>,
     list: Vec<Draw>,
+    stacking: stacking::Order,
     disk_damage: Vec<Rect>,
     semantic_overflow: HashMap<Handle, Rect>,
     navigation: Vec<Handle>,
@@ -1066,6 +1070,7 @@ impl Scene {
             #[cfg(all(windows, feature = "text-input"))]
             overlay_labels: Vec::new(),
             list: Vec::new(),
+            stacking: Default::default(),
             disk_damage: Vec::new(),
             semantic_overflow: HashMap::new(),
             navigation: Vec::new(),
@@ -1247,6 +1252,10 @@ impl Scene {
         }
         self.wake_branch(h.1);
         self.wake_branch(parent.1);
+        if self.nodes[&h.1].z_index != 0 {
+            self.nodes.get_mut(&old.1).unwrap().ordered_children -= 1;
+            self.nodes.get_mut(&parent.1).unwrap().ordered_children += 1;
+        }
         self.layout.remove_child(old.1, h.1).unwrap();
         self.layout.add_child(parent.1, h.1).unwrap();
         self.layout.mark_dirty(h.1).unwrap();
@@ -2630,6 +2639,7 @@ impl Scene {
             self.navigation.copy_within(tail.., start);
             self.navigation.truncate(tail);
         }
+        self.stack_decorations(key, paint_start, start);
         for child in overlays {
             if self.top_layers.contains(&Handle(self.id, child)) {
                 let mut k = Some(child);
@@ -3003,6 +3013,7 @@ impl Scene {
                 }
                 let phase = self.render_timing.then(std::time::Instant::now);
                 let motion = self.damage.motion.take();
+                let previous = std::mem::take(&mut self.stacking.raised);
                 self.list.clear();
                 self.disk_damage.clear();
                 self.navigation.clear();
@@ -3015,6 +3026,7 @@ impl Scene {
                     [0.; 2],
                     None,
                 );
+                self.finish_stacking(previous);
                 self.order_overlay_navigation();
                 self.damage.motion = motion;
                 if let Some(t) = phase {

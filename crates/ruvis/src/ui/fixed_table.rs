@@ -29,6 +29,19 @@ impl Scene {
         Ok(())
     }
 
+    pub(in crate::ui) fn in_fixed_table(&self, id: NodeId) -> bool {
+        if !self.formatting.tables.is_empty() {
+            let mut cursor = Some(id);
+            while let Some(key) = cursor {
+                if self.formatting.tables.contains_key(&key) {
+                    return true;
+                }
+                cursor = self.layout.parent(key);
+            }
+        }
+        false
+    }
+
     // Positive positioned children of non-isolating cells participate in the
     // row's paint order. Move complete paint subtrees, leaving navigation alone.
     pub(in crate::ui) fn stack_table_row(&mut self, row: NodeId, start: usize) {
@@ -71,46 +84,7 @@ impl Scene {
         if chunks.is_empty() {
             return;
         }
-        // Cells themselves may also have a positive stacking level.
-        for (offset, d) in self.list[start..].iter().enumerate() {
-            let n = &self.nodes[&d.node.1];
-            if n.z_index > 0 && self.layout.parent(d.node.1) == Some(row) {
-                chunks.push((n.z_index, start + offset..n.end));
-            }
-        }
-        chunks.sort_by_key(|(_, r)| r.start);
-        let mut paint = Vec::with_capacity(self.list.len() - start);
-        let mut cursor = start;
-        for (_, r) in &chunks {
-            paint.extend_from_slice(&self.list[cursor..r.start]);
-            cursor = r.end;
-        }
-        paint.extend_from_slice(&self.list[cursor..]);
-        let mut removed = 0;
-        let offsets: Vec<_> = chunks
-            .iter()
-            .map(|(_, r)| {
-                removed += r.len();
-                removed
-            })
-            .collect();
-        for d in &paint {
-            let n = self.nodes.get_mut(&d.node.1).unwrap();
-            let count = chunks.partition_point(|(_, r)| r.end <= n.end);
-            if count > 0 {
-                n.end -= offsets[count - 1];
-            }
-        }
-        chunks.sort_by_key(|(z, _)| *z);
-        for (_, r) in chunks {
-            let base = start + paint.len();
-            for d in &self.list[r.clone()] {
-                let n = self.nodes.get_mut(&d.node.1).unwrap();
-                n.end = base + (n.end - r.start);
-                paint.push(*d);
-            }
-        }
-        self.list[start..].copy_from_slice(&paint);
+        self.stack_chunks(row, start, chunks, None);
     }
 
     // A positioned descendant's outer outline paints above later row fills.
