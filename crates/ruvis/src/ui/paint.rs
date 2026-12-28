@@ -3511,6 +3511,21 @@ impl Scene {
     ) -> Result<(), Error> {
         let focused = self.focused();
         let (first, background, depth) = pass.unwrap_or((0, 0xffffff, 0));
+        // The filter rasterizes its descendants together, even without a
+        // compositing hint. Only share its phase on the same translation.
+        // The surface's own edges still depend on its transform source.
+        let moving_filter = pass.and_then(|_| {
+            let owner = commands[first].node;
+            let matrix = self.nodes[&owner.1].world;
+            (cfg!(windows)
+                && matrix.is_translate()
+                && self
+                    .effects
+                    .get(&owner)
+                    .is_some_and(|s| !s.filters.is_empty())
+                && self.motions.independent_translation(owner))
+            .then_some(matrix)
+        });
         let mut skip = first;
 
         let stride = self.width as usize;
@@ -3857,6 +3872,7 @@ impl Scene {
             }
             let local = node.local.unwrap();
             let transformed = node.transformed;
+            let translated_content = index > first && moving_filter == Some(node.world);
             let focus = node.indicator.is_some()
                 || node.inset_outline.is_some()
                 || node.outer_outline.is_some()
@@ -4545,7 +4561,7 @@ impl Scene {
                     && transformed
                     && n.world.is_translate()
                     && (n.world.tx.fract() != 0. || n.world.ty.fract() != 0.)
-                    && {
+                    && (translated_content || {
                         let mut key = Some(cmd.node.1);
                         while let Some(id) = key {
                             let h = Handle(self.id, id);
@@ -4555,7 +4571,7 @@ impl Scene {
                             key = self.layout.parent(id);
                         }
                         key.is_some()
-                    };
+                    });
                 let uniform_ring = !patterned
                     && image.is_none()
                     && !button
@@ -5215,10 +5231,14 @@ impl Scene {
                     }
                     key.is_some()
                 };
+            #[cfg(windows)]
+            let filtered_glyphs =
+                translated_content && ancestors.iter().all(|(m, _)| m.is_translate());
             // A whole-device-pixel translation preserves the raster grid even
             // without a promoted layer. Do not bypass transformed child clips.
             #[cfg(windows)]
             let translated = hinted_translation
+                || filtered_glyphs
                 || (transformed
                     && n.world.is_translate()
                     && n.world.tx.fract() == 0.
@@ -5280,6 +5300,23 @@ impl Scene {
                     } else {
                         (x, y)
                     };
+                    let mut clip = clip;
+                    if filtered_glyphs && !hinted_translation {
+                        // Match the fallback sampler's half-open pixel-center test.
+                        // Rounded masks are applied when the group is composited.
+                        let [mut l, mut t, mut r, mut b] = clip.edges();
+                        for &(m, [x0, y0, x1, y1]) in &ancestors {
+                            let edge = |v: f32, d: f32| (v - d - 0.5).ceil() as i32;
+                            l = l.max(edge(x0, m.tx));
+                            t = t.max(edge(y0, m.ty));
+                            r = r.min(edge(x1, m.tx));
+                            b = b.min(edge(y1, m.ty));
+                        }
+                        let Some(rect) = Rect::new(l, t, r, b) else {
+                            continue;
+                        };
+                        clip = rect;
+                    }
                     let clip = if self.nodes[&cmd.node.1].prefix.is_some() {
                         let Some(rect) = clip.intersection(cmd.bounds) else {
                             continue;

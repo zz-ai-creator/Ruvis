@@ -1290,6 +1290,13 @@ impl Motions {
             })
             .map(|job| job.owner)
     }
+    // Independent translate is sampled separately from the transform list.
+    pub(super) fn independent_translation(&self, h: Handle) -> bool {
+        self.nodes
+            .get(&h)
+            .is_some_and(|state| state.active.contains_key(&P::Translate))
+    }
+
     // Only the winning, presented transform list on this node owns the
     // source operation. An inherited matrix cannot distinguish the two forms.
     pub(super) fn translates_depth_layer(&self, h: Handle) -> bool {

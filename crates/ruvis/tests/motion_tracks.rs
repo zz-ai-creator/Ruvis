@@ -1828,3 +1828,148 @@ fn filtered_translation_clips_only_at_its_own_text_surface_edges() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn filtered_motion_rasterizes_clipped_labels_and_child_borders_at_device_phase() {
+    fn frame(
+        scale: f32,
+        horizontal: bool,
+        hint: bool,
+        clipped: bool,
+        tight: bool,
+    ) -> Vec<Vec<u32>> {
+        let mut s = Scene::new(224, 144, scale).unwrap();
+        let absolute = |x, y, w, h| Style {
+            position: Position::Absolute,
+            inset: Rect {
+                left: length(x),
+                top: length(y),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(w),
+                height: length(h),
+            },
+            ..Default::default()
+        };
+        let h = s
+            .append(
+                s.root(),
+                absolute(4., 4., 98., 58.),
+                Visual::Panel(Ink::Rgb(0x999999), 4.),
+            )
+            .unwrap();
+        s.set_overflow_visible(h, true, true).unwrap();
+        s.set_layer_style(
+            h,
+            Some(LayerStyle {
+                filters: vec![Effect::Blur(0.)],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        s.set_compositing_hint(h, hint).unwrap();
+        let mut st = if tight {
+            absolute(40., 20., 16., 16.)
+        } else {
+            absolute(8., 12., 80., 32.)
+        };
+        st.border = Rect::length(1.);
+        let r = if tight { 8. } else { 4. };
+        let row = s
+            .append(h, st, Visual::Panel(Ink::Rgb(0xffffff), r))
+            .unwrap();
+        s.set_decoration(
+            row,
+            Decoration {
+                border: Some(Ink::Rgb(0x555555)),
+                radii: [r; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_overflow_visible(row, !clipped, !clipped).unwrap();
+        s.set_clip_children(row, clipped).unwrap();
+        let (bounds, word, size) = if tight {
+            (absolute(-8., -10., 72., 36.), "\u{2588}\u{2588}", 30.)
+        } else {
+            (absolute(13.5, 5., 54., 20.), "Glyphs", 14.)
+        };
+        let label = s
+            .append(
+                row,
+                bounds,
+                Visual::Text(word.into(), size, 600, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_text_style(
+            label,
+            TextStyle {
+                families: vec!["Segoe UI".into()],
+                line_height: Some(if tight { 36. } else { 20. }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let t = Instant::now();
+        s.set_clock_time(Some(t));
+        let shift = |v| {
+            let mut p = [MotionLength::default(); 2];
+            p[usize::from(!horizontal)] = MotionLength::px(v / scale);
+            V::Position(p)
+        };
+        s.play_motion(h, &[track(P::Translate, shift(2.), shift(0.))], timing(100))
+            .unwrap();
+        let mut frames = Vec::new();
+        for ms in [50, 80] {
+            at(&mut s, t, ms);
+            frames.push(s.pixels().to_vec());
+            if tight {
+                s.set_opacity(label, 0.).unwrap();
+                s.render().unwrap();
+                frames.push(s.pixels().to_vec());
+                s.set_opacity(label, 1.).unwrap();
+            }
+        }
+        frames
+    }
+    for scale in [1., 2.] {
+        for horizontal in [false, true] {
+            // An explicit promotion already rasterizes descendants at device phase.
+            // Compare only the interior; outer edge ownership is independent.
+            let promoted = frame(scale, horizontal, true, true, false);
+            for clip in [false, true] {
+                let plain = frame(scale, horizontal, false, clip, false);
+                for (a, b) in plain.iter().zip(&promoted) {
+                    let mut dark = 0;
+                    for y in (12. * scale) as usize..(54. * scale) as usize {
+                        let start = 224 * y + (9. * scale) as usize;
+                        let end = 224 * y + (98. * scale) as usize;
+                        assert_eq!(&a[start..end], &b[start..end]);
+                        dark += a[start..end].iter().filter(|&&p| p & 255 < 64).count();
+                    }
+                    assert!(dark > 0);
+                }
+            }
+            // Overfill a circular padding clip. Compare against the same scene
+            // with the label hidden to isolate actual glyph writes.
+            let frames = frame(scale, horizontal, false, true, true);
+            for (pair, delta) in frames.chunks_exact(2).zip([1., 0.4]) {
+                let x = 52. * scale + if horizontal { delta } else { 0. };
+                let y = 32. * scale + if horizontal { 0. } else { delta };
+                let mut ink = 0;
+                for (i, (a, b)) in pair[0].iter().zip(&pair[1]).enumerate() {
+                    if a != b {
+                        let dx = (i % 224) as f32 + 0.5 - x;
+                        let dy = (i / 224) as f32 + 0.5 - y;
+                        assert!(dx.hypot(dy) <= 7. * scale + 1.);
+                        ink += 1;
+                    }
+                }
+                assert!(ink > 0);
+            }
+        }
+    }
+}
