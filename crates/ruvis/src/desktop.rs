@@ -437,8 +437,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.scene.refresh_environment(true);
         }
         window.set_visible(true);
-        let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
-        self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
+        // Allocate a software surface only on the first actual software draw.
+        self.surface = None;
         self.scene.set_appearance(appearance(
             window.theme().unwrap_or(winit::window::Theme::Light),
         ));
@@ -578,6 +578,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
             window.pre_present_notify();
             let swap = Instant::now();
+            let post;
             #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
             let outline = self.scene.inspect_outline();
             #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
@@ -618,6 +619,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                         height: b.abs_diff(t).try_into().unwrap(),
                     };
                 }
+                post = Instant::now();
                 buffer.present_with_damage(&rects)
             } else {
                 buffer.copy_from_slice(self.scene.pixels());
@@ -630,10 +632,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                         }
                     }
                 }
+                post = Instant::now();
                 buffer.present()
             };
             result.map_err(|e| e.to_string())?;
             stats.swap_time = swap.elapsed();
+            stats.copy_time = post.duration_since(swap);
+            stats.post_time = stats.swap_time.saturating_sub(stats.copy_time);
             #[cfg(all(windows, feature = "gles"))]
             {
                 stats.provisional = provisional;

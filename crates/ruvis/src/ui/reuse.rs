@@ -6,7 +6,7 @@ pub(super) struct Slide {
     h: Handle,
     body: Rect,
     dy: i32,
-    thumb: Rect,
+    thumb: Option<Rect>,
     before: Vec<Stamp>,
 }
 
@@ -28,9 +28,9 @@ impl Scene {
         {
             return None;
         }
-        let thumb = old?;
-        let body = Rect::new(l, t, l + thumb.edges()[0], b)?;
-        if body.edges()[2] >= r {
+        let thumb = old;
+        let body = Rect::new(l, t, thumb.map_or(r, |bar| l + bar.edges()[0]), b)?;
+        if thumb.is_some() && body.edges()[2] >= r {
             return None;
         }
         let dy = delta as i32;
@@ -151,12 +151,12 @@ impl Scene {
         let Some(view) = self.nodes.get(&s.h.1).and_then(|n| n.draw) else {
             return Ok(false);
         };
-        let [None, Some(thumb)] = self.scrollbars(s.h) else {
+        let [None, thumb] = self.scrollbars(s.h) else {
             return Ok(false);
         };
         if view.clip != s.viewport
             || view.bounds != s.viewport
-            || s.thumb.edges()[0] != thumb.edges()[0]
+            || s.thumb.map(|v| v.edges()[0]) != thumb.map(|v| v.edges()[0])
         {
             return Ok(false);
         }
@@ -219,8 +219,10 @@ impl Scene {
             self.paint(commands, strip, stats, resources)?;
         }
         stats.regions.push(s.body);
-        if thumb != s.thumb {
-            let [x, y, u, v] = thumb.bounding_box(s.thumb).edges();
+        if let (Some(thumb), Some(old)) = (thumb, s.thumb)
+            && thumb != old
+        {
+            let [x, y, u, v] = thumb.bounding_box(old).edges();
             let bars = Rect::new(l + x, t + y, l + u, t + v).unwrap();
             self.paint(commands, bars, stats, resources)?;
             stats.regions.push(bars);
@@ -271,6 +273,18 @@ mod tests {
         s.damage.reset(Rect::new(0, 0, 160, 100).unwrap());
         s.render().unwrap();
         assert!(actual == s.pixels(), "scroll differs from full repaint");
+    }
+    #[test]
+    fn slide_without_bars_matches_repaint() {
+        let (mut s, h, _) = fixture();
+        s.scroll_axes(h, false, false).unwrap();
+        s.render().unwrap();
+        for y in [7., 14., 4., 0.] {
+            s.scroll_to(h, y).unwrap();
+            assert!(s.damage.motion.is_some());
+            s.render().unwrap();
+            check(&mut s);
+        }
     }
     #[test]
     fn slide_both_directions_matches_repaint() {

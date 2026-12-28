@@ -493,8 +493,7 @@ impl Scene {
         let old = self.scrollbars(h)[1];
         let s = self.scrolls.get_mut(&h).unwrap();
         let distance = y - s.offset;
-        let eligible = s.bars
-            && s.list.is_none()
+        let eligible = s.list.is_none()
             && s.max_x == 0.
             && !self.dirty
             && self.damage.pending().is_none();

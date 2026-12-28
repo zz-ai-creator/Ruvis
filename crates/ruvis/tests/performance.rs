@@ -493,3 +493,48 @@ fn metrics_match_after_constraint_changes() {
         }
     }
 }
+
+#[test]
+fn rotating_absolute_labels_match_full_layout() {
+    let mut scene = Scene::new(840, 60, 1.25).unwrap();
+    let label = |i| Visual::Text(format!("{i}"), 12., 400, Ink::Rgb(0x88ccdd));
+    let ids: Vec<_> = (0..20)
+        .map(|i| {
+            scene
+                .append(scene.root(), tile(32. * i as f32), label(i))
+                .unwrap()
+        })
+        .collect();
+    scene.render().unwrap();
+    for shift in 1..5 {
+        scene
+            .apply(
+                ids.iter()
+                    .enumerate()
+                    .map(|(i, &h)| Change::Visual(h, label((i + shift) % 20)))
+                    .collect(),
+            )
+            .unwrap();
+        let stats = scene.render().unwrap();
+        assert_eq!(stats.measurements, 0);
+        assert!(stats.regions.len() > 1 && stats.regions.len() <= 16);
+        let mut reference = Scene::new(840, 60, 1.25).unwrap();
+        for i in 0..20 {
+            reference
+                .append(
+                    reference.root(),
+                    tile(32. * i as f32),
+                    label((i + shift) % 20),
+                )
+                .unwrap();
+        }
+        reference.render().unwrap();
+        assert!(scene.pixels() == reference.pixels());
+        if shift == 2 {
+            scene.set_label_reuse_budget(0);
+        }
+        if shift >= 2 {
+            assert_eq!(scene.recycled_label_bytes(), 0);
+        }
+    }
+}
