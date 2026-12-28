@@ -741,7 +741,12 @@ fn border_box_observer_can_restore_single_line_after_reflow() {
 #[cfg(all(windows, feature = "text-input"))]
 #[test]
 fn input_columns_follow_font_and_box_model() {
-    for scale in [1., 1.25, 2.] {
+    // Chrome 159, Windows: font advances and final-column bounds round in device pixels.
+    for (scale, expected, ten) in [
+        (1., [145., 181., 195., 189.], 99.),
+        (1.25, [172., 226., 243., 231.], 121.),
+        (2., [272., 367., 389., 378.], 198.),
+    ] {
         let mut s = Scene::new(960, 240, scale).unwrap();
         let mut style = fixed(0., 32.);
         style.size.width = auto();
@@ -755,10 +760,10 @@ fn input_columns_follow_font_and_box_model() {
         assert!(s.set_input_columns(h, Some(0)).is_err());
         s.set_input_columns(h, Some(20)).unwrap();
         for (family, size, width) in [
-            ("Segoe UI", 12., 145.),
-            ("Segoe UI", 16., 181.),
-            ("Arial", 16., 195.),
-            ("Consolas", 16., 189.),
+            ("Segoe UI", 12., expected[0]),
+            ("Segoe UI", 16., expected[1]),
+            ("Arial", 16., expected[2]),
+            ("Consolas", 16., expected[3]),
         ] {
             s.set_text_style(
                 h,
@@ -772,13 +777,13 @@ fn input_columns_follow_font_and_box_model() {
             s.render().unwrap();
             assert_eq!(
                 s.layout_bounds(h).unwrap().unwrap()[2],
-                width + 18.,
+                width / scale + 18.,
                 "{family} {size}"
             );
         }
         s.set_input_columns(h, Some(10)).unwrap();
         s.render().unwrap();
-        assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2], 99. + 18.);
+        assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2], ten / scale + 18.);
         style.size.width = length(80.);
         s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
         s.render().unwrap();
@@ -1205,5 +1210,30 @@ fn absolute_flex_recomputes_on_resize_and_keeps_box_sizing() {
                 expected + outer
             );
         }
+    }
+}
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn input_columns_refresh_after_scale_change() {
+    let mut s = Scene::new(400, 80, 1.).unwrap();
+    let parent = s.append(s.root(), fixed(400., 60.), Visual::Empty).unwrap();
+    let mut style = fixed(0., 30.);
+    style.size.width = auto();
+    let h = s.append(parent, style, Visual::Empty).unwrap();
+    s.text_field(h, "Contact", "").unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            families: vec!["Arial".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_editor_font(h, 853. / 64., 400).unwrap();
+    s.set_input_columns(h, Some(12)).unwrap();
+    for (d, width) in [(1., 113.), (1.25, 108.8), (2., 109.), (1., 113.)] {
+        s.resize((400. * d) as u32, (80. * d) as u32, d).unwrap();
+        s.render().unwrap();
+        assert!((s.layout_bounds(h).unwrap().unwrap()[2] - width).abs() < 0.001);
     }
 }

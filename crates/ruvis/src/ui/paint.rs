@@ -1239,6 +1239,7 @@ impl Fonts {
         columns: u16,
         size: f32,
         weight: u16,
+        dpr: f32,
     ) -> Option<f32> {
         // Resolve exactly the face used by the editor, including family fallback.
         let sample = self.styled_runs(
@@ -1260,14 +1261,16 @@ impl Fonts {
         if units == 0 {
             return None;
         }
-        let scale = size / f32::from(units);
+        // Round the advance and final column in device pixels, then return CSS units.
+        let scale = size * dpr / f32::from(units);
         let advance = font
             .glyph_metrics(&face.coords)
             .advance_width(glyph.glyph_id)
             * scale;
         // A single wide glyph supplies the final column, using the font bbox.
         let widest = (f32::from(word(40)?) - f32::from(word(36)?)) * scale;
-        Some((f32::from(columns - 1) * advance.max(advance.round())).ceil() + widest.round())
+        let prefix = (f32::from(columns - 1) * advance.max(advance.round())).ceil();
+        Some((prefix + widest.round()) / dpr)
     }
 
     #[cfg(test)]

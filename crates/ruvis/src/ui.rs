@@ -1137,7 +1137,11 @@ impl Scene {
             return Ok(());
         }
         if scale != self.scale {
-            for n in self.nodes.values_mut() {
+            for (&_id, n) in &mut self.nodes {
+                #[cfg(feature = "text-input")]
+                if n.editor.as_ref().is_some_and(|e| e.columns.is_some()) {
+                    self.layout.mark_dirty(_id).unwrap();
+                }
                 n.clear_layer();
             }
         }
@@ -2731,7 +2735,7 @@ impl Scene {
                                         {
                                             let (size, weight) = e.font();
                                             let width = known.width.or_else(|| {
-                                                self.fonts.input_width(n, columns, size, weight)
+                                                self.fonts.input_width(n, columns, size, weight, self.scale)
                                             });
                                             if let Some(width) = width {
                                                 return Size {
