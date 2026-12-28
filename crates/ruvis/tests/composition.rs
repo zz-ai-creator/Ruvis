@@ -3302,6 +3302,68 @@ fn translated_round_boxes_snap_local_edges_before_shifting() {
 }
 
 #[test]
+fn translated_text_border_preserves_fractional_edges_like_a_panel() {
+    for dpr in [1, 2] {
+        let draw = |text: bool, translate, clipped: bool| {
+            let mut scene = Scene::new(56 * dpr, 48 * dpr, dpr as f32).unwrap();
+            let back = scene
+                .append(scene.root(), at(0., 0., 56., 48.), panel(0xffffff))
+                .unwrap();
+            let group = scene
+                .append(back, at(10., 10., 32., 24.), Visual::Empty)
+                .unwrap();
+            scene
+                .set_overflow_visible(group, !clipped, !clipped)
+                .unwrap();
+            scene
+                .set_transform(
+                    group,
+                    Affine {
+                        translate,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let visual = if text {
+                Visual::Text(String::new(), 14., 400, Ink::Rgb(0))
+            } else {
+                Visual::Panel(Ink::Rgba(0), 0.)
+            };
+            let child = scene
+                .append(
+                    group,
+                    Style {
+                        border: Rect::length(2.),
+                        ..at(-1., -1., 34., 26.)
+                    },
+                    visual,
+                )
+                .unwrap();
+            scene
+                .set_decoration(
+                    child,
+                    Decoration {
+                        border: Some(Ink::Rgb(0)),
+                        radii: [4.; 4],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            scene.render().unwrap();
+            scene.pixels().to_vec()
+        };
+        for shift in [[0., 0.], [0., 0.75], [-0.875, 0.], [0.375, -0.125]] {
+            for clipped in [false, true] {
+                let panel = draw(false, shift, clipped);
+                let text = draw(true, shift, clipped);
+                let differing = panel.iter().zip(&text).filter(|(a, b)| a != b).count();
+                assert_eq!(differing, 0, "{dpr} {shift:?} clipped={clipped}");
+            }
+        }
+    }
+}
+
+#[test]
 fn translated_opaque_ring_matches_unshifted_ring() {
     for scale in [1, 2] {
         let draw = |offset: f32| {

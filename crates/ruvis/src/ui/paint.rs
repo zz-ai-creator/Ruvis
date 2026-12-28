@@ -1170,8 +1170,14 @@ struct MetricEntry {
     width: Option<f32>,
     result: LeafMetrics,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BidiGrid {
+    Continuous,
+    Logical,
+    Device,
+}
 struct Shaped {
-    device_bidi: bool,
+    bidi_grid: BidiGrid,
     scale: f32,
     text: String,
     size: f32,
@@ -1350,8 +1356,21 @@ impl Fonts {
         runs: &[TextRun],
         scale: f32,
     ) -> Rc<Buffer> {
+        // With no styled spans, a directional label still has inline
+        // fragments. Do not use its rounded buffer for editing the same text.
+        use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
+        let grid = if runs.is_empty()
+            && !text.is_ascii()
+            && text
+                .chars()
+                .any(|c| matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLI | RLO))
+        {
+            BidiGrid::Logical
+        } else {
+            BidiGrid::Continuous
+        };
         self.cached_runs(
-            typography, text, size, weight, style, width, runs, scale, false,
+            typography, text, size, weight, style, width, runs, scale, grid,
         )
     }
     #[cfg(feature = "text-input")]
@@ -1376,7 +1395,11 @@ impl Fonts {
             width,
             &[],
             scale,
-            field.web_rows.is_some() && !field.multi,
+            if field.web_rows.is_some() && !field.multi {
+                BidiGrid::Device
+            } else {
+                BidiGrid::Continuous
+            },
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -1390,12 +1413,12 @@ impl Fonts {
         width: Option<f32>,
         runs: &[TextRun],
         scale: f32,
-        device_bidi: bool,
+        bidi_grid: BidiGrid,
     ) -> Rc<Buffer> {
         if runs.is_empty()
             && let Some(hit) = self.shapes.iter().rev().find(|s| {
                 s.size == size
-                    && s.device_bidi == device_bidi
+                    && s.bidi_grid == bidi_grid
                     && s.scale == scale
                     && s.weight == weight
                     && s.text == text
@@ -1435,14 +1458,14 @@ impl Fonts {
             if let Some(w) = &mut self.measure_work {
                 w.shapes += 1;
             }
-            system.shape_runs(
+            system.shape_content(
                 typography.as_deref(),
                 value,
                 size,
                 weight,
                 style,
                 width,
-                runs,
+                (bidi_grid != BidiGrid::Logical).then_some(runs),
                 scale,
             )
         };
@@ -1465,7 +1488,7 @@ impl Fonts {
                 };
             }
         }
-        if device_bidi {
+        if bidi_grid == BidiGrid::Device {
             for line in &mut buffer.lines {
                 line.align_directional_runs();
             }
@@ -1476,7 +1499,7 @@ impl Fonts {
                 self.shapes.pop_front();
             }
             self.shapes.push_back(Shaped {
-                device_bidi,
+                bidi_grid,
                 scale,
                 text: text.to_owned(),
                 size,
@@ -3956,8 +3979,11 @@ impl Scene {
             let contour = node
                 .continuous_panel()
                 .then(|| node.panel_edges(self.scale));
+            // A text box paints its decoration through the same panel path.
+            // The pixel center may lie outside even when its border covers
+            // part of the pixel. The ancestor clip still applies below.
             let fractional_panel = coverage::Quad::fractional_translation(inverse)
-                && matches!(node.visual, Visual::Panel(..));
+                && (matches!(node.visual, Visual::Panel(..)) || node.text_border());
             // A translation reuses local texels. Keep scaled contours at device resolution.
             let animated_panel = transformed
                 && self.motions.geometry(cmd.node).is_some()
@@ -5524,7 +5550,7 @@ impl Fonts {
                     };
                 }
                 (rows.first, view) = wraps.slice(&source, caret, overscan, |t| {
-                    self.styled_runs(
+                    self.cached_runs(
                         &node.typography,
                         t,
                         physical_size,
@@ -5533,6 +5559,7 @@ impl Fonts {
                         Some(avail),
                         &[],
                         scale,
+                        BidiGrid::Continuous,
                     )
                 });
             }
@@ -6046,6 +6073,88 @@ mod tests {
         assert!(Rc::ptr_eq(&native, &shape(&multi)));
         let label = fonts.styled_runs(&typography, text, 28., 400, &style, None, &[], 2.);
         assert!(Rc::ptr_eq(&native, &label));
+
+        let mixed = "ABC (אב 2)";
+        let label = fonts.styled_runs(&typography, mixed, 28., 400, &style, None, &[], 2.);
+        let mut field_shape =
+            |e: &Editor| fonts.field_runs(&typography, mixed, 28., 400, &style, None, e, 2.);
+        let native = field_shape(&Editor::new(mixed));
+        assert!(!Rc::ptr_eq(&native, &label));
+        assert!(Rc::ptr_eq(&native, &field_shape(&Editor::multiline(mixed))));
+        let mut web = Editor::new(mixed);
+        web.web_rows = Some((1, false, false));
+        let device = field_shape(&web);
+        assert!(!Rc::ptr_eq(&device, &native));
+        assert!(!Rc::ptr_eq(&device, &label));
+        assert!(Rc::ptr_eq(
+            &label,
+            &fonts.styled_runs(&typography, mixed, 28., 400, &style, None, &[], 2.)
+        ));
+    }
+
+    #[test]
+    fn anonymous_bidi_label_uses_the_same_fragment_grid_as_a_single_span() {
+        use super::{Fonts, Ink, Rc, Shaping, TextAlign, TextRun, TextStyle};
+        let mut fonts = Fonts::default();
+        for direction in [taffy::Direction::Ltr, taffy::Direction::Rtl] {
+            let shape = Some(Rc::new(Shaping {
+                direction: Some(direction),
+                ..Default::default()
+            }));
+            for text in [
+                "פריטי ארכיון (2025)",
+                "PDF (גרסה 3)",
+                "ملفات المشروع (PDF 12)",
+            ] {
+                let run = TextRun {
+                    text: text.into(),
+                    size: 12.,
+                    weight: 600,
+                    ink: Ink::Rgb(0),
+                    italic: false,
+                    underline: false,
+                };
+                for scale in [1., 1.25, 2.] {
+                    for align in [TextAlign::Left, TextAlign::Right, TextAlign::Center] {
+                        let style = TextStyle {
+                            wrap: true,
+                            align,
+                            families: vec!["Segoe UI".into()],
+                            ..Default::default()
+                        };
+                        for width in [None, Some(140. * scale), Some(67. * scale)] {
+                            let mut layout = |runs: &[TextRun]| {
+                                fonts.styled_runs(
+                                    &shape,
+                                    text,
+                                    12. * scale,
+                                    600,
+                                    &style,
+                                    width,
+                                    runs,
+                                    scale,
+                                )
+                            };
+                            let plain = layout(&[]);
+                            let rich = layout(std::slice::from_ref(&run));
+                            assert_eq!(plain.lines.len(), rich.lines.len());
+                            for (a, b) in plain.lines.iter().zip(&rich.lines) {
+                                assert_eq!(
+                                    a.line_w, b.line_w,
+                                    "{text} {direction:?} {scale} {width:?}"
+                                );
+                                assert!(
+                                    a.glyphs
+                                        .iter()
+                                        .map(|g| g.x)
+                                        .eq(b.glyphs.iter().map(|g| g.x))
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

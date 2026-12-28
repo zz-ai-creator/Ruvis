@@ -426,6 +426,31 @@ impl FontSystem {
         runs: &[super::TextRun],
         scale: f32,
     ) -> Buffer {
+        self.shape_content(
+            typography,
+            text,
+            size,
+            weight,
+            style,
+            width,
+            Some(runs),
+            scale,
+        )
+    }
+    // None denotes one anonymous directional span, without allocating a
+    // TextRun or overriding inherited ink and font properties.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_content(
+        &mut self,
+        typography: Option<&super::Shaping>,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+        runs: Option<&[super::TextRun]>,
+        scale: f32,
+    ) -> Buffer {
         let mut missing = std::collections::BTreeSet::new();
         let first = self.shape_stack(
             typography,
@@ -468,11 +493,13 @@ impl FontSystem {
         weight: u16,
         style: &TextStyle,
         width: Option<f32>,
-        runs: &[super::TextRun],
+        runs: Option<&[super::TextRun]>,
         scale: f32,
         extra: &[String],
         _missing: &mut std::collections::BTreeSet<char>,
     ) -> Buffer {
+        let anonymous = runs.is_none();
+        let runs = runs.unwrap_or_default();
         #[cfg(windows)]
         let weight = self.resolve_weight(style, weight, false);
         let spans = typography.map_or(&[][..], |t| t.spans.as_slice());
@@ -819,7 +846,7 @@ impl FontSystem {
                         // different embeddings, e.g. digits in RTL text.
                         let rtl = cluster.is_rtl();
                         let segment = (index, rtl, if rtl { range.end } else { range.start });
-                        if span.is_some() && previous != Some(segment) {
+                        if (anonymous || span.is_some()) && previous != Some(segment) {
                             let extra = adjustment(fragment, x, delta);
                             if let Some(rule) = out.underlines.last_mut()
                                 && rule.end == x
@@ -831,7 +858,7 @@ impl FontSystem {
                             gx += extra;
                             fragment = x;
                         }
-                        if span.is_some() {
+                        if anonymous || span.is_some() {
                             previous =
                                 Some((index, rtl, if rtl { range.start } else { range.end }));
                         }
