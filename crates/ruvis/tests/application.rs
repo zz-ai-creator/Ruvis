@@ -2276,6 +2276,150 @@ fn overlay_snaps_fractional_owner_once_and_respects_visible_edges() {
 }
 
 #[test]
+fn ordered_overlay_candidates_track_resize_and_report_the_unshifted_choice() {
+    use OverlayAlign::{Center, Max, Min};
+    use OverlayShift::{CrossAxis, Free, Tethered};
+    use OverlaySide::{Left, Right, Top};
+    assert!(CAPABILITIES.contains(&("overlay-candidates", 1)));
+    for scale in [1., 2.] {
+        let mut s = Scene::new((900. * scale) as u32, (360. * scale) as u32, scale).unwrap();
+        let mut style = at(252., 109., 128., 32.);
+        style.direction = taffy::Direction::Rtl;
+        let owner = s.append(s.root(), style, panel()).unwrap();
+        s.control(owner, "Anchor", Role::Button).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(owner));
+        let root = s
+            .anchored_overlay_with(
+                owner,
+                panel(),
+                OverlayOptions {
+                    width: Some(300.),
+                    height: Some(110.),
+                    placement: OverlayPlacement::LeftStart,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut order = vec![];
+        for side in [Right, Left] {
+            for align in [Min, Center, Max] {
+                order.push(OverlayCandidate { side, align });
+            }
+        }
+        order.push(OverlayCandidate {
+            side: Top,
+            align: Center,
+        });
+        assert_eq!(s.selected_overlay_candidate(owner), Err(Error::Invalid));
+        assert_eq!(
+            s.set_overlay_candidates(owner, &order, CrossAxis),
+            Err(Error::Invalid)
+        );
+        s.set_overlay_candidates(root, &order, CrossAxis).unwrap();
+        assert_eq!(s.selected_overlay_candidate(root).unwrap(), None);
+        let check = |s: &mut Scene, i: usize, x, y| {
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(root).unwrap(), Some([x, y, 300., 110.]));
+            assert_eq!(
+                s.selected_overlay_candidate(root).unwrap(),
+                Some((i, order[i]))
+            );
+            assert_eq!(s.focused(), Some(owner));
+        };
+        check(&mut s, 0, 380., 109.);
+        s.resize((590. * scale) as u32, (360. * scale) as u32, scale)
+            .unwrap();
+        check(&mut s, 6, 166., -1.);
+        s.set_overlay_candidates(root, &order, CrossAxis).unwrap();
+        assert_eq!(
+            s.selected_overlay_candidate(root).unwrap(),
+            Some((6, order[6]))
+        );
+        for policy in [Tethered, Free] {
+            s.set_overlay_candidates(root, &order, policy).unwrap();
+            assert_eq!(s.selected_overlay_candidate(root).unwrap(), None);
+            check(&mut s, 6, 166., 0.);
+        }
+        // Equal overflow preserves caller order when the choices are reversed.
+        s.set_overlay_point(root, Some([295., 40.])).unwrap();
+        for choices in [[order[0], order[3]], [order[3], order[0]]] {
+            s.set_overlay_candidates(root, &choices, Free).unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.selected_overlay_candidate(root).unwrap(),
+                Some((0, choices[0]))
+            );
+        }
+        s.set_overlay_point(root, None).unwrap();
+        s.set_overlay_candidates(root, &[], CrossAxis).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.selected_overlay_candidate(root).unwrap(), None);
+        assert_eq!(s.layout_bounds(root).unwrap(), Some([0., 109., 300., 110.]));
+        assert!(s.dismiss());
+        assert_eq!(s.selected_overlay_candidate(root), Err(Error::Stale));
+    }
+}
+
+#[test]
+fn candidate_hint_resolves_before_snap_and_handles_coincident_origins() {
+    use OverlayAlign::{Center, Min};
+    use OverlaySide::{Bottom, Left, Right};
+    let mut s = Scene::new(400, 240, 2.).unwrap();
+    let owner = s.append(s.root(), at(10., 10., 24., 14.), panel()).unwrap();
+    s.render().unwrap();
+    let h = s
+        .anchored_hint(
+            owner,
+            panel(),
+            HintOptions {
+                width: Some(80.),
+                height: Some(28.),
+                gap: 2.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let below = OverlayCandidate {
+        side: Bottom,
+        align: Center,
+    };
+    s.set_overlay_candidates(h, &[below], OverlayShift::CrossAxis)
+        .unwrap();
+    s.set_overlay_cross_offset(h, 3.).unwrap();
+    s.set_overlay_pixel_snap(h, true).unwrap();
+    s.set_overlay_point(h, Some([90.375, 40.375])).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap(), Some([53.5, 42.5, 80., 28.]));
+    assert_eq!(s.selected_overlay_candidate(h).unwrap(), Some((0, below)));
+    s.set_overlay_point(h, Some([40., 40.])).unwrap();
+    s.resize(160, 240, 2.).unwrap();
+    let left = OverlayCandidate {
+        side: Left,
+        align: Min,
+    };
+    let right = OverlayCandidate {
+        side: Right,
+        align: Min,
+    };
+    for choices in [[left, right], [right, left]] {
+        s.set_overlay_candidates(h, &choices, OverlayShift::Free)
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(h).unwrap(), Some([0., 43., 80., 28.]));
+        assert_eq!(
+            s.selected_overlay_candidate(h).unwrap(),
+            Some((0, choices[0]))
+        );
+    }
+    assert!(s.dismiss_hint());
+    assert_eq!(
+        s.set_overlay_candidates(h, &[below], OverlayShift::Free),
+        Err(Error::Stale)
+    );
+}
+
+#[test]
 fn overlay_physical_edges_ignore_local_direction_at_both_levels() {
     use OverlayPlacement::{BottomLeft, BottomRight, BottomStart, LeftStart, RightStart};
     assert!(CAPABILITIES.contains(&("overlay-physical-placement", 1)));

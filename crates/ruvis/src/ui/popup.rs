@@ -20,6 +20,141 @@ pub enum OverlayPlacement {
     BottomRight,
 }
 
+/// Physical edge of the anchor, independent of the local writing direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlaySide {
+    /// Above the anchor.
+    Top,
+    /// To the right.
+    Right,
+    /// Below the anchor.
+    Bottom,
+    /// To the left.
+    Left,
+}
+
+/// Alignment along an anchor edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayAlign {
+    /// Align left edges for a vertical placement, top edges for a horizontal one.
+    Min,
+    /// Center along the edge.
+    Center,
+    /// Align right or bottom edges.
+    Max,
+}
+
+/// One ordered alternative for an anchored overlay or hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayCandidate {
+    /// Preferred physical side.
+    pub side: OverlaySide,
+    /// Physical alignment on the perpendicular axis.
+    pub align: OverlayAlign,
+}
+
+/// Viewport adjustment after choosing an overlay candidate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayShift {
+    /// Slide parallel to the chosen edge only. Main-axis overflow is allowed.
+    #[default]
+    CrossAxis,
+    /// Also allow overlap, without detaching from the anchor on the main axis.
+    Tethered,
+    /// Clamp both coordinates to the viewport even if the anchor is outside it.
+    Free,
+}
+
+#[derive(Default)]
+struct Candidates {
+    order: Vec<OverlayCandidate>,
+    shift: OverlayShift,
+    selected: Option<usize>,
+}
+
+impl OverlaySide {
+    fn axis(self) -> usize {
+        usize::from(matches!(self, Self::Top | Self::Bottom))
+    }
+
+    fn before(self) -> bool {
+        matches!(self, Self::Top | Self::Left)
+    }
+}
+
+impl Candidates {
+    // Work entirely in unsnapped logical coordinates. Clamping a trial position
+    // would hide its overflow and change the winner when switching axes.
+    fn resolve(
+        &mut self,
+        anchor: [f32; 4],
+        size: [f32; 2],
+        viewport: [f32; 2],
+        gap: f32,
+        offset: f32,
+    ) -> Option<[f32; 2]> {
+        let mut best = None;
+        for (index, &OverlayCandidate { side, align }) in self.order.iter().enumerate() {
+            let axis = side.axis();
+            let cross = 1 - axis;
+            let span = anchor[cross + 2] - anchor[cross];
+            let mut pos = [0.; 2];
+            pos[axis] = if side.before() {
+                anchor[axis] - gap - size[axis]
+            } else {
+                anchor[axis + 2] + gap
+            };
+            pos[cross] = offset
+                + match align {
+                    OverlayAlign::Min => anchor[cross],
+                    OverlayAlign::Center => anchor[cross] + (span - size[cross]) * 0.5,
+                    OverlayAlign::Max => anchor[cross + 2] - size[cross],
+                };
+            let main = if side.before() {
+                -pos[axis]
+            } else {
+                pos[axis] + size[axis] - viewport[axis]
+            };
+            let low = -pos[cross];
+            let high = pos[cross] + size[cross] - viewport[cross];
+            // The primary cross edge is opposite the alignment edge. Reverse
+            // it when the anchor extends farther than the floating box.
+            let high_first = (align == OverlayAlign::Min) != (span > size[cross]);
+            let score = if main <= 0. && low <= 0. && high <= 0. {
+                (0, 0.)
+            } else if main <= 0. {
+                (1, if high_first { high } else { low })
+            } else {
+                (2, main + low.max(0.) + high.max(0.))
+            };
+            if best.is_none_or(|(previous, _, _)| score < previous) {
+                best = Some((score, index, pos));
+            }
+            if score.0 == 0 {
+                break;
+            }
+        }
+        let (_, index, mut pos) = best?;
+        self.selected = Some(index);
+        let side = self.order[index].side;
+        let axis = side.axis();
+        let cross = 1 - axis;
+        let clamp = |v: f32, i: usize| v.clamp(0., (viewport[i] - size[i]).max(0.));
+        pos[cross] = clamp(pos[cross], cross);
+        if self.shift != OverlayShift::CrossAxis {
+            let shifted = clamp(pos[axis], axis);
+            pos[axis] = if self.shift == OverlayShift::Tethered {
+                let min = anchor[axis] - size[axis] - if side.before() { gap } else { 0. };
+                let max = anchor[axis + 2] + if side.before() { 0. } else { gap };
+                shifted.clamp(min, max)
+            } else {
+                shifted
+            };
+        }
+        Some(pos)
+    }
+}
+
 /// Geometry and dismissal behavior for an anchored overlay.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OverlayOptions {
@@ -74,6 +209,7 @@ pub(super) struct Popup {
     pub(super) pixel_snap: bool,
     tab_anchor: bool,
     trap_focus: bool,
+    candidates: Candidates,
     cross_offset: f32,
     dismiss_tab: bool,
     independent: Option<OverlayOptions>,
@@ -189,6 +325,55 @@ impl Scene {
         }
         Ok(())
     }
+    /// Set the complete ordered list of physical placements for a modeless
+    /// independent overlay or hint. An empty list restores the single placement.
+    /// The first fit wins. Otherwise prefer main-axis fits by signed overflow
+    /// on their primary cross edge, then least total positive overflow. Ties
+    /// preserve input order. Shift and pixel snapping follow the selection.
+    pub fn set_overlay_candidates(
+        &mut self,
+        root: Handle,
+        candidates: &[OverlayCandidate],
+        shift: OverlayShift,
+    ) -> Result<(), Error> {
+        self.check(root)?;
+        let p = self
+            .popup
+            .iter_mut()
+            .chain(&mut self.hint)
+            .find(|p| p.root == root && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        let state = &mut p.candidates;
+        if state.order != candidates || state.shift != shift {
+            state.order.clear();
+            state.order.extend_from_slice(candidates);
+            state.shift = shift;
+            state.selected = None;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Zero-based index and physical placement from the last visible layout,
+    /// before shifting and snapping. Returns None without a candidate list or
+    /// before a changed list has participated in layout. Does not run layout.
+    pub fn selected_overlay_candidate(
+        &self,
+        root: Handle,
+    ) -> Result<Option<(usize, OverlayCandidate)>, Error> {
+        self.check(root)?;
+        let p = self
+            .popup
+            .iter()
+            .chain(&self.hint)
+            .find(|p| p.root == root && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        Ok(self.nodes[&root.1]
+            .draw
+            .and(p.candidates.selected)
+            .map(|index| (index, p.candidates.order[index])))
+    }
+
     /// Snap the final client origin of an independent modeless overlay or
     /// hint to the nearest physical pixel. Its layout size is unchanged.
     pub fn set_overlay_pixel_snap(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
@@ -533,6 +718,7 @@ impl Scene {
             pixel_snap: false,
             tab_anchor: false,
             trap_focus: false,
+            candidates: Candidates::default(),
             cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
@@ -569,6 +755,7 @@ impl Scene {
             pixel_snap: false,
             tab_anchor: false,
             trap_focus: false,
+            candidates: Candidates::default(),
             cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
@@ -645,6 +832,7 @@ impl Scene {
             pixel_snap: false,
             tab_anchor: false,
             trap_focus: false,
+            candidates: Candidates::default(),
             cross_offset: 0.,
             manual: false,
             dismiss_tab: true,
@@ -691,21 +879,22 @@ impl Scene {
         !self.in_hint(h) && self.in_scope(h)
     }
     pub(super) fn popup_position(
-        &self,
+        &mut self,
         key: NodeId,
         width: f32,
         height: f32,
     ) -> Option<(f32, f32)> {
+        let [w, h] = self.logical_size();
         let p = self
             .popup
-            .iter()
-            .chain(&self.hint)
+            .iter_mut()
+            .chain(&mut self.hint)
             .find(|p| p.root.1 == key)?;
+        p.candidates.selected = None;
         if p.viewport {
             return Some((0., 0.));
         }
         let [l, t, r, b] = self.nodes[&p.owner.1].draw?.clip.edges();
-        let [w, h] = self.logical_size();
         if let Some(options) = p.independent {
             let [l, t, r, b] = p.point.map_or_else(
                 || {
@@ -714,6 +903,7 @@ impl Scene {
                     // Snap once after placement. The painted box may already
                     // have lost a fractional edge on the logical pixel grid.
                     if (p.pixel_snap
+                        || !p.candidates.order.is_empty()
                         || options.placement == OverlayPlacement::TopStart
                         || p.cross_offset != 0.)
                         && !owner.transformed
@@ -728,6 +918,19 @@ impl Scene {
                 |[x, y]| [x, y, x, y],
             );
             let gap = options.gap;
+            let snap = |v: f32| {
+                if p.pixel_snap {
+                    (v * self.scale).round() / self.scale
+                } else {
+                    v
+                }
+            };
+            if let Some([x, y]) =
+                p.candidates
+                    .resolve([l, t, r, b], [width, height], [w, h], gap, p.cross_offset)
+            {
+                return Some((snap(x), snap(y)));
+            }
             let place = |a: f32, b: f32, size: f32, limit: f32, prefer_before: bool| {
                 let after = limit - b - gap;
                 let before = a - gap;
@@ -775,13 +978,6 @@ impl Scene {
                             options.placement == OverlayPlacement::TopStart,
                         ),
                     )
-                }
-            };
-            let snap = |v: f32| {
-                if p.pixel_snap {
-                    (v * self.scale).round() / self.scale
-                } else {
-                    v
                 }
             };
             return Some((snap(x), snap(y)));
@@ -1035,5 +1231,73 @@ impl Scene {
             }
         }
         self.dismiss_with(PopupCloseReason::Cancel);
+    }
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::{Candidates, OverlayAlign::*, OverlayCandidate, OverlayShift, OverlaySide::*};
+    use std::vec;
+
+    #[test]
+    fn candidate_scoring_uses_signed_cross_overflow_and_strict_anchor_comparison() {
+        let mut c = Candidates {
+            order: [Min, Center, Max]
+                .map(|align| OverlayCandidate { side: Right, align })
+                .to_vec(),
+            ..Default::default()
+        };
+        let mut resolve = |y: f32, h: f32| {
+            let xy = c.resolve([407., y, 535., y + h], [300., 110.], [900., 100.], 0., 0.);
+            assert_eq!(xy, Some([535., 0.]));
+            c.selected.unwrap()
+        };
+        assert_eq!(resolve(67., 32.), 1);
+        assert_eq!(resolve(180., 110.), 1);
+        assert_eq!(resolve(180., 111.), 0);
+    }
+
+    #[test]
+    fn candidate_ties_keep_input_order_and_tethering_preserves_contact() {
+        let mut c = Candidates {
+            order: vec![
+                OverlayCandidate {
+                    side: Left,
+                    align: Min,
+                },
+                OverlayCandidate {
+                    side: Top,
+                    align: Center,
+                },
+            ],
+            ..Default::default()
+        };
+        for (w, x, i, xy) in [
+            (683., 298.5, 1, [212.5, -1.]),
+            (684., 299., 0, [-1., 109.]),
+            (685., 299.5, 0, [-0.5, 109.]),
+            (686., 300., 0, [0., 109.]),
+        ] {
+            assert_eq!(
+                c.resolve([x, 109., x + 128., 141.], [300., 110.], [w, 360.], 0., 0.),
+                Some(xy)
+            );
+            assert_eq!(c.selected, Some(i));
+        }
+        c.order = vec![OverlayCandidate {
+            side: Right,
+            align: Min,
+        }];
+        for (shift, x) in [
+            (OverlayShift::CrossAxis, -7.),
+            (OverlayShift::Tethered, -7.),
+            (OverlayShift::Free, 0.),
+        ] {
+            c.shift = shift;
+            assert_eq!(
+                c.resolve([-135., 109., -7., 141.], [300., 110.], [100., 360.], 0., 0.),
+                Some([x, 109.])
+            );
+        }
     }
 }

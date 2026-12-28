@@ -40,7 +40,10 @@ pub use layers::*;
 mod foundation;
 pub use foundation::*;
 mod popup;
-pub use popup::{HintOptions, OverlayOptions, OverlayPlacement, PopupCloseReason};
+pub use popup::{
+    HintOptions, OverlayAlign, OverlayCandidate, OverlayOptions, OverlayPlacement, OverlayShift,
+    OverlaySide, PopupCloseReason,
+};
 #[cfg(feature = "authoring")]
 pub mod authoring;
 /// Immediate two-dimensional drawing on an owned pixel buffer.
