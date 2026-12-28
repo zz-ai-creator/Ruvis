@@ -4288,6 +4288,201 @@ fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
 
 #[cfg(windows)]
 #[test]
+fn animated_group_alpha_preserves_proven_text_before_composition() {
+    use MotionProperty as P;
+    use MotionValue as V;
+    for z in [1, 2] {
+        let mut s = Scene::new(240 * z, 180 * z, z as f32).unwrap();
+        let start = Instant::now();
+        s.set_clock_time(Some(start));
+        let owner = s.append(s.root(), at(8., 4., 24., 20.), panel(0)).unwrap();
+        s.render().unwrap();
+        let background = s.pixels().to_vec();
+        let root = s
+            .anchored_overlay(owner, 192., 128., 0., Visual::Empty, false, false)
+            .unwrap();
+        let white = Visual::Panel(Ink::Rgb(0xffffff), 4.);
+        let host = s
+            .append(root, at(0., 0., 192., 128.), white.clone())
+            .unwrap();
+        s.set_compositing_hint(host, true).unwrap();
+        s.set_compositor_opacity(host, true).unwrap();
+        s.set_box_shadows(
+            host,
+            &[Shadow {
+                blur: 8.,
+                color: Ink::Rgb(0),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut rows = Vec::new();
+        let mut labels = Vec::new();
+        for (y, h) in [(4., 32.), (40., 64.)] {
+            let row = s.append(host, at(4., y, 184., h), white.clone()).unwrap();
+            s.set_positioned_paint(row, true).unwrap();
+            rows.push(row);
+            let label = s
+                .append(
+                    row,
+                    at(8., 6., 96., 20.),
+                    Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_text_style(label, lcd_style()).unwrap();
+            labels.push(label);
+        }
+        s.render().unwrap();
+        let final_pixels = s.pixels().to_vec();
+        let stride = 240 * z as usize;
+        let boxes = labels
+            .iter()
+            .map(|&h| {
+                s.layout_bounds(h)
+                    .unwrap()
+                    .unwrap()
+                    .map(|v| (v * z as f32) as usize)
+            })
+            .collect::<Vec<_>>();
+        let track = |property, a, b| MotionTrack {
+            property,
+            frames: vec![
+                MotionKey {
+                    offset: 0.,
+                    value: a,
+                    easing: Easing::CubicBezier(0., 0., 0., 1.),
+                },
+                MotionKey {
+                    offset: 1.,
+                    value: b,
+                    easing: Easing::Linear,
+                },
+            ],
+        };
+        let shift = |y| {
+            V::Transform(vec![MotionTransform::Translate([
+                MotionLength::default(),
+                MotionLength::px(y),
+            ])])
+        };
+        s.play_motion(
+            host,
+            &[
+                track(P::Opacity, V::Scalar(0.), V::Scalar(1.)),
+                track(P::Transform, shift(10.), shift(0.)),
+            ],
+            MotionTiming {
+                duration: Duration::from_millis(400),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (ms, opacity) in [
+            (0, 0_f32),
+            (50, 0.5),
+            (100, 0.690551),
+            (200, 0.889882),
+            (300, 0.976445),
+            (400, 1.),
+        ] {
+            s.tick(start + Duration::from_millis(ms));
+            s.render().unwrap();
+            let alpha = (opacity * 255.).floor() as u32;
+            let dy = ((1. - opacity) * 10. * z as f32).round() as usize;
+            for &[x, y, w, h] in &boxes {
+                let mut lcd = false;
+                for j in y..y + h {
+                    for i in x..x + w {
+                        let index = j * stride + i;
+                        let dest = index + dy * stride;
+                        let fg = final_pixels[index];
+                        let bg = background[dest];
+                        lcd |= fg & 255 != (fg >> 16) & 255;
+                        for bit in [0, 8, 16] {
+                            let channel = |p: u32| (p >> bit) & 255;
+                            let expected = (channel(fg) * alpha + 127) / 255
+                                + (channel(bg) * (255 - alpha) + 127) / 255;
+                            assert_eq!(
+                                channel(s.pixels()[dest]),
+                                expected,
+                                "scale {z} time {ms} at {i} {j}"
+                            );
+                        }
+                    }
+                }
+                assert!(lcd);
+            }
+            if ms == 200 {
+                let check_gray = |s: &mut Scene| {
+                    s.render().unwrap();
+                    for &[x, y, w, h] in &boxes {
+                        let mut ink = false;
+                        for j in y + dy..y + dy + h {
+                            for &v in &s.pixels()[j * stride + x..j * stride + x + w] {
+                                ink |= v & 255 < 180;
+                                assert_eq!(v & 255, (v >> 16) & 255);
+                            }
+                        }
+                        assert!(ink);
+                    }
+                };
+                s.set_opacity(rows[1], 0.75).unwrap();
+                check_gray(&mut s);
+                s.set_opacity(rows[1], 1.).unwrap();
+                s.set_z_index(rows[0], 1).unwrap();
+                check_gray(&mut s);
+                s.set_z_index(rows[0], 0).unwrap();
+                s.set_radial_mask(
+                    host,
+                    Some(RadialMask {
+                        center: [1., 1.],
+                        offset: [0.; 2],
+                        radii: [2., 4.],
+                        alpha: [0., 1.],
+                    }),
+                )
+                .unwrap();
+                check_gray(&mut s);
+                s.set_radial_mask(host, None).unwrap();
+                s.apply(vec![Change::Layout(
+                    rows[1],
+                    Box::new(at(4., 40., 184., 32.)),
+                )])
+                .unwrap();
+                check_gray(&mut s);
+                s.apply(vec![Change::Layout(
+                    rows[1],
+                    Box::new(at(4., 40., 184., 64.)),
+                )])
+                .unwrap();
+                s.set_layer_style(
+                    host,
+                    Some(LayerStyle {
+                        filters: vec![Effect::GaussianBlur(0.)],
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
+                check_gray(&mut s);
+                s.set_layer_style(host, None).unwrap();
+                s.set_transform(
+                    root,
+                    Affine {
+                        degrees: 2.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                check_gray(&mut s);
+                s.set_transform(root, Affine::default()).unwrap();
+                s.render().unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn text_only_overlay_requires_growing_opaque_backings_in_paint_order() {
     for z in [1, 2] {
         let mut s = Scene::new(320 * z, 200 * z, z as f32).unwrap();

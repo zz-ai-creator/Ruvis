@@ -2462,14 +2462,17 @@ impl Scene {
                 while let Some(id) = key {
                     let part = &self.nodes[&id];
                     let handle = Handle(self.id, id);
-                    isolated |= part.opacity != 1.
-                        || part.radial_mask.is_some()
+                    isolated |= part.radial_mask.is_some()
                         || self.effects.contains_key(&handle)
                         || self.polygons.contains_key(&handle)
                         || part.world.sx != 1.
                         || part.world.sy != 1.
                         || part.world.kx != 0.
                         || part.world.ky != 0.;
+                    // Descendant opacity breaks the backing proof. The surface's
+                    // own animated alpha is applied after its children are painted.
+                    let content_isolated = isolated;
+                    isolated |= part.opacity != 1.;
                     if self.compositing_hints.contains(&Handle(self.id, id))
                         || promoted.contains(&Handle(self.id, id))
                     {
@@ -2579,7 +2582,7 @@ impl Scene {
                                         // Reject an off-edge run, interleaved viewports,
                                         // or a second opaque source inside the row.
                                         let rect = self.nodes[&bg].draw.map(|d| d.bounds);
-                                        chunk.unproven |= isolated
+                                        chunk.unproven |= content_isolated
                                             || n.has_editor()
                                             || chunk.suffix
                                             || rect.is_none()
@@ -2679,8 +2682,18 @@ impl Scene {
                 // the high-density threshold. Neither split changes paint order.
                 let split_around_text =
                     split && vector_row.is_some_and(|row| row.prefix.is_some() && row.suffix);
+                let panel = &self.nodes[&owner];
                 let translated = anchored.contains(&owner)
                     && !promoted.contains(&Handle(self.id, owner))
+                    // Only retain LCD through animated group opacity for
+                    // a translated surface with one uninterrupted text chunk.
+                    && (panel.opacity == 1.
+                        || (vector_row.is_none()
+                            && panel.opacity > 0.
+                            && panel.compositor_opacity
+                            && panel.transformed
+                            && panel.world.is_translate()
+                            && self.motions.sampled_opacity(Handle(self.id, owner)).is_some()))
                     && vector_row.is_none_or(|row| row.prefix.is_none() || split_around_text)
                     && vector_rows.next().is_none()
                     && stream.iter().all(|k| {
