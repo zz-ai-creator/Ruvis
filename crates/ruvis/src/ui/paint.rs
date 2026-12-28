@@ -2609,7 +2609,7 @@ impl Scene {
                     {
                         return None;
                     }
-                    let parent = self.layout.parent(stream[0])?;
+                    let mut parent = None;
                     let mut rows = Vec::with_capacity(stream.len());
                     let mut previous: Option<Rect> = None;
                     let mut pending = Vec::new();
@@ -2617,7 +2617,15 @@ impl Scene {
                         let chunk = &backings[key];
                         let row = &self.nodes[key];
                         let rect = row.draw?.bounds;
-                        if self.layout.parent(*key) != Some(parent)
+                        // A positioned backing and its vector viewport form
+                        // two paint layers inside a positioned wrapper. Plain
+                        // text siblings must still share a direct parent.
+                        let (container, boundary) = if translated && chunk.vector.is_some() {
+                            self.vector_backing_parent(*key, owner)?
+                        } else {
+                            (self.layout.parent(*key)?, false)
+                        };
+                        if *parent.get_or_insert(container) != container
                             || (chunk.complex && !translated)
                             || row.radial_mask.is_some()
                             || previous.is_some_and(|r| r.intersection(rect).is_some())
@@ -2656,7 +2664,7 @@ impl Scene {
                         let area = u64::from(r.abs_diff(l)) * u64::from(b.abs_diff(t));
                         rows.push(PositionedRow {
                             area,
-                            subsequence: layers >= 2,
+                            subsequence: boundary || layers >= 2,
                             leading: chunk.before_glyphs,
                             trailing: chunk.vector.is_some() && !chunk.before_glyphs,
                         });
@@ -3168,6 +3176,50 @@ impl Scene {
             }
         }
     }
+    // A translated surface can contain additional layout boxes between
+    // consecutive backings. Cross only a coextensive, unpainted box whose
+    // sole displayed child is the backing. Never cross a layer or clip.
+    #[cfg(windows)]
+    fn vector_backing_parent(&self, mut child: NodeId, owner: NodeId) -> Option<(NodeId, bool)> {
+        use taffy::TraversePartialTree;
+        let bounds = self.nodes.get(&child)?.layout_bounds;
+        let mut boundary = false;
+        loop {
+            let parent = self.layout.parent(child)?;
+            let n = self.nodes.get(&parent)?;
+            let handle = Handle(self.id, parent);
+            if parent == owner
+                || !matches!(n.visual, Visual::Empty)
+                || n.native
+                || n.has_editor()
+                || n.layout_bounds != bounds
+                || n.clip_ratio.is_some()
+                || n.outer_outline.is_some()
+                || !n.shadows().is_empty()
+                || n.z_index != 0
+                || n.opacity != 1.
+                || n.transformed
+                || n.visible_axes != [true; 2]
+                || n.clip_children
+                || n.radial_mask.is_some()
+                || self.polygons.contains_key(&handle)
+                || self.effects.contains_key(&handle)
+                || self.compositing_hints.contains(&handle)
+                || self.layout.child_ids(parent).any(|id| {
+                    id != child
+                        && !self
+                            .layout
+                            .style(id)
+                            .is_ok_and(|s| s.display == taffy::Display::None)
+                })
+            {
+                return Some((parent, boundary));
+            }
+            boundary |= n.positioned_paint;
+            child = parent;
+        }
+    }
+
     #[cfg(all(windows, feature = "text-input"))]
     fn can_defer_editor_lcd(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];

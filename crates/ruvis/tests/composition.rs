@@ -4098,12 +4098,24 @@ fn rounded_border_miters_composite_each_side_over_the_backing() {
 #[test]
 fn translated_surface_requires_opaque_coverage_across_all_text_chunks() {
     let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#).unwrap();
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wrapping {
+        Direct,
+        Plain,
+        Positioned,
+        EveryRow,
+    }
+    use Wrapping::*;
     for z in [1, 2] {
-        for (count, vector, opaque, expected) in [
-            (3, 0, true, true),
-            (3, 1, true, false),
-            (5, 0, true, false),
-            (3, 0, false, false),
+        for (count, vector, opaque, wrapping, expected) in [
+            (3, 0, true, Direct, true),
+            (3, 0, true, Positioned, true),
+            (3, 0, true, EveryRow, false),
+            (3, 1, true, Direct, false),
+            (3, 1, true, Plain, false),
+            (3, 1, true, Positioned, true),
+            (5, 0, true, Direct, false),
+            (3, 0, false, Direct, false),
         ] {
             let mut s = Scene::new(240 * z, 240 * z, z as f32).unwrap();
             let anchor = s
@@ -4130,19 +4142,27 @@ fn translated_surface_requires_opaque_coverage_across_all_text_chunks() {
             )
             .unwrap();
             let mut labels = Vec::new();
+            let mut wrapper = None;
             for i in 0..count {
                 let ink = if i == 1 && !opaque {
                     Ink::Rgba(0)
                 } else {
                     Ink::Rgb(0xffffff)
                 };
-                let row = s
-                    .append(
-                        host,
-                        at(4., 4. + i as f32 * 36., 172., 32.),
-                        Visual::Panel(ink, 4.),
-                    )
-                    .unwrap();
+                let pos = at(4., 4. + i as f32 * 36., 172., 32.);
+                let (parent, pos) = if wrapping == EveryRow || (wrapping != Direct && i == vector) {
+                    let frame = s.append(host, pos, Visual::Empty).unwrap();
+                    s.set_positioned_paint(frame, wrapping != Plain).unwrap();
+                    s.set_overflow_visible(frame, true, true).unwrap();
+                    let mut hidden = at(0., 0., 1., 1.);
+                    hidden.display = Display::None;
+                    let other = s.append(frame, hidden, panel(0)).unwrap();
+                    wrapper = Some((frame, other));
+                    (frame, at(0., 0., 172., 32.))
+                } else {
+                    (host, pos)
+                };
+                let row = s.append(parent, pos, Visual::Panel(ink, 4.)).unwrap();
                 s.set_positioned_paint(row, true).unwrap();
                 for (x, w, txt) in [(8., 86., "Sample"), (104., 32., "Alt")] {
                     if x > 8. && i != 1 {
@@ -4163,24 +4183,46 @@ fn translated_surface_requires_opaque_coverage_across_all_text_chunks() {
                         .unwrap();
                 }
             }
-            s.render().unwrap();
-            for h in labels {
-                let [x, y, w, height] = s
-                    .layout_bounds(h)
-                    .unwrap()
-                    .unwrap()
-                    .map(|p| p as usize * z as usize);
-                let color = s
-                    .pixels()
-                    .chunks_exact(240 * z as usize)
-                    .skip(y)
-                    .take(height)
-                    .flat_map(|row| &row[x..x + w])
-                    .any(|&v| v & 255 != (v >> 16) & 255);
-                // At low density other chunks can still qualify independently.
-                if z == 2 || expected {
-                    assert_eq!(color, expected, "{count} {vector} {opaque} {z} {x} {y}");
+            let check = |s: &mut Scene, expected: bool| {
+                s.render().unwrap();
+                for &h in &labels {
+                    let [x, y, w, height] = s
+                        .layout_bounds(h)
+                        .unwrap()
+                        .unwrap()
+                        .map(|p| p as usize * z as usize);
+                    let color = s
+                        .pixels()
+                        .chunks_exact(240 * z as usize)
+                        .skip(y)
+                        .take(height)
+                        .flat_map(|row| &row[x..x + w])
+                        .any(|&v| v & 255 != (v >> 16) & 255);
+                    // At low density other chunks can still qualify independently.
+                    if z == 2 || expected {
+                        assert_eq!(
+                            color, expected,
+                            "{count} {vector} {opaque} {wrapping:?} {z} {x} {y}"
+                        );
+                    }
                 }
+            };
+            check(&mut s, expected);
+            if let Some((frame, other)) = wrapper
+                && expected
+                && z == 2
+            {
+                s.set_overflow_visible(frame, false, false).unwrap();
+                check(&mut s, false);
+                s.set_overflow_visible(frame, true, true).unwrap();
+                check(&mut s, true);
+                s.set_z_index(frame, 1).unwrap();
+                check(&mut s, false);
+                s.set_z_index(frame, 0).unwrap();
+                check(&mut s, true);
+                s.apply(vec![Change::Layout(other, Box::new(at(0., 0., 1., 1.)))])
+                    .unwrap();
+                check(&mut s, false);
             }
         }
     }
