@@ -125,21 +125,36 @@ impl Scene {
 
 // Two one-pixel diagonal strokes with a light bevel. Work in physical
 // pixel centers relative to the padding corner, before layer composition.
-pub(super) fn paint_grip(layer: &mut Pixmap, scale: f32, border: taffy::Rect<f32>) {
+pub(super) fn paint_grip(layer: &mut Pixmap, scale: f32, border: taffy::Rect<f32>, web: bool) {
     let w = layer.width() as usize;
     let right = w.saturating_sub((border.right * scale).round() as usize);
     let bottom = (layer.height() as usize).saturating_sub((border.bottom * scale).round() as usize);
-    let reach = (10. * scale).ceil() as usize;
+    // Construct butt-ended diagonals from independently snapped device dimensions.
+    let (spacing, lengths, stroke, unit, reach) = if web {
+        let spacing = (2. * scale).round();
+        let length = (7. * scale).round().max(1.);
+        let stroke = scale.ceil();
+        (
+            spacing,
+            [length, (length * 0.5).floor().max(1.)],
+            stroke,
+            1.,
+            (spacing + length + stroke) as usize,
+        )
+    } else {
+        (2., [3., 7.], 1., scale, (10. * scale).ceil() as usize)
+    };
     for y in 0..bottom.min(reach) {
         for x in 0..right.min(reach) {
-            let sum = (x + y + 1) as f32 / scale;
-            let span = (x as f32 - y as f32) / scale;
+            let sum = (x + y + 1) as f32 / unit;
+            let span = (x as f32 - y as f32) / unit;
             let pixel = &mut layer.pixels_mut()[(bottom - 1 - y) * w + right - 1 - x];
-            for center in [7., 11.] {
-                for (offset, ink) in [(0., 0), (-1., 153)] {
-                    if (sum - center - offset).abs() > std::f32::consts::FRAC_1_SQRT_2
-                        || span > center + offset - 4.
-                        || span <= -(center + offset - 4.)
+            for len in lengths {
+                let center = 2. * spacing + len;
+                for (offset, ink) in [(0., 0), (-stroke, 153)] {
+                    if (sum - center - offset).abs() > stroke * std::f32::consts::FRAC_1_SQRT_2
+                        || span > len + offset
+                        || span <= -(len + offset)
                     {
                         continue;
                     }
@@ -184,6 +199,23 @@ mod tests {
         scene.text_area(h, "Notes", "").unwrap();
         scene.render().unwrap();
         (scene, h, style)
+    }
+
+    #[test]
+    fn web_grip_uses_physical_endpoints_and_respects_border() {
+        for (scale, count) in [(1., 10), (1.25, 39), (1.5, 48), (1.75, 54), (2., 63)] {
+            let mut layer = Pixmap::new(40, 40).unwrap();
+            layer.fill(tiny_skia::Color::WHITE);
+            paint_grip(&mut layer, scale, taffy::Rect::length(1. / scale), true);
+            let ink = layer
+                .pixels()
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.red() != 255)
+                .collect::<Vec<_>>();
+            assert_eq!(ink.len(), count, "{scale}");
+            assert!(ink.iter().all(|(i, _)| i % 40 < 39 && i / 40 < 39));
+        }
     }
 
     #[test]

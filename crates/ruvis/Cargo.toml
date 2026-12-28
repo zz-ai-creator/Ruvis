@@ -100,6 +100,7 @@ scroll-navigation = 1
 scroll-width = 1
 client-size = 1
 input-columns = 1
+editor-metrics = 1
 reparent = 1
 empty-text-collapse = 1
 inline-prefix = 1

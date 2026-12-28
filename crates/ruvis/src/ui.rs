@@ -1139,7 +1139,10 @@ impl Scene {
         if scale != self.scale {
             for (&_id, n) in &mut self.nodes {
                 #[cfg(feature = "text-input")]
-                if n.editor.as_ref().is_some_and(|e| e.columns.is_some()) {
+                if n.editor
+                    .as_ref()
+                    .is_some_and(|e| e.columns.is_some() || e.web_rows.is_some())
+                {
                     self.layout.mark_dirty(_id).unwrap();
                 }
                 n.clear_layer();
@@ -2010,6 +2013,12 @@ impl Scene {
         let rotated_panel = (affine.degrees != 0. || p.is_some_and(|parent| parent.world.ky != 0.))
             && matches!(self.nodes[&key].visual, Visual::Panel(..));
         let continuous = self.nodes[&key].continuous_panel();
+        #[cfg(feature = "text-input")]
+        let web_snap = !transformed
+            && self.nodes[&key]
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.web_rows.is_some());
         let edges = |start: f32, size: f32, origin: f32| {
             if continuous {
                 return (
@@ -2028,6 +2037,13 @@ impl Scene {
             // Pictures and gradient fields use the snapped local viewport before the world transform.
             // Outward rounding here would rescale its source when only the origin moves.
             if snap_viewport && key != self.root && size >= 1. {
+                // A CSS editor already has physical font advances. Do not round
+                // its coordinates to a second, logical grid before painting.
+                #[cfg(feature = "text-input")]
+                if web_snap {
+                    let snap = |v: f32| (v * s + 0.5).floor() as i32;
+                    return (snap(start), snap(end));
+                }
                 let snap = |v: f32| (((v - origin + 0.5).floor() + origin) * s).round() as i32;
                 let pair = (snap(start), snap(end));
                 if pair.0 < pair.1 {
@@ -2128,7 +2144,7 @@ impl Scene {
         if let Some(e) = &mut n.editor {
             let pad = l.padding;
             let border = l.border;
-            let insets = [
+            let mut insets = [
                 pad.left + border.left,
                 pad.top + border.top,
                 pad.right + border.right,
@@ -2155,7 +2171,14 @@ impl Scene {
                 });
             // Keep the fractional content edges relative to the snapped layer.
             // A layout change can move glyphs without moving the raster box.
-            let phase = if !e.multi && e.layout_padding && !transformed && l.size.width >= 1. {
+            let phase = if web_snap && e.layout_padding {
+                // Preserve the unsnapped content origin inside the device-pixel
+                // viewport. Round the final glyph baseline only once.
+                let residual = |v: f32| (v * s - (v * s + 0.5).floor()) / s;
+                insets[1] += residual(y);
+                insets[3] -= residual(y + l.size.height);
+                [residual(x), residual(x + l.size.width)]
+            } else if !e.multi && e.layout_padding && !transformed && l.size.width >= 1. {
                 let offset = |v: f32| (v * 64.).floor() / 64. - (v + 0.5).floor();
                 [offset(x), offset(x + l.size.width)]
             } else {
@@ -2731,20 +2754,16 @@ impl Scene {
                                         }
                                         #[cfg(feature = "text-input")]
                                         if let Some(e) = n.editor.as_ref()
-                                            && let Some(columns) = e.columns
+                                            && (e.columns.is_some() || e.web_rows.is_some())
+                                            && let Some(paint::EditorMetrics {width, line, ..}) = self.fonts.editor_measure(n, self.scale)
                                         {
-                                            let (size, weight) = e.font();
-                                            let width = known.width.or_else(|| {
-                                                self.fonts.input_width(n, columns, size, weight, self.scale)
-                                            });
-                                            if let Some(width) = width {
-                                                return Size {
-                                                    width,
-                                                    height: known.height.unwrap_or_else(|| {
-                                                        self.fonts.measure(&n.visual).height
-                                                    }),
-                                                };
-                                            }
+                                            return Size {
+                                                width: known.width.unwrap_or(if e.columns.is_some() { width } else { 0. }),
+                                                height: known.height.unwrap_or_else(|| e.web_rows.map_or_else(
+                                                    || self.fonts.measure(&n.visual).height,
+                                                    |(rows, ..)| f32::from(rows) * line,
+                                                )),
+                                            };
                                         }
                                         if let Visual::Text(text, size, weight, _) = &n.visual
                                             && (n.prefix.is_some()

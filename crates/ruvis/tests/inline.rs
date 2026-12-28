@@ -1237,3 +1237,57 @@ fn input_columns_refresh_after_scale_change() {
         assert!((s.layout_bounds(h).unwrap().unwrap()[2] - width).abs() < 0.001);
     }
 }
+
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn web_area_measures_device_rows_columns_gutter_and_relayout() {
+    let mut s = Scene::new(480, 240, 1.).unwrap();
+    let parent = s
+        .append(s.root(), fixed(400., 100.), Visual::Empty)
+        .unwrap();
+    let mut style = fixed(0., 0.);
+    style.size = Size {
+        width: auto(),
+        height: auto(),
+    };
+    style.align_self = Some(AlignSelf::START);
+    let h = s.append(parent, style.clone(), Visual::Empty).unwrap();
+    s.text_area(h, "Notes", "Alpha\nBeta").unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            families: vec!["NSimSun".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_editor_font(h, 853. / 64., 400).unwrap();
+    assert!(s.set_editor_metrics(h, Some(0), 1, true, true).is_err());
+    assert!(s.set_editor_metrics(h, Some(12), 0, true, true).is_err());
+    s.set_editor_metrics(h, Some(12), 3, true, true).unwrap();
+    for (scale, width, height) in [
+        (1., 99., 45.),
+        (1.25, 127., 54.),
+        (1.5, 143., 69.),
+        (1.75, 170., 78.),
+        (2., 190., 93.),
+        (1., 99., 45.),
+    ] {
+        s.resize((480. * scale) as u32, (240. * scale) as u32, scale)
+            .unwrap();
+        s.render().unwrap();
+        let b = s.layout_bounds(h).unwrap().unwrap();
+        assert!((b[2] * scale - width).abs() < 0.001, "{scale}: {b:?}");
+        assert!((b[3] * scale - height).abs() < 0.001, "{scale}: {b:?}");
+    }
+    s.set_editor_metrics(h, Some(12), 2, false, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2..], [84., 30.]);
+    style.size = Size {
+        width: length(64.),
+        height: length(22.),
+    };
+    s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2..], [64., 22.]);
+}

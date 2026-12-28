@@ -1231,16 +1231,19 @@ pub(super) struct Fonts {
     pub(super) system: Option<FontSystem>,
     pub(super) cache: GlyphCache,
 }
+#[cfg(feature = "text-input")]
+pub(super) struct EditorMetrics {
+    pub width: f32,
+    pub line: f32,
+    physical_size: f32,
+}
+
 impl Fonts {
     #[cfg(feature = "text-input")]
-    pub(super) fn input_width(
-        &mut self,
-        n: &Node,
-        columns: u16,
-        size: f32,
-        weight: u16,
-        dpr: f32,
-    ) -> Option<f32> {
+    pub(super) fn editor_measure(&mut self, n: &Node, dpr: f32) -> Option<EditorMetrics> {
+        let e = n.editor.as_ref()?;
+        let (size, weight) = e.font();
+        let columns = e.columns.unwrap_or(1);
         // Resolve exactly the face used by the editor, including family fallback.
         let sample = self.styled_runs(
             &n.typography,
@@ -1267,10 +1270,57 @@ impl Fonts {
             .glyph_metrics(&face.coords)
             .advance_width(glyph.glyph_id)
             * scale;
+        // Blink rounds ascent, descent and line gap separately at the target DPI.
+        let line = if let Some(height) = n.text_style.line_height {
+            height
+        } else if let Some(hhea) = font
+            .table(u32::from_be_bytes(*b"hhea"))
+            .filter(|t| t.len() >= 10)
+        {
+            let metric =
+                |i: usize| (f32::from(i16::from_be_bytes([hhea[i], hhea[i + 1]])) * scale).round();
+            ((metric(4) - metric(6) + metric(8)) / dpr).max(1.)
+        } else {
+            size
+        };
+        // A monochrome strike supplies integer advances at its actual ppem.
+        // The bounding box and line metrics still use the requested size.
+        let bitmap = e.web_rows.is_some() && face.monochrome(size * dpr);
+        let physical_size = if bitmap {
+            (size * dpr).round()
+        } else {
+            size * dpr
+        };
+        let advance = if bitmap {
+            (font
+                .glyph_metrics(&face.coords)
+                .advance_width(glyph.glyph_id)
+                * physical_size
+                / f32::from(units))
+            .round()
+        } else {
+            advance
+        };
+        if e.multi {
+            let gutter = if e.web_rows.is_some_and(|v| v.1) {
+                (15. * dpr).round()
+            } else {
+                0.
+            };
+            return Some(EditorMetrics {
+                width: ((f32::from(columns) * advance.max(advance.round())).ceil() + gutter) / dpr,
+                line,
+                physical_size,
+            });
+        }
         // A single wide glyph supplies the final column, using the font bbox.
         let widest = (f32::from(word(40)?) - f32::from(word(36)?)) * scale;
         let prefix = (f32::from(columns - 1) * advance.max(advance.round())).ceil();
-        Some((prefix + widest.round()) / dpr)
+        Some(EditorMetrics {
+            width: (prefix + widest.round()) / dpr,
+            line,
+            physical_size,
+        })
     }
 
     #[cfg(test)]
@@ -3137,7 +3187,8 @@ impl Scene {
                     None,
                 );
                 if n.editor.as_ref().unwrap().resize != ResizeMode::None {
-                    resize::paint_grip(n.layer.as_mut().unwrap(), self.scale, border);
+                    let web = n.editor.as_ref().unwrap().web_rows.is_some();
+                    resize::paint_grip(n.layer.as_mut().unwrap(), self.scale, border, web);
                 }
             }
             if self.fonts.cache.image_cache.len() > 1024
@@ -4058,10 +4109,27 @@ impl Scene {
                 } else {
                     radii
                 };
-                let bevel = !transformed
-                    && (n.has_editor() || n.indicator.is_some())
-                    && radii == [self.scale; 4]
-                    && widths == [self.scale; 4];
+                #[cfg(feature = "text-input")]
+                let native_frame = n
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.web_rows.is_some_and(|v| v.2))
+                    && !transformed
+                    && !patterned
+                    && image.is_none()
+                    && n.gradient.is_none()
+                    && n.border_colors.is_none()
+                    && n.inset_shadows.is_empty()
+                    && stroke > 0.
+                    && widths == [stroke; 4]
+                    && n.decoration.border.is_some();
+                #[cfg(not(feature = "text-input"))]
+                let native_frame = false;
+                let bevel = native_frame
+                    || !transformed
+                        && (n.has_editor() || n.indicator.is_some())
+                        && radii == [self.scale; 4]
+                        && widths == [self.scale; 4];
                 // Tangent quarters sharing a center form one semicircle.
                 // A chord mesh introduces a kink where the two halves meet.
                 let [tl, tr, br, bl] = radii;
@@ -4492,6 +4560,21 @@ impl Scene {
                         }
                         let d = distance(local, radii, p.x, p.y);
                         let dst = &mut self.pixels[y as usize * stride + x as usize];
+                        if native_frame {
+                            // The unstyled text field has a hard-edged rounded
+                            // centerline, inset by half the snapped stroke.
+                            let radius = (2. * self.scale).floor().max(1.) + stroke * 0.5;
+                            let d = distance(local, [radius; 4], p.x, p.y);
+                            if d <= 0. {
+                                let color = if d > -stroke {
+                                    n.decoration.border.unwrap()
+                                } else {
+                                    ink
+                                };
+                                blend(dst, color, self.accent, 1.);
+                            }
+                            continue;
+                        }
                         let cover = if disk_clip && d.abs() < 1. {
                             let radius = radii[0];
                             let dx = p.x - x0 as f32 - radius;
@@ -5202,6 +5285,11 @@ impl Fonts {
             let p = node.layer.as_ref().unwrap();
             [p.width(), p.height()]
         };
+        let web = if node.editor.as_ref().is_some_and(|e| e.web_rows.is_some()) {
+            self.editor_measure(node, scale)
+        } else {
+            None
+        };
         let mut layer = node.layer.as_mut().filter(|_| !direct);
         let e = node.editor.as_mut().unwrap();
         let style = &node.text_style;
@@ -5211,7 +5299,9 @@ impl Fonts {
         let bottom = height as f32 - pb;
         let avail = (right - pl).max(1.);
         let (size, weight) = e.font();
-        let line = style.line_height.unwrap_or_else(|| {
+        let physical_size = web.as_ref().map_or(size * scale, |m| m.physical_size);
+        let web_line = web.map(|m| m.line);
+        let line = style.line_height.or(web_line).unwrap_or_else(|| {
             self.styled_runs(&node.typography, " ", size, weight, style, None, &[], 1.)
                 .layout_runs()
                 .next()
@@ -5257,7 +5347,7 @@ impl Fonts {
                     self.styled_runs(
                         &node.typography,
                         t,
-                        size * scale,
+                        physical_size,
                         weight,
                         &field_style,
                         Some(avail),
@@ -5287,7 +5377,7 @@ impl Fonts {
             self.styled_runs(
                 &node.typography,
                 t,
-                size * scale,
+                physical_size,
                 weight,
                 &field_style,
                 e.multi.then_some(avail),
@@ -5462,7 +5552,7 @@ impl Fonts {
             let hint = self.styled_runs(
                 &node.typography,
                 hint,
-                size * scale,
+                physical_size,
                 weight,
                 &field_style,
                 e.multi.then_some(avail),
@@ -5484,7 +5574,26 @@ impl Fonts {
         };
         // Normal line-height and stretched fields center the line box first.
         // Split odd leading toward the line bottom before snapping the baseline.
-        let baseline_shift = if e.multi {
+        let baseline_shift = if web_line.is_some() {
+            buf.lines
+                .first()
+                .zip(aligned_runs(&buf, scale).next())
+                .map_or(0., |(metrics, run)| {
+                    // Glyph advances may come from a bitmap strike, but the
+                    // CSS baseline uses the requested physical em.
+                    let ratio = size * scale / physical_size;
+                    let ascent = (metrics.max_ascent * ratio).round();
+                    let descent = (metrics.max_descent * ratio).round();
+                    let leading = ((line - ascent - descent) * 0.5).floor();
+                    let y = if e.multi {
+                        top
+                    } else {
+                        (pt + bottom - line) * 0.5
+                    };
+                    let baseline = ((y + ascent + leading) * 64.).round() / 64.;
+                    baseline.round() - top - run.line_y
+                })
+        } else if e.multi {
             0.
         } else {
             buf.lines
@@ -5587,6 +5696,14 @@ impl Fonts {
             node.lcd_layer = None;
         }
         #[cfg(windows)]
+        let horizontal_clip = if e.multi && e.web_rows.is_some() {
+            // A textarea clips horizontal glyph overhang at the padding box.
+            // Retain the content origin, wrap width and vertical scroll clip.
+            [_border.left * scale, width as f32 - _border.right * scale]
+        } else {
+            [pl - e.phase[0] * scale, right - e.phase[1] * scale]
+        };
+        #[cfg(windows)]
         let lcd = if !direct
             && let Some((bg, radius)) = panel
             && (e.subpixel || e.is_password())
@@ -5598,9 +5715,9 @@ impl Fonts {
             && (ink.is_none_or(|v| alpha(v) == 255) || empty)
             && let Some(clip) = Rect::new(
                 // Clip at snapped padding edges, independent of glyph phase.
-                (pl - e.phase[0] * scale).round() as i32,
+                horizontal_clip[0].round() as i32,
                 pt.round() as i32,
-                (right - e.phase[1] * scale).round() as i32,
+                horizontal_clip[1].round() as i32,
                 bottom.round() as i32,
             ) {
             let [l, t, r, b] = clip.edges();

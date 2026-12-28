@@ -194,6 +194,7 @@ pub struct Editor {
     pub(super) ink: Option<Ink>,
     font: Option<(f32, u16)>,
     pub(super) columns: Option<u16>,
+    pub(super) web_rows: Option<(u16, bool, bool)>,
     pub(super) placeholder: Option<(String, Ink)>,
     read_only: bool,
     no_selection: bool,
@@ -933,7 +934,10 @@ impl Scene {
     fn mount_editor(&mut self, h: Handle, label: &str, editor: Editor) -> Result<(), Error> {
         self.control(h, label, Role::TextInput)?;
         self.wake_branch(h.1);
-        if self.editor(h).is_some_and(|e| e.columns.is_some()) {
+        if self
+            .editor(h)
+            .is_some_and(|e| e.columns.is_some() || e.web_rows.is_some())
+        {
             self.invalidate_style(h);
             self.layout.mark_dirty(h.1).unwrap();
         }
@@ -1041,6 +1045,36 @@ impl Scene {
         }
         Ok(())
     }
+    /// Opt in to device-pixel CSS line and column measurements.
+    /// Rows and columns describe the content box. An auto scrollbar gutter
+    /// is reserved only for multiline fields with scrolling enabled.
+    pub fn set_editor_metrics(
+        &mut self,
+        h: Handle,
+        columns: Option<u16>,
+        rows: u16,
+        gutter: bool,
+        native_frame: bool,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        let e = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .editor
+            .as_mut()
+            .ok_or(Error::Invalid)?;
+        if columns == Some(0) || rows == 0 || (!e.multi && (rows != 1 || gutter)) {
+            return Err(Error::Invalid);
+        }
+        if e.columns != columns || e.web_rows != Some((rows, gutter, native_frame)) {
+            e.columns = columns;
+            e.web_rows = Some((rows, gutter, native_frame));
+            self.invalidate_style(h);
+            self.layout.mark_dirty(h.1).unwrap();
+        }
+        Ok(())
+    }
     /// Supply the intrinsic column count of a single-line editor. This is a
     /// content measurement, not a definite width. None restores normal sizing.
     pub fn set_input_columns(&mut self, h: Handle, columns: Option<u16>) -> Result<(), Error> {
@@ -1055,7 +1089,8 @@ impl Scene {
         if columns == Some(0) || (columns.is_some() && e.multi) {
             return Err(Error::Invalid);
         }
-        if e.columns != columns {
+        if e.columns != columns || e.web_rows.is_some() {
+            e.web_rows = None;
             e.columns = columns;
             self.invalidate_style(h);
             self.layout.mark_dirty(h.1).unwrap();
@@ -1078,7 +1113,7 @@ impl Scene {
         if e.font() != (size, weight) {
             e.font = Some((size, weight));
             e.stops.clear();
-            if e.columns.is_some() {
+            if e.columns.is_some() || e.web_rows.is_some() {
                 self.invalidate_style(h);
                 self.layout.mark_dirty(h.1).unwrap();
             }
