@@ -2170,6 +2170,131 @@ fn intrinsic_overlay_repositions_without_replacing_focus() {
 }
 
 #[test]
+fn overlay_physical_edges_ignore_local_direction_at_both_levels() {
+    use OverlayPlacement::{BottomLeft, BottomRight, BottomStart, LeftStart, RightStart};
+    assert!(CAPABILITIES.contains(&("overlay-physical-placement", 1)));
+    for scale in [1., 2.] {
+        for local in [taffy::Direction::Ltr, taffy::Direction::Rtl] {
+            for (below, side, x, child_x) in [
+                (BottomLeft, RightStart, 402., 535.),
+                (BottomRight, LeftStart, 360., 227.),
+            ] {
+                let mut s =
+                    Scene::new((900. * scale) as u32, (360. * scale) as u32, scale).unwrap();
+                let mut anchor = at(402., 72., 96., 32.);
+                anchor.direction = local;
+                let owner = s.append(s.root(), anchor, panel()).unwrap();
+                s.control(owner, "Anchor", Role::Button).unwrap();
+                s.render().unwrap();
+                s.dispatch(Input::Focus(owner));
+                let root = s
+                    .anchored_overlay_with(
+                        owner,
+                        panel(),
+                        OverlayOptions {
+                            width: Some(138.),
+                            height: Some(110.),
+                            placement: below,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                let mut inside = at(5., 5., 128., 32.);
+                inside.direction = local;
+                let item = s.append(root, inside, panel()).unwrap();
+                s.control(item, "Child", Role::Button).unwrap();
+                s.render().unwrap();
+                assert_eq!(s.layout_bounds(root).unwrap(), Some([x, 104., 138., 110.]));
+                assert_eq!(
+                    s.layout_bounds(item).unwrap(),
+                    Some([x + 5., 109., 128., 32.])
+                );
+                s.dispatch(Input::Focus(item));
+                let nested = s
+                    .anchored_overlay_with(
+                        item,
+                        panel(),
+                        OverlayOptions {
+                            width: Some(138.),
+                            height: Some(76.),
+                            placement: side,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                s.render().unwrap();
+                assert_eq!(
+                    s.layout_bounds(nested).unwrap(),
+                    Some([child_x, 109., 138., 76.])
+                );
+                s.set_overlay_placement(root, BottomStart).unwrap();
+                s.render().unwrap();
+                let logical_x = if local == taffy::Direction::Rtl {
+                    360.
+                } else {
+                    402.
+                };
+                assert_eq!(
+                    s.layout_bounds(root).unwrap(),
+                    Some([logical_x, 104., 138., 110.])
+                );
+                assert_eq!(
+                    s.layout_bounds(nested).unwrap(),
+                    Some([child_x + logical_x - x, 109., 138., 76.])
+                );
+                assert_eq!(s.focused(), Some(item));
+                assert!(s.dismiss());
+                assert_eq!(s.focused(), Some(item));
+                assert!(s.dismiss());
+                assert_eq!(s.focused(), Some(owner));
+            }
+        }
+    }
+}
+
+#[test]
+fn overlay_physical_placements_share_collision_offset_and_snap() {
+    use OverlayPlacement::{BottomLeft, BottomRight, LeftStart};
+    let mut s = Scene::new(250, 150, 1.25).unwrap();
+    let owner = s.append(s.root(), at(4., 96., 28., 20.), panel()).unwrap();
+    s.control(owner, "Anchor", Role::Button).unwrap();
+    s.render().unwrap();
+    let p = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(80.),
+                height: Some(32.),
+                gap: 4.,
+                placement: LeftStart,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(p).unwrap(), Some([36., 88., 80., 32.]));
+    s.set_overlay_point(p, Some([192., 112.])).unwrap();
+    s.set_overlay_cross_offset(p, 1.25).unwrap();
+    for (placement, x, y) in [
+        (LeftStart, 108., 88.),
+        (BottomLeft, 120., 76.),
+        (BottomRight, 113.25, 76.),
+    ] {
+        s.set_overlay_placement(p, placement).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(p).unwrap(), Some([x, y, 80., 32.]));
+    }
+    s.set_overlay_pixel_snap(p, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(p).unwrap(), Some([113.6, 76., 80., 32.]));
+    s.set_overlay_placement(p, LeftStart).unwrap();
+    s.set_overlay_point(p, Some([100., 40.])).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.layout_bounds(p).unwrap(), Some([16., 41.6, 80., 32.]));
+}
+
+#[test]
 fn overlay_preference_flips_and_clamps_intrinsic_axes() {
     let mut s = Scene::new(200, 120, 1.).unwrap();
     let owner = s.append(s.root(), at(160., 4., 32., 20.), panel()).unwrap();

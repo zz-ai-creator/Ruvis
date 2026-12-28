@@ -12,6 +12,12 @@ pub enum OverlayPlacement {
     BottomStart,
     /// To the right of the anchor, aligned to its top.
     RightStart,
+    /// To the left of the anchor, aligned to its top.
+    LeftStart,
+    /// Below the anchor, aligned to its physical left edge regardless of text direction.
+    BottomLeft,
+    /// Below the anchor, aligned to its physical right edge regardless of text direction.
+    BottomRight,
 }
 
 /// Geometry and dismissal behavior for an anchored overlay.
@@ -731,18 +737,32 @@ impl Scene {
             };
             let max_x = (w - width).max(0.);
             let (x, y) = match options.placement {
-                OverlayPlacement::RightStart => (
-                    place(l, r, width, w, false),
+                OverlayPlacement::RightStart | OverlayPlacement::LeftStart => (
+                    place(
+                        l,
+                        r,
+                        width,
+                        w,
+                        options.placement == OverlayPlacement::LeftStart,
+                    ),
                     (t + p.cross_offset).clamp(0., (h - height).max(0.)),
                 ),
                 OverlayPlacement::TopCenter => (
                     ((l + r - width) * 0.5 + p.cross_offset).clamp(0., max_x),
                     place(t, b, height, h, true),
                 ),
-                OverlayPlacement::TopStart | OverlayPlacement::BottomStart => {
-                    let rtl = self.layout.style(p.owner.1).ok()?.direction.is_rtl();
+                OverlayPlacement::TopStart
+                | OverlayPlacement::BottomStart
+                | OverlayPlacement::BottomLeft
+                | OverlayPlacement::BottomRight => {
+                    let align_right = match options.placement {
+                        OverlayPlacement::BottomLeft => false,
+                        OverlayPlacement::BottomRight => true,
+                        _ => self.layout.style(p.owner.1).ok()?.direction.is_rtl(),
+                    };
                     (
-                        ((if rtl { r - width } else { l }) + p.cross_offset).clamp(0., max_x),
+                        ((if align_right { r - width } else { l }) + p.cross_offset)
+                            .clamp(0., max_x),
                         place(
                             t,
                             b,

@@ -146,6 +146,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("pointer-group-gestures", 1),
     ("pointer-group-drag", 1),
     ("overlay-point", 1),
+    ("overlay-physical-placement", 1),
     ("scroll-events", 1),
     ("frame-callbacks", 1),
     ("overlay-stack", 1),
