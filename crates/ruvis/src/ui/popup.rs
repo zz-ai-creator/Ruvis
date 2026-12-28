@@ -711,7 +711,11 @@ impl Scene {
                 || {
                     let owner = &self.nodes[&p.owner.1];
                     let draw = owner.draw.unwrap();
-                    if (options.placement == OverlayPlacement::TopStart || p.cross_offset != 0.)
+                    // Snap once after placement. The painted box may already
+                    // have lost a fractional edge on the logical pixel grid.
+                    if (p.pixel_snap
+                        || options.placement == OverlayPlacement::TopStart
+                        || p.cross_offset != 0.)
                         && !owner.transformed
                         && draw.clip == draw.bounds
                     {

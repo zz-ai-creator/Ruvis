@@ -2170,6 +2170,112 @@ fn intrinsic_overlay_repositions_without_replacing_focus() {
 }
 
 #[test]
+fn overlay_snaps_fractional_owner_once_and_respects_visible_edges() {
+    const LEFT: f32 = 392. + 23. / 64.;
+    use OverlayPlacement::{BottomLeft, BottomRight, LeftStart, RightStart};
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut s = Scene::new((900. * scale) as u32, (360. * scale) as u32, scale).unwrap();
+        let owner = s
+            .append(s.root(), at(LEFT, 72., 115.265625, 32.), panel())
+            .unwrap();
+        s.control(owner, "Anchor", Role::Button).unwrap();
+        s.render().unwrap();
+        let root = s
+            .anchored_overlay_with(
+                owner,
+                panel(),
+                OverlayOptions {
+                    width: Some(300.),
+                    height: Some(144.),
+                    placement: BottomLeft,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let item = s.append(root, at(5., 5., 290., 66.), panel()).unwrap();
+        s.control(item, "Item", Role::Button).unwrap();
+        s.render().unwrap();
+        let legacy = s.layout_bounds(root).unwrap();
+        let nested = s
+            .anchored_overlay_with(
+                item,
+                panel(),
+                OverlayOptions {
+                    width: Some(138.),
+                    height: Some(76.),
+                    placement: RightStart,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.set_overlay_pixel_snap(root, true).unwrap();
+        s.set_overlay_pixel_snap(nested, true).unwrap();
+        let snap = |v: f32| (v * scale).round() / scale;
+        for (below, side, x, dx) in [
+            (BottomRight, LeftStart, 207.625, -133.),
+            (BottomLeft, RightStart, LEFT, 295.),
+        ] {
+            s.set_overlay_placement(root, below).unwrap();
+            s.set_overlay_placement(nested, side).unwrap();
+            s.render().unwrap();
+            let pos = |h| s.layout_bounds(h).unwrap().unwrap()[0];
+            assert!(
+                (pos(root) - snap(x)).abs() < 0.001,
+                "{scale} {below:?} {}",
+                pos(root)
+            );
+            assert!((pos(nested) - snap(snap(x) + dx)).abs() < 0.001);
+            assert_eq!(
+                s.bounds(root).unwrap().unwrap().edges()[0],
+                (x * scale).round() as i32
+            );
+        }
+        s.set_overlay_pixel_snap(root, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_bounds(root).unwrap(), legacy);
+    }
+    let mut s = Scene::new(800, 480, 2.).unwrap();
+    let frame = s
+        .append(s.root(), at(50., 80., 100., 150.), panel())
+        .unwrap();
+    let owner = s
+        .append(frame, at(-20.375, 100., 60., 26.), panel())
+        .unwrap();
+    s.control(owner, "Anchor", Role::Button).unwrap();
+    s.render().unwrap();
+    let overlay = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(80.),
+                height: Some(70.),
+                placement: BottomLeft,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_overlay_pixel_snap(overlay, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(
+        s.layout_bounds(overlay).unwrap(),
+        Some([50., 110., 80., 70.])
+    );
+    s.set_transform(
+        owner,
+        Affine {
+            translate: [40., 0.],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    let left = s.bounds(owner).unwrap().unwrap().edges()[0] as f32 / 2.;
+    assert!(left > 50.);
+    assert_eq!(s.layout_bounds(overlay).unwrap().unwrap()[0], left);
+}
+
+#[test]
 fn overlay_physical_edges_ignore_local_direction_at_both_levels() {
     use OverlayPlacement::{BottomLeft, BottomRight, BottomStart, LeftStart, RightStart};
     assert!(CAPABILITIES.contains(&("overlay-physical-placement", 1)));

@@ -4096,6 +4096,94 @@ fn rounded_border_miters_composite_each_side_over_the_backing() {
 
 #[cfg(all(windows, feature = "svg"))]
 #[test]
+fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
+    let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#).unwrap();
+    for z in [1, 2] {
+        for count in [3, 4] {
+            let mut s = Scene::new(240 * z, 240 * z, z as f32).unwrap();
+            let anchor = s
+                .append(s.root(), at(10., 10., 20., 20.), panel(0))
+                .unwrap();
+            let root = s
+                .anchored_overlay(anchor, 200., 190., 0., Visual::Empty, false, false)
+                .unwrap();
+            let host = s
+                .append(root, at(0., 0., 200., 190.), panel(0xffffff))
+                .unwrap();
+            s.set_compositing_hint(host, true).unwrap();
+            s.set_box_shadows(
+                host,
+                &[Shadow {
+                    blur: 8.,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            let frame = s
+                .append(host, at(4., 4., 192., 52.), Visual::Empty)
+                .unwrap();
+            s.set_positioned_paint(frame, true).unwrap();
+            s.set_overflow_visible(frame, true, true).unwrap();
+            let first = s
+                .append(frame, at(0., 0., 192., 52.), panel(0xffffff))
+                .unwrap();
+            s.set_positioned_paint(first, true).unwrap();
+            let icon = || Visual::Picture(image.clone());
+            let hidden = s.append(first, at(4., 6., 16., 16.), icon()).unwrap();
+            s.set_visibility(hidden, Some(false)).unwrap();
+            s.append(first, at(24., 6., 16., 16.), icon()).unwrap();
+            let mut labels = Vec::new();
+            let mut label = |s: &mut Scene, parent, x, y| {
+                let h = s
+                    .append(
+                        parent,
+                        at(x, y, 108., 20.),
+                        Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0)),
+                    )
+                    .unwrap();
+                s.set_text_style(h, lcd_style()).unwrap();
+                labels.push(h);
+            };
+            label(&mut s, first, 48., 6.);
+            label(&mut s, first, 48., 26.);
+            let suffix = s.append(first, at(164., 6., 16., 16.), icon()).unwrap();
+            for i in 1..count {
+                let row = s
+                    .append(
+                        host,
+                        at(4., 58. + (i - 1) as f32 * 34., 192., 32.),
+                        panel(0xffffff),
+                    )
+                    .unwrap();
+                s.set_positioned_paint(row, true).unwrap();
+                label(&mut s, row, 8., 6.);
+            }
+            for visible in [true, false, true] {
+                s.set_visibility(suffix, Some(visible)).unwrap();
+                s.render().unwrap();
+                for (i, &h) in labels.iter().enumerate() {
+                    let [x, y, r, b] = s.bounds(h).unwrap().unwrap().edges().map(|p| p as usize);
+                    let color = s
+                        .pixels()
+                        .chunks_exact(240 * z as usize)
+                        .skip(y)
+                        .take(b - y)
+                        .flat_map(|row| &row[x..r])
+                        .any(|&v| v & 255 != (v >> 16) & 255);
+                    assert_eq!(
+                        color,
+                        visible && z == 1 && (i == 2 || (i == 3 && count == 3)),
+                        "{z} {count} {i} {visible}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "svg"))]
+#[test]
 fn translated_surface_requires_opaque_coverage_across_all_text_chunks() {
     let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#).unwrap();
     #[derive(Clone, Copy, Debug, PartialEq)]

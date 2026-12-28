@@ -2313,7 +2313,8 @@ impl Scene {
                 overlap: bool,
                 complex: bool,
                 glyph_run: Option<Handle>,
-                before_glyphs: bool,
+                prefix: Option<Rect>,
+                suffix: bool,
                 ink: Option<Rect>,
                 unproven: bool,
             }
@@ -2476,12 +2477,12 @@ impl Scene {
                                         isolated || n.has_editor() || chunk.glyph_run.is_some();
                                     if anchored.contains(&id) {
                                         // Several disjoint labels may share a single backing.
-                                        // Reject an off-edge run, a run following a viewport,
+                                        // Reject an off-edge run, interleaved viewports,
                                         // or a second opaque source inside the row.
                                         let rect = self.nodes[&bg].draw.map(|d| d.bounds);
                                         chunk.unproven |= isolated
                                             || n.has_editor()
-                                            || chunk.vector.is_some()
+                                            || chunk.suffix
                                             || rect.is_none()
                                             || solid != rect
                                             || chunk.ink.is_some_and(|ink| {
@@ -2497,7 +2498,12 @@ impl Scene {
                                 chunk.labels.push(cmd.node);
                             }
                             if vector {
-                                chunk.before_glyphs |= chunk.glyph_run.is_none();
+                                if chunk.glyph_run.is_none() {
+                                    chunk.unproven |= chunk.prefix.replace(cmd.bounds).is_some();
+                                } else {
+                                    chunk.unproven |= chunk.suffix;
+                                    chunk.suffix = true;
+                                }
                                 chunk.leading |= chunk.labels.is_empty();
                                 chunk.vector = Some(cmd.bounds);
                             } else if n.positioned_paint
@@ -2579,19 +2585,23 @@ impl Scene {
                 let Some(first) = stream.iter().position(|k| backings[k].vector.is_some()) else {
                     continue;
                 };
+                // The prefix separates the glyphs from their backing. The suffix
+                // starts a new chunk which can independently retain LCD below
+                // the high-density threshold. Neither split changes paint order.
+                let vector_row = &backings[&stream[first]];
+                let split_around_text = split && vector_row.prefix.is_some() && vector_row.suffix;
                 let translated = anchored.contains(&owner)
                     && !promoted.contains(&Handle(self.id, owner))
-                    && stream
+                    && (vector_row.prefix.is_none() || split_around_text)
+                    && stream[first + 1..]
                         .iter()
-                        .filter(|k| backings[k].vector.is_some())
-                        .count()
-                        == 1
+                        .all(|k| backings[k].vector.is_none())
                     && stream.iter().all(|k| {
                         let chunk = &backings[k];
                         !chunk.unproven
-                            && !chunk.before_glyphs
                             && chunk.ink.is_some_and(|ink| {
                                 chunk.vector.is_none_or(|v| v.intersection(ink).is_none())
+                                    && chunk.prefix.is_none_or(|v| v.intersection(ink).is_none())
                             })
                     });
                 if !split && !translated {
@@ -2641,6 +2651,8 @@ impl Scene {
                         // descendants, even when they have no visible ink.
                         // A display:none subtree contributes no boxes.
                         let mut layers = 0;
+                        let separate_ends =
+                            translated && split_around_text && chunk.vector.is_some();
                         let mut vectors = 0;
                         pending.extend(self.layout.child_ids(*key));
                         while let Some(child) = pending.pop() {
@@ -2649,9 +2661,9 @@ impl Scene {
                             }
                             let item = self.nodes.get(&child)?;
                             let viewport = viewport(&item.visual);
-                            if viewport {
+                            if viewport && (!separate_ends || item.visible) {
                                 vectors += 1;
-                                if vectors > 1 {
+                                if vectors > 1 + usize::from(separate_ends) {
                                     return None;
                                 }
                             }
@@ -2665,8 +2677,8 @@ impl Scene {
                         rows.push(PositionedRow {
                             area,
                             subsequence: boundary || layers >= 2,
-                            leading: chunk.before_glyphs,
-                            trailing: chunk.vector.is_some() && !chunk.before_glyphs,
+                            leading: chunk.prefix.is_some(),
+                            trailing: chunk.suffix,
                         });
                     }
                     Some(rows)
@@ -2704,7 +2716,7 @@ impl Scene {
                     // At high density the compositor keeps one surface,
                     // so every text chunk must prove opaque coverage. At
                     // low density individually backed chunks can split.
-                    if translated && covered.len() == stream.len() {
+                    if translated && (covered.len() == stream.len() || split_around_text) {
                         for key in &covered {
                             for label in &backings[key].labels {
                                 if next.remove(label) && !sources.is_empty() {
