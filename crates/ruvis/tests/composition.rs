@@ -4291,7 +4291,14 @@ fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
 fn animated_group_alpha_preserves_proven_text_before_composition() {
     use MotionProperty as P;
     use MotionValue as V;
-    for z in [1, 2] {
+    for (z, second, clip) in [
+        (1, 40., false),
+        (2, 40., false),
+        (1, 36., false),
+        (2, 36., false),
+        (1, 36., true),
+        (2, 36., true),
+    ] {
         let mut s = Scene::new(240 * z, 180 * z, z as f32).unwrap();
         let start = Instant::now();
         s.set_clock_time(Some(start));
@@ -4301,6 +4308,18 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
         let root = s
             .anchored_overlay(owner, 192., 128., 0., Visual::Empty, false, false)
             .unwrap();
+        if clip {
+            s.set_overlay_point(root, Some([8., 127.])).unwrap();
+            s.set_overlay_candidates(
+                root,
+                &[OverlayCandidate {
+                    side: OverlaySide::Top,
+                    align: OverlayAlign::Min,
+                }],
+                OverlayShift::CrossAxis,
+            )
+            .unwrap();
+        }
         let white = Visual::Panel(Ink::Rgb(0xffffff), 4.);
         let host = s
             .append(root, at(0., 0., 192., 128.), white.clone())
@@ -4318,7 +4337,7 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
         .unwrap();
         let mut rows = Vec::new();
         let mut labels = Vec::new();
-        for (y, h) in [(4., 32.), (40., 64.)] {
+        for (y, h) in [(4., 32.), (second, 64.)] {
             let row = s.append(host, at(4., y, 184., h), white.clone()).unwrap();
             s.set_positioned_paint(row, true).unwrap();
             rows.push(row);
@@ -4331,6 +4350,19 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
                 .unwrap();
             s.set_text_style(label, lcd_style()).unwrap();
             labels.push(label);
+        }
+        // Within the second row, two labels touch vertically and a
+        // third shares their backing without overlapping either.
+        for (x, y, w) in [(8., 26., 96.), (112., 16., 48.)] {
+            let h = s
+                .append(
+                    rows[1],
+                    at(x, y, w, 20.),
+                    Visual::Text("Text".into(), 12., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_text_style(h, lcd_style()).unwrap();
+            labels.push(h);
         }
         s.render().unwrap();
         let final_pixels = s.pixels().to_vec();
@@ -4405,7 +4437,7 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
                             assert_eq!(
                                 channel(s.pixels()[dest]),
                                 expected,
-                                "scale {z} time {ms} at {i} {j}"
+                                "scale {z} second {second} clip {clip} time {ms} at {i} {j}"
                             );
                         }
                     }
@@ -4415,7 +4447,8 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
             if ms == 200 {
                 let check_gray = |s: &mut Scene| {
                     s.render().unwrap();
-                    for &[x, y, w, h] in &boxes {
+                    // The equal-height counterexample clips the detail labels.
+                    for &[x, y, w, h] in &boxes[..2] {
                         let mut ink = false;
                         for j in y + dy..y + dy + h {
                             for &v in &s.pixels()[j * stride + x..j * stride + x + w] {
@@ -4426,6 +4459,40 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
                         assert!(ink);
                     }
                 };
+                s.apply(vec![Change::Layout(
+                    labels[2],
+                    Box::new(at(8., 25., 96., 20.)),
+                )])
+                .unwrap();
+                check_gray(&mut s);
+                s.apply(vec![Change::Layout(
+                    labels[2],
+                    Box::new(at(8., 26., 96., 20.)),
+                )])
+                .unwrap();
+                // A real overlap, including one introduced by a local
+                // transform, still disqualifies the shared text backing.
+                s.apply(vec![Change::Layout(
+                    rows[1],
+                    Box::new(at(4., 35., 184., 64.)),
+                )])
+                .unwrap();
+                check_gray(&mut s);
+                s.apply(vec![Change::Layout(
+                    rows[1],
+                    Box::new(at(4., second, 184., 64.)),
+                )])
+                .unwrap();
+                s.set_transform(
+                    rows[1],
+                    Affine {
+                        translate: [0., 35. - second],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                check_gray(&mut s);
+                s.set_transform(rows[1], Affine::default()).unwrap();
                 s.set_opacity(rows[1], 0.75).unwrap();
                 check_gray(&mut s);
                 s.set_opacity(rows[1], 1.).unwrap();
@@ -4446,13 +4513,13 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
                 s.set_radial_mask(host, None).unwrap();
                 s.apply(vec![Change::Layout(
                     rows[1],
-                    Box::new(at(4., 40., 184., 32.)),
+                    Box::new(at(4., second, 184., 32.)),
                 )])
                 .unwrap();
                 check_gray(&mut s);
                 s.apply(vec![Change::Layout(
                     rows[1],
-                    Box::new(at(4., 40., 184., 64.)),
+                    Box::new(at(4., second, 184., 64.)),
                 )])
                 .unwrap();
                 s.set_layer_style(

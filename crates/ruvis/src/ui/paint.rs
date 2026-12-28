@@ -2429,6 +2429,20 @@ impl Scene {
                 [a.max(d), a.max(b), b.max(c), c.max(d)]
                     .map(|r| r * (1. - std::f32::consts::FRAC_1_SQRT_2))
             };
+            // A shared fractional translation rounds both draw bounds outward.
+            // Touching boxes then overlap by one pixel in the damage grid but
+            // remain disjoint on the layer. Never compare different grids.
+            let proof_bounds = |surface: &Node, item: &Node| {
+                let draw = item.draw?;
+                if surface.opacity < 1. && surface.world.is_translate() {
+                    if item.world != surface.world {
+                        return None;
+                    }
+                    item.local
+                } else {
+                    Some(draw.bounds)
+                }
+            };
             // Preserve a leading opaque text backing when the rest of a
             // promoted surface splits into transparent sibling foreground.
             let mut first_ink = HashMap::new();
@@ -2582,18 +2596,23 @@ impl Scene {
                                         // Reject an off-edge run, interleaved viewports,
                                         // or a second opaque source inside the row.
                                         let rect = self.nodes[&bg].draw.map(|d| d.bounds);
+                                        let bounds = proof_bounds(panel, n);
                                         chunk.unproven |= content_isolated
+                                            || bounds.is_none()
                                             || n.has_editor()
                                             || chunk.suffix
                                             || rect.is_none()
-                                            || solid != rect
-                                            || chunk.ink.is_some_and(|ink| {
-                                                ink.intersection(cmd.bounds).is_some()
+                                            || solid != rect;
+                                        if let Some(bounds) = bounds {
+                                            chunk.unproven |= chunk.ink.is_some_and(|ink| {
+                                                ink.intersection(bounds).is_some()
                                             });
-                                        chunk.ink =
-                                            Some(chunk.ink.map_or(cmd.bounds, |r| {
-                                                r.bounding_box(cmd.bounds)
-                                            }));
+                                            chunk.ink = Some(
+                                                chunk
+                                                    .ink
+                                                    .map_or(bounds, |r| r.bounding_box(bounds)),
+                                            );
+                                        }
                                     }
                                     chunk.glyph_run = Some(cmd.node);
                                 }
@@ -2727,7 +2746,7 @@ impl Scene {
                     for key in stream {
                         let chunk = &backings[key];
                         let row = &self.nodes[key];
-                        let rect = row.draw?.bounds;
+                        let rect = proof_bounds(panel, row)?;
                         // A positioned backing and its vector viewport form
                         // two paint layers inside a positioned wrapper. Plain
                         // text siblings must still share a direct parent.
@@ -2744,7 +2763,7 @@ impl Scene {
                             return None;
                         }
                         previous = Some(previous.map_or(rect, |r| r.bounding_box(rect)));
-                        let label = self.nodes[&chunk.glyph_run?.1].draw?.bounds;
+                        let label = proof_bounds(panel, &self.nodes[&chunk.glyph_run?.1])?;
                         if rect.intersection(label) != Some(label) {
                             return None;
                         }
