@@ -925,6 +925,7 @@ pub struct Scene {
     id: u64,
     root: NodeId,
     layout: TaffyTree<()>,
+    centered_rows: std::cell::RefCell<HashMap<NodeId, f32>>,
     nodes: HashMap<NodeId, Node>,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_start: Option<(usize, Rect)>,
@@ -1047,6 +1048,7 @@ impl Scene {
             scrolls: HashMap::new(),
             root,
             layout,
+            centered_rows: Default::default(),
             nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_start: None,
@@ -1602,6 +1604,50 @@ impl Scene {
             .map(|([x, y], [w, height])| [x as f32, y as f32, w, height]))
     }
 
+    // A centered row shares one leading gap. Resolve it once per layout so
+    // measuring each child's placement does not rescan the entire line.
+    fn centered_row_shift(&self, parent: NodeId) -> f32 {
+        use taffy::{Direction, Display, Position, TraversePartialTree};
+        let grid = |v: f32| (v * 64.).fract() == 0.;
+        let p = self.layout.layout(parent).unwrap();
+        let start = p.padding.left + p.border.left;
+        let end = p.size.width - p.padding.right - p.border.right - p.scrollbar_size.width;
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        for id in self.layout.child_ids(parent) {
+            let s = self.layout.style(id).unwrap();
+            if s.display == Display::None || s.position == Position::Absolute {
+                continue;
+            }
+            let r = self.layout.layout(id).unwrap();
+            // Fractional flex sizing, relative positioning and auto margins
+            // may create half-unit coordinates unrelated to centering.
+            if !s.inset.left.is_auto()
+                || !s.inset.right.is_auto()
+                || s.margin.left.is_auto()
+                || s.margin.right.is_auto()
+                || !grid(r.margin.left)
+                || !grid(r.margin.right)
+                || !grid(r.size.width)
+                || (r.location.x * 64.).fract().abs() != 0.5
+            {
+                return 0.;
+            }
+            left = left.min(r.location.x - r.margin.left);
+            right = right.max(r.location.x + r.size.width + r.margin.right);
+        }
+        let gap = left - start;
+        if !grid(start) || !grid(end) || gap <= 0. || gap != end - right {
+            return 0.;
+        }
+        let shift = (gap * 64.).floor() / 64. - gap;
+        if self.layout.style(parent).unwrap().direction == Direction::Rtl {
+            -shift
+        } else {
+            shift
+        }
+    }
+
     // Flex centering can split an odd number of layout units. Resolve that
     // half unit locally, before accumulating positions through ancestors.
     // Preserve measured sizes when distributing fractional free space.
@@ -1667,6 +1713,19 @@ impl Scene {
                 let sibling = self.layout.style(id).unwrap();
                 sibling.display == Display::None || sibling.position == Position::Absolute
             });
+        if row
+            && !main
+            && half(l.location.x)
+            && style.justify_content == JustifyContent::CENTER
+            && style.flex_wrap == taffy::FlexWrap::NoWrap
+            && item.display != Display::None
+        {
+            l.location.x += *self
+                .centered_rows
+                .borrow_mut()
+                .entry(parent)
+                .or_insert_with(|| self.centered_row_shift(parent));
+        }
         let (cx, cy) = if row { (main, cross) } else { (cross, main) };
         let p = self.layout.layout(parent).unwrap();
         let center = |v: f32, start: f32, free: f32, rtl: bool| {
@@ -2709,6 +2768,7 @@ impl Scene {
                 // Scroll offsets and paint transforms can require collection
                 // without invalidating any Taffy measurements.
                 while self.layout.dirty(self.root).unwrap() {
+                    self.centered_rows.get_mut().clear();
                     if phase.is_some() {
                         stats.layout_passes += 1;
                     }

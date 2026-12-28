@@ -2907,11 +2907,7 @@ impl Scene {
                                     .map_or(run.line_height, |h| h * self.scale);
                                 let x = l as f32
                                     + pl
-                                    + Editor::offset(
-                                        n.text_style.align,
-                                        (r - l) as f32 - pl - pr,
-                                        w,
-                                    )
+                                    + e.offset(n.text_style.align, (r - l) as f32 - pl - pr, w)
                                     - e.scroll;
                                 let y = t as f32 + pt + ((b - t) as f32 - pt - pb - h) * 0.5;
                                 if let Some(rect) = Rect::new(
@@ -5439,7 +5435,7 @@ impl Fonts {
                 e.stops.push((
                     base,
                     if e.multi {
-                        Editor::offset(style.align, avail, 0.)
+                        e.offset(style.align, avail, 0.)
                     } else {
                         0.
                     },
@@ -5533,7 +5529,7 @@ impl Fonts {
             let max = (width - avail).max(0.);
             e.scroll = e.scroll.min(max).min(cx).max(cx - avail).max(0.);
             (
-                pl + Editor::offset(style.align, avail, width) - e.scroll,
+                pl + e.offset(style.align, avail, width) - e.scroll,
                 (pt + (bottom - pt - line) * 0.5).round(),
             )
         };
@@ -5556,7 +5552,7 @@ impl Fonts {
             let x = if e.multi {
                 left
             } else {
-                pl + Editor::offset(
+                pl + e.offset(
                     style.align,
                     avail,
                     hint.layout_runs().next().map_or(0., |r| r.line_w),

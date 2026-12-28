@@ -341,7 +341,18 @@ impl Editor {
             [10. * scale, 0., 10. * scale, 0.]
         }
     }
-    pub(super) fn offset(align: TextAlign, available: f32, width: f32) -> f32 {
+    pub(super) fn offset(&self, align: TextAlign, available: f32, width: f32) -> f32 {
+        // Web fields align the whole line in device layout units before
+        // glyph phases are selected. Keep individual advances and scroll
+        // extents unquantized, including when the content overflows.
+        if self.web_rows.is_some() && !self.multi {
+            let spare = (available * 64. - (width * 64.).ceil()).max(0.);
+            return match align {
+                TextAlign::Left => 0.,
+                TextAlign::Right => spare / 64.,
+                TextAlign::Center => (spare * 0.5).floor() / 64.,
+            };
+        }
         let free = (available - width).max(0.);
         match align {
             TextAlign::Left => 0.,
@@ -1585,7 +1596,7 @@ impl Scene {
         );
         let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
         let x = x - left + e.scroll
-            - Editor::offset(n.text_style.align, (r - l) as f32 - left - right, width);
+            - e.offset(n.text_style.align, (r - l) as f32 - left - right, width);
         let index = buf
             .layout_runs()
             .next()
@@ -1657,4 +1668,20 @@ impl Scene {
         .edges();
         Some([x.clamp(l, r - 1), y.clamp(t, b - 1), bottom - y])
     }
+}
+
+#[cfg(test)]
+#[test]
+fn single_line_alignment_uses_physical_layout_units_only_for_web_metrics() {
+    let mut field = Editor::new("");
+    let w = 15. + 1. / 256.;
+    assert_eq!(field.offset(TextAlign::Right, 24., w), 24. - w);
+    field.web_rows = Some((1, false, false));
+    assert_eq!(field.offset(TextAlign::Left, 24., w), 0.);
+    assert_eq!(field.offset(TextAlign::Right, 24., w), 9. - 1. / 64.);
+    assert_eq!(field.offset(TextAlign::Center, 24., w), 4.5 - 1. / 64.);
+    assert_eq!(field.offset(TextAlign::Right, 24., 15.), 9.);
+    assert_eq!(field.offset(TextAlign::Right, 12., w), 0.);
+    field.multi = true;
+    assert_eq!(field.offset(TextAlign::Center, 24., w), (24. - w) * 0.5);
 }

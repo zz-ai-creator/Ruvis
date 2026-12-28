@@ -3564,6 +3564,59 @@ fn centered_flex_item_uses_inline_start_and_ignores_out_of_flow_siblings() {
 }
 
 #[test]
+fn centered_flex_line_splits_only_positive_free_space_from_inline_start() {
+    use ruvis::ui::taffy::{Direction, FlexDirection};
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for flex_direction in [FlexDirection::Row, FlexDirection::RowReverse] {
+            let mut s = Scene::new(240, 80, 2.).unwrap();
+            let mut line = at(0., 0., 96., 30.);
+            line.direction = direction;
+            line.flex_direction = flex_direction;
+            line.justify_content = JustifyContent::CENTER;
+            line.gap.width = length(4.);
+            line.padding.left = length(5.);
+            line.padding.right = length(7.);
+            let p = s.append(s.root(), line, Visual::Empty).unwrap();
+            let item = |w| Style {
+                size: Size {
+                    width: length(w),
+                    height: length(16.),
+                },
+                flex_shrink: 0.,
+                ..Default::default()
+            };
+            let a = s.append(p, item(31.015625), panel()).unwrap();
+            s.append(p, at(0., 0., 3., 3.), Visual::Empty).unwrap();
+            let mut b_style = item(13.);
+            b_style.margin.left = length(2.);
+            let b = s.append(p, b_style, panel()).unwrap();
+            let forward = (direction == Direction::Ltr) == (flex_direction == FlexDirection::Row);
+            let (first, second) = if forward { (a, b) } else { (b, a) };
+            for (width, gap, added) in [
+                (None, 16.984375, 0.),
+                (Some(4.), 12.984375, 8.),
+                (Some(32.), -5.0078125, 44.),
+            ] {
+                if let Some(w) = width {
+                    s.append(p, item(w), panel()).unwrap();
+                }
+                s.render().unwrap();
+                let leading = if direction == Direction::Rtl && gap > 0. {
+                    gap + 1. / 64.
+                } else {
+                    gap
+                };
+                let x = s.layout_bounds(first).unwrap().unwrap();
+                let y = s.layout_bounds(second).unwrap().unwrap();
+                let before = if forward { 0. } else { 2. + added };
+                assert_eq!(x[0], 5. + leading + before);
+                assert_eq!(y[0] - x[0] - x[2], if forward { 6. } else { 4. });
+            }
+        }
+    }
+}
+
+#[test]
 fn modal_restore_policy_survives_toggle_and_preserves_outer_scope() {
     let mut s = Scene::new(320, 240, 1.).unwrap();
     let button = |s: &mut Scene, parent, x, name: &str| {
