@@ -4254,9 +4254,7 @@ impl Scene {
                         let mut key = Some(cmd.node.1);
                         while let Some(id) = key {
                             let h = Handle(self.id, id);
-                            if self.compositing_hints.contains(&h)
-                                && self.motions.active_transforms().any(|m| m == h)
-                            {
+                            if self.hinted_transform_active(h) {
                                 break;
                             }
                             key = self.layout.parent(id);
@@ -4353,8 +4351,7 @@ impl Scene {
                     && n.shadows().is_empty()
                     && !self.effects.contains_key(&cmd.node)
                     && (concentric || (stroke == 0. && widths == [0.; 4] && radii == [radii[0]; 4]))
-                    && self.compositing_hints.contains(&cmd.node)
-                    && self.motions.active_transforms().any(|h| h == cmd.node)
+                    && self.hinted_transform_active(cmd.node)
                     && commands[index + 1..n.end.min(commands.len())]
                         .iter()
                         .any(|child| {
@@ -4846,9 +4843,7 @@ impl Scene {
                     let mut key = Some(cmd.node.1);
                     while let Some(id) = key {
                         let h = Handle(self.id, id);
-                        if self.compositing_hints.contains(&h)
-                            && self.motions.active_transforms().any(|m| m == h)
-                        {
+                        if self.hinted_transform_active(h) {
                             break;
                         }
                         key = self.layout.parent(id);
@@ -5023,8 +5018,7 @@ impl Scene {
                 && n.fit != ImageFit::Cover
                 && std::iter::successors(Some(cmd.node.1), |id| self.layout.parent(*id)).any(|id| {
                     let h = Handle(self.id, id);
-                    self.compositing_hints.contains(&h)
-                        && self.motions.active_transforms().any(|m| m == h)
+                    self.hinted_transform_active(h)
                 })
             {
                 #[cfg(not(windows))]

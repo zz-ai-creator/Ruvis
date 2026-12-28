@@ -61,7 +61,7 @@ impl Scene {
                     && c.radial_mask.is_none()
                     && !self.polygons.contains_key(&owner)
                     && !self.effects.contains_key(&owner)
-                    && !self.compositing_hints.contains(&owner)
+                    && !self.has_compositing_hint(owner)
                 {
                     chunks.push((node.z_index, i..node.end));
                 }

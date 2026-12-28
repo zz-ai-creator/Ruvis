@@ -1271,7 +1271,11 @@ fn cross(a: Point, b: Point) -> f32 {
 fn normal(a: Point, b: Point) -> Option<Point> {
     let [x, y] = sub(b, a);
     let len = x.hypot(y);
-    (len > 0.).then(|| [-y / len, x / len])
+    if len > 0. {
+        Some([-y / len, x / len])
+    } else {
+        None
+    }
 }
 /// Source-over for neutral layers. Store the premultiplied complement
 /// (alpha - gray), so independent rounding of coverage and opacity

@@ -192,16 +192,40 @@ impl Scene {
         self.invalidate_effect(h, old_extent, had_viewport);
         Ok(())
     }
+    // Keep the hint a no-op on platforms without the Windows LCD compositor.
+    pub(super) fn has_compositing_hint(&self, h: Handle) -> bool {
+        #[cfg(windows)]
+        {
+            self.compositing_hints.contains(&h)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = h;
+            false
+        }
+    }
+
+    pub(super) fn hinted_transform_active(&self, h: Handle) -> bool {
+        #[cfg(windows)]
+        {
+            self.has_compositing_hint(h) && self.motions.active_transforms().any(|m| m == h)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = h;
+            false
+        }
+    }
+
     pub(super) fn fractional_filter_motion(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];
         n.world.is_translate()
             && (n.world.tx.fract() != 0. || n.world.ty.fract() != 0.)
-            && self.compositing_hints.contains(&h)
             && self
                 .effects
                 .get(&h)
                 .is_some_and(|style| !style.filters.is_empty())
-            && self.motions.active_transforms().any(|owner| owner == h)
+            && self.hinted_transform_active(h)
     }
 
     pub(super) fn paint_effects(

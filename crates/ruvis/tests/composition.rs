@@ -1721,6 +1721,38 @@ fn rounded_border_covers_inset_rings_without_background_bleed() {
     }
 }
 
+// Some Windows document fonts (including Calibri) have a 1-bit strike at
+// 16 ppem. Exercise LCD compositing with a file-backed outline face instead.
+#[cfg(windows)]
+fn lcd_style() -> TextStyle {
+    TextStyle {
+        families: vec!["Segoe UI".into()],
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
+fn lcd_label(scene: &mut Scene, parent: Handle, style: Style, text: Visual) {
+    let label = scene.append(parent, style, text).unwrap();
+    scene.set_text_style(label, lcd_style()).unwrap();
+}
+
+#[cfg(not(windows))]
+#[test]
+fn compositing_hint_validates_handles_without_changing_paint() {
+    let mut scene = Scene::new(64, 32, 1.).unwrap();
+    let h = scene
+        .append(scene.root(), at(2., 2., 48., 24.), panel(0x2468ac))
+        .unwrap();
+    scene.render().unwrap();
+    let before = scene.pixels().to_vec();
+    scene.set_compositing_hint(h, true).unwrap();
+    assert!(scene.render().unwrap().damage.is_none());
+    assert_eq!(scene.pixels(), before);
+    scene.remove(h).unwrap();
+    assert_eq!(scene.set_compositing_hint(h, false), Err(Error::Stale));
+}
+
 #[cfg(windows)]
 #[test]
 fn transparent_editor_recovers_lcd_after_caret_overlay() {
@@ -1739,6 +1771,7 @@ fn transparent_editor_recovers_lcd_after_caret_overlay() {
             )
             .unwrap();
         s.text_field(h, "Field", "Read only").unwrap();
+        s.set_text_style(h, lcd_style()).unwrap();
         s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
         s.set_editor_layout_padding(h, true).unwrap();
         s.set_editor_subpixel(h, true).unwrap();
@@ -1856,6 +1889,7 @@ fn caret_groups_preserve_first_opaque_backing_at_low_density() {
                 )
                 .unwrap();
             s.text_field(h, "Field", "Read only").unwrap();
+            s.set_text_style(h, lcd_style()).unwrap();
             s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
             s.set_editor_layout_padding(h, true).unwrap();
             s.set_editor_subpixel(h, true).unwrap();
@@ -1905,6 +1939,7 @@ fn caret_editor_coverage_follows_paint_order_and_recovers_after_damage() {
                 )
                 .unwrap();
             s.text_field(field, "Label", "Colors").unwrap();
+            s.set_text_style(field, lcd_style()).unwrap();
             s.set_editor_color(field, Ink::Rgb(0x242424)).unwrap();
             s.set_editor_layout_padding(field, true).unwrap();
             s.set_editor_subpixel(field, true).unwrap();
@@ -1973,6 +2008,7 @@ fn readonly_multiline_caret_and_rounded_scrollport() {
             )
             .unwrap();
         s.text_area(h, "Field", "Read only").unwrap();
+        s.set_text_style(h, lcd_style()).unwrap();
         s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
         s.set_editor_layout_padding(h, true).unwrap();
         s.set_editor_subpixel(h, true).unwrap();
@@ -2028,6 +2064,7 @@ fn unpadded_field_checks_ink_before_rejecting_lcd() {
                 )
                 .unwrap();
             s.text_field(h, "Field", "Example").unwrap();
+            s.set_text_style(h, lcd_style()).unwrap();
             s.set_editor_color(h, Ink::Rgb(0x242424)).unwrap();
             s.set_editor_layout_padding(h, true).unwrap();
             s.set_editor_subpixel(h, true).unwrap();
@@ -2145,6 +2182,7 @@ fn compositing_hint_is_scoped_nested_and_reversible() {
                 Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
             )
             .unwrap();
+        s.set_text_style(text, lcd_style()).unwrap();
         pairs.push((h, text));
     }
     let (h, t) = pairs[0];
@@ -2193,12 +2231,13 @@ fn hinted_vector_splits_only_opaque_positioned_foreground() {
             .append(root, at(0., y, 240., 40.), panel(0xffffff))
             .unwrap();
         s.set_positioned_paint(row, true).unwrap();
-        s.append(
+        lcd_label(
+            &mut s,
             row,
             at(0., 0., 120., 32.),
             Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
-        )
-        .unwrap();
+        );
+
         rows.push(row);
     }
     let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#).unwrap();
@@ -2265,12 +2304,12 @@ fn leading_vector_separates_labels_from_opaque_backings() {
         .append(panels[1], at(0., 0., 10., 10.), Visual::Picture(image))
         .unwrap();
     for &row in &panels {
-        s.append(
+        lcd_label(
+            &mut s,
             row,
             at(15., 0., 100., 32.),
             Visual::Text("Label".into(), 16., 400, Ink::Rgb(0)),
-        )
-        .unwrap();
+        );
     }
     let lcd = |s: &Scene| {
         [0, 1, 2].map(|i: usize| {
@@ -2326,12 +2365,12 @@ fn split_foreground_prefers_larger_opaque_backing() {
             .unwrap();
         }
         for &row in &panels {
-            s.append(
+            lcd_label(
+                &mut s,
                 row,
                 at(15., 0., 100., 32.),
                 Visual::Text("Label".into(), 16., 400, Ink::Rgb(0)),
-            )
-            .unwrap();
+            );
         }
         let lcd = |s: &Scene| {
             [0, 1, 2].map(|i: usize| {
@@ -2377,12 +2416,13 @@ fn disjoint_viewports_restart_opaque_backing_selection() {
             if i == 3 {
                 icon(&mut s);
             }
-            s.append(
+            lcd_label(
+                &mut s,
                 row,
                 at(0., 0., 90., 32.),
                 Visual::Text("Label".into(), 16., 400, Ink::Rgb(0)),
-            )
-            .unwrap();
+            );
+
             if i < 2 {
                 icon(&mut s);
             }
@@ -2697,12 +2737,13 @@ fn hinted_scroll_text_needs_real_overflow_and_an_opaque_backing() {
             Visual::Panel(Ink::Rgba(0), 0.)
         };
         let h = s.append(s.root(), at(0., 0., 120., 40.), visual).unwrap();
-        s.append(
+        lcd_label(
+            &mut s,
             h,
             at(0., 0., 100., 32.),
             Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
-        )
-        .unwrap();
+        );
+
         s.set_compositing_hint(h, true).unwrap();
         for extent in [40., 100., 40.] {
             s.scroll_area(h, extent).unwrap();
@@ -2721,12 +2762,12 @@ fn radial_mask_flattens_text_coverage_only_inside_its_subtree() {
         .append(s.root(), at(0., 0., 120., 40.), panel(0xffffff))
         .unwrap();
     for (parent, x) in [(owner, 0.), (s.root(), 120.)] {
-        s.append(
+        lcd_label(
+            &mut s,
             parent,
             at(x, 0., 100., 32.),
             Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
-        )
-        .unwrap();
+        );
     }
     let colored = |s: &Scene, x: usize| {
         s.pixels()
@@ -3047,12 +3088,13 @@ fn clipped_hint_needs_one_opaque_backing_covering_the_layer() {
         let child = s
             .append(layer, at(0., 0., 120., 40.), panel(0xffffff))
             .unwrap();
-        s.append(
+        lcd_label(
+            &mut s,
             child,
             at(0., 0., 100., 32.),
             Visual::Text("Coverage".into(), 16., 400, Ink::Rgb(0)),
-        )
-        .unwrap();
+        );
+
         let lcd = |s: &mut Scene| {
             s.render().unwrap();
             s.pixels().iter().any(|&p| p & 255 != (p >> 16) & 255)
@@ -3565,7 +3607,7 @@ fn inline_prefix_preserves_lcd_and_glyph_positions() {
                 TextStyle {
                     wrap: true,
                     line_height: Some(20.),
-                    ..Default::default()
+                    ..lcd_style()
                 },
             )
             .unwrap();
@@ -4087,12 +4129,12 @@ fn positioned_subsequences_distinguish_hidden_viewports_from_absent_boxes() {
         .unwrap();
     s.set_visibility(before, Some(false)).unwrap();
     for &row in &rows {
-        s.append(
+        lcd_label(
+            &mut s,
             row,
             at(20., 2., 120., 32.),
             Visual::Text("Sample".into(), 16., 400, Ink::Rgb(0)),
-        )
-        .unwrap();
+        );
     }
     s.append(rows[1], at(150., 4., 12., 12.), Visual::Picture(image))
         .unwrap();
@@ -4188,6 +4230,7 @@ fn caret_editor_coverage_density_matrix() {
                     )
                     .unwrap();
                 s.text_field(field, "Field", "").unwrap();
+                s.set_text_style(field, lcd_style()).unwrap();
                 s.set_editor_placeholder(field, Some("Colors".into()), Ink::Rgb(0x616161))
                     .unwrap();
                 s.set_editor_layout_padding(field, true).unwrap();
@@ -4286,12 +4329,12 @@ fn promoted_leading_opaque_row_precedes_transparent_foreground() {
             .unwrap();
         s.set_visibility(icon, Some(false)).unwrap();
         for &row in &rows {
-            s.append(
+            lcd_label(
+                &mut s,
                 row,
                 at(20., 4., 105., 26.),
                 Visual::Text("Sample".into(), 16., 400, Ink::Rgb(0)),
-            )
-            .unwrap();
+            );
         }
         let check = |s: &mut Scene, expected: bool| {
             s.render().unwrap();
