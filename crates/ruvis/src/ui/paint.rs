@@ -1359,11 +1359,16 @@ impl Fonts {
         // With no styled spans, a directional label still has inline
         // fragments. Do not use its rounded buffer for editing the same text.
         use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
+        // An explicit RTL base can split an all-ASCII label too: neutral
+        // punctuation at either edge may belong to the paragraph direction.
         let grid = if runs.is_empty()
-            && !text.is_ascii()
-            && text
-                .chars()
-                .any(|c| matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLI | RLO))
+            && (typography
+                .as_ref()
+                .is_some_and(|t| t.direction == Some(taffy::Direction::Rtl))
+                || (!text.is_ascii()
+                    && text
+                        .chars()
+                        .any(|c| matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLI | RLO))))
         {
             BidiGrid::Logical
         } else {
@@ -6098,7 +6103,23 @@ mod tests {
         multi.web_rows = Some((2, false, false));
         assert!(Rc::ptr_eq(&native, &shape(&multi)));
         let label = fonts.styled_runs(&typography, text, 28., 400, &style, None, &[], 2.);
-        assert!(Rc::ptr_eq(&native, &label));
+        // In RTL the exclamation mark forms its own visual fragment. Only
+        // the static label rounds on the logical grid, even for ASCII.
+        assert!(!Rc::ptr_eq(&native, &label));
+        assert!(!Rc::ptr_eq(&web, &label));
+        assert!(Rc::ptr_eq(
+            &native,
+            &fonts.field_runs(&typography, text, 28., 400, &style, None, &field, 2.)
+        ));
+        let ltr = Some(Rc::new(Shaping {
+            direction: Some(taffy::Direction::Ltr),
+            ..Default::default()
+        }));
+        let continuous = fonts.field_runs(&ltr, text, 28., 400, &style, None, &field, 2.);
+        assert!(Rc::ptr_eq(
+            &continuous,
+            &fonts.styled_runs(&ltr, text, 28., 400, &style, None, &[], 2.)
+        ));
 
         let mixed = "ABC (אב 2)";
         let label = fonts.styled_runs(&typography, mixed, 28., 400, &style, None, &[], 2.);
@@ -6127,11 +6148,24 @@ mod tests {
                 direction: Some(direction),
                 ..Default::default()
             }));
+            let neutral_edges = [
+                "Final status.",
+                "(Item 42)",
+                "!Ready",
+                "One? Two!",
+                "File 7",
+            ];
             for text in [
                 "פריטי ארכיון (2025)",
                 "PDF (גרסה 3)",
                 "ملفات المشروع (PDF 12)",
-            ] {
+            ]
+            .into_iter()
+            .chain(
+                neutral_edges
+                    .into_iter()
+                    .filter(|_| direction == taffy::Direction::Rtl),
+            ) {
                 let run = TextRun {
                     text: text.into(),
                     size: 12.,
