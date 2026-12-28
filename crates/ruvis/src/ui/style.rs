@@ -823,8 +823,8 @@ impl Scene {
         Ok(())
     }
     /// Mark this subtree as intended for independent compositing.
-    /// On Windows its text uses grayscale antialiasing while any ancestor
-    /// or the node itself carries the hint. No offscreen surface is forced.
+    /// On Windows this favors grayscale text unless the paint group can
+    /// establish an opaque backing. No offscreen surface is forced.
     /// Other platforms validate the handle without changing rasterization.
     pub fn set_compositing_hint(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;

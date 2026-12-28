@@ -70,6 +70,7 @@ pub use texture_surface::*;
 mod preview;
 pub use preview::*;
 mod callbacks;
+mod flex;
 mod grid;
 pub use callbacks::*;
 mod route;
@@ -561,6 +562,7 @@ struct Node {
     editor: Option<Box<Editor>>,
     visual: Visual,
     intrinsic: Option<Size<f32>>,
+    text_basis: f32,
     picture_style: Option<(bool, Option<f32>)>,
     surface_base: Option<Box<Visual>>,
     #[cfg(all(feature = "texture-d3d11", windows))]
@@ -862,6 +864,7 @@ impl Node {
             grid_box: None,
             visual,
             intrinsic: None,
+            text_basis: 0.,
             picture_style: None,
             surface_base: None,
             #[cfg(all(feature = "texture-d3d11", windows))]
@@ -926,6 +929,7 @@ pub struct Scene {
     root: NodeId,
     layout: TaffyTree<()>,
     centered_rows: std::cell::RefCell<HashMap<NodeId, f32>>,
+    shrink_rows: std::cell::RefCell<flex::Rows>,
     nodes: HashMap<NodeId, Node>,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_start: Option<(usize, Rect)>,
@@ -1049,6 +1053,7 @@ impl Scene {
             root,
             layout,
             centered_rows: Default::default(),
+            shrink_rows: Default::default(),
             nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_start: None,
@@ -1656,6 +1661,9 @@ impl Scene {
             AlignItems, Display, FlexDirection, JustifyContent, Position, TraversePartialTree,
         };
         let mut l = *self.layout.layout(key).unwrap();
+        if (l.size.width * 64.).fract() != 0. {
+            self.place_shrunk_item(key, &mut l);
+        }
         let half = |v: f32| (v * 64.).fract().abs() == 0.5;
         if (l.location.x * 64.).fract() == 0. && (l.location.y * 64.).fract() == 0. {
             return l;
@@ -2769,6 +2777,7 @@ impl Scene {
                 // without invalidating any Taffy measurements.
                 while self.layout.dirty(self.root).unwrap() {
                     self.centered_rows.get_mut().clear();
+                    self.shrink_rows.get_mut().clear();
                     if phase.is_some() {
                         stats.layout_passes += 1;
                     }
@@ -2889,6 +2898,9 @@ impl Scene {
                                                 width,
                                                 &n.runs,
                                             );
+                                            if width.is_none() && available.width == AvailableSpace::MaxContent {
+                                                n.text_basis = m.size.width;
+                                            }
                                             return Size {
                                                 width: known.width.unwrap_or(m.size.width),
                                                 height: known.height.unwrap_or(m.size.height),

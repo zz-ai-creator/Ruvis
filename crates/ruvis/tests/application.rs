@@ -3689,6 +3689,76 @@ fn centered_flex_item_uses_inline_start_and_ignores_out_of_flow_siblings() {
 }
 
 #[test]
+fn wrapped_flex_shrink_debits_rounded_shares_in_reverse_source_order() {
+    use ruvis::ui::taffy::{Direction, FlexDirection};
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for flex_direction in [FlexDirection::Row, FlexDirection::RowReverse] {
+            let mut scene = Scene::new(400, 240, 2.).unwrap();
+            let mut line = at(0., 0., 148., 100.);
+            line.direction = direction;
+            line.flex_direction = flex_direction;
+            line.gap.width = length(4.);
+            let row = scene
+                .append(scene.root(), line.clone(), Visual::Empty)
+                .unwrap();
+            let items = [(); 3].map(|_| {
+                let mut style = Style::default();
+                style.padding.left = length(2.);
+                style.padding.right = length(2.);
+                style.min_size.width = length(0.);
+                let h = scene
+                    .append(
+                        row,
+                        style,
+                        Visual::Text("One two three four".into(), 14., 400, Ink::Rgb(0)),
+                    )
+                    .unwrap();
+                scene
+                    .set_text_style(
+                        h,
+                        TextStyle {
+                            wrap: true,
+                            line_height: Some(20.),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                h
+            });
+            // At 128px, assigning the last share leaves precisely half
+            // a layout unit for the next reduction. Reflow invalidates it.
+            for (width, units) in [
+                (148., [2731., 2730., 2731.]),
+                (147., [2710., 2709., 2709.]),
+                (146., [2688.; 3]),
+            ] {
+                line.size.width = length(width);
+                scene
+                    .apply(vec![Change::Layout(row, Box::new(line.clone()))])
+                    .unwrap();
+                scene.render().unwrap();
+                let mut edge = 0.;
+                for (item, u) in items.into_iter().zip(units) {
+                    let [x, _, w, _] = scene.layout_bounds(item).unwrap().unwrap();
+                    assert_eq!(w, u / 64. + 4.);
+                    let rtl = direction == Direction::Rtl;
+                    assert_eq!(
+                        x,
+                        if rtl != (flex_direction == FlexDirection::RowReverse) {
+                            width - edge - w
+                        } else {
+                            edge
+                        }
+                    );
+                    edge += w + 4.;
+                }
+                assert_eq!(edge, width + 4.);
+            }
+        }
+    }
+}
+
+#[test]
 fn centered_flex_line_splits_only_positive_free_space_from_inline_start() {
     use ruvis::ui::taffy::{Direction, FlexDirection};
     for direction in [Direction::Ltr, Direction::Rtl] {

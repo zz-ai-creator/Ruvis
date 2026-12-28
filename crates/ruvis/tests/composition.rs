@@ -4096,6 +4096,98 @@ fn rounded_border_miters_composite_each_side_over_the_backing() {
 
 #[cfg(all(windows, feature = "svg"))]
 #[test]
+fn translated_surface_requires_opaque_coverage_across_all_text_chunks() {
+    let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#).unwrap();
+    for z in [1, 2] {
+        for (count, vector, opaque, expected) in [
+            (3, 0, true, true),
+            (3, 1, true, false),
+            (5, 0, true, false),
+            (3, 0, false, false),
+        ] {
+            let mut s = Scene::new(240 * z, 240 * z, z as f32).unwrap();
+            let anchor = s
+                .append(s.root(), at(20., 10., 20., 20.), panel(0))
+                .unwrap();
+            let root = s
+                .anchored_overlay(anchor, 180., 190., 0., Visual::Empty, false, false)
+                .unwrap();
+            let host = s
+                .append(
+                    root,
+                    at(0., 0., 180., 190.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                )
+                .unwrap();
+            s.set_compositing_hint(host, true).unwrap();
+            s.set_box_shadows(
+                host,
+                &[Shadow {
+                    blur: 8.,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            let mut labels = Vec::new();
+            for i in 0..count {
+                let ink = if i == 1 && !opaque {
+                    Ink::Rgba(0)
+                } else {
+                    Ink::Rgb(0xffffff)
+                };
+                let row = s
+                    .append(
+                        host,
+                        at(4., 4. + i as f32 * 36., 172., 32.),
+                        Visual::Panel(ink, 4.),
+                    )
+                    .unwrap();
+                s.set_positioned_paint(row, true).unwrap();
+                for (x, w, txt) in [(8., 86., "Sample"), (104., 32., "Alt")] {
+                    if x > 8. && i != 1 {
+                        continue;
+                    }
+                    let label = s
+                        .append(
+                            row,
+                            at(x, 6., w, 20.),
+                            Visual::Text(txt.into(), 14., 400, Ink::Rgb(0)),
+                        )
+                        .unwrap();
+                    s.set_text_style(label, lcd_style()).unwrap();
+                    labels.push(label);
+                }
+                if vector == i {
+                    s.append(row, at(146., 6., 20., 20.), Visual::Picture(image.clone()))
+                        .unwrap();
+                }
+            }
+            s.render().unwrap();
+            for h in labels {
+                let [x, y, w, height] = s
+                    .layout_bounds(h)
+                    .unwrap()
+                    .unwrap()
+                    .map(|p| p as usize * z as usize);
+                let color = s
+                    .pixels()
+                    .chunks_exact(240 * z as usize)
+                    .skip(y)
+                    .take(height)
+                    .flat_map(|row| &row[x..x + w])
+                    .any(|&v| v & 255 != (v >> 16) & 255);
+                // At low density other chunks can still qualify independently.
+                if z == 2 || expected {
+                    assert_eq!(color, expected, "{count} {vector} {opaque} {z} {x} {y}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "svg"))]
+#[test]
 fn positioned_subsequences_distinguish_hidden_viewports_from_absent_boxes() {
     let mut s = Scene::new(180, 160, 1.).unwrap();
     let host = s

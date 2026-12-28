@@ -312,6 +312,45 @@ fn convex(arcs: &[[P; 3]], dst: &mut sk::Pixmap, src: sk::PremultipliedColorU8) 
     Some(())
 }
 
+// A single concave contour, like a compound fill, needs a winding
+// scan. Rectangles and convex contours retain their existing rasterizers.
+fn concave_polygon(path: &sk::Path, device: sk::Transform) -> Option<Vec<P>> {
+    use sk::PathSegment::*;
+    if !(5..=512).contains(&path.len()) {
+        return None;
+    }
+    for (i, segment) in path.segments().enumerate() {
+        match segment {
+            MoveTo(_) if i == 0 => (),
+            LineTo(_) if i + 1 < path.len() => (),
+            Close if i + 1 == path.len() => (),
+            _ => return None,
+        }
+    }
+    let points = path.points();
+    let mut turns = [false; 2];
+    for i in 0..points.len() {
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+        let c = points[(i + 2) % points.len()];
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if cross != 0. {
+            turns[usize::from(cross > 0.)] = true;
+        }
+    }
+    if turns != [true, true] {
+        return None;
+    }
+    points
+        .iter()
+        .map(|&p| {
+            let mut p = p;
+            device.map_point(&mut p);
+            (p.x.abs() < 32768. && p.y.abs() < 32768.).then_some([p.x, p.y])
+        })
+        .collect()
+}
+
 pub(super) fn render(
     tree: &usvg::Tree,
     d: Option<&str>,
@@ -321,7 +360,14 @@ pub(super) fn render(
     if dst.width() > 4096 || dst.height() > 4096 {
         return None;
     }
-    if d.is_none() {
+    let polygon = d
+        .is_none()
+        .then(|| {
+            let p = single(tree.root())?;
+            concave_polygon(p.data(), t.pre_concat(p.abs_transform()))
+        })
+        .flatten();
+    if d.is_none() && polygon.is_none() {
         let mut group = tree.root();
         while let [usvg::Node::Group(child)] = group.children() {
             if group.should_isolate() {
@@ -379,7 +425,6 @@ pub(super) fn render(
         }
         return Some(());
     }
-    let d = d?;
     let p = single(tree.root())?;
     let fill = p.fill()?;
     let usvg::Paint::Color(c) = fill.paint() else {
@@ -388,7 +433,11 @@ pub(super) fn render(
     let src = sk::ColorU8::from_rgba(c.red, c.green, c.blue, fill.opacity().to_u8()).premultiply();
     let device = t.pre_concat(p.abs_transform());
     let mut curves = Vec::new();
-    let paths = contours(&mut curves, d, device)?;
+    let paths = if let Some(polygon) = polygon {
+        std::vec![polygon]
+    } else {
+        contours(&mut curves, d?, device)?
+    };
     // convex checks closure on unsnapped curve endpoints. Scan conversion
     // quantizes the flattened endpoints and cannot determine closure.
     if paths.len() == 1 && convex(&curves, dst, src).is_some() {
@@ -427,6 +476,23 @@ mod tests {
         )?;
         Some(dst)
     }
+    #[test]
+    fn concave_linear_contours_use_one_scan_mask_in_either_direction() {
+        let forward = draw(r#"<path d="M1 2H9L6 5L9 8H1Z"/>"#).unwrap();
+        let reverse = draw(r#"<path d="M1 2V8H9L6 5L9 2Z"/>"#).unwrap();
+        assert_eq!(forward.data(), reverse.data());
+        // At scale 0.6 the horizontal edges land at 1.2 and 4.8.
+        // Both are rounded to quarter-pixel subrows by the scan converter.
+        for y in [1, 4] {
+            assert_eq!(forward.pixel(2, y).unwrap().alpha(), 192);
+        }
+        assert_eq!(forward.pixel(2, 2).unwrap().alpha(), 255);
+        assert_eq!(forward.pixel(5, 2).unwrap().alpha(), 0);
+        assert!(draw(r#"<path d="M1 2H9L6 5L9 8H1"/>"#).is_none());
+        assert!(draw(r#"<path d="M1 2H9L6 5L9 8H1Z" stroke="black"/>"#).is_none());
+        assert!(draw(r#"<path d="M1 2H9L6 8Z"/>"#).is_none());
+    }
+
     #[test]
     fn fractional_arc_closure_uses_the_curve_endpoints() {
         let xml = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/></svg>"#;

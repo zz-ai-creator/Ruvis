@@ -2291,6 +2291,20 @@ impl Scene {
             // At LCD-preferred scales a vector viewport splits the paint
             // stream. Later opaque positioned backings can rasterize text
             // independently. An overlapping foreground joins its backing.
+            // A positioned overlay can own a translated surface. A bare
+            // compositing hint on an in-flow box is not such a surface.
+            let anchored: HashSet<_> = self
+                .compositing_hints
+                .iter()
+                .filter(|&&h| {
+                    self.popup
+                        .iter()
+                        .any(|p| !p.modal && self.popup_contains(p.root, h))
+                })
+                .map(|h| h.1)
+                .collect();
+            let split = self.scale < 1.5;
+            let collect = split || !anchored.is_empty();
             #[derive(Default)]
             struct Backing {
                 labels: Vec<Handle>,
@@ -2300,6 +2314,8 @@ impl Scene {
                 complex: bool,
                 glyph_run: Option<Handle>,
                 before_glyphs: bool,
+                ink: Option<Rect>,
+                unproven: bool,
             }
             struct PositionedRow {
                 area: u64,
@@ -2334,8 +2350,7 @@ impl Scene {
                     && n.runs.iter().all(|run| run.text.is_empty())
                     && !self.formatting.lines.contains_key(&cmd.node.1);
                 let vector = viewport(&n.visual);
-                let split = self.scale < 1.5;
-                if !text && !(split && (vector || n.positioned_paint)) {
+                if !text && !(collect && (vector || n.positioned_paint)) {
                     continue;
                 }
                 let mut key = Some(cmd.node.1);
@@ -2442,10 +2457,15 @@ impl Scene {
                                 trailing_rows.insert(id);
                             }
                         }
-                        if split && backing.is_none() && ((text && !empty) || vector) {
+                        if (split || anchored.contains(&id))
+                            && backing.is_none()
+                            && ((text && !empty) || vector)
+                        {
                             mixed_streams.insert(id);
                         }
-                        if split && let Some(bg) = backing {
+                        if (split || anchored.contains(&id))
+                            && let Some(bg) = backing
+                        {
                             let chunk = backings.entry(bg).or_insert_with(|| {
                                 streams.entry(id).or_default().push(bg);
                                 Backing::default()
@@ -2454,6 +2474,24 @@ impl Scene {
                                 if !empty {
                                     chunk.complex |=
                                         isolated || n.has_editor() || chunk.glyph_run.is_some();
+                                    if anchored.contains(&id) {
+                                        // Several disjoint labels may share a single backing.
+                                        // Reject an off-edge run, a run following a viewport,
+                                        // or a second opaque source inside the row.
+                                        let rect = self.nodes[&bg].draw.map(|d| d.bounds);
+                                        chunk.unproven |= isolated
+                                            || n.has_editor()
+                                            || chunk.vector.is_some()
+                                            || rect.is_none()
+                                            || solid != rect
+                                            || chunk.ink.is_some_and(|ink| {
+                                                ink.intersection(cmd.bounds).is_some()
+                                            });
+                                        chunk.ink =
+                                            Some(chunk.ink.map_or(cmd.bounds, |r| {
+                                                r.bounding_box(cmd.bounds)
+                                            }));
+                                    }
                                     chunk.glyph_run = Some(cmd.node);
                                 }
                                 chunk.labels.push(cmd.node);
@@ -2514,7 +2552,7 @@ impl Scene {
                         solid = parent.draw.map(|d| d.bounds);
                     }
 
-                    if (split || !sources.is_empty())
+                    if (collect || !sources.is_empty())
                         && backing.is_none()
                         && parent.positioned_paint
                         && matches!(parent.visual,Visual::Panel(ink,_) if alpha(ink)==255)
@@ -2541,6 +2579,24 @@ impl Scene {
                 let Some(first) = stream.iter().position(|k| backings[k].vector.is_some()) else {
                     continue;
                 };
+                let translated = anchored.contains(&owner)
+                    && !promoted.contains(&Handle(self.id, owner))
+                    && stream
+                        .iter()
+                        .filter(|k| backings[k].vector.is_some())
+                        .count()
+                        == 1
+                    && stream.iter().all(|k| {
+                        let chunk = &backings[k];
+                        !chunk.unproven
+                            && !chunk.before_glyphs
+                            && chunk.ink.is_some_and(|ink| {
+                                chunk.vector.is_none_or(|v| v.intersection(ink).is_none())
+                            })
+                    });
+                if !split && !translated {
+                    continue;
+                }
                 // A promoted surface with a sequence of sibling backings
                 // can retain opaque text chunks independently of the root.
                 // Keep display-list order, including reversed flex order.
@@ -2562,7 +2618,7 @@ impl Scene {
                         let row = &self.nodes[key];
                         let rect = row.draw?.bounds;
                         if self.layout.parent(*key) != Some(parent)
-                            || chunk.complex
+                            || (chunk.complex && !translated)
                             || row.radial_mask.is_some()
                             || previous.is_some_and(|r| r.intersection(rect).is_some())
                         {
@@ -2611,6 +2667,7 @@ impl Scene {
                     // One unbacked glyph run disables LCD for its entire
                     // chunk. Disjoint fills replace the known opaque rect
                     // only when strictly larger, with ties keeping the first.
+                    let mut covered = Vec::new();
                     let mut resolve = |start: usize, end: usize| {
                         let mut largest = 0;
                         for row in &rows[start..end] {
@@ -2619,14 +2676,7 @@ impl Scene {
                             }
                             largest = row.area;
                         }
-                        for key in &stream[start..end] {
-                            let Some(label) = backings[key].glyph_run else {
-                                continue;
-                            };
-                            if next.remove(&label) && !sources.is_empty() {
-                                backed.insert(label);
-                            }
-                        }
+                        covered.extend_from_slice(&stream[start..end]);
                     };
                     let mut start = 0;
                     let mut after_vector = false;
@@ -2643,6 +2693,32 @@ impl Scene {
                         }
                     }
                     resolve(start, stream.len());
+                    // At high density the compositor keeps one surface,
+                    // so every text chunk must prove opaque coverage. At
+                    // low density individually backed chunks can split.
+                    if translated && covered.len() == stream.len() {
+                        for key in &covered {
+                            for label in &backings[key].labels {
+                                if next.remove(label) && !sources.is_empty() {
+                                    backed.insert(*label);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if split && !stream.iter().any(|k| backings[k].complex) {
+                        for key in covered {
+                            if let Some(label) = backings[&key].glyph_run
+                                && next.remove(&label)
+                                && !sources.is_empty()
+                            {
+                                backed.insert(label);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if !split {
                     continue;
                 }
                 // A vector before the first glyph separates it from its opaque
