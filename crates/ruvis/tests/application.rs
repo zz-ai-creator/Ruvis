@@ -5088,6 +5088,63 @@ fn replacement_field(multi: bool, value: &str) -> (Scene, Handle) {
 }
 
 #[test]
+fn rtl_field_selection_and_ime_share_the_painted_stops() {
+    let (mut s, h) = replacement_field(false, "Morning?");
+    s.set_editor_layout_padding(h, true).unwrap();
+    s.set_editor_metrics(h, Some(20), 1, false, false).unwrap();
+    s.set_paragraph_direction(h, Some(taffy::Direction::Rtl))
+        .unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            align: TextAlign::Right,
+            line_height: Some(20.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for scale in [1., 1.25, 2., 1.] {
+        s.resize((180. * scale) as u32, (110. * scale) as u32, scale)
+            .unwrap();
+        s.set_editor_selection(h, 2, 2).unwrap();
+        s.render().unwrap();
+        let [x, y, height] = s.caret_area().unwrap();
+        s.edit(Edit::Right(true));
+        s.render().unwrap();
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [2, 3]);
+        assert!(s.caret_area().unwrap()[0] > x);
+        s.place_caret_at(x, y + height / 2, false);
+        assert_eq!(s.editor(h).unwrap().selection_offsets(), [2, 2]);
+        s.set_editor_selection(h, 8, 7).unwrap();
+        s.render().unwrap();
+        let boxes = s.accessible_text_boxes(h).unwrap();
+        let anchor = s.ime_anchor().unwrap();
+        for cancel in [true, false] {
+            s.edit(Edit::Preedit("…".into(), Some((3, 3))));
+            s.render().unwrap();
+            let pending = s.ime_anchor().unwrap();
+            assert!(s.accessible_text_boxes(h).is_none());
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [8, 7]);
+            if cancel {
+                s.edit(Edit::Cancel);
+            } else {
+                s.edit(Edit::Commit("…".into()));
+                s.render().unwrap();
+                assert_eq!(s.editor(h).unwrap().text(), "Morning…");
+                assert_eq!(s.editor(h).unwrap().selection_offsets(), [10, 10]);
+                assert_eq!(s.ime_anchor(), Some(pending));
+                s.edit(Edit::Undo);
+            }
+            s.render().unwrap();
+            assert_eq!(s.editor(h).unwrap().text(), "Morning?");
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [8, 7]);
+            assert_eq!(s.ime_anchor(), Some(anchor));
+            assert_eq!(s.accessible_text_boxes(h).unwrap(), boxes);
+        }
+    }
+}
+
+#[test]
 fn replacement_cancel_deletes_once_and_restores_directed_selection() {
     for multi in [false, true] {
         for (value, range, expected) in [

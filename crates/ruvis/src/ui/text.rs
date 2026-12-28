@@ -102,6 +102,36 @@ pub(super) struct Line {
     pub glyphs: Vec<Glyph>,
     pub clusters: Vec<Cluster>,
 }
+impl Line {
+    // Single-line web fields lay out each bidi fragment in 1/64 device
+    // pixels. A font fallback within the same direction is not a new
+    // fragment. Keep glyph advances intact and give the fractional tail
+    // to the last cluster so selections and caret stops stay contiguous.
+    pub(super) fn align_directional_runs(&mut self) {
+        if !self
+            .clusters
+            .windows(2)
+            .any(|pair| pair[0].rtl != pair[1].rtl)
+        {
+            return;
+        }
+        let mut edge = 0.;
+        let mut glyphs = self.glyphs.iter_mut().peekable();
+        for run in self.clusters.chunk_by_mut(|a, b| a.rtl == b.rtl) {
+            let shift = edge - run[0].x;
+            for cluster in &mut *run {
+                cluster.x += shift;
+                while let Some(glyph) = glyphs.next_if(|g| g.start == cluster.start) {
+                    glyph.x += shift;
+                }
+            }
+            let last = run.last_mut().unwrap();
+            edge = ((last.x + last.w) * 64.).ceil() / 64.;
+            last.w = edge - last.x;
+        }
+        self.line_w = edge;
+    }
+}
 #[derive(Clone)]
 pub(super) struct Buffer {
     pub lines: Vec<Line>,

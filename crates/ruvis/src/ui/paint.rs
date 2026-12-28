@@ -1171,6 +1171,7 @@ struct MetricEntry {
     result: LeafMetrics,
 }
 struct Shaped {
+    device_bidi: bool,
     scale: f32,
     text: String,
     size: f32,
@@ -1349,9 +1350,52 @@ impl Fonts {
         runs: &[TextRun],
         scale: f32,
     ) -> Rc<Buffer> {
+        self.cached_runs(
+            typography, text, size, weight, style, width, runs, scale, false,
+        )
+    }
+    #[cfg(feature = "text-input")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn field_runs(
+        &mut self,
+        typography: &Option<Rc<Shaping>>,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+        field: &Editor,
+        scale: f32,
+    ) -> Rc<Buffer> {
+        self.cached_runs(
+            typography,
+            text,
+            size,
+            weight,
+            style,
+            width,
+            &[],
+            scale,
+            field.web_rows.is_some() && !field.multi,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn cached_runs(
+        &mut self,
+        typography: &Option<Rc<Shaping>>,
+        text: &str,
+        size: f32,
+        weight: u16,
+        style: &TextStyle,
+        width: Option<f32>,
+        runs: &[TextRun],
+        scale: f32,
+        device_bidi: bool,
+    ) -> Rc<Buffer> {
         if runs.is_empty()
             && let Some(hit) = self.shapes.iter().rev().find(|s| {
                 s.size == size
+                    && s.device_bidi == device_bidi
                     && s.scale == scale
                     && s.weight == weight
                     && s.text == text
@@ -1421,12 +1465,18 @@ impl Fonts {
                 };
             }
         }
+        if device_bidi {
+            for line in &mut buffer.lines {
+                line.align_directional_runs();
+            }
+        }
         let buffer = Rc::new(buffer);
         if runs.is_empty() && text.len() <= 256 {
             if self.shapes.len() == 32 {
                 self.shapes.pop_front();
             }
             self.shapes.push_back(Shaped {
+                device_bidi,
                 scale,
                 text: text.to_owned(),
                 size,
@@ -2889,14 +2939,14 @@ impl Scene {
                             let (size, weight) = e.font();
                             let [l, t, r, b] = cmd.bounds.edges();
                             let [pl, pt, pr, pb] = e.padding(self.scale);
-                            let buf = self.fonts.styled_runs(
+                            let buf = self.fonts.field_runs(
                                 &n.typography,
                                 text,
                                 size * self.scale,
                                 weight,
                                 &n.text_style,
                                 None,
-                                &[],
+                                e,
                                 self.scale,
                             );
                             if let Some(run) = buf.layout_runs().next() {
@@ -5364,14 +5414,14 @@ impl Fonts {
         let phase = 0.0_f32;
         e.painted_line_height = line;
         let mut shape = |t: &str| {
-            self.styled_runs(
+            self.field_runs(
                 &node.typography,
                 t,
                 physical_size,
                 weight,
                 &field_style,
                 e.multi.then_some(avail),
-                &[],
+                e,
                 scale,
             )
         };
@@ -5539,14 +5589,14 @@ impl Fonts {
             && !e.composing()
             && let Some((hint, color)) = &e.placeholder
         {
-            let hint = self.styled_runs(
+            let hint = self.field_runs(
                 &node.typography,
                 hint,
                 physical_size,
                 weight,
                 &field_style,
                 e.multi.then_some(avail),
-                &[],
+                e,
                 scale,
             );
             let x = if e.multi {
@@ -5830,6 +5880,34 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "text-input")]
+    #[test]
+    fn bidi_field_cache_distinguishes_single_line_web_metrics() {
+        use super::{Editor, Fonts, Rc, Shaping, TextStyle};
+        let mut fonts = Fonts::default();
+        let typography = Some(Rc::new(Shaping {
+            direction: Some(taffy::Direction::Rtl),
+            ..Default::default()
+        }));
+        let style = TextStyle::default();
+        let text = "ABC!";
+        let mut field = Editor::new(text);
+        let mut shape =
+            |e: &Editor| fonts.field_runs(&typography, text, 28., 400, &style, None, e, 2.);
+        let native = shape(&field);
+        field.web_rows = Some((1, false, false));
+        let web = shape(&field);
+        assert!(!Rc::ptr_eq(&native, &web));
+        assert!(Rc::ptr_eq(&web, &shape(&field)));
+        field.web_rows = None;
+        assert!(Rc::ptr_eq(&native, &shape(&field)));
+        let mut multi = Editor::multiline(text);
+        multi.web_rows = Some((2, false, false));
+        assert!(Rc::ptr_eq(&native, &shape(&multi)));
+        let label = fonts.styled_runs(&typography, text, 28., 400, &style, None, &[], 2.);
+        assert!(Rc::ptr_eq(&native, &label));
+    }
+
     #[test]
     fn translated_edge_samples_the_nearest_clamped_texel_before_quad_coverage() {
         use super::translated_edge;

@@ -1580,7 +1580,7 @@ impl Scene {
         let [left, _, right, _] = e.padding(self.scale);
         let (size, weight) = e.font();
         let display = (e.is_password() || e.composing()).then(|| e.display());
-        let buf = self.fonts.styled_runs(
+        let buf = self.fonts.field_runs(
             &n.typography,
             display.as_deref().unwrap_or_else(|| e.text()),
             size * self.scale,
@@ -1591,7 +1591,7 @@ impl Scene {
                 ..Default::default()
             },
             None,
-            &[],
+            e,
             self.scale,
         );
         let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
@@ -1684,4 +1684,74 @@ fn single_line_alignment_uses_physical_layout_units_only_for_web_metrics() {
     assert_eq!(field.offset(TextAlign::Right, 12., w), 0.);
     field.multi = true;
     assert_eq!(field.offset(TextAlign::Center, 24., w), (24. - w) * 0.5);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rtl_field_preserves_word_origins_across_trailing_punctuation() {
+    use taffy::prelude::*;
+    let mut scene = Scene::new(512, 80, 2.).unwrap();
+    let field = scene
+        .append(
+            scene.root(),
+            Style {
+                size: Size {
+                    width: length(256.),
+                    height: length(40.),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    scene.text_field(field, "Number", "Morning").unwrap();
+    scene.set_editor_layout_padding(field, true).unwrap();
+    scene
+        .set_editor_metrics(field, Some(20), 1, false, false)
+        .unwrap();
+    scene
+        .set_paragraph_direction(field, Some(taffy::Direction::Rtl))
+        .unwrap();
+    scene
+        .set_text_style(
+            field,
+            TextStyle {
+                align: TextAlign::Right,
+                line_height: Some(20.),
+                families: vec!["Segoe UI".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    scene.set_editor_font(field, 14., 400).unwrap();
+    scene.render().unwrap();
+    scene.dispatch(Input::Focus(field));
+    let origins = |scene: &Scene| {
+        let e = scene.editor(field).unwrap();
+        e.cells
+            .iter()
+            .filter(|(i, _)| *i < 7)
+            .map(|(i, [x, _, _])| (*i, e.origin[0] + x))
+            .collect::<Vec<_>>()
+    };
+    scene.render().unwrap();
+    let word = origins(&scene);
+    assert_eq!(word.len(), 7);
+    for mark in ["!", "?", "..."] {
+        scene.edit(Edit::Preedit(mark.into(), Some((0, mark.len()))));
+        scene.render().unwrap();
+        assert_eq!(
+            scene.editor(field).unwrap().preedit_offsets(),
+            Some(([7, 7 + mark.len()], Some([7, 7 + mark.len()])))
+        );
+        assert!(scene.accessible_text_boxes(field).is_none());
+        assert!(scene.ime_anchor().is_some());
+        scene.edit(Edit::Commit(mark.into()));
+        scene.render().unwrap();
+        assert_eq!(origins(&scene), word);
+        scene.edit(Edit::Undo);
+        scene.render().unwrap();
+        assert_eq!(scene.editor(field).unwrap().text(), "Morning");
+        assert_eq!(origins(&scene), word);
+    }
 }
