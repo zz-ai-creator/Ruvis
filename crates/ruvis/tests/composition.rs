@@ -1687,6 +1687,48 @@ fn angle_frames() -> impl FnMut(&mut Scene) {
     }
 }
 #[test]
+fn rounded_inset_clip_has_a_half_open_fringe() {
+    for z in [1, 2] {
+        for (w, h) in [(32, 12), (12, 32), (12, 12), (24, 24)] {
+            for (x, y) in [(4, 4), (5, 4), (4, 5), (5, 5)] {
+                let mut s = Scene::new(40 * z, 40 * z, z as f32).unwrap();
+                let root = s.append(s.root(), at(0., 0., 40., 40.), panel(0)).unwrap();
+                let mut style = at(x as f32, y as f32, w as f32, h as f32);
+                style.border = Rect::length(1.);
+                let node = s.append(root, style, panel(0)).unwrap();
+                s.set_decoration(
+                    node,
+                    Decoration {
+                        border: Some(Ink::Rgba(0)),
+                        radii: [w.min(h) as f32 * 0.5; 4],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                s.set_inset_shadow(node, Some((1., Ink::Rgb(0xffffff))))
+                    .unwrap();
+                s.render().unwrap();
+                let pixel = |i, j| s.pixels()[(((y * z + j) * 40 * z) + x * z + i) as usize];
+                let (width, height) = (w * z, h * z);
+                // The padding mask admits the minimum fringe but excludes its far edge.
+                assert_eq!(pixel(width - z, height / 2), 0);
+                assert_eq!(pixel(width / 2, height - z), 0);
+                assert!(pixel(width - z - 1, height / 2) > 0);
+                assert!(pixel(width / 2, height - z - 1) > 0);
+                // With an even origin the curved minimum edges have nonzero coverage.
+                if x % 2 == 0 && y % 2 == 0 {
+                    if h <= w {
+                        assert!(pixel(z - 1, height / 2) > 0);
+                    }
+                    if w <= h {
+                        assert!(pixel(width / 2, z - 1) > 0);
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
 fn rounded_border_covers_inset_rings_without_background_bleed() {
     let mut s = Scene::new(64, 24, 1.).unwrap();
     let root = s

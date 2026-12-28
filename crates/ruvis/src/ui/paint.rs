@@ -4882,7 +4882,16 @@ impl Scene {
                             };
                             let dx = axis(p.x, x0, x1);
                             let dy = axis(p.y, y0, y1);
-                            let outer = if dx != 0. && dy != 0. {
+                            // A transparent rim exposes the padding clip's AA fringe. The
+                            // raster quad extends half a pixel and excludes its far edges.
+                            let inset = stroke - 0.5;
+                            let outer = if transparent_rim
+                                && !transformed
+                                && (!(ll + inset..rr - inset).contains(&p.x)
+                                    || !(tt + inset..bb - inset).contains(&p.y))
+                            {
+                                0.
+                            } else if dx != 0. && dy != 0. {
                                 conic_clip([p.x, p.y], [dx, dy], radius - stroke, d + stroke)
                             } else {
                                 coverage::edge(d + stroke)
