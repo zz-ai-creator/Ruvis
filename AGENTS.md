@@ -10,9 +10,13 @@ Read [the feature table](README.md#choose-a-feature) and [the integration contra
 - `crates/ruvis-gles/` contains native and browser submission paths and shared shaders. `tools/settings/` contains the browser example host. Both browser backends share Rust editor semantics.
 - `crates/ruvis-dwrite/` and `crates/ruvis-surface-win/` isolate Windows-specific code. Preserve target guards.
 
+## Preserve native input behavior
+
+Keep input APIs independent of framework and component conventions. When changing dispatch or scheduling, test callback order, cancellation before native default actions, the state visible to callbacks, focus transitions and listener cleanup on node removal. Preserve existing acceptance thresholds.
+
 ## Investigate CSS integration differences
 
-Follow the [visual parity policy](docs/architecture.md#visual-parity-with-chrome) during implementation, review and acceptance. Keep third-party CSS and template tags intact. Derive a separate library-independent reproduction before changing code. Ruvue owns CSS parsing, selectors, cascade, inheritance, computed values and bindings. Ruvis owns native layout, text measurement, painting and input. For cross-repository gaps, record the reproduction, expected and actual behavior and required interface for the owning layer.
+Follow the [visual parity policy](docs/architecture.md#visual-parity-with-chrome) during implementation, review and acceptance. Keep third-party CSS and template tags intact. Derive a separate library-independent reproduction before changing code. Ruvis owns native layout, text measurement, painting and input. For cross-repository gaps, record the reproduction, expected and actual behavior and required interface for the owning layer.
 
 Never special-case a library, class, component, parameter value or combination to match a reference. Do not compensate with offsets, scaling, color adjustments or substitute effects. Add a generic regression test, retain the six-library and browser comparisons and report import, style application and visual parity independently. Preserve failing assertions and document unsupported cases.
 
