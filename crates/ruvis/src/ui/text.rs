@@ -667,6 +667,14 @@ impl FontSystem {
                     TextAlign::Center => (spare * 0.5 / unit).floor() * unit,
                     TextAlign::Right => spare,
                 };
+                // In an RTL paragraph the hanging whitespace is visually first.
+                // Its advance is excluded from alignment but still visited below.
+                if style.wrap
+                    && layout.is_rtl()
+                    && line.break_reason() == parley::layout::BreakReason::Regular
+                {
+                    x -= m.hanging_advance;
+                }
                 let mut out = Line {
                     line_i,
                     line_top: top,
@@ -1562,6 +1570,68 @@ mod tests {
             assert!(!text[start..].starts_with(['\u{ff0c}', '\u{3002}']));
         }
     }
+    #[test]
+    fn soft_wrap_hangs_spaces_at_the_visual_end() {
+        use taffy::Direction::{Ltr, Rtl};
+        let mut fonts = FontSystem::new();
+        for scale in [1., 1.25, 2.] {
+            for direction in [Rtl, Ltr] {
+                let shape = super::super::Shaping {
+                    direction: Some(direction),
+                    ..Default::default()
+                };
+                for align in [TextAlign::Right, TextAlign::Center, TextAlign::Left] {
+                    let style = TextStyle {
+                        align,
+                        wrap: true,
+                        ..Default::default()
+                    };
+                    for phrase in ["Find the shared project", "Make a copy for the"] {
+                        let mut layout = |text: &str, width| {
+                            fonts.shape_runs(
+                                Some(&shape),
+                                text,
+                                14. * scale,
+                                400,
+                                &style,
+                                width,
+                                &[],
+                                scale,
+                            )
+                        };
+                        let width = layout(phrase, None).lines[0].line_w + scale;
+                        let soft = layout(&format!("{phrase} folder"), Some(width));
+                        let hard = layout(&format!("{phrase}\nfolder"), Some(width));
+                        assert_eq!(soft.lines.len(), 2);
+                        assert_eq!(hard.lines.len(), 2);
+                        for (i, (a, b)) in soft.lines.iter().zip(&hard.lines).enumerate() {
+                            let x = |l: &Line| {
+                                l.clusters
+                                    .iter()
+                                    .find(|c| {
+                                        c.start
+                                            == if i == 0 || l.line_i == 1 {
+                                                0
+                                            } else {
+                                                phrase.len() + 1
+                                            }
+                                    })
+                                    .unwrap()
+                                    .x
+                            };
+                            assert!(
+                                (x(a) - x(b)).abs() < 0.02 * scale,
+                                "{phrase} {direction:?} scale={scale} line={i} soft={} hard={}",
+                                x(a),
+                                x(b)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn right_alignment_uses_final_fragment_widths() {
         let mut fonts = FontSystem::new();
