@@ -2873,6 +2873,13 @@ impl Scene {
                                                     .unwrap()
                                                     .overflow_wrap = OverflowWrap::Normal;
                                             }
+                                            // In Taffy's size pass the known width is the border
+                                            // box. Available space already excludes both insets,
+                                            // as it does during layout and painting.
+                                            let width = match available.width {
+                                                AvailableSpace::Definite(content) if n.text_style.wrap => Some(content.max(0.)),
+                                                _ => width,
+                                            };
                                             let m = self.fonts.leaf_metrics(
                                                 &shape,
                                                 text,

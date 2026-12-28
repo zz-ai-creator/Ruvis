@@ -697,6 +697,7 @@ impl FontSystem {
                     TextAlign::Center => (spare * 0.5 / unit).floor() * unit,
                     TextAlign::Right => spare,
                 };
+                let content_start = x;
                 // In an RTL paragraph the hanging whitespace is visually first.
                 // Its advance is excluded from alignment but still visited below.
                 if style.wrap
@@ -725,6 +726,18 @@ impl FontSystem {
                 let start_x = x;
                 let mut previous = None;
                 let mut fragment = x;
+                // A soft break can leave whitespace in the cluster stream,
+                // outside the aligned line. Only round the visible part of
+                // each span, including when whitespace has a style of its own.
+                let adjustment = |start: f32, end: f32, delta: f32| {
+                    let width = if style.wrap && m.hanging_advance > 0. {
+                        let content_end = content_start + advance + delta;
+                        (end.min(content_end) - start.max(content_start)).max(0.)
+                    } else {
+                        end - start
+                    };
+                    quantize(width) - width
+                };
                 let mut delta = 0.;
                 let mut leading = 0_f32;
                 for run in line.runs() {
@@ -802,9 +815,12 @@ impl FontSystem {
                         }
                         let index = ends.partition_point(|&end| end <= base + range.start);
                         let span = runs.get(index);
-                        if span.is_some() && previous != Some(index) {
-                            let width = x - fragment;
-                            let extra = quantize(width) - width;
+                        // Visual neighbours can both be LTR yet belong to
+                        // different embeddings, e.g. digits in RTL text.
+                        let rtl = cluster.is_rtl();
+                        let segment = (index, rtl, if rtl { range.end } else { range.start });
+                        if span.is_some() && previous != Some(segment) {
+                            let extra = adjustment(fragment, x, delta);
                             if let Some(rule) = out.underlines.last_mut()
                                 && rule.end == x
                             {
@@ -814,7 +830,10 @@ impl FontSystem {
                             x += extra;
                             gx += extra;
                             fragment = x;
-                            previous = Some(index);
+                        }
+                        if span.is_some() {
+                            previous =
+                                Some((index, rtl, if rtl { range.start } else { range.end }));
                         }
                         if let (Some(span), Some(ext)) = (span, spans.get(index)) {
                             let mut band = |ink, offset, thickness| {
@@ -913,7 +932,7 @@ impl FontSystem {
                     }
                 }
                 if previous.is_some() {
-                    let extra = quantize(x - fragment) - (x - fragment);
+                    let extra = adjustment(fragment, x, delta);
                     if let Some(rule) = out.underlines.last_mut()
                         && rule.end == x
                     {
@@ -938,7 +957,9 @@ impl FontSystem {
                     let shift = match style.align {
                         TextAlign::Left => 0.,
                         TextAlign::Right => diff,
-                        TextAlign::Center => ((spare + diff) * 0.5 / unit).floor() * unit - start_x,
+                        TextAlign::Center => {
+                            ((spare + diff) * 0.5 / unit).floor() * unit - content_start
+                        }
                     };
                     for c in &mut out.clusters {
                         c.x += shift;
@@ -1659,6 +1680,109 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn styled_soft_break_excludes_the_hanging_space_from_rounding() {
+        use taffy::Direction::{Ltr, Rtl};
+        let mut fonts = FontSystem::new();
+        for scale in [1., 1.25, 2.] {
+            for direction in [Ltr, Rtl] {
+                let shape = super::super::Shaping {
+                    direction: Some(direction),
+                    ..Default::default()
+                };
+                for align in [TextAlign::Right, TextAlign::Left, TextAlign::Center] {
+                    let style = TextStyle {
+                        align,
+                        wrap: true,
+                        ..Default::default()
+                    };
+                    let mut layout = |parts: &[&str], width| {
+                        let runs: Vec<_> = parts
+                            .iter()
+                            .map(|t| super::super::TextRun {
+                                text: t.to_string(),
+                                size: 14. * scale,
+                                weight: 400,
+                                italic: false,
+                                underline: false,
+                                ink: super::super::Ink::Rgb(0),
+                            })
+                            .collect();
+                        fonts.shape_runs(
+                            Some(&shape),
+                            &parts.concat(),
+                            14. * scale,
+                            400,
+                            &style,
+                            width,
+                            &runs,
+                            scale,
+                        )
+                    };
+                    let width = Some(layout(&["Open the file"], None).lines[0].line_w + scale);
+                    let hard = layout(&["Open the file\nfolder"], width);
+                    for soft in [
+                        layout(&["Open the file folder"], width),
+                        layout(&["Open the file", " ", "folder"], width),
+                    ] {
+                        assert_eq!(soft.lines.len(), 2);
+                        let a = &soft.lines[0];
+                        let b = &hard.lines[0];
+                        assert!((a.line_w - b.line_w).abs() < 0.001);
+                        for g in &b.glyphs {
+                            let same = a.glyphs.iter().find(|v| v.start == g.start).unwrap();
+                            assert!(
+                                (g.x - same.x).abs() < 0.001,
+                                "{direction:?} {align:?} {scale} {}",
+                                g.start
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visual_neighbours_from_different_embeddings_start_separate_fragments() {
+        let mut fonts = FontSystem::new();
+        let shape = super::super::Shaping {
+            direction: Some(taffy::Direction::Ltr),
+            ..Default::default()
+        };
+        for scale in [1., 2.] {
+            let mut layout = |text: &str| {
+                let span = super::super::TextRun {
+                    text: text.into(),
+                    size: 14. * scale,
+                    weight: 400,
+                    italic: false,
+                    underline: false,
+                    ink: super::super::Ink::Rgb(0),
+                };
+                fonts.shape_runs(
+                    Some(&shape),
+                    text,
+                    14. * scale,
+                    400,
+                    &TextStyle::default(),
+                    None,
+                    &[span],
+                    scale,
+                )
+            };
+            let label = "PDF (גרסה 3)";
+            let line = layout(label);
+            let digit = line.lines[0]
+                .clusters
+                .iter()
+                .find(|c| c.start == label.find('3').unwrap())
+                .unwrap();
+            assert!(!digit.rtl);
+            assert_eq!(digit.x, layout("PDF (").lines[0].line_w);
         }
     }
 

@@ -50,6 +50,86 @@ fn fixture(scale: u32) -> (Scene, Handle, Vec<TextRun>) {
 }
 
 #[test]
+fn wrapped_label_uses_content_width_for_flex_cross_size() {
+    for scale in [1, 2] {
+        let (mut s, seed, mut runs) = fixture(scale);
+        runs.truncate(1);
+        runs[0].text = "Hello world".into();
+        s.set_text_runs(seed, runs.clone()).unwrap();
+        let full = s.text_metrics(seed, None).unwrap().width;
+        let mut cases = Vec::new();
+        for (row, (pad, border, extra, fixed, expected)) in [
+            (2., 0., 1., false, 60.),
+            (0., 2., 1., false, 60.),
+            (1., 1., 5., false, 30.),
+            (2., 0., 1., true, 48.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let edges = |v| Rect {
+                left: length(v),
+                right: length(v),
+                top: length(0.),
+                bottom: length(0.),
+            };
+            let p = s
+                .append(
+                    s.root(),
+                    Style {
+                        position: Position::Absolute,
+                        inset: Rect {
+                            top: length(row as f32 * 20.),
+                            left: length(0.),
+                            right: auto(),
+                            bottom: auto(),
+                        },
+                        size: Size {
+                            width: length(220.),
+                            height: length(80.),
+                        },
+                        align_items: AlignItems::CENTER,
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            let h = s
+                .append(
+                    p,
+                    Style {
+                        size: Size {
+                            width: length(full + extra),
+                            height: if fixed { length(48.) } else { auto() },
+                        },
+                        padding: edges(pad),
+                        border: edges(border),
+                        ..Default::default()
+                    },
+                    Visual::Text(String::new(), 16., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_text_style(
+                h,
+                TextStyle {
+                    wrap: true,
+                    line_height: Some(30.),
+                    families: vec!["Segoe UI".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.set_text_runs(h, runs.clone()).unwrap();
+            cases.push((h, expected));
+        }
+        s.render().unwrap();
+        for (h, expected) in cases {
+            assert_eq!(s.layout_bounds(h).unwrap().unwrap()[3], expected);
+        }
+    }
+}
+
+#[test]
 fn inline_runs_wrap_restyle_and_reset() {
     for scale in [1, 2] {
         let (mut scene, h, mut runs) = fixture(scale);
