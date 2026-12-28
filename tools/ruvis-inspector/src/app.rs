@@ -578,63 +578,6 @@ impl App {
         )
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn workspace_and_source_scope() {
-        let dir = std::env::temp_dir().join(format!("inspector-workspace-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("options.json");
-        std::fs::write(dir.join("App.rv"), "source").unwrap();
-        let mut a = App::new(vec![("test".into(), "secret".into())], None, true);
-        let row = json!({"source":{"file":"App.rv","line":2}});
-        assert!(a.source(&row).is_err());
-        a.settings(path.to_str(), dir.to_str()).unwrap();
-        assert!(a.source(&json!({"source":{"file":"../App.rv"}})).is_err());
-        a.source(&row).unwrap();
-        assert_eq!(a.lab.source, "source");
-        a.save_workspace().unwrap();
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("secret"));
-        let mut b = App::new(vec![], None, false);
-        b.settings(path.to_str(), None).unwrap();
-        assert!(b.dark);
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(dir.join("App.rv")).unwrap();
-        std::fs::remove_dir(dir).unwrap();
-    }
-    #[test]
-    fn native_pages_and_linked_selection_survive_rebuilds() {
-        let report = json!({"snapshot":{"nodes":[{"id":"h","kind":"panel","depth":0}],"draw":[{"id":"h"}]},
-            "frames":[{"layout":34,"pixelBytes":400,"gpuBytes":null}],
-            "providers":{"demo":{"capabilities":["elements","components"],"components":[{"id":"a","name":"App","nativeNodes":["h"],"state":{"on":false}}],
-            "elements":[{"id":"b","name":"Button","nativeNodes":["h"],"component":"a","computed":{"color":"blue"}}]}}});
-        let mut app = App::new(vec![], Some(report), false);
-        let mut scene = Scene::new(1160, 740, 1.).unwrap();
-        for action in [
-            Action::Tree(Tree::Elements),
-            Action::Panel("Computed".into()),
-            Action::Tree(Tree::Components),
-            Action::Panel("State".into()),
-            Action::Theme,
-            Action::Page(1),
-            Action::Page(2),
-            Action::Page(3),
-            Action::Page(0),
-        ] {
-            app.act(&mut scene, action);
-            app.frame(&mut scene);
-            scene.render().unwrap();
-            assert_eq!(app.nav.native, "h");
-        }
-        assert_eq!(app.nav.selected, "a");
-        assert!(
-            app.actions
-                .values()
-                .any(|a| *a == Action::Panel("State".into()))
-        );
-    }
-}
 #[derive(Default)]
 pub struct Lab {
     pub flash: bool,
@@ -803,5 +746,63 @@ impl App {
             prevent_default: true,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn workspace_and_source_scope() {
+        let dir = std::env::temp_dir().join(format!("inspector-workspace-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("options.json");
+        std::fs::write(dir.join("App.rv"), "source").unwrap();
+        let mut a = App::new(vec![("test".into(), "secret".into())], None, true);
+        let row = json!({"source":{"file":"App.rv","line":2}});
+        assert!(a.source(&row).is_err());
+        a.settings(path.to_str(), dir.to_str()).unwrap();
+        assert!(a.source(&json!({"source":{"file":"../App.rv"}})).is_err());
+        a.source(&row).unwrap();
+        assert_eq!(a.lab.source, "source");
+        a.save_workspace().unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("secret"));
+        let mut b = App::new(vec![], None, false);
+        b.settings(path.to_str(), None).unwrap();
+        assert!(b.dark);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(dir.join("App.rv")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn native_pages_and_linked_selection_survive_rebuilds() {
+        let report = json!({"snapshot":{"nodes":[{"id":"h","kind":"panel","depth":0}],"draw":[{"id":"h"}]},
+            "frames":[{"layout":34,"pixelBytes":400,"gpuBytes":null}],
+            "providers":{"demo":{"capabilities":["elements","components"],"components":[{"id":"a","name":"App","nativeNodes":["h"],"state":{"on":false}}],
+            "elements":[{"id":"b","name":"Button","nativeNodes":["h"],"component":"a","computed":{"color":"blue"}}]}}});
+        let mut app = App::new(vec![], Some(report), false);
+        let mut scene = Scene::new(1160, 740, 1.).unwrap();
+        for action in [
+            Action::Tree(Tree::Elements),
+            Action::Panel("Computed".into()),
+            Action::Tree(Tree::Components),
+            Action::Panel("State".into()),
+            Action::Theme,
+            Action::Page(1),
+            Action::Page(2),
+            Action::Page(3),
+            Action::Page(0),
+        ] {
+            app.act(&mut scene, action);
+            app.frame(&mut scene);
+            scene.render().unwrap();
+            assert_eq!(app.nav.native, "h");
+        }
+        assert_eq!(app.nav.selected, "a");
+        assert!(
+            app.actions
+                .values()
+                .any(|a| *a == Action::Panel("State".into()))
+        );
     }
 }
