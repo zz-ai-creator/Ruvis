@@ -26,6 +26,12 @@ pub enum CanvasFallback {
 /// Byte counters describe logical payloads, not process memory or driver allocations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CanvasStats {
+    /// Immediate solid operations dispatched directly to Skia.
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    pub skia_paths: u64,
+    /// Immediate path operations requiring the compatibility raster.
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    pub legacy_paths: u64,
     /// Current software fallback, if known. An immediate canvas has no fallback.
     pub fallback: Option<CanvasFallback>,
     /// Padded size of the currently compiled GPU program.

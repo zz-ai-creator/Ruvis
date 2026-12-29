@@ -89,7 +89,7 @@ impl Graphic {
             .post_translate(-(x as f32), -(y as f32));
         let mut group = Pixmap::new(w, h).ok_or(Error::Surface)?;
         for part in &self.parts {
-            part.paint_at(&mut group, t, accent);
+            cache.paint_part(&mut group, part, t, accent);
         }
         let mut rect = match (self.effects.first(), self.parts.as_slice()) {
             (Some(Effect::Shadow(..)), [part]) => match part.shapes() {
@@ -128,11 +128,20 @@ impl Graphic {
 }
 #[derive(Default)]
 pub(super) struct LayerCache {
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    pub(super) skia_renderer: bool,
     layers: HashMap<u64, Arc<primitives::RasterLayer>>,
     pub(super) bytes: usize,
     pub(super) hits: usize,
 }
 impl LayerCache {
+    fn paint_part(&self, target: &mut Pixmap, part: &Vector, device: Matrix, accent: u32) {
+        #[cfg(all(windows, feature = "skia-renderer"))]
+        if self.skia_renderer && skia_cpu::vector_tile(target, part, device, accent) {
+            return;
+        }
+        part.paint_at(target, device, accent);
+    }
     pub(super) fn forget(&mut self, id: u64) {
         if let Some(layer) = self.layers.remove(&id) {
             self.bytes -= layer.pixels.data().len();
@@ -213,7 +222,7 @@ impl Drawing {
                 && let [shape] = part.shapes()
                 && shape.device_boundary(device).is_some()
             {
-                part.paint_at(target, device, accent);
+                cache.paint_part(target, part, device, accent);
                 continue;
             }
             let (x, y, layer) = item

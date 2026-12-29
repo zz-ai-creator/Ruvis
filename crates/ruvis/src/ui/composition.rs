@@ -447,7 +447,14 @@ impl Scene {
             };
             let _ = s.apply_width_sample(h, width);
         })?;
-        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[4].replace(next) {
+        if let Some(old) = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .tracks
+            .get_or_insert_with(Default::default)[4]
+            .replace(next)
+        {
             self.stop(old);
         }
         self.apply_width_sample(h, dimension(from))?;
@@ -489,7 +496,14 @@ impl Scene {
             };
             let _ = s.apply(vec![Change::Layout(h, Box::new(style))]);
         })?;
-        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[3].replace(next) {
+        if let Some(old) = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .tracks
+            .get_or_insert_with(Default::default)[3]
+            .replace(next)
+        {
             self.stop(old);
         }
         let mut style = self.layout.style(h.1).unwrap().clone();
@@ -571,7 +585,14 @@ impl Scene {
             }
             _ => Err(Error::Invalid),
         }?;
-        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[index].replace(next) {
+        if let Some(old) = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .tracks
+            .get_or_insert_with(Default::default)[index]
+            .replace(next)
+        {
             self.stop(old);
         }
         Ok(next)

@@ -8,6 +8,7 @@
 
 - [第一个场景](start.zh-CN.md)
 - [场景所有权与帧生命周期](architecture.zh-CN.md)
+- [渲染架构开发规范与迁移计划](rendering-policy.zh-CN.md)
 - [Inspector 与统一诊断接口](inspector.zh-CN.md)
 - [实时 Inspector 与统一调试协议](inspector-live.zh-CN.md)
 - [Inspector 深度诊断与自动化](inspector-depth.zh-CN.md)
@@ -68,5 +69,6 @@
 - [性能分析与基准测试](profiling.zh-CN.md)
 - [示例截图与实测数据](showcase.zh-CN.md)
 - [未实现与未验证能力](limitations.zh-CN.md)
+- [Skia 路径验证与回退边界](skia-validation.zh-CN.md)
 
 [贡献指南](../CONTRIBUTING.md)

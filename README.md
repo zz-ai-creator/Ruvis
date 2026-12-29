@@ -114,6 +114,7 @@ This table describes the repository. The [published crate](https://crates.io/cra
 | `accessibility` | Native AccessKit bridge |
 | `ui` | Scene, Taffy, Parley, Drawing, Canvas2D and offscreen software rendering |
 | `desktop` | Native windows, input, clipboard and accessibility |
+| `skia-renderer` | Experimental [Skia scene backend](docs/skia-runtime.md) on Windows. Retained CPU rendering and explicit external surfaces. Enable it per scene with `set_skia_renderer(true)`. [Current validation](docs/skia-validation.zh-CN.md) |
 | `gles` / `webgl2` | Optional desktop ANGLE / browser WebGL2 rendering |
 | `authoring` / `media` | Document, graphics and export tools / animated formats and AVIF |
 | `texture` / `texture-d3d11` | Shared frame protocol / Windows D3D11 import |

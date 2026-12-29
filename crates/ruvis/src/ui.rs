@@ -154,6 +154,8 @@ pub use ruvis_gles::{DisplayLease, PreparedDisplay};
 mod lcd;
 mod paint;
 mod runs;
+#[cfg(feature = "skia-cpu")]
+mod skia_cpu;
 mod text;
 pub use input::{
     ActivationModifiers, AriaAutoComplete, AriaChecked, AriaCurrent, AriaSort, Input,
@@ -320,6 +322,21 @@ pub struct Draw {
 #[cfg_attr(feature = "inspector-live", derive(Clone))]
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Frame entered the compatibility rasterizer (unsupported composition).
+    #[cfg(feature = "skia-renderer")]
+    pub skia_fallback: bool,
+    /// Number of static commands not repainted due to reusable background.
+    #[cfg(feature = "skia-renderer")]
+    pub retained_draws: usize,
+    /// Number of backdrop filters actually executed.
+    #[cfg(feature = "skia-renderer")]
+    pub skia_blurs: usize,
+    /// Panels and labels rasterized by the optional Skia CPU paths.
+    #[cfg(feature = "skia-cpu")]
+    pub skia_draws: [usize; 2],
+    /// Box shadows rasterized with Skia.
+    #[cfg(feature = "skia-cpu")]
+    pub skia_shadows: usize,
     /// Queue to draw entry, excluding frame work.
     pub queue_time: Option<std::time::Duration>,
     /// Host time inside EGL swap or partial post, included in swap_time.
@@ -501,7 +518,7 @@ struct Node {
     // A full walk saw an empty clip throughout this branch. Every node in a
     // certified branch carries this bit, so invalidation can stop at a gap.
     clipped_branch: bool,
-    tracks: [Option<ClockId>; 6],
+    tracks: Option<Box<[Option<ClockId>; 6]>>,
     layer_density: u32,
     fit: ImageFit,
     image_box: Option<Box<[[f32; 4]; 2]>>,
@@ -579,12 +596,93 @@ struct Node {
     surface_size: Option<[f32; 2]>,
     layer: Option<Pixmap>,
     #[cfg(windows)]
-    lcd_layer: Option<lcd::Layer>,
+    lcd_layer: Option<Box<lcd::Layer>>,
     draw: Option<Draw>,
     layout_bounds: [f32; 4],
     measures: usize,
 }
 impl Node {
+    // A fixed, resolved content width and unchanged line metrics form a
+    // layout boundary for a leaf. Always invalidate Taffy's intrinsic cache
+    // for a future resize. Never carry this proof over to runs or editors.
+    fn stable_label(
+        &self,
+        next: &Visual,
+        style: &Style,
+        layout: &taffy::Layout,
+        fonts: &mut paint::Fonts,
+    ) -> bool {
+        let (
+            Visual::Text(before, size, weight, ink),
+            Visual::Text(after, new_size, new_weight, new_ink),
+        ) = (&self.visual, next)
+        else {
+            return false;
+        };
+        if size != new_size
+            || weight != new_weight
+            || before.is_empty()
+            || after.is_empty()
+            || before == after
+            || paint::alpha(*ink) != paint::alpha(*new_ink)
+            || self.prefix.is_some()
+            || !self.runs.is_empty()
+            || self.flow.is_some()
+            || self.inline_flow.is_some()
+            || self.grid_box.is_some()
+            || self.has_editor()
+            || self.transformed
+            || self.native
+            || self.text_style.ellipsis
+            || self.typography.as_ref().is_some_and(|p| {
+                !p.spans.is_empty() || !p.breaks.is_empty() || !p.per_run.is_empty()
+            })
+            || style.size.width.tag() != taffy::Dimension::length(0.).tag()
+            || style.aspect_ratio.is_some()
+            || self.collapse_empty_text && (before.trim().is_empty() || after.trim().is_empty())
+        {
+            return false;
+        }
+        let inset = layout.padding + layout.border;
+        let content = layout.size.width - inset.left - inset.right;
+        let declared = if style.box_sizing == taffy::BoxSizing::ContentBox {
+            content
+        } else {
+            layout.size.width
+        };
+        if content <= 0. || declared != style.size.width.value() {
+            return false;
+        }
+        let mut measure = |text: &str, width| {
+            fonts.leaf_metrics(
+                &self.typography,
+                text,
+                *size,
+                *weight,
+                &self.text_style,
+                width,
+                &[],
+            )
+        };
+        let a = measure(before, None);
+        let b = measure(after, None);
+        if a.size.width > content
+            || b.size.width > content
+            || a.size.height != b.size.height
+            || a.first != b.first
+            || a.last != b.last
+        {
+            return false;
+        }
+        if self.text_style != TextStyle::default() {
+            let x = measure(before, Some(content));
+            let y = measure(after, Some(content));
+            if x.size.height != y.size.height || x.first != y.first || x.last != y.last {
+                return false;
+            }
+        }
+        true
+    }
     fn plain_label(&self) -> bool {
         matches!(&self.visual,Visual::Text(s,..) if !s.is_empty())
             && self.prefix.is_none()
@@ -807,7 +905,7 @@ impl Node {
     fn layer_bytes(&self) -> usize {
         let size = self.layer.as_ref().map_or(0, |p| p.data().len());
         #[cfg(windows)]
-        let size = size + self.lcd_layer.as_ref().map_or(0, lcd::Layer::bytes);
+        let size = size + self.lcd_layer.as_deref().map_or(0, lcd::Layer::bytes);
         size
     }
     fn new(visual: Visual) -> Self {
@@ -815,7 +913,7 @@ impl Node {
             pointer_excluded: false,
             has_layout_box: false,
             clipped_branch: false,
-            tracks: [None; 6],
+            tracks: None,
             layer_density: 1,
             fit: Default::default(),
             image_box: None,
@@ -983,6 +1081,12 @@ pub struct Scene {
     damage: Regions,
     accent: u32,
     pixels: Vec<u32>,
+    #[cfg(feature = "skia-cpu")]
+    skia_renderer: bool,
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    retained: skia_cpu::retained::Retained,
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    pub(crate) direct_present: bool,
     software: backend::Software,
     #[cfg(all(
         feature = "gles",
@@ -1108,6 +1212,12 @@ impl Scene {
             damage: Regions::default(),
             accent: 0x16655d,
             pixels: vec![],
+            #[cfg(feature = "skia-cpu")]
+            skia_renderer: false,
+            #[cfg(all(windows, feature = "skia-renderer"))]
+            retained: Default::default(),
+            #[cfg(all(windows, feature = "skia-renderer"))]
+            direct_present: false,
             software: Default::default(),
             #[cfg(all(
                 feature = "gles",
@@ -1183,17 +1293,25 @@ impl Scene {
         self.width = w;
         self.height = h;
         self.scale = scale;
-        let len = (w * h) as usize;
+        #[cfg(all(windows, feature = "skia-renderer"))]
+        if !self.direct_present || cfg!(feature = "gles") || !self.pixels.is_empty() {
+            self.resize_backing();
+        }
+        #[cfg(not(all(windows, feature = "skia-renderer")))]
+        self.resize_backing();
+        self.damage
+            .reset(Rect::new(0, 0, w as i32, h as i32).unwrap());
+        self.dirty = true;
+        Ok(())
+    }
+    fn resize_backing(&mut self) {
+        let len = (self.width * self.height) as usize;
         self.pixels
             .reserve_exact(len.saturating_sub(self.pixels.len()));
         self.pixels.resize(len, 0xffffff);
         if self.pixels.capacity() > len * 2 {
             self.pixels.shrink_to_fit();
         }
-        self.damage
-            .reset(Rect::new(0, 0, w as i32, h as i32).unwrap());
-        self.dirty = true;
-        Ok(())
     }
     /// Append a child. Keep the returned handle for future updates.
     pub fn append(
@@ -1455,11 +1573,12 @@ impl Scene {
                         )
                         && let Some(layer) = n.lcd_layer.take()
                     {
-                        self.fonts.lcd.retire(&n.visual, self.scale, layer);
+                        self.fonts.lcd.retire(&n.visual, self.scale, *layer);
                     }
                 }
             }
         }
+        let sparse = changes.len() == 1 || changes.len().saturating_mul(8) <= self.nodes.len();
         for op in changes {
             match op {
                 Change::Layout(h, mut style) => {
@@ -1516,6 +1635,19 @@ impl Scene {
                                 && style.size.width.into_option().is_some()
                                 && style.size.height.into_option().is_some()
                         };
+                    let stable = sparse
+                        && !independent
+                        && self.paint_only_updates
+                        && !fixed_row
+                        && !self.dirty
+                        && taffy::TraversePartialTree::child_count(&self.layout, h.1) == 0
+                        && !self.formatting.lines.contains_key(&h.1)
+                        && n.stable_label(
+                            &v,
+                            self.layout.style(h.1).unwrap(),
+                            self.layout.layout(h.1).unwrap(),
+                            &mut self.fonts,
+                        );
                     let same_metrics = matches!((&n.visual,&v),(Visual::Text(a,s,w,_),Visual::Text(b,t,q,_)) if a==b&&s==t&&w==q);
                     if let Some(old) = n.draw {
                         self.damage.invalidate(old.clip)
@@ -1534,7 +1666,9 @@ impl Scene {
                             if !fixed_row {
                                 self.layout.mark_dirty(h.1).unwrap();
                             }
-                            self.dirty = true;
+                            if !stable {
+                                self.dirty = true;
+                            }
                         }
                     }
                     if !matches!((&n.visual, &v), (Visual::Text(a,..), Visual::Text(b,..)) if a == b)
@@ -2014,9 +2148,12 @@ impl Scene {
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
-    /// Save the backing store to a PNG.
+    /// Save the backing store to a PNG. A direct window needs an explicit render first.
     #[cfg(feature = "png")]
     pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), Error> {
+        if self.pixels.is_empty() {
+            return Err(Error::Surface);
+        }
         let mut map = Pixmap::new(self.width, self.height).ok_or(Error::Surface)?;
         for (p, rgb) in map
             .data_mut()
@@ -2752,6 +2889,12 @@ impl Scene {
         #[cfg(all(feature = "texture-d3d11", windows))]
         if !self.textures.is_empty() {
             return Err(Error::Surface);
+        }
+        #[cfg(all(windows, feature = "skia-renderer"))]
+        if self.pixels.is_empty() {
+            self.resize_backing();
+            self.retained = Default::default();
+            self.invalidate_layers();
         }
         self.render_to(Self::submit)
     }

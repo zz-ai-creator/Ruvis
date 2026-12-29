@@ -1201,6 +1201,8 @@ impl Default for Fonts {
         Self {
             #[cfg(windows)]
             lcd: Default::default(),
+            #[cfg(all(windows, feature = "skia-glyphs"))]
+            sk_faces: Default::default(),
             system: None,
             #[cfg(feature = "window")]
             pending: None,
@@ -1286,6 +1288,8 @@ impl Discovery {
     }
 }
 pub(super) struct Fonts {
+    #[cfg(all(windows, feature = "skia-glyphs"))]
+    pub(super) sk_faces: std::collections::HashMap<usize, skia_safe::Typeface>,
     pub(super) measure_work: Option<MeasureWork>,
     #[cfg(windows)]
     pub(super) lcd: lcd::Cache,
@@ -2115,6 +2119,11 @@ impl Scene {
         // Only derived data owned by this scene. Other windows may still
         // need shared image sources, font registrations and device objects.
         self.software.discard();
+        #[cfg(all(windows, feature = "skia-renderer"))]
+        {
+            self.retained = Default::default();
+            self.invalidate_layers();
+        }
         for n in self.nodes.values_mut() {
             n.clear_layer();
         }
@@ -2138,6 +2147,8 @@ impl Scene {
                 rows.wraps = WrapIndex::default();
             }
         }
+        #[cfg(all(windows, feature = "skia-glyphs"))]
+        self.fonts.sk_faces.clear();
         self.fonts.cache = GlyphCache::new();
         self.fonts.shapes = Default::default();
         self.fonts.metrics = Default::default();
@@ -3540,6 +3551,8 @@ impl Scene {
             if self.fonts.cache.image_cache.len() > 1024
                 || matches!(n.visual,Visual::Text(_,size,_,_) if size*self.scale>128.)
             {
+                #[cfg(all(windows, feature = "skia-glyphs"))]
+                self.fonts.sk_faces.clear();
                 self.fonts.cache = GlyphCache::new();
             }
             stats.rasterized += 1;
@@ -3564,6 +3577,7 @@ impl Scene {
         pass: Option<(usize, u32, u8)>,
     ) -> Result<(), Error> {
         let focused = self.focused();
+        let inline_skia = self.inline_skia();
         let (first, background, depth) = pass.unwrap_or((0, 0xffffff, 0));
         // The filter rasterizes its descendants together, even without a
         // compositing hint. Only share its phase on the same translation.
@@ -3958,7 +3972,8 @@ impl Scene {
                         stats: &mut Stats,
                         target: &mut [u32],
                         opacity: f32| {
-                let cached = if matches!(node.visual, Visual::Panel(_, 0.))
+                let cached = if !inline_skia
+                    && matches!(node.visual, Visual::Panel(_, 0.))
                     && !transformed
                     && !node.has_editor()
                     && node.border_colors.is_none()
@@ -4176,6 +4191,29 @@ impl Scene {
                 for sh in node.shadows().iter().rev() {
                     let radii = node.decoration.radii.map(|v| v * self.scale);
                     let blur = sh.blur * self.scale;
+                    #[cfg(feature = "skia-cpu")]
+                    if inline_skia
+                        && !transformed
+                        && phase == 0.
+                        && sh.spread == 0.
+                        && blur > 0.
+                        && let Visual::Panel(ink, _) = node.visual
+                        && alpha(ink) == 255
+                        && radii.iter().all(|r| *r == radii[0])
+                        && skia_cpu::shadow(
+                            &mut self.pixels,
+                            stride,
+                            region,
+                            local,
+                            radii[0],
+                            *sh,
+                            self.scale,
+                            accent,
+                        )
+                    {
+                        stats.skia_shadows += 1;
+                        continue;
+                    }
                     let profile = ShadowProfile::new(local, radii, blur);
                     // For a circular blur the radial lookup begins at a texel
                     // center. The mean recession of a circular boundary under
@@ -4372,6 +4410,35 @@ impl Scene {
             let n = node;
             if !n.native && matches!(n.visual, Visual::Empty) && !n.has_editor() {
                 clear = pristine;
+                continue;
+            }
+            #[cfg(feature = "skia-cpu")]
+            if inline_skia
+                && let Visual::Panel(ink, radius) = n.visual
+                && !transformed
+                && !n.native
+                && !n.has_editor()
+                && !single
+                && n.decoration == Decoration::default()
+                && n.background_image.is_none()
+                && n.border_colors.is_none()
+                && n.shift_phase() == 0.
+                && n.opacity == 1.
+                && self.layout.layout(cmd.node.1).unwrap().border == taffy::Rect::zero()
+                && skia_cpu::panel(
+                    &mut self.pixels,
+                    stride,
+                    clip,
+                    local,
+                    ink,
+                    radius * self.scale,
+                    n.gradient,
+                    self.accent,
+                )
+            {
+                stats.skia_draws[0] += 1;
+                stats.painted += 1;
+                clear = false;
                 continue;
             }
             let text_border = n.text_border();
@@ -5307,6 +5374,32 @@ impl Scene {
                 && (alpha(*ink) == 255 || n.runs.is_empty())
             {
                 let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
+                #[cfg(feature = "skia-glyphs")]
+                if inline_skia
+                    && !transformed
+                    && n.plain_label()
+                    && !text_border
+                    && n.opacity == 1.
+                    && skia_cpu::label(
+                        &mut self.pixels,
+                        stride,
+                        clip,
+                        n,
+                        &mut self.fonts,
+                        self.scale,
+                        [x + left, y + top],
+                        *ink,
+                        self.accent,
+                    )
+                {
+                    stats.skia_draws[1] += 1;
+                    stats.painted += 1;
+                    clear = false;
+                    if let Some(t) = text_start {
+                        stats.text_paint_time += t.elapsed();
+                    }
+                    continue;
+                }
                 let width = n.label_width(self.scale);
                 // Keep glyph phase on both mattes. Channel-specific LCD masks
                 // cannot be reconstructed as a single alpha for a later backdrop.
@@ -5347,7 +5440,7 @@ impl Scene {
                             stats.rasterized += usize::from(layer.is_some());
                             layer
                         });
-                    self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer;
+                    self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer.map(Box::new);
                 }
                 if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {
                     let (x, y) = if translated {
@@ -6172,7 +6265,7 @@ impl Fonts {
                     }
                     glyphs.opacity = ink.map_or(255, alpha);
                     if e.deferred_lcd {
-                        node.lcd_layer = Some(glyphs);
+                        node.lcd_layer = Some(Box::new(glyphs));
                         e.lcd_clip = Some(clip);
                     } else {
                         glyphs.paint_field(layer.as_mut().unwrap(), clip, solid(bg, accent));

@@ -2,9 +2,13 @@
 
 Start from [Settings](README.md#run-settings) for a desktop issue, or [Browser Settings](docs/web-settings.md) for browser input and rendering. A useful issue includes the smallest scene that reproduces the problem, expected behavior, actual behavior, OS, scale, font and active renderer.
 
+## Review rendering and dependencies
+
+Apply the [rendering policy](docs/rendering-policy.md) before adding a drawing path, library or feature. Prefer Taffy for layout and Skia for drawing. Include the unmet requirement, attempted Skia operations and optional modules, direct and transitive costs, verification results and retirement criteria for any exception. Describe ownership, invalidation and reclamation for each new pixel store. Preserve the default core and verify existing capabilities before removing an implementation.
+
 ## Check a change
 
-See [verification](docs/verification.md) for L0¨CL4 commands, module selection, the full matrix and timing comparisons. The individual commands below are available for troubleshooting.
+See [verification](docs/verification.md) for L0 to L4 commands, module selection, the full matrix and timing comparisons. The individual commands below are available for troubleshooting.
 
 Run from the workspace root. The first pair checks the default core and the README example.
 

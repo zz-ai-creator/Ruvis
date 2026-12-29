@@ -236,6 +236,8 @@ impl Item {
 /// Retained world with one optional scene attachment. Export is independent of that attachment.
 #[derive(Default)]
 pub struct Drawing {
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    skia_renderer: bool,
     items: HashMap<u64, Item>,
     global: BTreeSet<u64>,
     fonts: std::sync::Mutex<paint_ops::FontCache>,
@@ -282,6 +284,14 @@ pub struct PathFrame {
     pub cached_layer_bytes: usize,
 }
 impl Drawing {
+    /// Create an empty world with Skia rasterization of supported vector tiles.
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    pub fn new_skia() -> Self {
+        Self {
+            skia_renderer: true,
+            ..Self::default()
+        }
+    }
     /// Create an empty world.
     pub fn new() -> Self {
         Self::default()
@@ -503,6 +513,10 @@ impl Drawing {
             view.mark([0., 0., w as f32, h as f32])
         }
         let mut cache = core::mem::take(&mut view.cache);
+        #[cfg(all(windows, feature = "skia-renderer"))]
+        {
+            cache.skia_renderer = self.skia_renderer;
+        }
         cache.hits = 0;
         let mut result = PathFrame::default();
         let frame = &mut result.frame;
@@ -616,6 +630,10 @@ impl Drawing {
         Box2::region(region)?;
         let [width, height] = dimensions(w, h, scale)?;
         let mut cache = effects::LayerCache::default();
+        #[cfg(all(windows, feature = "skia-renderer"))]
+        {
+            cache.skia_renderer = self.skia_renderer;
+        }
         let mut result = Pixmap::new(width, height).ok_or(Error::Surface)?;
         for j in (0..height).step_by(256) {
             for i in (0..width).step_by(256) {

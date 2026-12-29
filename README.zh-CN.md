@@ -114,6 +114,7 @@ cargo run --locked -p ruvis --features desktop --example settings
 | `accessibility` | 系统无障碍桥接 |
 | `ui` | Scene、Taffy、Parley、Drawing、Canvas2D 与离屏软件渲染 |
 | `desktop` | 原生窗口、输入、剪贴板与无障碍 |
+| `skia-renderer` | Windows 实验性 [Skia 场景后端](docs/skia-runtime.zh-CN.md)，支持 CPU 局部重绘和宿主提供的绘制表面。按实例调用 `set_skia_renderer(true)` 选择后端，参见[验收记录](docs/skia-validation.zh-CN.md) |
 | `gles` / `webgl2` | 桌面 ANGLE / 浏览器 WebGL2 |
 | `authoring` / `media` | 文档、图形和导出工具 / 动画图像与 AVIF |
 | `texture` / `texture-d3d11` | 共享帧协议 / Windows D3D11 纹理导入 |

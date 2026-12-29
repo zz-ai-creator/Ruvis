@@ -568,7 +568,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.presentation.invalidate();
             stats
         } else {
-            let mut stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
+            #[cfg(all(windows, feature = "skia-renderer"))]
+            let direct = self.scene.direct_present
+                && !cfg!(any(feature = "inspector-live", feature = "gles"));
+            #[cfg(not(all(windows, feature = "skia-renderer")))]
+            let direct = false;
             if self.surface.is_none() {
                 let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
                 self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
@@ -576,6 +580,16 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             let surface = self.surface.as_mut().unwrap();
             surface.resize(w, h).map_err(|e| e.to_string())?;
             let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
+            #[cfg(all(windows, feature = "skia-renderer"))]
+            let mut stats = if direct {
+                let valid = self.presentation.partial(buffer.age(), true);
+                self.scene.render_into_xrgb(&mut buffer, valid)
+            } else {
+                self.scene.render()
+            }
+            .map_err(|e| format!("{e:?}"))?;
+            #[cfg(not(all(windows, feature = "skia-renderer")))]
+            let mut stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
             window.pre_present_notify();
             let swap = Instant::now();
             let post;
@@ -593,10 +607,12 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 for d in &stats.regions {
                     let [l, t, r, b] = d.edges();
                     let stride = w.get() as usize;
-                    for j in t..b {
-                        let row = j as usize * stride;
-                        let span = row + l as usize..row + r as usize;
-                        buffer[span.clone()].copy_from_slice(&self.scene.pixels()[span]);
+                    if !direct {
+                        for j in t..b {
+                            let row = j as usize * stride;
+                            let span = row + l as usize..row + r as usize;
+                            buffer[span.clone()].copy_from_slice(&self.scene.pixels()[span]);
+                        }
                     }
                     rects.push(softbuffer::Rect {
                         x: l as u32,
@@ -622,7 +638,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 post = Instant::now();
                 buffer.present_with_damage(&rects)
             } else {
-                buffer.copy_from_slice(self.scene.pixels());
+                if !direct {
+                    buffer.copy_from_slice(self.scene.pixels());
+                }
                 #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
                 if let Some(edges) = outline {
                     for [left, top, right, bottom] in edges {
@@ -635,7 +653,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 post = Instant::now();
                 buffer.present()
             };
-            result.map_err(|e| e.to_string())?;
+            if let Err(e) = result {
+                self.presentation.invalidate();
+                return Err(e.to_string());
+            }
             stats.swap_time = swap.elapsed();
             stats.copy_time = post.duration_since(swap);
             stats.post_time = stats.swap_time.saturating_sub(stats.copy_time);

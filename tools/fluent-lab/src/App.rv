@@ -1,0 +1,133 @@
+<template>
+<window width="1120px" height="800px" title="Vaymuu UI Lab  /  Ruvue">
+<RFluentProvider class="page">
+<div class="head"><RSubtitle1>Vaymuu   /   UI Lab</RSubtitle1><div class="status"><RText>{{ count }}</RText><div v-if="odd" class="signal green"/><div v-if="even" class="signal blue"/></div></div>
+<div class="actions"><RButton @click="apply('0')"><span class="font">Edit row</span></RButton><RButton @click="apply('1')"><span class="font">Batch edit</span></RButton><RButton @click="apply('2')"><span class="font">Scroll +1</span></RButton><RButton @click="apply('3')"><span class="font">Reset</span></RButton></div>
+<div class="row">
+<div class="card c0"><RText><span class="font">{{ layer0 }}</span></RText><div class="meters"><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/></div><div class="glass"><RText>{{ position0 }}</RText><RText>{{ alpha0 }}</RText></div></div>
+<div class="card c1"><RText><span class="font">{{ layer1 }}</span></RText><div class="meters"><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/></div><div class="glass"><RText>{{ position1 }}</RText><RText>{{ alpha1 }}</RText></div></div>
+<div class="card c2"><RText><span class="font">{{ layer2 }}</span></RText><div class="meters"><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/></div><div class="glass"><RText>{{ position2 }}</RText><RText>{{ alpha2 }}</RText></div></div>
+<div class="card c0"><RText><span class="font">{{ layer3 }}</span></RText><div class="meters"><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/></div><div class="glass"><RText>{{ position3 }}</RText><RText>{{ alpha3 }}</RText></div></div>
+</div>
+<div class="row">
+<div class="card c1"><RText><span class="font">{{ layer4 }}</span></RText><div class="meters"><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/></div><div class="glass"><RText>{{ position4 }}</RText><RText>{{ alpha4 }}</RText></div></div>
+<div class="card c2"><RText><span class="font">{{ layer5 }}</span></RText><div class="meters"><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/></div><div class="glass"><RText>{{ position5 }}</RText><RText>{{ alpha5 }}</RText></div></div>
+<div class="card c0"><RText><span class="font">{{ layer6 }}</span></RText><div class="meters"><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/></div><div class="glass"><RText>{{ position6 }}</RText><RText>{{ alpha6 }}</RText></div></div>
+<div class="card c1"><RText><span class="font">{{ layer7 }}</span></RText><div class="meters"><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/></div><div class="glass"><RText>{{ position7 }}</RText><RText>{{ alpha7 }}</RText></div></div>
+</div>
+<div class="row">
+<div class="card c2"><RText><span class="font">{{ layer8 }}</span></RText><div class="meters"><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/></div><div class="glass"><RText>{{ position8 }}</RText><RText>{{ alpha8 }}</RText></div></div>
+<div class="card c0"><RText><span class="font">{{ layer9 }}</span></RText><div class="meters"><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/></div><div class="glass"><RText>{{ position9 }}</RText><RText>{{ alpha9 }}</RText></div></div>
+<div class="card c1"><RText><span class="font">{{ layer10 }}</span></RText><div class="meters"><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/></div><div class="glass"><RText>{{ position10 }}</RText><RText>{{ alpha10 }}</RText></div></div>
+<div class="card c2"><RText><span class="font">{{ layer11 }}</span></RText><div class="meters"><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/></div><div class="glass"><RText>{{ position11 }}</RText><RText>{{ alpha11 }}</RText></div></div>
+</div>
+<div class="row">
+<div class="card c0"><RText><span class="font">{{ layer0 }}</span></RText><div class="meters"><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/></div><div class="glass"><RText>{{ position0 }}</RText><RText>{{ alpha0 }}</RText></div></div>
+<div class="card c1"><RText><span class="font">{{ layer1 }}</span></RText><div class="meters"><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/></div><div class="glass"><RText>{{ position1 }}</RText><RText>{{ alpha1 }}</RText></div></div>
+<div class="card c2"><RText><span class="font">{{ layer2 }}</span></RText><div class="meters"><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/></div><div class="glass"><RText>{{ position2 }}</RText><RText>{{ alpha2 }}</RText></div></div>
+<div class="card c0"><RText><span class="font">{{ layer3 }}</span></RText><div class="meters"><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/><div class="bar h9"/><div class="bar h3"/><div class="bar h10"/><div class="bar h4"/><div class="bar h11"/><div class="bar h5"/><div class="bar h12"/><div class="bar h6"/><div class="bar h0"/><div class="bar h7"/><div class="bar h1"/><div class="bar h8"/><div class="bar h2"/></div><div class="glass"><RText>{{ position3 }}</RText><RText>{{ alpha3 }}</RText></div></div>
+</div>
+</RFluentProvider>
+</window>
+</template>
+<script lang="rust">
+use rufluent::views::{RFluentProvider,RText,RButton,RSubtitle1};
+
+struct State {
+    data:crate::layers::Layers,
+    count:String, odd:bool, even:bool,
+    layer0:String,
+    position0:String,
+    alpha0:String,
+    layer1:String,
+    position1:String,
+    alpha1:String,
+    layer2:String,
+    position2:String,
+    alpha2:String,
+    layer3:String,
+    position3:String,
+    alpha3:String,
+    layer4:String,
+    position4:String,
+    alpha4:String,
+    layer5:String,
+    position5:String,
+    alpha5:String,
+    layer6:String,
+    position6:String,
+    alpha6:String,
+    layer7:String,
+    position7:String,
+    alpha7:String,
+    layer8:String,
+    position8:String,
+    alpha8:String,
+    layer9:String,
+    position9:String,
+    alpha9:String,
+    layer10:String,
+    position10:String,
+    alpha10:String,
+    layer11:String,
+    position11:String,
+    alpha11:String,
+}
+impl Default for State {fn default()->Self {let mut s=Self{data:Default::default(),count:String::new(),odd:false,even:true,layer0:String::new(),position0:String::new(),alpha0:String::new(),layer1:String::new(),position1:String::new(),alpha1:String::new(),layer2:String::new(),position2:String::new(),alpha2:String::new(),layer3:String::new(),position3:String::new(),alpha3:String::new(),layer4:String::new(),position4:String::new(),alpha4:String::new(),layer5:String::new(),position5:String::new(),alpha5:String::new(),layer6:String::new(),position6:String::new(),alpha6:String::new(),layer7:String::new(),position7:String::new(),alpha7:String::new(),layer8:String::new(),position8:String::new(),alpha8:String::new(),layer9:String::new(),position9:String::new(),alpha9:String::new(),layer10:String::new(),position10:String::new(),alpha10:String::new(),layer11:String::new(),position11:String::new(),alpha11:String::new(),};s.apply("3".into());s}}
+impl State {
+    fn apply(&mut self, op:String){
+        self.data.change(op.parse().unwrap());
+        self.odd=self.data.seq%2==1;
+        self.even=!self.odd;
+        self.count=format!("Updates   {:05}",self.data.seq);
+        crate::SEQ.store(self.data.seq,std::sync::atomic::Ordering::SeqCst);
+        [self.layer0, self.position0, self.alpha0]=self.data.row(0);
+        [self.layer1, self.position1, self.alpha1]=self.data.row(1);
+        [self.layer2, self.position2, self.alpha2]=self.data.row(2);
+        [self.layer3, self.position3, self.alpha3]=self.data.row(3);
+        [self.layer4, self.position4, self.alpha4]=self.data.row(4);
+        [self.layer5, self.position5, self.alpha5]=self.data.row(5);
+        [self.layer6, self.position6, self.alpha6]=self.data.row(6);
+        [self.layer7, self.position7, self.alpha7]=self.data.row(7);
+        [self.layer8, self.position8, self.alpha8]=self.data.row(8);
+        [self.layer9, self.position9, self.alpha9]=self.data.row(9);
+        [self.layer10, self.position10, self.alpha10]=self.data.row(10);
+        [self.layer11, self.position11, self.alpha11]=self.data.row(11);
+    }
+}
+</script>
+<style scoped>
+.page {display:flex;flex-direction:column;flex:1;height:100%;background:#ffffff;color:#19283e;}
+.font {font-family:"Segoe UI";font-size:14px;}
+.head,.actions,.row,.foot,.status {display:flex;flex-direction:row;align-items:center;}
+.head,.foot {justify-content:space-between;padding:0px 32px;}
+.head {height:64px;}
+.status {gap:16px;}
+.signal {width:24px;height:24px;border-radius:5px;}
+.blue {background:#1165cc;}
+.green {background:#14b878;}
+.actions {gap:16px;height:56px;padding:0px 32px;}
+
+.row {height:166px;padding:0px 20px;gap:16px;}
+.card {width:258px;height:126px;padding:12px;border-radius:14px;display:flex;flex-direction:column;box-shadow:2px 4px 12px #7b8eac;}
+.c0 {background:linear-gradient(to right,#96cafa,#e2f5ff);}
+.c1 {background:linear-gradient(to right,#a3ead6,#e2fbf5);}
+.c2 {background:linear-gradient(to right,#cbb4fb,#ffe3ef);}
+.meters,.glass {display:flex;flex-direction:row;align-items:center;}
+.meters {height:66px;gap:3px;}
+.bar {width:6px;border-radius:3px;background:#28589a;}
+.glass {height:36px;justify-content:space-between;padding:0px 8px;backdrop-filter:blur(6px);background:rgba(255,255,255,0.45);border-radius:8px;}
+.h0 {height:6px;}
+.h1 {height:10px;}
+.h2 {height:14px;}
+.h3 {height:18px;}
+.h4 {height:22px;}
+.h5 {height:26px;}
+.h6 {height:30px;}
+.h7 {height:34px;}
+.h8 {height:38px;}
+.h9 {height:42px;}
+.h10 {height:46px;}
+.h11 {height:50px;}
+.h12 {height:54px;}
+</style>

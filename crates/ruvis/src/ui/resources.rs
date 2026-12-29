@@ -159,6 +159,15 @@ impl ImageCache {
             entries: Default::default(),
         }
     }
+    pub(super) fn visit_bitmaps(&self, mut visit: impl FnMut(&Image)) {
+        for (_, entry, _) in &self.entries {
+            match entry {
+                CachedImage::Bitmap(img) => visit(img),
+                #[cfg(feature = "svg")]
+                CachedImage::Vector(_) => {}
+            }
+        }
+    }
     /// Pixel payload retained by this cache.
     pub fn bytes(&self) -> usize {
         self.used

@@ -1,0 +1,38 @@
+"""Run from the worktree root, with a matching local Skia cache if offline."""
+import hashlib,json,os,shutil,subprocess,sys,time
+from pathlib import Path
+options={
+ 'slint':[('fluent-lab/slint','ui-slint-demo','slint'),('fluent-lab/slint','list','slintlist')],
+ 'pure':[('software-lab','dashboard','pure'),('software-lab','software-lab','list')],
+ 'fluent':[('fluent-lab','fluent-lab','fluent'),('fluent-list','fluent-list','rulist')]}
+def collect(group,out):
+    target=(out/('build-'+group)).resolve()
+    target.mkdir(parents=True,exist_ok=False)
+    exe=out/'apps'
+    exe.mkdir(exist_ok=True)
+    env=os.environ.copy()
+    env['CARGO_TARGET_DIR']=str(target)
+    archive=Path('target')/('native.tar.gz' if group=='slint' else 'onlycpu.tar.gz')
+    if archive.exists():
+        env['SKIA_BINARIES_URL']='file://'+archive.resolve().as_posix()
+    rows=[]
+    for index,(path,binname,name) in enumerate(options[group]):
+        args=['--release','--offline','--locked','-j','4','--bin',binname,'--manifest-path','tools/'+path+'/Cargo.toml']
+        if group!='slint':args+=['--features','retained']
+        for kind,opt in [('cold' if index==0 else 'shared',[]),('warm',[]),('app',['--','-Cdebuginfo=0'])]:
+            cmd=['cargo','rustc' if opt else 'build']+args+opt
+            log=out/(name+'-'+kind+'.log')
+            with log.open('wb') as f:
+                t=time.perf_counter()
+                code=subprocess.call(cmd,stdout=f,stderr=subprocess.STDOUT,env=env)
+                elapsed=time.perf_counter()-t
+            if code:raise RuntimeError(log.read_text(errors='replace')[-1500:])
+            src=target/'release'/(binname+'.exe')
+            if kind in ['cold','shared']:shutil.copyfile(src,exe/(name+'.exe'))
+            data=dict(name=name,kind=kind,sec=round(elapsed,3),bytes=src.stat().st_size,
+                   sha=hashlib.sha256(src.read_bytes()).hexdigest(),command=cmd)
+            rows.append(data)
+            (out/('build-'+group+'.json')).write_text(json.dumps(rows,indent=2))
+            print(data,flush=True)
+if __name__=='__main__':
+    for name in sys.argv[2:]:collect(name,Path(sys.argv[1]))

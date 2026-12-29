@@ -8,6 +8,7 @@ Choose a guide by the part of the application you are building. Examples use the
 
 - [Your first scene](start.md)
 - [Scene ownership and frame lifecycle](architecture.md)
+- [Rendering policy and migration plan](rendering-policy.md)
 - [Inspector and frame diagnostics](inspector.md)
 - [Live Inspector and debugging protocol](inspector-live.md)
 - [Inspector analysis and automation](inspector-depth.md)
@@ -68,5 +69,6 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Profiling and benchmarks](profiling.md)
 - [Gallery and measurements](showcase.md)
 - [Unsupported and unverified capabilities](limitations.md)
+- [Skia validation and fallback coverage (Chinese)](skia-validation.zh-CN.md)
 
 [Contributing](../CONTRIBUTING.md)

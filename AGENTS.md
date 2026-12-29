@@ -2,6 +2,12 @@
 
 Read [the feature table](README.md#choose-a-feature) and [the integration contract](docs/integration.md) before changing public behavior. Use the source and tests for current behavior. Use [the architecture guide](docs/architecture.md) to trace a frame and [capability boundaries](docs/limitations.md) to identify unsupported configurations.
 
+## Apply the rendering policy
+
+Follow the [rendering policy and migration plan](docs/rendering-policy.md) for UI work. Ruvis owns native APIs, scheduling, damage, input and resource lifetime. Reuse Taffy for supported layout and Skia for drawing. Try enabled Skia operations, composition and optional modules in order. When these meet the requirements, do not add a competing dependency or custom renderer.
+
+For exceptions record the reproducer, alternatives, transitive cost, tests and retirement criteria. Preserve the dependency-free default core, feature boundaries and existing capabilities during migration. Verify local redraw against full redraw, account for retained pixels and report any fallback. Planned features must not be advertised as shipped.
+
 ## Locate the change
 
 - `crates/ruvis/src/geometry.rs` owns physical rectangles and damage. Preserve the allocation-free, dependency-free default build and `no_std`.

@@ -25,6 +25,18 @@ pub struct ResourceBudget {
 /// Snapshot of distinct resource classes. These values are not additive.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResourceUsage {
+    /// Owned XRGB memory. A borrowed presentation buffer is excluded.
+    pub framebuffer: usize,
+    /// Static backdrop tiles and their index.
+    pub underlay: usize,
+    /// Estimated drawing record bytes. Skia native arena overhead is excluded.
+    pub recordings: usize,
+    /// Reusable software scratch (a subset of software).
+    pub scratch: usize,
+    /// Mounted node count, including the scene root.
+    pub mounted: usize,
+    /// Capacity of the mounted-node map, in entries.
+    pub node_capacity: usize,
     /// Retained decoded cache payload.
     pub images: usize,
     /// Software scratch retained for reuse.
@@ -71,6 +83,14 @@ impl Scene {
         #[cfg(not(any(feature = "gles", feature = "webgl2")))]
         let _ = frame;
         let mut usage = ResourceUsage {
+            framebuffer: self.pixels.capacity() * 4,
+            scratch: self.software.scratch_bytes(),
+            mounted: self.nodes.len(),
+            node_capacity: self.nodes.capacity(),
+            #[cfg(all(windows, feature = "skia-renderer"))]
+            underlay: self.retained.underlay_bytes(),
+            #[cfg(all(windows, feature = "skia-renderer"))]
+            recordings: self.retained.bytes() - self.retained.underlay_bytes(),
             images: images.bytes(),
             software: self.render_cache_bytes(),
             pixels: self.pixel_bytes(),
@@ -124,5 +144,60 @@ impl FrameWindow {
         let mut t = self.times.clone();
         t.sort_unstable();
         Some([50, 90, 99, 100].map(|p| t[(t.len() * p).div_ceil(100) - 1]))
+    }
+}
+
+/// Distinct immutable source payloads referenced by the supplied scenes and
+/// bitmap cache. These are logical byte counts, not resident pages or VRAM.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct SharedSources {
+    /// Number of distinct bitmap allocations.
+    pub bitmaps: usize,
+    /// Total decoded bitmap byte length.
+    pub bitmap_bytes: usize,
+    /// Distinct font data blobs, including multiple faces sharing one file.
+    pub fonts: usize,
+    /// Total font file lengths. Mapped files need not be fully resident.
+    pub font_bytes: usize,
+}
+impl ImageCache {
+    /// Scan mounted image sources, cached bitmaps and loaded font files once
+    /// across windows. No handles are retained beyond this diagnostic call.
+    pub fn shared_sources(&self, scenes: &[&Scene]) -> SharedSources {
+        let mut seen = std::collections::HashSet::new();
+        let mut fonts = std::collections::HashSet::new();
+        let mut out = SharedSources::default();
+        let mut image = |img: &Image| {
+            if let Some(b) = img.0.bitmap()
+                && seen.insert(b.data().as_ptr())
+            {
+                out.bitmap_bytes += b.data().len();
+                out.bitmaps += 1;
+            }
+        };
+        self.visit_bitmaps(&mut image);
+        for s in scenes {
+            for n in s.nodes.values() {
+                if let Visual::Picture(img) = &n.visual {
+                    image(img);
+                }
+                if let Some((img, _, _)) = n.background_image.as_deref() {
+                    image(img);
+                }
+                if let Some(Visual::Picture(img)) = n.surface_base.as_deref() {
+                    image(img);
+                }
+            }
+            if let Some(sys) = &s.fonts.system {
+                for face in &sys.faces {
+                    let b = face.data.data.data();
+                    if fonts.insert(b.as_ptr()) {
+                        out.fonts += 1;
+                        out.font_bytes += b.len();
+                    }
+                }
+            }
+        }
+        out
     }
 }

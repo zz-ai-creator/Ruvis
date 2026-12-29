@@ -1,0 +1,15 @@
+[workspace]
+[package]
+name="text-coverage"
+version="0.1.0"
+edition="2024"
+publish=false
+
+[features]
+paragraph=["skia-safe/textlayout","skia-safe/embed-icudtl"]
+webp-probe=["skia-safe/ganesh","skia-safe/svg","skia-safe/vulkan","skia-safe/webp","paragraph"]
+[dependencies]
+ruvis={path="../../../crates/ruvis",features=["desktop","skia-renderer"]}
+skia-safe="=0.157.0"
+[profile.release]
+strip=true

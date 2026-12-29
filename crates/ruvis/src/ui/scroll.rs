@@ -689,7 +689,7 @@ impl Scene {
                         slot: Handle,
                         pixels: Option<Pixmap>,
                         #[cfg(windows)]
-                        lcd: Option<lcd::Layer>,
+                        lcd: Option<Box<lcd::Layer>>,
                     }
                     let mut carry = Vec::new();
                     if fixed && first.abs_diff(list.first) < n {

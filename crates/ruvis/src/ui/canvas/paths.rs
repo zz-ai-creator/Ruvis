@@ -247,6 +247,22 @@ impl Canvas2D {
         } else {
             &self.state.fill
         };
+        #[cfg(all(windows, feature = "skia-renderer"))]
+        if self.skia_renderer && self.recording.is_none() {
+            if let Brush::Solid(color) = *brush
+                && self.state.clip.is_none()
+                && self.state.composite == BlendMode::SourceOver
+                && self.state.filters.is_empty()
+                && self.state.shadow.is_none()
+                && self.state.alpha == 1.
+                && skia_cpu::solid_path(&mut self.pixels, &p, rule, color)
+            {
+                self.resources.invalidate();
+                self.resources.update(|s| s.skia_paths += 1);
+                return;
+            }
+            self.resources.update(|s| s.legacy_paths += 1);
+        }
         if let Brush::Solid(color) = *brush
             && self.state.composite == BlendMode::SourceOver
             && self.state.clip.is_none()

@@ -2,7 +2,7 @@
 #[cfg(any(windows, target_arch = "wasm32"))]
 use super::text::{CacheKey, Color, GlyphCache};
 use super::*;
-use backend::{Backend, Frame};
+use backend::{Frame, RenderBackend};
 mod effects;
 use ruvis_gles::{Driver, Instance, SIDE};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1547,7 +1547,7 @@ fn outside(outer: Rect, inner: Rect) -> impl Iterator<Item = Rect> {
     .flatten()
 }
 
-impl Backend for Graphics {
+impl RenderBackend for Graphics {
     fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
         self.driver.scratch_limit(s.gpu_budget.isolation_bytes);
         self.multiscale = s.multiscale;

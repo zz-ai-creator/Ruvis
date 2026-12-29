@@ -5,6 +5,8 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    ("skia-renderer", 2),
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
     ("inspector-live", 1),
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
@@ -100,7 +102,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("keyed-list", 1),
     ("list-navigation", 1),
     ("keyed-patches", 1),
-    ("resource-budgets", 1),
+    ("resource-budgets", 2),
     ("row-transactions", 1),
     ("lazy-rows", 1),
     ("raw-input", 1),

@@ -478,7 +478,14 @@ impl Scene {
             }
         }
         if style.backdrop_blur > 0. {
-            primitives::effects::backdrop(&mut back, style.backdrop_blur * self.scale);
+            let sigma = style.backdrop_blur * self.scale;
+            #[cfg(feature = "skia-cpu")]
+            let applied = self.inline_skia() && skia_cpu::gaussian(&mut back, sigma, true);
+            #[cfg(not(feature = "skia-cpu"))]
+            let applied = false;
+            if !applied {
+                primitives::effects::backdrop(&mut back, sigma);
+            }
             let [cl, ct, cr, cb] = cmd.clip.edges();
             for (i, p) in back.pixels_mut().iter_mut().enumerate() {
                 let (u, v) = uv(i);

@@ -100,6 +100,8 @@ impl Default for State {
 }
 /// Immediate software context. Snapshot or finish to present as a scene picture.
 pub struct Canvas2D {
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    skia_renderer: bool,
     pub(super) pixels: Pixmap,
     resources: resources::Resources,
     recording: Option<recording::Recording>,
@@ -114,10 +116,19 @@ pub struct Canvas2D {
     pub(super) strikes: [Option<Box<text::GlyphCache>>; 2],
 }
 impl Canvas2D {
+    /// Allocate an immediate canvas with Skia rasterization for supported paths.
+    #[cfg(all(windows, feature = "skia-renderer"))]
+    pub fn new_skia(width: u32, height: u32) -> Result<Self, Error> {
+        let mut canvas = Self::new(width, height)?;
+        canvas.skia_renderer = true;
+        Ok(canvas)
+    }
     /// Allocate up to 32 million transparent pixels.
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
         valid_size([width, height])?;
         Ok(Self {
+            #[cfg(all(windows, feature = "skia-renderer"))]
+            skia_renderer: false,
             recording: None,
             resources: Default::default(),
             pixels: Pixmap::new(width, height).ok_or(Error::Surface)?,

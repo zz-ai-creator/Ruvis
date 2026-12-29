@@ -165,7 +165,14 @@ impl Scene {
                 let _ = s.set_translate_x_fraction(h, from * (1. - u) + to * u);
             }),
         )?;
-        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[5].replace(id) {
+        if let Some(old) = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .tracks
+            .get_or_insert_with(Default::default)[5]
+            .replace(id)
+        {
             self.stop(old);
         }
         self.set_translate_x_fraction(h, from)?;
@@ -192,7 +199,14 @@ impl Scene {
                 let _ = s.set_opacity(h, (values[i] * (1. - u) + values[i + 1] * u).clamp(0., 1.));
             }),
         )?;
-        if let Some(old) = self.nodes.get_mut(&h.1).unwrap().tracks[0].replace(id) {
+        if let Some(old) = self
+            .nodes
+            .get_mut(&h.1)
+            .unwrap()
+            .tracks
+            .get_or_insert_with(Default::default)[0]
+            .replace(id)
+        {
             self.stop(old);
         }
         self.set_opacity(h, values[0])?;
