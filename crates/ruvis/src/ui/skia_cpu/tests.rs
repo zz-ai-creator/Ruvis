@@ -291,3 +291,87 @@ fn immutable_encoding_retains_the_original_canvas_frame() {
         [255, 0, 0, 255]
     );
 }
+
+#[test]
+fn rotated_labels_reuse_shaping_and_match_a_fresh_scene() {
+    use taffy::prelude::{Position, Size, Style, length};
+    const COUNT: usize = 96;
+    for scale in [1., 1.25, 2.] {
+        let populate = |shift: usize| {
+            let mut scene = Scene::new(1100, 620, scale).unwrap();
+            let handles: Vec<_> = (0..COUNT)
+                .map(|i| {
+                    let mut style = Style {
+                        position: Position::Absolute,
+                        size: Size {
+                            width: length(40. + (i % 3) as f32 * 8.),
+                            height: length(24.),
+                        },
+                        ..Default::default()
+                    };
+                    style.inset.left = length((i % 8) as f32 * 64.);
+                    style.inset.top = length((i / 8) as f32 * 24.);
+                    scene.append(scene.root(), style, label(i, shift)).unwrap()
+                })
+                .collect();
+            (scene, handles)
+        };
+        fn label(i: usize, shift: usize) -> Visual {
+            let ink = if shift.is_multiple_of(2) {
+                Ink::Rgb(0x114499)
+            } else {
+                Ink::Rgb(0x771188)
+            };
+            let text = format!("t{:03}m", (i + shift) % COUNT);
+            // The same strings can also move into a different font or LCD mode.
+            match (shift, i % 4) {
+                (3, 0) => Visual::Text(text, 17., 400, ink),
+                (3, 1) => Visual::Text(text, 14., 700, ink),
+                (3, 2) => Visual::Text(text, 14., 400, Ink::Rgba(0x11449977)),
+                _ => Visual::Text(text, 14., 400, ink),
+            }
+        }
+        let (mut scene, handles) = populate(0);
+        scene.render().unwrap();
+        for shift in 1..=4 {
+            if shift == 4 {
+                scene.set_label_reuse_budget(0);
+            }
+            scene
+                .apply(
+                    handles
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &h)| Change::Visual(h, label(i, shift)))
+                        .collect(),
+                )
+                .unwrap();
+            // Exercise both ordinary list compilation and visual-only patches.
+            if shift == 2 {
+                scene.invalidate_paint(handles[0]);
+            }
+            scene
+                .render_to(|s, regions, stats| {
+                    s.fonts.measure_work = Some(Default::default());
+                    s.submit(regions, stats)
+                })
+                .unwrap();
+            let shaped = scene.fonts.measure_work.take().unwrap().shapes;
+            let (mut reference, _) = populate(shift);
+            reference.render().unwrap();
+            assert!(
+                scene.pixels() == reference.pixels(),
+                "scale {scale}, shift {shift}"
+            );
+            if shift == 4 {
+                assert_eq!(scene.recycled_label_bytes(), 0);
+                assert!(shaped >= COUNT - 32);
+            } else if shift < 3 {
+                assert!(
+                    shaped < COUNT / 4,
+                    "{shaped} repeated layouts at scale {scale}, shift {shift}"
+                );
+            }
+        }
+    }
+}

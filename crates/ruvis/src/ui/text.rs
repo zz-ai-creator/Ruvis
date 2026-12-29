@@ -156,7 +156,7 @@ impl Buffer {
 }
 // A typeface may be reused by SkParagraph with synthetic slant or bold.
 // Those attributes must survive the handoff to TextBlob and path drawing.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct FontKey {
     id: u32,
     scale: u32,

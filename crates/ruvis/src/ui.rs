@@ -19,8 +19,9 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
+use taffy::{AvailableSpace, NodeId, Size};
 mod icu;
+mod layout_tree;
 pub use icu::{TextDataError, prepare_text_data, text_data_profile};
 mod contract;
 mod forms;
@@ -146,7 +147,7 @@ pub use runs::TextRun;
 /// Flex and grid style types, using logical pixels.
 pub use taffy;
 pub use taffy::Style;
-/// Opaque node identity scoped to one scene. The slot includes a generation.
+/// Opaque node identity scoped to one scene. Removed handles stay invalid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handle(u64, NodeId);
 
@@ -1031,7 +1032,7 @@ pub struct Scene {
     input: input::Interaction,
     id: u64,
     root: NodeId,
-    layout: TaffyTree<()>,
+    layout: layout_tree::Tree,
     centered_rows: std::cell::RefCell<HashMap<NodeId, f32>>,
     shrink_rows: std::cell::RefCell<flex::Rows>,
     nodes: HashMap<NodeId, Node>,
@@ -1127,13 +1128,8 @@ impl Scene {
             return Err(Error::Invalid);
         }
         prepare_text_data()?;
-        let mut layout = if nodes == 0 {
-            TaffyTree::new()
-        } else {
-            TaffyTree::with_capacity(nodes)
-        };
-        layout.disable_rounding();
-        let root = layout.new_leaf(Style::default()).unwrap();
+        let mut layout = layout_tree::Tree::new(nodes);
+        let root = layout.new_leaf(Style::default())?;
         let reserved_nodes = nodes;
         let mut nodes = HashMap::with_capacity(nodes.max(1));
         nodes.insert(root, Node::new(Visual::Empty));
@@ -1340,7 +1336,7 @@ impl Scene {
         let mut style = style;
         let mut node = Node::new(visual);
         node.picture_style = Node::picture_layout(&mut style, &node.visual);
-        let key = self.layout.new_leaf(style).unwrap();
+        let key = self.layout.new_leaf(style)?;
         self.wake_branch(parent.1);
         self.layout.add_child(parent.1, key).unwrap();
         self.nodes.insert(key, node);
@@ -2948,7 +2944,7 @@ impl Scene {
     // Virtual views retire their old cells during layout, not during resize.
     // Track the peak across small consecutive resizes. HashMap::capacity alone
     // can underestimate storage after many removals. Keep the caller's reserve
-    // and never renumber Taffy slots or external handles.
+    // and the original scene keys.
     fn trim_retired_nodes(&mut self) {
         let live = self.nodes.len();
         self.mounted_peak = self.mounted_peak.max(live);
@@ -2980,6 +2976,16 @@ impl Scene {
             let mut flow_passes = 0;
             while pass <= 1 + (self.popup.len() + usize::from(self.hint.is_some())) {
                 let phase = self.render_timing.then(std::time::Instant::now);
+                // A virtual view may have released its children in the previous
+                // pass. Compact before projecting or measuring any boxes.
+                if self
+                    .layout
+                    .compact_if_sparse(&self.nodes, self.reserved_nodes)
+                {
+                    // Retained commands own their blobs. Retire excess lookup
+                    // entries once after a large view collapses.
+                    self.trim_text_entries(self.nodes.len().saturating_mul(2));
+                }
                 let mut projection = self.project_boxes();
                 // Scroll offsets and paint transforms can require collection
                 // without invalidating any Taffy measurements.

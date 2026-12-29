@@ -1,0 +1,221 @@
+use crate::ui::*;
+use taffy::{
+    Display,
+    style_helpers::{length, percent},
+};
+
+fn viewport(style: Display) -> Style {
+    Style {
+        display: style,
+        size: Size {
+            width: percent(1.),
+            height: percent(1.),
+        },
+        ..Default::default()
+    }
+}
+
+fn disposable_branch(s: &mut Scene) -> Handle {
+    let branch = s.append(s.root(), Style::default(), Visual::Empty).unwrap();
+    for _ in 0..1024 {
+        s.append(branch, Style::default(), Visual::Empty).unwrap();
+    }
+    branch
+}
+
+#[test]
+fn scene_keys_survive_projection_reparenting_and_repeated_compaction() {
+    for display in [Display::Flex, Display::Grid, Display::Block] {
+        let mut s = Scene::new(192, 96, 1.25).unwrap();
+        let root = s.root();
+        let branch = disposable_branch(&mut s);
+        let panel = s.append(root, viewport(display), Visual::Empty).unwrap();
+        let wrapper = s.append(panel, Style::default(), Visual::Empty).unwrap();
+        let text = s
+            .append(
+                wrapper,
+                Style::default(),
+                Visual::Text("Content".into(), 13., 400, Ink::Rgb(0x102030)),
+            )
+            .unwrap();
+        let hidden = s
+            .append(panel, viewport(Display::None), Visual::Empty)
+            .unwrap();
+        s.set_size_containment(panel, SizeContainment::Both)
+            .unwrap();
+        s.set_display_contents(wrapper, true).unwrap();
+        s.remove(branch).unwrap();
+        // Obtain and retire a new generation of an already used slot.
+        let retired = s.append(root, Style::default(), Visual::Empty).unwrap();
+        s.remove(retired).unwrap();
+        let high = s.layout.highest;
+        s.render().unwrap();
+        assert!(s.layout.keys.is_some());
+        assert_eq!(s.layout.peak, s.nodes.len());
+        assert_eq!(s.node_parent(panel), Some(root));
+        assert_eq!(s.node_parent(text), Some(wrapper));
+        assert!(s.bounds(text).unwrap().is_some());
+        assert_eq!(s.bounds(hidden).unwrap(), None);
+        let first = s.append(hidden, Style::default(), Visual::Empty).unwrap();
+        assert!(u64::from(first.1) > high);
+        s.remove(first).unwrap();
+        let replacement = s.append(hidden, Style::default(), Visual::Empty).unwrap();
+        assert_ne!(replacement, first);
+        s.set_display_contents(wrapper, false).unwrap();
+        s.reparent(text, hidden).unwrap();
+        s.reorder_children(hidden, &[text, replacement]).unwrap();
+        s.reorder_children(panel, &[hidden, wrapper]).unwrap();
+        s.apply(vec![Change::Layout(
+            hidden,
+            Box::new(viewport(Display::Flex)),
+        )])
+        .unwrap();
+        let temporary = disposable_branch(&mut s);
+        s.remove(temporary).unwrap();
+        s.render().unwrap();
+        let keys = s.layout.keys.as_ref().unwrap();
+        assert_eq!(keys.local.len(), s.nodes.len());
+        assert_eq!(keys.scene.len(), s.nodes.len());
+        assert_eq!(s.layout.peak, s.nodes.len());
+        assert_eq!(s.node_parent(text), Some(hidden));
+        assert!(s.bounds(text).unwrap().is_some());
+        assert_eq!(
+            s.child_order(hidden).unwrap().collect::<Vec<_>>(),
+            [text, replacement]
+        );
+        assert_eq!(
+            s.child_order(panel).unwrap().collect::<Vec<_>>(),
+            [hidden, wrapper]
+        );
+        for stale in [branch, retired, temporary, first] {
+            assert_eq!(s.bounds(stale), Err(Error::Stale));
+            assert_eq!(s.node_parent(stale), None);
+        }
+        let next = s.append(panel, Style::default(), Visual::Empty).unwrap();
+        assert!(u64::from(next.1) > u64::from(temporary.1));
+    }
+}
+
+#[test]
+fn key_exhaustion_does_not_wrap_or_insert_a_node() {
+    let mut s = Scene::new(16, 16, 1.).unwrap();
+    let branch = disposable_branch(&mut s);
+    s.remove(branch).unwrap();
+    s.render().unwrap();
+    s.layout.highest = u64::MAX - 1;
+    let last = s.append(s.root(), Style::default(), Visual::Empty).unwrap();
+    assert_eq!(u64::from(last.1), u64::MAX);
+    s.remove(last).unwrap();
+    assert_eq!(
+        s.append(s.root(), Style::default(), Visual::Empty),
+        Err(Error::Invalid)
+    );
+    assert_eq!(s.layout.total_node_count(), 1);
+    assert_eq!(s.bounds(last), Err(Error::Stale));
+}
+
+#[test]
+fn retiring_a_focused_node_cancels_callbacks_and_keeps_stale_queries_safe() {
+    let mut s = Scene::new(48, 48, 1.).unwrap();
+    let root = s.root();
+    let h = s
+        .append(root, viewport(Display::Flex), Visual::Empty)
+        .unwrap();
+    s.control(h, "Action", Role::Button).unwrap();
+    s.render().unwrap();
+    s.focus_preserving_modality(h).unwrap();
+    let branch = disposable_branch(&mut s);
+    s.remove(branch).unwrap();
+    s.render().unwrap();
+    assert!(s.layout.keys.is_some());
+    assert_eq!(s.focused(), Some(h));
+    s.request_frame(root, move |scene, _| scene.remove(h).unwrap())
+        .unwrap();
+    s.request_frame(h, |_, _| std::panic!("retired callback was delivered"))
+        .unwrap();
+    s.request_frame(root, move |scene, _| {
+        assert_eq!(scene.focused(), None);
+        assert_eq!(scene.node_parent(h), None);
+        assert!(matches!(scene.child_order(h), Err(Error::Stale)));
+        assert!(scene.accessibility_hidden(h));
+        assert!(!scene.focus_eligible(h));
+        assert!(scene.semantics(h).is_none());
+        assert_eq!(scene.layout.parent(h.1), None);
+        assert!(scene.layout.children(h.1).is_err());
+        assert!(scene.layout.style(h.1).is_err());
+        assert!(scene.layout.layout(h.1).is_err());
+    })
+    .unwrap();
+    s.render().unwrap();
+    assert!(!s.frame_pending());
+}
+
+fn grid(reserve: usize) -> (Scene, Handle) {
+    let mut scene = Scene::with_capacity(640, 480, 1., reserve).unwrap();
+    let h = scene
+        .append(scene.root(), viewport(Display::Flex), Visual::Empty)
+        .unwrap();
+    let mut grid = VirtualGrid::new(1_000_000, 64, 12., 40.).unwrap();
+    grid.frozen = [1, 1];
+    scene
+        .virtual_grid(h, "Table", grid, |[r, c]| format!("{r}/{c}"))
+        .unwrap();
+    scene.render().unwrap();
+    assert!(scene.layout.keys.is_none());
+    (scene, h)
+}
+
+#[test]
+fn compaction_releases_excess_text_entries() {
+    let (mut scene, table) = grid(0);
+    assert!(scene.text_entries() > 2);
+    scene.remove(table).unwrap();
+    scene.render().unwrap();
+    assert!(scene.layout.keys.is_some());
+    assert!(scene.text_entries() <= 2);
+}
+
+#[test]
+fn shrunk_grid_matches_a_reserved_tree_through_scroll_and_reuse() {
+    let (mut s, h) = grid(0);
+    let (mut reference, other) = grid(2048);
+    let pinned = s.grid_cell(h, [0, 0]).unwrap();
+    let discarded = s.grid_cell(h, [39, 15]).unwrap();
+    for (w, height, scale) in [(200, 120, 1.25), (640, 480, 1.), (240, 160, 2.)] {
+        for scene in [&mut s, &mut reference] {
+            scene.resize(w, height, scale).unwrap();
+        }
+        for offset in [0., 73.5, 0.] {
+            s.scroll_xy(h, offset, offset).unwrap();
+            reference.scroll_xy(other, offset, offset).unwrap();
+            s.render().unwrap();
+            let mut pixels = vec![0; w as usize * height as usize];
+            reference.render_into_xrgb(&mut pixels, false).unwrap();
+            assert!(s.pixels() == pixels);
+            assert!(s.layout.keys.is_some());
+            assert!(reference.layout.keys.is_none());
+            assert_eq!(s.grid_cell(h, [0, 0]), Some(pinned));
+            assert_eq!(s.bounds(discarded), Err(Error::Stale));
+            assert_eq!(s.grid_hit(h, 110, 96), reference.grid_hit(other, 110, 96));
+            let boxes = |s: &Scene, h| {
+                s.grid_cells(h)
+                    .unwrap()
+                    .map(|(addr, cell)| (addr, s.bounds(cell).unwrap()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(boxes(&s, h), boxes(&reference, other));
+        }
+    }
+    s.remove(h).unwrap();
+    let mut style = viewport(Display::Block);
+    style.size.height = length(40.);
+    let list = s.append(s.root(), style, Visual::Empty).unwrap();
+    s.virtual_list(list, 1000, 10., |_| Visual::Panel(Ink::Accent, 0.))
+        .unwrap();
+    s.render().unwrap();
+    assert!(s.scroll_to_index(list, 128, ListAlign::Start).unwrap());
+    s.render().unwrap();
+    let (first, slots) = s.virtual_rows(list).unwrap();
+    assert_eq!(first, 128);
+    assert!(slots.iter().all(|&slot| s.node_parent(slot) == Some(list)));
+}

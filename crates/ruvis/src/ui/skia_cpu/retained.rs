@@ -6,6 +6,8 @@ use backend::Frame;
 #[cfg(not(target_arch = "wasm32"))]
 mod bands;
 pub(in crate::ui) mod composite;
+mod labels;
+use labels::PreviousLabels;
 mod underlay;
 impl Scene {
     /// Node and operation that failed during the last Skia recording, if any.
@@ -493,6 +495,30 @@ impl Key {
         )?;
         Some((blob, count))
     }
+    // Recompute the destination ink and damage bounds, even on a hit.
+    fn label(self, blob: sk::TextBlob, count: usize) -> Command {
+        let b = *blob.bounds();
+        let mut op = Command {
+            source: 0,
+            area: self.clip,
+            key: self,
+            base: false,
+            recording: Recording::Label(blob, count),
+        };
+        let (x, y) = op.origin();
+
+        if let Some(ink) = Rect::new(
+            (x as f32 + b.left).floor() as i32,
+            (y as f32 + b.top).floor() as i32,
+            (x as f32 + b.right).ceil() as i32,
+            (y as f32 + b.bottom).ceil() as i32,
+        )
+        .and_then(|r| op.area.intersection(r))
+        {
+            op.area = ink;
+        }
+        op
+    }
     fn record(self, n: &Node, fonts: &mut paint::Fonts, viewport: Rect) -> Option<Command> {
         if matches!(self.visual, Visual::Panel(..))
             && self.decoration.border.is_none()
@@ -519,26 +545,7 @@ impl Key {
             && let Visual::Text(_, _, _, ink) = self.visual
             && let Some((blob, count)) = self.single_run(n, fonts, ink)
         {
-            let mut op = Command {
-                source: 0,
-                area: self.clip,
-                key: self,
-                base: false,
-                recording: Recording::Label(blob.clone(), count),
-            };
-            let (x, y) = op.origin();
-            let b = blob.bounds();
-            if let Some(ink) = Rect::new(
-                (x as f32 + b.left).floor() as i32,
-                (y as f32 + b.top).floor() as i32,
-                (x as f32 + b.right).ceil() as i32,
-                (y as f32 + b.bottom).ceil() as i32,
-            )
-            .and_then(|r| op.area.intersection(r))
-            {
-                op.area = ink;
-            }
-            return Some(op);
+            return Some(self.label(blob, count));
         }
         let mut recorder = sk::PictureRecorder::new();
         let c = recorder.begin_recording(rect(viewport), true);
@@ -754,6 +761,7 @@ fn compile(
     if s.formatting.has_tables() {
         return None;
     }
+    let mut labels = PreviousLabels::new(old, s.fonts.sk_runs.enabled(), 0);
     let mut list = Vec::with_capacity(commands.len());
     let mut resources = 0;
     let mut clips: Vec<(usize, Clip)> = Vec::new();
@@ -867,6 +875,8 @@ fn compile(
                     area: hit.area,
                     base: false,
                 }
+            } else if let Some((blob, count)) = labels.find(&key) {
+                key.label(blob, count)
             } else {
                 let before = s.fonts.sk_runs.builds;
                 let op =
@@ -1055,6 +1065,7 @@ impl Retained {
         {
             return None;
         }
+        let mut labels = PreviousLabels::new(&self.list, s.fonts.sk_runs.enabled(), edits.len());
         let mut next_cost = self.cost;
         let mut changed = regions::Regions::empty(viewport);
         // The end of a leaf or small subtree provides a bounded lookup,
@@ -1070,7 +1081,7 @@ impl Retained {
         sources.sort_unstable();
         sources.dedup();
         let retained = self.list.len().checked_sub(sources.len())?;
-        let mut replacements = Vec::new();
+        let mut replacements = Vec::with_capacity(sources.len());
         let mut solids = Vec::new();
         let mut resources = 0;
         for source in sources {
@@ -1134,7 +1145,11 @@ impl Retained {
                 continue;
             }
             let before = s.fonts.sk_runs.builds;
-            let mut op = key.record(n, &mut s.fonts, viewport)?;
+            let mut op = if let Some((blob, count)) = labels.find(&key) {
+                key.label(blob, count)
+            } else {
+                key.record(n, &mut s.fonts, viewport)?
+            };
             op.source = source;
             resources += usize::from(s.fonts.sk_runs.builds != before);
             next_cost = next_cost

@@ -1,7 +1,11 @@
 //! Immutable Skia text runs. Placement is relative to the label, so integer
 //! movement and a change of solid ink do not recreate the glyph geometry.
 use super::{edging, sk};
-use std::{collections::VecDeque, vec::Vec};
+use std::{
+    collections::{HashMap, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
+    vec::Vec,
+};
 
 struct Run {
     face: super::text::FontKey,
@@ -14,7 +18,8 @@ struct Run {
 }
 
 pub(in crate::ui) struct GlyphRuns {
-    runs: VecDeque<Run>,
+    runs: HashMap<u64, Run>,
+    recent: VecDeque<u64>,
     limit: usize,
     bytes: usize,
     pub(super) builds: usize,
@@ -22,7 +27,8 @@ pub(in crate::ui) struct GlyphRuns {
 impl Default for GlyphRuns {
     fn default() -> Self {
         Self {
-            runs: VecDeque::new(),
+            runs: HashMap::new(),
+            recent: VecDeque::new(),
             limit: 512 * 1024,
             bytes: 0,
             builds: 0,
@@ -31,12 +37,16 @@ impl Default for GlyphRuns {
 }
 
 impl GlyphRuns {
+    pub(super) fn enabled(&self) -> bool {
+        self.limit != 0
+    }
+
     pub(in crate::ui) fn bytes(&self) -> usize {
         self.bytes
     }
 
     pub(in crate::ui) fn glyphs(&self) -> usize {
-        self.runs.iter().map(|run| run.glyphs.len()).sum()
+        self.runs.values().map(|run| run.glyphs.len()).sum()
     }
 
     pub(in crate::ui) fn set_budget(&mut self, limit: usize) {
@@ -45,17 +55,20 @@ impl GlyphRuns {
     }
 
     pub(in crate::ui) fn clear(&mut self) {
-        self.runs = VecDeque::new();
+        self.runs = HashMap::new();
+        self.recent = VecDeque::new();
         self.bytes = 0;
     }
 
     fn trim(&mut self, limit: usize) {
         while self.bytes > limit {
-            let last = self.runs.pop_back().unwrap();
+            let key = self.recent.pop_back().unwrap();
+            let last = self.runs.remove(&key).unwrap();
             self.bytes -= last.cost;
         }
         if self.runs.is_empty() {
             self.runs.shrink_to_fit();
+            self.recent.shrink_to_fit();
         }
     }
 
@@ -71,13 +84,32 @@ impl GlyphRuns {
             return None;
         }
         let id = face.key;
-        if let Some(i) = self.runs.iter().position(|r| {
-            r.face == id && r.size == size && r.lcd == lcd && r.glyphs == glyphs && r.pos == pos
-        }) {
-            let run = self.runs.remove(i)?;
-            let result = run.blob.clone();
-            self.runs.push_front(run);
-            return Some(result);
+        // A miss must not walk every stored glyph vector. Verify the complete
+        // geometry on a hit, including positions. A collision only skips caching.
+        let mut cacheable = self.limit != 0 && glyphs.len() <= 256;
+        let mut key = 0;
+        if cacheable {
+            let mut hasher = DefaultHasher::new();
+            (id, size, lcd, &glyphs).hash(&mut hasher);
+            for point in &pos {
+                point.x.to_bits().hash(&mut hasher);
+                point.y.to_bits().hash(&mut hasher);
+            }
+            key = hasher.finish();
+            if let Some(run) = self.runs.get(&key) {
+                if run.face == id
+                    && run.size == size
+                    && run.lcd == lcd
+                    && run.glyphs == glyphs
+                    && run.pos == pos
+                {
+                    let i = self.recent.iter().position(|&k| k == key).unwrap();
+                    self.recent.remove(i);
+                    self.recent.push_front(key);
+                    return Some(run.blob.clone());
+                }
+                cacheable = false;
+            }
         }
         let mut font = face.font(f32::from_bits(size));
         font.set_subpixel(true).set_edging(edging(lcd));
@@ -90,19 +122,24 @@ impl GlyphRuns {
         // Count key storage and the blob's copy of the positioned glyphs.
         // Skia's strike cache and shared typefaces are process-owned.
         let cost = std::mem::size_of::<Run>()
+            + 2 * std::mem::size_of::<u64>()
             + (glyphs.capacity() + glyphs.len()) * 2
             + (pos.capacity() + pos.len()) * std::mem::size_of::<sk::Point>();
-        if cost <= self.limit && glyphs.len() <= 256 {
+        if cacheable && cost <= self.limit {
             self.trim(self.limit - cost);
-            self.runs.push_front(Run {
-                face: id,
-                size,
-                lcd,
-                glyphs,
-                pos,
-                blob: blob.clone(),
-                cost,
-            });
+            self.recent.push_front(key);
+            self.runs.insert(
+                key,
+                Run {
+                    face: id,
+                    size,
+                    lcd,
+                    glyphs,
+                    pos,
+                    blob: blob.clone(),
+                    cost,
+                },
+            );
             self.bytes += cost;
         }
         Some(blob)
