@@ -142,7 +142,11 @@ fn nonlocal_replay_and_clip_scratch_do_not_leak() {
         canvas.fill_rect([20., 8., 39., 20.]);
         canvas.fill_rect([4., 12., 9., 11.]);
     }
-    assert!(cpu.stats().buffer_reuses >= 3);
+    // Immediate Skia drawing does not rent CPU replay buffers.
+    assert_eq!(
+        (cpu.stats().buffer_bytes, cpu.stats().buffer_reuses),
+        (0, 0)
+    );
     for at in [[16, 13], [44, 9], [2, 5]] {
         assert_eq!(
             c.get_image_data(at, [7, 8]).unwrap(),
@@ -191,8 +195,12 @@ fn repeated_source_gpu() {
         "{:?} {} bytes",
         stats.gpu_renderer, stats.gpu_canvas_upload_bytes
     );
-    assert_eq!(stats.gpu_canvas_upload_bytes, c.stats().program_bytes);
-    assert_eq!(stats.gpu_paths, 8);
+    assert!(stats.gpu_renderer.is_some() && stats.gpu_fallback.is_none());
+    assert_eq!(
+        (stats.gpu_canvas_upload_bytes, stats.gpu_atlas_bytes),
+        (0, 0)
+    );
+    assert_eq!(stats.gpu_paths, 1);
     assert_eq!(stats.gpu_layer_bytes, 0);
     assert!(s.pixels() == expected);
     c.sync(&mut s, h).unwrap();

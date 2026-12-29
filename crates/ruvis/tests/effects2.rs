@@ -456,7 +456,8 @@ fn transformed_mask_replay_skia_gpu() {
     )
     .unwrap();
     let st = gpu.render(&mut s, true).unwrap();
-    assert!(st.gpu_effect_fallback_pixels > 0 && st.gpu_fallback.is_none());
+    assert!(st.gpu_effect_passes > 0 && st.gpu_fallback.is_none());
+    assert_eq!(st.gpu_effect_fallback_pixels, 0);
     assert_eq!(s.pixels(), expected);
 }
 
@@ -496,13 +497,16 @@ fn offscreen_lease_and_cached_translucent_inset() {
             let st = gpu.render(&mut s, true).unwrap();
             assert!(st.gpu_display_reused && st.gpu_fallback.is_none());
             assert_eq!(st.gpu_effect_fallback_pixels, 0);
+            assert!(st.gpu_renderer.is_some() && st.gpu_batches > 0);
+            assert_eq!(st.gpu_readback_bytes, s.pixels().len() * 4);
             (s.pixels().to_vec(), st.gpu_effect_hits)
         };
         gpu.trim_effects().unwrap();
         let (_, hits) = render(&mut gpu, Ink::Rgb(0x559966));
         assert_eq!(hits, 0);
         let (cached, hits) = render(&mut gpu, Ink::Rgba(0x2589bb99));
-        assert_eq!(hits, 1);
+        // Only Ganesh can retain intermediates. No Ruvis texture cache.
+        assert_eq!(hits, 0);
         gpu.trim_effects().unwrap();
         let (fresh, hits) = render(&mut gpu, Ink::Rgba(0x2589bb99));
         assert_eq!(hits, 0);

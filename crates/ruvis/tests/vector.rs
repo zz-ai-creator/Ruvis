@@ -181,7 +181,10 @@ fn vector_hardware() {
         s.render().unwrap();
         let reference = s.pixels().to_vec();
         let stats = s.render_skia_gpu().unwrap();
-        assert_eq!(stats.gpu_uploads, 1);
+        assert_eq!(
+            (stats.gpu_uploads, stats.gpu_atlas_bytes, stats.gpu_paths),
+            (0, 0, 2)
+        );
         assert_eq!(stats.rasterized, 0);
         assert_eq!(s.pixels(), reference);
         s.remove(a).unwrap();
@@ -253,7 +256,10 @@ fn vector_hardware() {
                     && stats.gpu_batches > 0
             );
             assert_eq!(stats.rasterized, 0);
-            assert_eq!(stats.gpu_uploads, if i == 2 { 2 } else { 1 });
+            assert_eq!(
+                (stats.gpu_uploads, stats.gpu_atlas_bytes, stats.gpu_paths),
+                (0, 0, 1)
+            );
             let mut diff = 0;
             for (j, (&a, &b)) in reference.iter().zip(s.pixels()).enumerate() {
                 if a != b {

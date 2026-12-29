@@ -146,7 +146,9 @@ fn accelerated() {
         st.gpu_renderer, st.gpu_paths, st.gpu_upload_bytes
     );
     assert_eq!(st.gpu_layer_bytes, 0);
-    assert_eq!(st.gpu_paths, 5);
+    // One Skia display record owns the entire Canvas program.
+    assert!(st.gpu_renderer.is_some() && st.gpu_fallback.is_none());
+    assert_eq!((st.gpu_paths, st.gpu_canvas_upload_bytes), (1, 0));
     assert_eq!(renderer.request_readback().unwrap(), 96 * 64 * 4);
     assert!(renderer.request_readback().is_err());
     s.resize(192, 128, 2.).unwrap();

@@ -46,6 +46,7 @@ struct Key {
     shadows: Vec<Shadow>,
     shadow_clip: Option<Rect>,
     gradient: Option<GradientFill>,
+    gradient_dither: bool,
     blur: f32,
     clips: Vec<Clip>,
     text: Option<Box<TextKey>>,
@@ -163,13 +164,38 @@ impl Primitive<'_> {
         for clip in self.clips {
             c.clip_rrect(clip.shape(), None, true);
         }
-        c.clip_rect(rect(self.clip), None, false);
+        // Preserve the recorded scissor for partial replay. Only a
+        // fractional, unrounded rectangle can provide its own AA clip.
+        let matrix = c.local_to_device_as_3x3();
+        let fractional_rect = matches!(self.body, Body::Panel(bounds, radii)
+            if bounds == self.clip && radii == [0.; 4])
+            && matrix.is_translate()
+            && (matrix.translate_x().fract() != 0. || matrix.translate_y().fract() != 0.);
+        if !fractional_rect {
+            c.clip_rect(rect(self.clip), None, false);
+        }
         let mut p = sk::Paint::default();
         p.set_anti_alias(true).set_color(self.color);
         match self.body {
             Body::Panel(bounds, radii) => {
                 let shape = Clip(bounds.edges().map(|v| v as f32), radii).shape();
-                c.draw_rrect(shape, &p);
+                // Use local geometry for identical primitives at different
+                // locations so the tessellator sees the same conic controls.
+                if shape.is_oval() && matrix.is_identity() {
+                    // CPU analytic AA can otherwise vary with absolute device X.
+                    // Isolate the oval at its own integral bounds.
+                    c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(shape.rect()));
+                }
+                if fractional_rect {
+                    // The device clip already limits the plane. Apply the
+                    // translated shape once, including the trailing span.
+                    c.clip_rect(shape.rect(), None, true);
+                    c.draw_paint(&p);
+                } else {
+                    let origin = (shape.rect().left, shape.rect().top);
+                    c.translate(origin);
+                    c.draw_rrect(shape.with_offset((-origin.0, -origin.1)), &p);
+                }
             }
             Body::Label(blob, (x, y)) => {
                 c.draw_text_blob(blob, (x as f32, y as f32), &p);
@@ -270,6 +296,7 @@ fn draw_svg(
     fit: ImageFit,
     pos: [f32; 2],
     scale: f32,
+    snap_viewport: bool,
 ) -> Option<()> {
     let Source::Vector(image) = img.0.as_ref() else {
         return None;
@@ -280,10 +307,12 @@ fn draw_svg(
         if let Some(viewport) = &image.viewport {
             tr = viewport.mapping(natural, [r.width(), r.height()]);
         }
-    } else if matches!(
-        fit,
-        ImageFit::Contain | ImageFit::ScaleDown | ImageFit::Cover
-    ) {
+    } else if snap_viewport
+        && matches!(
+            fit,
+            ImageFit::Contain | ImageFit::ScaleDown | ImageFit::Cover
+        )
+    {
         // Snap both edges locally before applying ancestor transforms.
         let edges = |offset: &mut f32, factor: &mut f32, size: f32, extent: f32| {
             let span = *factor * size;
@@ -429,7 +458,18 @@ fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, ac
         c.clip_rrect(outer, None, true);
         c.draw_rect(strip, &p);
     } else if let Some(inner) = inner_border(&outer, widths) {
-        c.draw_drrect(outer, inner, &p);
+        if widths.iter().all(|&w| w == widths[0]) || outer.is_rect() {
+            c.draw_drrect(outer, inner, &p);
+        } else {
+            // Unequal insets produce nonconcentric elliptical corners.
+            // Keep both contours in one coverage pass. Ganesh's double
+            // rounded rectangle fast path can attenuate even straight edges.
+            let mut rim = sk::PathBuilder::new();
+            rim.add_rrect(outer, None, None)
+                .add_rrect(inner, None, None)
+                .set_fill_type(sk::PathFillType::EvenOdd);
+            c.draw_path(&rim.detach(), &p);
+        }
     } else {
         c.draw_rrect(outer, &p);
     }
@@ -644,6 +684,9 @@ impl Key {
                     if let Some(g) = self.gradient {
                         brush
                             .set_color(sk::Color::WHITE)
+                            .set_dither(
+                                self.gradient_dither && matches!(g, GradientFill::Background(_)),
+                            )
                             .set_shader(shader(g, r, self.accent)?);
                         c.draw_rrect(shape, &brush);
                     }
@@ -711,7 +754,7 @@ impl Key {
                 #[cfg(feature = "svg")]
                 if let Source::Vector(..) = src.0.as_ref() {
                     c.clip_rrect(shape, None, true);
-                    draw_svg(c, src, r, self.fit, self.position, self.scale)?;
+                    draw_svg(c, src, r, self.fit, self.position, self.scale, true)?;
                     let picture = recorder.finish_recording_as_picture(None)?;
                     return Some(Command {
                         source: 0,
@@ -770,7 +813,10 @@ fn compile(
             clips.pop();
         }
         let n = &s.nodes[&d.node.1];
+        // The flat recording has only the snapped box. Its shader would
+        // lose the phase that hit testing and scoped replay both preserve.
         if n.transformed
+            || n.shift_phase() != 0.
             || n.has_editor()
             || n.native
             || n.opacity != 1.
@@ -861,6 +907,7 @@ fn compile(
                 shadows: n.shadows().to_vec(),
                 shadow_clip: n.shadow_clip,
                 gradient: n.gradient.as_deref().copied(),
+                gradient_dither: n.gradient_dither,
                 blur,
                 clips: clips.iter().map(|v| v.1.clone()).collect(),
                 text,
@@ -1006,7 +1053,7 @@ fn cost(list: &[Command]) -> usize {
         })
         .sum()
 }
-fn clip_damage(c: &sk::Canvas, parts: &[Rect]) {
+pub(in crate::ui) fn clip_damage(c: &sk::Canvas, parts: &[Rect]) {
     let mut region = sk::Region::new();
     for r in parts {
         let [l, t, x, y] = r.edges();

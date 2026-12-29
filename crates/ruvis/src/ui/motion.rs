@@ -1297,6 +1297,18 @@ impl Motions {
             })
     }
 
+    #[cfg(windows)]
+    pub(super) fn static_depth_layers(&self) -> impl Iterator<Item = Handle> + '_ {
+        self.nodes.iter().filter_map(|(&h, state)| {
+            (!state.active.contains_key(&P::Translate)
+                && !state.active.contains_key(&P::Transform)
+                && matches!(state.geometry.get(&P::Transform), Some(V::Transform(ops))
+                    if ops.iter().any(|op| matches!(op, Op::Translate3d(_)))
+                        && ops.iter().all(|op| matches!(op, Op::Translate(_) | Op::Translate3d(_)))))
+                .then_some(h)
+        })
+    }
+
     // Independent translate is sampled separately from the transform list.
     pub(super) fn independent_translation(&self, h: Handle) -> bool {
         self.nodes

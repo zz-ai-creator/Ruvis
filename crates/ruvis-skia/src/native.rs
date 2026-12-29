@@ -177,7 +177,10 @@ impl Driver {
                 &rgba(size),
                 None,
                 gpu::SurfaceOrigin::TopLeft,
-                None,
+                Some(&sk::SurfaceProps::new(
+                    Default::default(),
+                    sk::PixelGeometry::RGBH,
+                )),
                 false,
                 false,
             )

@@ -130,7 +130,15 @@ fn alternating_programs_use_exact_gpu_residency() {
         if i == 0 {
             println!("{:?}", stats.gpu_renderer);
         }
-        assert_eq!(stats.gpu_canvas_upload_bytes > 0, i < 2);
+        assert!(stats.gpu_renderer.is_some() && stats.gpu_batches > 0);
+        assert_eq!(
+            (
+                stats.gpu_paths,
+                stats.gpu_canvas_upload_bytes,
+                stats.gpu_atlas_bytes
+            ),
+            (1, 0, 0)
+        );
         frames.push(scene.pixels().to_vec());
     }
     assert!(frames[0] != frames[1] && frames[0] == frames[2] && frames[1] == frames[3]);

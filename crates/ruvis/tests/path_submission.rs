@@ -193,7 +193,9 @@ fn path_backend() {
         let stats = renderer.render(&mut s, false).unwrap();
         assert!(stats.gpu_paths > 0);
         assert_eq!(stats.gpu_layer_bytes, 0);
-        assert!(stats.gpu_isolations > 0);
+        // A vector-internal clip stays inside the recording.
+        assert_eq!(stats.gpu_isolations, 0);
+        assert!(stats.gpu_renderer.is_some() && stats.gpu_fallback.is_none());
     }
 }
 
@@ -228,7 +230,8 @@ fn canvas_direct_and_bitmap() {
         c.fill(FillRule::Winding);
         c.sync(&mut s, h).unwrap();
         let st = renderer.render(&mut s, true).unwrap();
-        assert_eq!(st.gpu_paths, 2);
+        assert_eq!(st.gpu_paths, 1);
+        assert!(st.gpu_renderer.is_some() && st.gpu_fallback.is_none());
         let rgb = s.pixels().to_vec();
         s.render().unwrap();
         let diff = rgb
@@ -255,7 +258,8 @@ fn canvas_direct_and_bitmap() {
         c.fill_rect([0., 0., 20., 20.]);
         assert_eq!(c.sync(&mut s, h).unwrap(), CanvasSubmission::Bitmap);
         let stats = renderer.render(&mut s, false).unwrap();
-        assert!(stats.gpu_layer_bytes > 0);
+        assert_eq!(stats.gpu_layer_bytes, 0);
+        assert!(stats.gpu_batches > 0 && stats.gpu_fallback.is_none());
         assert_eq!(stats.gpu_paths, 0);
     }
 }
@@ -426,9 +430,21 @@ fn partial_upload_mixed_and_recovery() {
         "{:?} upload={} saved={}",
         st.gpu_renderer, st.gpu_upload_bytes, st.gpu_saved_bytes
     );
-    assert_eq!(st.gpu_partial_uploads, 1);
-    assert_eq!(st.gpu_layer_bytes, 48);
-    assert_eq!(st.gpu_saved_bytes, 256 * 128 * 4 - 48);
+    // The bitmap belongs to Skia. The old mirror and partial-upload
+    // counters describe only Ruvis-owned atlas storage.
+    assert_eq!(
+        (
+            st.gpu_partial_uploads,
+            st.gpu_layer_bytes,
+            st.gpu_saved_bytes
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(st.gpu_readback_bytes, 256 * 128 * 4);
+    for (i, &p) in s.pixels().iter().enumerate() {
+        let filled = (8..12).contains(&(i % 256)) && (8..11).contains(&(i / 256));
+        assert_eq!(p, if filled { 0 } else { 0xffffff });
+    }
     let pixels = s.pixels().to_vec();
     driver.recreate(luid).unwrap();
     driver.render(&mut s, true).unwrap();
@@ -455,7 +471,8 @@ fn partial_upload_mixed_and_recovery() {
             .unwrap();
         assert_eq!(result.mixed_tiles, 1);
         let st = driver.render(&mut s, true).unwrap();
-        assert!(st.gpu_isolations > 0 && st.gpu_paths > 0);
+        assert_eq!(st.gpu_isolations, 0);
+        assert!(st.gpu_paths > 0 && st.gpu_fallback.is_none());
         if i > 0 {
             assert_eq!(st.gpu_layer_bytes, 0);
         }
@@ -477,7 +494,12 @@ fn partial_upload_mixed_and_recovery() {
         isolation_bytes: 0,
     };
     s.set_gpu_budget(budget).unwrap();
-    assert!(driver.render(&mut s, false).is_err());
+    // A zero Ganesh cache budget evicts unlocked resources. Active
+    // surfaces must still draw and survive restoring the normal budget.
+    let reference = s.pixels().to_vec();
+    let uncached = driver.render(&mut s, true).unwrap();
+    assert!(uncached.gpu_fallback.is_none() && uncached.gpu_batches > 0);
+    assert_eq!(s.pixels(), reference);
     s.set_gpu_budget(GpuBudget::default()).unwrap();
     let st = driver.render(&mut s, true).unwrap();
     assert!(st.gpu_paths > 0);
@@ -556,7 +578,9 @@ fn bounded_atlas_reuses_packed_geometry_and_tiles_large_layers() {
     c.fill_rect([496., 10., 1599., 66.]);
     c.sync(&mut s, h).unwrap();
     let st = gpu.render(&mut s, true).unwrap();
-    assert!(st.gpu_atlas_resets > 0 && st.gpu_layer_bytes == 2100 * 128 * 4);
+    assert!(st.gpu_renderer.is_some() && st.gpu_fallback.is_none());
+    assert_eq!((st.gpu_atlas_resets, st.gpu_layer_bytes), (0, 0));
+    assert_eq!(st.gpu_readback_bytes, 2100 * 128 * 4);
     let pixels = s.pixels().to_vec();
     s.render().unwrap();
     assert!(
@@ -567,7 +591,7 @@ fn bounded_atlas_reuses_packed_geometry_and_tiles_large_layers() {
     );
     s.apply(vec![Change::Visual(h, Visual::Vector(v))]).unwrap();
     let stats = gpu.render(&mut s, true).unwrap();
-    assert_eq!(stats.gpu_geometry_hits, 1);
+    assert_eq!((stats.gpu_geometry_hits, stats.gpu_paths), (0, 1));
     assert!(reference == s.pixels());
 }
 

@@ -110,7 +110,9 @@ fn shadow_atlas_skia_gpu() {
     };
     s.set_text_shadows(h, &[red, blue]).unwrap();
     let st = renderer.render(&mut s, true).unwrap();
-    assert!(st.gpu_fallback.is_none() && st.gpu_upload_bytes > 0);
+    assert!(st.gpu_renderer.is_some() && st.gpu_fallback.is_none());
+    assert_eq!((st.gpu_upload_bytes, st.gpu_atlas_bytes), (0, 0));
+    assert_eq!(st.gpu_readback_bytes, s.pixels().len() * 4);
     let pixels = s.pixels().to_vec();
     assert!(
         pixels

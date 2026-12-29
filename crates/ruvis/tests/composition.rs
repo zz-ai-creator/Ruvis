@@ -21,6 +21,37 @@ fn panel(color: u32) -> Visual {
     Visual::Panel(Ink::Rgb(color), 0.)
 }
 #[test]
+fn gradient_dither_changes_the_recording_and_can_be_disabled() {
+    let mut s = Scene::new(96, 32, 1.).unwrap();
+    let bar = s.append(s.root(), at(0., 0., 96., 32.), panel(0)).unwrap();
+    s.set_background_gradient(
+        bar,
+        Some(BackgroundGradient {
+            start: [0., 0.],
+            end: [1., 0.],
+            stops: [
+                (0., Ink::Rgb(0xff0000)),
+                (0.5, Ink::Rgb(0x00ff00)),
+                (1., Ink::Rgb(0x0000ff)),
+            ],
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    let plain = s.pixels().to_vec();
+    s.set_gradient_dither(bar, true).unwrap();
+    s.render().unwrap();
+    assert!(plain.iter().zip(s.pixels()).any(|(a, b)| a != b));
+    let noise = s.pixels().to_vec();
+    s.set_gradient_dither(bar, false).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels(), plain);
+    s.set_gradient_dither(bar, true).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels(), noise);
+}
+
+#[test]
 fn opacity_flattens_overlapping_children_once() {
     let mut s = Scene::new(100, 80, 1.).unwrap();
     let group = s
@@ -33,15 +64,18 @@ fn opacity_flattens_overlapping_children_once() {
         .unwrap();
     s.set_opacity(group, 0.5).unwrap();
     let stats = s.render().unwrap();
-    // The untouched clear requires one saved row, including partial damage below.
-    assert_eq!(stats.composition_bytes, 60 * 4);
+    // Skia isolates the logical box. It has no Ruvis row snapshots.
+    assert_eq!(stats.composition_bytes, 60 * 40 * 4);
     assert_eq!(s.pixels()[2015], 0xff7f7f);
     assert_eq!(s.pixels()[2035], 0x7f7fff);
     assert_eq!(s.pixels()[2035], s.pixels()[2055]);
     assert_eq!(s.render().unwrap().composition_bytes, 0);
     s.set_opacity(b, 0.5).unwrap();
-    // Only the outer group needs a backdrop. The leaf blends directly.
-    assert_eq!(s.render().unwrap().composition_bytes, 40 * 4);
+    // Both scopes are live while painting the translucent child.
+    assert_eq!(
+        s.render().unwrap().composition_bytes,
+        (60 * 40 + 40 * 40) * 4
+    );
     assert_eq!(s.pixels()[2035], 0xbf7fbf);
     s.set_opacity(group, 0.).unwrap();
     s.render().unwrap();
@@ -379,8 +413,11 @@ fn cached_gradients_match_reference_across_damage_dpi_and_nested_groups() {
             assert!(scene.render_cache_bytes() <= budget);
             if budget >= 1_000_000 && step == 1 {
                 assert_eq!(stats.gradient_hits, 1);
-                assert_eq!(stats.backdrop_hits, usize::from(nested));
-                assert_eq!(stats.composition_bytes > 0, nested);
+                // Only the gradient picture is cached. The group is
+                // composited against the current destination on every draw.
+                assert_eq!(stats.gradient_builds, 0);
+                assert_eq!(stats.backdrop_hits, 0);
+                assert_eq!(stats.composition_bytes, 70 * 35 * 4);
             }
             if step == 7 {
                 assert_eq!(scene.render_cache_bytes(), 0);
@@ -5293,6 +5330,230 @@ fn subpixel_panel_tracks_contour_hit_and_damage_across_toggles() {
             s.set_panel_subpixel(shape, false).unwrap();
             s.render().unwrap();
             assert_eq!(snapped, s.pixels());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn clipped_depth_layer_uses_visible_text_and_scroll_clip_boundaries() {
+    use MotionProperty::Transform;
+    for z in [1, 2] {
+        let mut s = Scene::new(180 * z, 140 * z, z as f32).unwrap();
+        let mut style = at(0., 0., 180., 60.);
+        style.overflow.x = taffy::Overflow::Hidden;
+        style.overflow.y = taffy::Overflow::Hidden;
+        let clip = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+        s.set_overflow_visible(clip, false, false).unwrap();
+        let zero = [MotionLength::px(0.); 2];
+        let depth = MotionValue::Transform(vec![MotionTransform::Translate3d(zero)]);
+        s.set_motion_base(clip, Transform, depth.clone()).unwrap();
+        let mut items = vec![];
+        for i in 0..3 {
+            let row = s
+                .append(
+                    clip,
+                    at(0., i as f32 * 30., 180., 30.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                )
+                .unwrap();
+            items.push(row);
+            s.set_positioned_paint(row, true).unwrap();
+            lcd_label(
+                &mut s,
+                row,
+                at(12., 5., 130., 20.),
+                Visual::Text("Plane".into(), 14., 400, Ink::Rgb(0x222222)),
+            );
+        }
+        let read = |s: &mut Scene| {
+            s.render().unwrap();
+            [0, 1, 2].map(|i| {
+                s.pixels()
+                    .chunks_exact(180 * z as usize)
+                    .skip((i * 30 + 5) * z as usize)
+                    .take(20 * z as usize)
+                    .flatten()
+                    .any(|p| p & 255 != (p >> 16) & 255)
+            })
+        };
+        let both = [true, true, false];
+        let joined = [z == 1, false, false];
+        let gray = [false; 3];
+        s.set_opacity(clip, 0.5).unwrap();
+        assert_eq!(read(&mut s), both);
+        let resize = |s: &mut Scene, h: f32, scrolling: bool| {
+            let mut changed = style.clone();
+            changed.size.height = length(h);
+            if scrolling {
+                changed.overflow.y = taffy::Overflow::Scroll;
+            }
+            s.apply(vec![Change::Layout(clip, Box::new(changed))])
+                .unwrap();
+            s.set_scroll_axes(clip, false, scrolling, false).unwrap();
+        };
+        // A declared scroll clip takes effect even before a scroll range
+        // is installed. The scrolling API by itself has the same effect.
+        let mut css_scroll = style.clone();
+        css_scroll.overflow.y = taffy::Overflow::Scroll;
+        s.apply(vec![Change::Layout(clip, Box::new(css_scroll))])
+            .unwrap();
+        assert_eq!(read(&mut s), gray);
+        resize(&mut s, 60., false);
+        s.set_scroll_axes(clip, false, true, false).unwrap();
+        assert_eq!(read(&mut s), gray);
+        s.set_scroll_axes(clip, false, false, false).unwrap();
+        assert_eq!(read(&mut s), both);
+        // A translucent fill cannot prove coverage for the group.
+        s.apply(vec![Change::Visual(
+            items[1],
+            Visual::Panel(Ink::Rgba(0xffffff80), 4.),
+        )])
+        .unwrap();
+        assert_eq!(read(&mut s), gray);
+        s.apply(vec![Change::Visual(
+            items[1],
+            Visual::Panel(Ink::Rgb(0xffffff), 4.),
+        )])
+        .unwrap();
+        assert_eq!(read(&mut s), both);
+        // The next text box, not the first glyph pixel, joins the trailing chunk.
+        resize(&mut s, 65., false);
+        assert_eq!(read(&mut s), both);
+        resize(&mut s, 66., false);
+        assert_eq!(read(&mut s), joined);
+        resize(&mut s, 90., false);
+        assert_eq!(read(&mut s), joined);
+        s.set_opacity(clip, 1.).unwrap();
+        assert_eq!(read(&mut s), joined);
+        resize(&mut s, 90., true);
+        assert_eq!(read(&mut s), gray);
+        assert_eq!(s.scroll_range(clip), Some((0., 0.)));
+        resize(&mut s, 90., false);
+        assert_eq!(read(&mut s), joined);
+        // A larger opaque area in the same chunk can cover the next run.
+        s.apply(vec![Change::Layout(
+            items[2],
+            Box::new(at(0., 60., 180., 36.)),
+        )])
+        .unwrap();
+        resize(&mut s, 96., false);
+        assert_eq!(read(&mut s), [true; 3]);
+        s.set_opacity(clip, 0.5).unwrap();
+        s.set_motion_base(
+            clip,
+            Transform,
+            MotionValue::Transform(vec![MotionTransform::Translate(zero)]),
+        )
+        .unwrap();
+        s.set_motion_base(s.root(), Transform, depth.clone())
+            .unwrap();
+        assert_eq!(read(&mut s), gray);
+        s.set_motion_base(s.root(), Transform, MotionValue::Transform(vec![]))
+            .unwrap();
+        s.set_motion_base(clip, Transform, depth).unwrap();
+        assert_eq!(read(&mut s), [true; 3]);
+        s.set_compositing_hint(clip, true).unwrap();
+        assert_eq!(read(&mut s), gray);
+        s.set_compositing_hint(clip, false).unwrap();
+        s.apply(vec![Change::Layout(
+            items[2],
+            Box::new(at(0., 59., 180., 36.)),
+        )])
+        .unwrap();
+        assert_eq!(read(&mut s), gray);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn depth_group_clips_follow_backings_and_in_flow_boxes() {
+    use MotionProperty::Transform;
+    let depth = MotionValue::Transform(vec![MotionTransform::Translate3d(
+        [MotionLength::px(0.); 2],
+    )]);
+    for z in [1, 2] {
+        for (ancestor, wrapped) in [(true, false), (false, true)] {
+            let mut s = Scene::new(180 * z, 96 * z, z as f32).unwrap();
+            let host = s
+                .append(s.root(), at(0., 0., 180., 96.), panel(0xffffff))
+                .unwrap();
+            let mut box_style = at(0., 0., 180., 60.);
+            box_style.overflow.x = taffy::Overflow::Hidden;
+            box_style.overflow.y = taffy::Overflow::Hidden;
+            let clip = s.append(host, box_style.clone(), Visual::Empty).unwrap();
+            s.set_overflow_visible(clip, false, false).unwrap();
+            s.set_compositor_opacity(clip, true).unwrap();
+            s.set_motion_base(if ancestor { host } else { clip }, Transform, depth.clone())
+                .unwrap();
+            let wrap = |s: &mut Scene, parent, height| {
+                if !wrapped {
+                    return parent;
+                }
+                let mut style = at(0., 0., 180., height);
+                style.position = Position::Relative;
+                style.flex_shrink = 0.;
+                style.flex_direction = FlexDirection::Column;
+                s.append(parent, style, Visual::Empty).unwrap()
+            };
+            let group = wrap(&mut s, clip, 90.);
+            for i in 0..3 {
+                let owner = wrap(&mut s, group, 30.);
+                let y = if wrapped { 0. } else { i as f32 * 30. };
+                let row = s
+                    .append(
+                        owner,
+                        at(0., y, 180., 30.),
+                        Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                    )
+                    .unwrap();
+                s.set_positioned_paint(row, true).unwrap();
+                lcd_label(
+                    &mut s,
+                    row,
+                    at(12., 5., 130., 20.),
+                    Visual::Text("Edge".into(), 14., 400, Ink::Rgb(0x222222)),
+                );
+            }
+            let read = |s: &mut Scene| {
+                s.render().unwrap();
+                [0, 1, 2].map(|i| {
+                    s.pixels()
+                        .chunks_exact(180 * z as usize)
+                        .skip((30 * i + 5) * z as usize)
+                        .take(20 * z as usize)
+                        .flatten()
+                        .any(|p| p & 255 != (p >> 16) & 255)
+                })
+            };
+            let mut resize = |s: &mut Scene, height, scroll| {
+                box_style.size.height = length(height);
+                box_style.overflow.y = if scroll {
+                    taffy::Overflow::Scroll
+                } else {
+                    taffy::Overflow::Hidden
+                };
+                s.apply(vec![Change::Layout(clip, Box::new(box_style.clone()))])
+                    .unwrap();
+                s.set_scroll_axes(clip, false, scroll, false).unwrap();
+                read(s)
+            };
+            s.set_opacity(clip, 0.5).unwrap();
+            assert_eq!(resize(&mut s, 30., false), [true, false, false]);
+            assert_eq!(resize(&mut s, 60., false), [ancestor, ancestor, false]);
+            assert_eq!(
+                resize(&mut s, 90., false),
+                [ancestor && z == 1, false, false]
+            );
+            assert_eq!(resize(&mut s, 90., true), [false; 3]);
+            s.set_opacity(clip, 1.).unwrap();
+            assert_eq!(read(&mut s), [ancestor; 3]);
+            assert_eq!(s.scroll_range(clip), Some((0., 0.)));
+            if ancestor {
+                s.set_opacity(clip, 0.5).unwrap();
+                s.apply(vec![Change::Visual(host, Visual::Empty)]).unwrap();
+                assert_eq!(resize(&mut s, 60., false), [false; 3]);
+            }
         }
     }
 }

@@ -52,6 +52,17 @@ impl Plane {
             return Ok(self);
         };
         let filtered = s.effects.get(&h).is_some_and(|f| !f.filters.is_empty());
+        // A text surface with a proven backing paints at the destination
+        // phase. Resampling its resolved LCD texels would blend the channels
+        // with neighbouring rows. Keep geometric edges continuous.
+        #[cfg(windows)]
+        if !filtered
+            && m.is_translate()
+            && !s.layer_text.is_empty()
+            && draws.iter().any(|d| s.layer_text.contains(&d.node))
+        {
+            return Ok(self);
+        }
         // Descendant groups under a filter paint at device phase.
         // Changing a child clip must not re-sample the remaining group,
         // and filtering a resolved AA clip again expands its ink.
@@ -307,7 +318,11 @@ fn mask(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane) -> ResultAt {
         intersect(c, r, &fill(r, m, s.accent)?);
     }
     if let Some(m) = s.precise.get(&h).and_then(|v| v.mask.as_ref()) {
-        intersect(c, r, &precise(r, m)?);
+        let mut p = precise(r, m)?;
+        if matches!(n.visual, Visual::Empty) {
+            p.set_anti_alias(false);
+        }
+        intersect(c, r, &p);
     }
     if let Some(m) = s.relative_masks.get(&h) {
         intersect(
@@ -351,6 +366,8 @@ struct Scope {
     content: usize,
     masked: bool,
     isolated: bool,
+    scope_bytes: usize,
+    opacity_on_restore: bool,
     children: usize,
     defer_outline: bool,
 }
@@ -434,8 +451,65 @@ fn begin(
         };
         live.depth.isolation(h, kind, d.bounds);
     }
+    // Preserve the source precision of a single solid paint through opacity.
+    // Groups, masks and filters must resolve their premultiplied input first.
+    let single_paint = n.opacity < 1.
+        && !n.transformed
+        && draws.len() == 1
+        && !masked
+        && fx.is_none()
+        && n.shadows().is_empty()
+        && n.inset_shadows.is_empty()
+        && !n.native
+        && !n.has_editor()
+        && n.gradient.is_none()
+        && n.background_image.is_none()
+        && n.image_background.is_none()
+        && n.border_colors.is_none()
+        && n.surface_base.is_none()
+        && n.outer_outline.is_none()
+        && n.inset_outline.is_none()
+        && !s.draws_focus_ring(h)
+        && !s.precise.contains_key(&h)
+        && !s.relative.contains_key(&h)
+        && matches!(n.visual, Visual::Panel(ink,_) if (paint::alpha(ink)>0)
+            != n.decoration.border.is_some_and(|v| paint::alpha(v)>0));
+    // For a non-normal blend, feed the compositor a floating point source
+    // alpha. Premultiplying an N32 layer before blending loses that precision.
+    let opacity_on_restore =
+        single_paint || (n.opacity < 1. && fx.is_some_and(|f| f.blend != BlendMode::SourceOver));
+    let mut scope_bytes = parent.map_or(0, |scope| scope.scope_bytes);
     if isolate {
-        c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
+        if opacity_on_restore {
+            // Preserve the floating-point factor until the final conversion to N32.
+            p.set_color_filter(sk::color_filters::matrix_row_major(
+                &[
+                    1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0.,
+                    n.opacity, 0.,
+                ],
+                None,
+            ));
+        }
+        let mut layer = sk::canvas::SaveLayerRec::default().paint(&p);
+        if opacity_on_restore {
+            layer = layer.flags(sk::canvas::SaveLayerFlags::F16_COLOR_TYPE);
+            if single_paint {
+                layer = layer.bounds(&r);
+            }
+        }
+        #[cfg(windows)]
+        let layer = if !opacity_on_restore
+            && !s.layer_text.is_empty()
+            && draws.iter().any(|d| s.layer_text.contains(&d.node))
+            && !masked
+            && fx.is_none()
+            && !parent.is_some_and(|p| p.isolated)
+        {
+            layer.flags(sk::canvas::SaveLayerFlags::PRESERVE_LCD_TEXT)
+        } else {
+            layer
+        };
+        c.save_layer(&layer);
         #[cfg(feature = "vulkan")]
         if gpu {
             st.gpu_isolations += 1;
@@ -443,9 +517,9 @@ fn begin(
             // the mask separately before blending into the parent.
             st.gpu_effect_passes += 1 + usize::from(masked);
         }
-        st.composition_bytes = st
-            .composition_bytes
-            .max((r.width() * r.height() * 4.) as usize);
+        scope_bytes =
+            scope_bytes.saturating_add((r.width().ceil() * r.height().ceil() * 4.) as usize);
+        st.composition_bytes = st.composition_bytes.max(scope_bytes);
     }
     let content = c.save();
     if let Some(f) = fx
@@ -470,6 +544,14 @@ fn begin(
     plane.device(c);
     c.clip_rect(rect(d.clip), None, false);
     plane.spatial(c, n);
+    // Rectangular fields sample the shader at pixel centers. A second
+    // antialiased boundary attenuates the edge of an analytic mask.
+    let field = |mut paint: sk::Paint| {
+        if rr.is_rect() && matches!(n.visual, Visual::Empty) {
+            paint.set_anti_alias(false);
+        }
+        c.draw_rrect(rr, &paint);
+    };
     if let Some(f) = fx {
         let sigma = f.backdrop_blur * s.scale;
         if sigma > 0. {
@@ -486,21 +568,29 @@ fn begin(
             }
         }
         for layer in &f.backgrounds {
-            c.draw_rrect(rr, &fill(r, layer, s.accent)?);
+            field(fill(r, layer, s.accent)?);
         }
     }
     if let Some(f) = s.precise.get(&h) {
         for layer in &f.backgrounds {
-            c.draw_rrect(rr, &precise(r, layer)?);
+            field(precise(r, layer)?);
         }
     }
     if let Some(f) = s.relative.get(&h) {
+        #[cfg(feature = "vulkan")]
+        if c.recording_context().is_some() {
+            st.gpu_effect_passes += 1;
+        }
         let resolved = f.linear_stops(local, s.scale, c.local_to_device_as_3x3().is_identity());
         c.draw_rrect(rr, &precise(r, &resolved)?);
     }
     c.restore_to_count(inside);
+    #[cfg(windows)]
+    let allow_text = !isolated || s.layer_text.contains(&h);
+    #[cfg(not(windows))]
+    let allow_text = !isolated;
     let mut key = Key {
-        lcd: label_lcd(n) && !isolated && (n.world.is_identity() || n.world.is_translate()),
+        lcd: label_lcd(n) && allow_text && (n.world.is_identity() || n.world.is_translate()),
         bounds: local,
         clip: if n.transformed { local } else { d.clip },
         scale: s.scale,
@@ -514,6 +604,7 @@ fn begin(
         shadows: n.shadows().to_vec(),
         shadow_clip: n.shadow_clip,
         gradient: n.gradient.as_deref().copied(),
+        gradient_dither: n.gradient_dither,
         blur: 0.,
         clips: vec![],
         text: None,
@@ -553,6 +644,11 @@ fn begin(
         clip_damage(c, &strips);
     }
     plane.spatial(c, n);
+    #[cfg(windows)]
+    if key.lcd && plane.0.is_none() && s.layer_text.contains(&h) && n.world.is_translate() {
+        c.reset_matrix();
+        c.translate((n.world.tx.round() + n.shift_phase(), n.world.ty.round()));
+    }
     if let Some(base) = n.surface_base.as_deref() {
         match base {
             Visual::Panel(ink, _) => {
@@ -642,7 +738,7 @@ fn begin(
     }
     c.restore_to_count(visual_save);
     if !shared_border {
-        decorate(s, d, c, r, rr, widths)?;
+        decorate(s, d, c, r, rr, widths, st)?;
     }
     if let Some((prefix, [w, h])) = n.prefix.as_deref() {
         let img = match prefix {
@@ -715,23 +811,25 @@ fn begin(
         content,
         masked,
         isolated,
+        scope_bytes,
+        opacity_on_restore,
         children,
         defer_outline: false,
     })
 }
-fn finish(s: &Scene, scope: Scope, c: &sk::Canvas) -> ResultAt {
+fn finish(s: &Scene, scope: Scope, c: &sk::Canvas, st: &mut Stats) -> ResultAt {
     c.restore_to_count(scope.children);
     scope.plane.spatial(c, &s.nodes[&scope.h.1]);
-    adorn(s, scope.h, c);
+    adorn(s, scope.h, c, st);
     if !scope.defer_outline {
-        outer_outline(s, scope.h, c, scope.plane);
+        outer_outline(s, scope.h, c, scope.plane, st);
     }
     c.restore_to_count(scope.content);
     if scope.masked {
         mask(s, scope.h, c, scope.plane)?;
     }
     let opacity = s.nodes[&scope.h.1].opacity;
-    if opacity != 1. {
+    if !scope.opacity_on_restore && opacity != 1. {
         // Apply element opacity exactly once, after the filters and mask,
         // while the premultiplied group is still isolated. A restore-time
         // alpha shortcut can also change rounding on the parent surface.
@@ -756,7 +854,7 @@ pub(in crate::ui) fn render(
         while stack.last().is_some_and(|v| v.end <= i) {
             let scope = stack.pop().unwrap();
             let h = scope.h;
-            finish(s, scope, c).map_err(|e| {
+            finish(s, scope, c, st).map_err(|e| {
                 s.paint_error = Some((h, e));
                 Error::Invalid
             })?;
@@ -765,7 +863,7 @@ pub(in crate::ui) fn render(
             if end > i {
                 return true;
             }
-            outer_outline(s, h, c, Plane::default());
+            outer_outline(s, h, c, Plane::default(), st);
             false
         });
         let Some(d) = commands.get(i) else {
@@ -807,7 +905,14 @@ pub(in crate::ui) fn render(
     Ok(())
 }
 
-fn stroke(ink: Ink, width: f32, pattern: OutlinePattern, accent: u32) -> sk::Paint {
+fn stroke(
+    ink: Ink,
+    width: f32,
+    pattern: OutlinePattern,
+    accent: u32,
+    _c: &sk::Canvas,
+    _st: &mut Stats,
+) -> sk::Paint {
     let mut p = brush(ink, accent);
     p.set_style(sk::PaintStyle::Stroke).set_stroke_width(width);
     match pattern {
@@ -820,7 +925,41 @@ fn stroke(ink: Ink, width: f32, pattern: OutlinePattern, accent: u32) -> sk::Pai
             p.set_path_effect(sk::PathEffect::dash(&[width * 3., width * 2.], 0.));
         }
     }
+    // Count the submitted Skia path effect, not the driver draw calls.
+    #[cfg(feature = "vulkan")]
+    if p.path_effect().is_some() && _c.recording_context().is_some() {
+        _st.gpu_effect_passes += 1;
+    }
     p
+}
+// Submit each straight side to Skia's line stroker. This preserves
+// round caps on zero-length dashes and avoids phase carry between sides.
+fn patterned_rect(
+    c: &sk::Canvas,
+    r: sk::Rect,
+    [l, t, right, b]: [f32; 4],
+    ink: Ink,
+    pattern: OutlinePattern,
+    accent: u32,
+    st: &mut Stats,
+) {
+    let mark = c.save();
+    c.clip_rect(r, None, true);
+    for (a, b, width) in [
+        ((r.left, r.top + t / 2.), (r.right, r.top + t / 2.), t),
+        (
+            (r.right - right / 2., r.top),
+            (r.right - right / 2., r.bottom),
+            right,
+        ),
+        ((r.left, r.bottom - b / 2.), (r.right, r.bottom - b / 2.), b),
+        ((r.left + l / 2., r.top), (r.left + l / 2., r.bottom), l),
+    ] {
+        if width > 0. {
+            c.draw_line(a, b, &stroke(ink, width, pattern, accent, c, st));
+        }
+    }
+    c.restore_to_count(mark);
 }
 fn decorate(
     s: &Scene,
@@ -829,6 +968,7 @@ fn decorate(
     r: sk::Rect,
     rr: sk::RRect,
     w: [f32; 4],
+    st: &mut Stats,
 ) -> ResultAt {
     let n = &s.nodes[&d.node.1];
     let [l, t, right, b] = w;
@@ -840,7 +980,15 @@ fn decorate(
         c.clip_rrect(padding, None, true);
         if let Some((image, fit, pos)) = n.background_image.as_deref() {
             let dest = sk::Rect::new(r.left + l, r.top + t, r.right - right, r.bottom - b);
-            picture(c, image, dest, *fit, *pos, s.scale)?;
+            // The padding box clips the background, but does not quantize
+            // the intrinsic SVG aspect ratio at the offscreen end of a tile.
+            match image.0.as_ref() {
+                #[cfg(feature = "svg")]
+                Source::Vector(..) => {
+                    draw_svg(c, image, dest, *fit, *pos, s.scale, false).ok_or("SVG")?
+                }
+                Source::Bitmap(_) => picture(c, image, dest, *fit, *pos, s.scale)?,
+            }
         }
         for sh in n.inset_shadows.iter().rev() {
             let mut p = brush(sh.color, s.accent);
@@ -875,7 +1023,10 @@ fn decorate(
         if w == [0.; 4] {
             return Ok(());
         }
-        if n.border_pattern == OutlinePattern::Solid && cols.iter().all(|ink| *ink == cols[0]) {
+        if n.border_pattern == OutlinePattern::Solid
+            && cols.iter().all(|ink| *ink == cols[0])
+            && (!n.separate_border_paint || rr.is_rect())
+        {
             solid_border(c, rr, w, cols[0], s.accent);
             return Ok(());
         }
@@ -888,23 +1039,7 @@ fn decorate(
                 .iter()
                 .all(|c| *c == cols[0] && paint::alpha(*c) == 255)
         {
-            let mark = c.save();
-            c.clip_rect(r, None, true);
-            for (a, b, width) in [
-                ((r.left, r.top + t / 2.), (r.right, r.top + t / 2.), t),
-                (
-                    (r.right - right / 2., r.top),
-                    (r.right - right / 2., r.bottom),
-                    right,
-                ),
-                ((r.left, r.bottom - b / 2.), (r.right, r.bottom - b / 2.), b),
-                ((r.left + l / 2., r.top), (r.left + l / 2., r.bottom), l),
-            ] {
-                if width > 0. {
-                    c.draw_line(a, b, &stroke(cols[0], width, n.border_pattern, s.accent));
-                }
-            }
-            c.restore_to_count(mark);
+            patterned_rect(c, r, w, cols[0], n.border_pattern, s.accent, st);
             return Ok(());
         }
         let rim = c.save();
@@ -923,6 +1058,18 @@ fn decorate(
             (ir.left, ir.bottom),
         ];
         let solid = n.border_pattern == OutlinePattern::Solid;
+        // For opaque, integral rectangular sides, paint the horizontal
+        // strips underneath the vertical ones. Skia then computes only
+        // one AA coverage at each diagonal instead of summing two
+        // independently rounded coverages.
+        let square_join = solid
+            && rr.is_rect()
+            && cols.iter().all(|ink| paint::alpha(*ink) == 255)
+            && !ir.is_empty()
+            && [r.left, r.top, r.right, r.bottom, l, t, right, b]
+                .iter()
+                .all(|x| x.fract() == 0.)
+            && c.local_to_device_as_3x3().is_identity();
         if solid {
             if let Some(hole) = inner_border(&rr, w) {
                 c.clip_rrect(hole, sk::ClipOp::Difference, true);
@@ -930,7 +1077,18 @@ fn decorate(
             // Coverage from neighboring sides partitions a single border.
             // Accumulate premultiplied contributions before the source-over
             // composite, or the destination bleeds through diagonal joins.
-            c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&r));
+            if square_join {
+                c.draw_rect(
+                    sk::Rect::new(r.left, r.top, r.right, ir.top),
+                    &brush(cols[0], s.accent),
+                );
+                c.draw_rect(
+                    sk::Rect::new(r.left, ir.bottom, r.right, r.bottom),
+                    &brush(cols[2], s.accent),
+                );
+            } else {
+                c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&r));
+            }
         }
         // Extend the CSS corner bisectors to their first intersection.
         // This covers the curved inner edge without gaps on non-square boxes.
@@ -942,32 +1100,36 @@ fn decorate(
             (r.left + l * factor, r.bottom - b * factor),
         ];
         for (i, width) in [t, right, b, l].into_iter().enumerate() {
-            if width <= 0. {
+            if width <= 0. || (square_join && i % 2 == 0) {
                 continue;
             }
             let j = (i + 1) % 4;
+            let ends = if solid && !square_join {
+                &joins
+            } else {
+                &inner
+            };
             let path = sk::Path::polygon(
-                &[outer[i], outer[j], inner[j], inner[i]].map(|(x, y)| sk::Point::new(x, y)),
+                &[outer[i], outer[j], ends[j], ends[i]].map(|(x, y)| sk::Point::new(x, y)),
                 true,
                 None,
                 None,
             );
             if solid {
-                let wedge = sk::Path::polygon(
-                    &[outer[i], outer[j], joins[j], joins[i]].map(|(x, y)| sk::Point::new(x, y)),
-                    true,
-                    None,
-                    None,
-                );
                 let mut fill = brush(cols[i], s.accent);
-                fill.set_blend_mode(sk::BlendMode::Plus);
-                c.draw_path(&wedge, &fill);
+                if !square_join {
+                    fill.set_blend_mode(sk::BlendMode::Plus);
+                }
+                c.draw_path(&path, &fill);
             } else {
                 let mut edge = rr;
                 edge.inset((width * 0.5, width * 0.5));
                 let mark = c.save();
                 c.clip_path(&path, None, true);
-                c.draw_rrect(edge, &stroke(cols[i], width, n.border_pattern, s.accent));
+                c.draw_rrect(
+                    edge,
+                    &stroke(cols[i], width, n.border_pattern, s.accent, c, st),
+                );
                 c.restore_to_count(mark);
             }
         }
@@ -997,11 +1159,11 @@ fn picture(
             None,
         ),
         #[cfg(feature = "svg")]
-        Source::Vector(..) => draw_svg(c, img, dst, fit, pos, scale).ok_or("SVG")?,
+        Source::Vector(..) => draw_svg(c, img, dst, fit, pos, scale, true).ok_or("SVG")?,
     }
     Ok(())
 }
-fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane) {
+fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut Stats) {
     let n = &s.nodes[&h.1];
     if n.outer_outline.is_none() && !s.native_focus(h) {
         return;
@@ -1018,17 +1180,27 @@ fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane) {
     let edge = Clip(out.edges, out.radii).shape();
     if n.outline_pattern == OutlinePattern::Solid {
         solid_border(c, edge, [out.width; 4], out.ink, s.accent);
+    } else if edge.is_rect() && paint::alpha(out.ink) == 255 {
+        patterned_rect(
+            c,
+            *edge.rect(),
+            [out.width; 4],
+            out.ink,
+            n.outline_pattern,
+            s.accent,
+            st,
+        );
     } else {
         let mut center = edge;
         center.inset((out.width * 0.5, out.width * 0.5));
         c.draw_rrect(
             center,
-            &stroke(out.ink, out.width, n.outline_pattern, s.accent),
+            &stroke(out.ink, out.width, n.outline_pattern, s.accent, c, st),
         );
     }
     c.restore_to_count(save);
 }
-fn adorn(s: &Scene, h: Handle, c: &sk::Canvas) {
+fn adorn(s: &Scene, h: Handle, c: &sk::Canvas, st: &mut Stats) {
     let n = &s.nodes[&h.1];
     let Some(local) = n.local else { return };
     let rr = shape(n, rect(local), s.scale);
@@ -1041,7 +1213,7 @@ fn adorn(s: &Scene, h: Handle, c: &sk::Canvas) {
             .line_to(pt(10., 4.));
         c.draw_path(
             &path.detach(),
-            &stroke(ink, 2. * unit, OutlinePattern::Solid, s.accent),
+            &stroke(ink, 2. * unit, OutlinePattern::Solid, s.accent, c, st),
         );
     }
     if let Some((w, ink, radii)) = s.inset_outline(h) {
@@ -1053,7 +1225,10 @@ fn adorn(s: &Scene, h: Handle, c: &sk::Canvas) {
         let w = 2. * s.scale;
         let mut edge = rr;
         edge.inset((w * 0.5, w * 0.5));
-        c.draw_rrect(edge, &stroke(Ink::Accent, w, n.outline_pattern, s.accent));
+        c.draw_rrect(
+            edge,
+            &stroke(Ink::Accent, w, n.outline_pattern, s.accent, c, st),
+        );
     }
     for thumb in s.scrollbars(h).into_iter().flatten() {
         let r = rect(thumb);

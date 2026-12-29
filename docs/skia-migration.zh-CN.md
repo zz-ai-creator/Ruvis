@@ -397,3 +397,10 @@ Windows x64，125%，列表客户区 1050 × 800，复杂面板 1400 × 1000。�
 桌面工具在 tools/software-lab。可按目录中的 README 使用 desktop_compare.ps1 分开执行验证、交互和内存测试。按各自测试二进制单独存放 before/apps 和 after/apps，分别运行 matrix.py 的 fwd、rev、verify，执行 window_validation.py、memory.py 及报告脚本，再以共同父目录为参数运行 compare_versions.py。报告检查每轮样本数、可执行文件摘要、Slint 对照身份、窗口结果和全绘差异。构建日志及原始画面仅留在本机忽略目录。
 
 后续按失败用例拆分 CSS 语义、同后端重放差异、LCD 文字合成、资源统计和浏览器路径。保留所有未通过的断言。独立参照与真实使用场景都通过后再判断主线能否切换。
+
+## 下游迁移检查
+
+从旧版 Cargo.lock 增量升级到 c0e9f9b 后，若 bindgen 0.73.2 在 lib.rs:1017 报 E0277，提示 `syn::file::File: ParseQuote`，请在应用工作区用实际构建的特性运行 `cargo tree --locked -p bindgen@0.73.2`，比较 bindgen 直接依赖的 syn 与 prettyplease 0.3.0 使用的 syn。旧锁文件可能分别解析为 2.0.119 和 3.0.11。调整应用锁文件，让这两条依赖使用同一份 syn 3，再用原构建命令加 `--locked` 验证。Ruvis 此次核对时两者均为 3.0.10，RvApp 反馈 3.0.11 也已通过该编译环节。其他依赖可以保留 syn 2。
+
+- 离线构建若选用 `skia-bundle`，请准备与 skia-bindings 版本、目标平台和实际启用特性匹配的原生预构建归档。在构建前设置 `$env:SKIA_BINARIES_URL = 'file://D:/cache/实际归档名.tar.gz'`，替换为本机文件路径。参见[归档特性说明](skia-dependency-results.zh-CN.md)。
+- Windows x64 使用 `ui-core` 排版时，CPU 和 Vulkan 都需要将与构建配置匹配的 `icudtl.dat` 放在应用 EXE 同目录。测试和发布目录都要检查，替换文件后重启进程。参见[语言选择与发行](icu.zh-CN.md)。

@@ -430,7 +430,8 @@ pub struct Stats {
     /// Reason for software fallback, if requested hardware presentation failed.
     #[cfg(feature = "vulkan")]
     pub gpu_fallback: Option<String>,
-    /// Peak bytes of simultaneous opacity snapshots.
+    /// Peak RGBA8 footprint of simultaneous logical isolation boxes.
+    /// Ganesh may allocate a different number of physical scratch bytes.
     pub composition_bytes: usize,
     /// Reused gradient recordings across damaged regions.
     pub gradient_hits: usize,
@@ -1044,6 +1045,8 @@ pub struct Scene {
     compositing_hints: std::collections::HashSet<Handle>,
     #[cfg(windows)]
     foreground_text: std::collections::HashSet<Handle>,
+    #[cfg(windows)]
+    layer_text: std::collections::HashSet<Handle>,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_editors: Vec<usize>,
     #[cfg(all(windows, feature = "text-input"))]
@@ -1187,6 +1190,8 @@ impl Scene {
             compositing_hints: Default::default(),
             #[cfg(windows)]
             foreground_text: Default::default(),
+            #[cfg(windows)]
+            layer_text: Default::default(),
             #[cfg(all(windows, feature = "text-input"))]
             overlay_editors: Vec::new(),
             #[cfg(all(windows, feature = "text-input"))]

@@ -823,6 +823,12 @@ impl Scene {
         (self.fonts.shapes.len(), count)
     }
     #[cfg(windows)]
+    fn prefers_lcd(&self) -> bool {
+        // WidgetBase::ComputeLCDTextPreference prioritizes compositing at high DPI.
+        self.scale < 1.5
+    }
+
+    #[cfg(windows)]
     fn overlap_text(&self, next: &mut std::collections::HashSet<Handle>) {
         if self.compositing_hints.is_empty() {
             return;
@@ -916,11 +922,210 @@ impl Scene {
                 // Logical area includes outline ink. Below 1.5x lower text keeps LCD.
                 let waste = span(0) * span(1) - a[2] * a[3] - b[2] * b[3];
                 if waste > 0. && waste <= 10000. * self.scale * self.scale {
-                    if self.scale >= 1.5 {
+                    if !self.prefers_lcd() {
                         next.insert(h);
                     }
                     next.insert(t.node);
                 }
+            }
+        }
+    }
+
+    // A depth transform creates a foreground even with an identity matrix.
+    // The transform is not inherited. A child opacity group can use the
+    // parent's rectangular backing only while painting on the same surface.
+    #[cfg(windows)]
+    fn depth_text(
+        &self,
+        owner: Handle,
+        backing: Option<Rect>,
+        next: &mut std::collections::HashSet<Handle>,
+        supported: &mut std::collections::HashSet<Handle>,
+    ) {
+        let Some(panel) = self.nodes.get(&owner.1) else {
+            return;
+        };
+        let unmasked = |h: Handle, n: &Node| {
+            !self.effects.contains_key(&h)
+                && !self.polygons.contains_key(&h)
+                && !self.relative_masks.contains_key(&h)
+                && !self.mask_stacks.contains_key(&h)
+                && !self.precise.contains_key(&h)
+                && !self.relative.contains_key(&h)
+                && n.radial_mask.is_none()
+                && n.clip_radius == 0.
+                && n.clip_ratio.is_none()
+        };
+        let Some(draw) = panel.draw else { return };
+        if !panel.world.is_identity() || self.has_compositing_hint(owner) || !unmasked(owner, panel)
+        {
+            return;
+        }
+        let Some(first) = self.list.iter().position(|d| d.node == owner) else {
+            return;
+        };
+        let Some(draws) = self.list.get(first + 1..panel.end) else {
+            return;
+        };
+        let mut groups = Vec::<(Handle, Rect, u64, Vec<Handle>)>::new();
+        let mut valid = true;
+        let mut whole = matches!(panel.visual, Visual::Panel(ink,0.) if alpha(ink)==255)
+            && panel.decoration.radii == [0.; 4]
+            && panel.gradient.is_none();
+        let clip = draw.clip;
+        let scroll_clip = self.scrolls.contains_key(&owner)
+            || self
+                .layout
+                .style(owner.1)
+                .is_ok_and(|s| s.overflow.y == taffy::Overflow::Scroll);
+        if backing.is_none() && whole && panel.opacity == 1. {
+            // An independent child group owns its own proof. Don't walk
+            // its labels a second time as foreground of the outer surface.
+            let mut independent = false;
+            for d in draws {
+                let n = &self.nodes[&d.node.1];
+                if n.compositor_opacity
+                    && self.layout.parent(d.node.1) == Some(owner.1)
+                    && matches!(n.visual, Visual::Empty)
+                    && n.visible_axes == [false; 2]
+                    && draw.bounds.intersection(d.clip) == Some(d.clip)
+                {
+                    independent = true;
+                    if !self.motions.static_depth_layers().any(|h| h == d.node) {
+                        self.depth_text(d.node, Some(draw.bounds), next, supported);
+                    }
+                }
+            }
+            if independent {
+                return;
+            }
+        }
+        if panel.visible_axes != [false; 2] {
+            return;
+        }
+        // A transparent scroll clip without its own isolation can reuse
+        // its opaque parent. An isolated opacity group must start afresh.
+        whole |= scroll_clip
+            && panel.opacity == 1.
+            && backing.is_some_and(|r| r.intersection(clip) == Some(clip));
+        let mut extent: Option<Rect> = None;
+        let mut wrappers = std::collections::HashSet::new();
+        for d in draws {
+            let h = d.node;
+            let item = &self.nodes[&h.1];
+            if item.opacity != 1.
+                || !item.world.is_identity()
+                || !unmasked(h, item)
+                || self.has_compositing_hint(h)
+                || item.has_editor()
+            {
+                valid = false;
+            }
+            if let Visual::Text(text, ..) = &item.visual {
+                if text.trim().is_empty() || d.bounds.intersection(clip).is_none() {
+                    continue;
+                }
+                next.insert(h);
+                if let Some((row, solid, _, labels)) = groups.last_mut()
+                    && self.layout.parent(h.1) == Some(row.1)
+                    && (whole || solid.intersection(d.bounds) == Some(d.bounds))
+                {
+                    labels.push(h);
+                } else {
+                    valid = false;
+                }
+                continue;
+            }
+            let in_stack = self
+                .layout
+                .parent(h.1)
+                .is_some_and(|p| p == owner.1 || wrappers.contains(&p));
+            // Unpainted in-flow boxes join the first foreground chunk.
+            // They cannot supply a backing or split off a leading row.
+            if in_stack
+                && matches!(item.visual, Visual::Empty)
+                && !item.positioned_paint
+                && !item.clip_children
+                && !item.compositor_opacity
+                && item.gradient.is_none()
+                && item.decoration.border.is_none()
+                && item.background_image.is_none()
+                && item.shadows().is_empty()
+                && item.inset_shadows.is_empty()
+                && !self.scrolls.contains_key(&h)
+            {
+                wrappers.insert(h.1);
+                continue;
+            }
+            if let Visual::Panel(ink, radius) = item.visual
+                && in_stack
+                && item.positioned_paint
+                && item.gradient.is_none()
+                && item.decoration.radii == [0.; 4]
+                && alpha(ink) == 255
+            {
+                let [l, t, r, b] = d.bounds.edges();
+                let shorter = r.abs_diff(l).min(b.abs_diff(t));
+                let radius = radius.max(0.).min(shorter as f32 * 0.5 / self.scale);
+                let inset = ((radius * (1. - std::f32::consts::FRAC_1_SQRT_2)).ceil() * self.scale)
+                    .ceil() as i32;
+                if (inset as u32).saturating_mul(2) >= shorter {
+                    valid = false;
+                    continue;
+                }
+                let Some(solid) = Rect::new(l + inset, t + inset, r - inset, b - inset) else {
+                    valid = false;
+                    continue;
+                };
+                // A linear stack must be disjoint in paint order. Treat
+                // interleaved or overlapping backing boxes conservatively.
+                if extent.is_some_and(|e| e.intersection(d.bounds).is_some()) {
+                    valid = false;
+                }
+                extent = Some(extent.map_or(d.bounds, |e| e.bounding_box(d.bounds)));
+                groups.push((
+                    h,
+                    solid,
+                    u64::from(r.abs_diff(l) - 2 * inset as u32)
+                        * u64::from(b.abs_diff(t) - 2 * inset as u32),
+                    Vec::new(),
+                ));
+            } else {
+                valid = false;
+            }
+        }
+        if !valid {
+            return;
+        }
+        groups.retain(|(_, _, _, labels)| !labels.is_empty());
+        let Some((_, first, _, _)) = groups.first() else {
+            return;
+        };
+        let area = |rect: Rect| {
+            let [a, b, c, d] = rect.edges();
+            u64::from(c.abs_diff(a)) * u64::from(d.abs_diff(b))
+        };
+        let merged = groups.iter().skip(1).try_fold(*first, |a, (_, b, ..)| {
+            let union = a.bounding_box(*b);
+            (area(union) == area(a) + area(*b)).then_some(union)
+        });
+        whole |= groups.len() > 1 && merged.is_some();
+        // A scroll clip owns the opening chunk even at zero scroll range.
+        // For a plain clip the first positioned backing paints before the
+        // subsequent composited foreground. Later disjoint opaque rectangles
+        // replace the retained one only if strictly larger.
+        let start = usize::from(!scroll_clip && wrappers.is_empty());
+        let all = whole || groups[start..].windows(2).all(|p| p[0].2 < p[1].2);
+        for (_, _, _, labels) in groups.into_iter().take(if all {
+            usize::MAX
+        } else if self.prefers_lcd() {
+            start
+        } else {
+            0
+        }) {
+            for h in labels {
+                next.remove(&h);
+                supported.insert(h);
             }
         }
     }
@@ -1054,7 +1259,10 @@ impl Scene {
         let caret_labels = self.overlay_labels.as_slice();
         #[cfg(not(feature = "text-input"))]
         let caret_labels: &[Handle] = &[];
-        if caret_labels.is_empty()
+        let mut supported = std::collections::HashSet::new();
+        if self.layer_text.is_empty()
+            && self.motions.static_depth_layers().next().is_none()
+            && caret_labels.is_empty()
             && sources.is_empty()
             && self.foreground_text.is_empty()
             && self.compositing_hints.is_empty()
@@ -1080,7 +1288,7 @@ impl Scene {
                 })
                 .map(|h| h.1)
                 .collect();
-            let split = self.scale < 1.5;
+            let split = self.prefers_lcd();
             let collect = split || !anchored.is_empty();
             #[derive(Default)]
             struct Backing {
@@ -1545,6 +1753,9 @@ impl Scene {
                     if translated && (covered.len() == stream.len() || split_around_text) {
                         for key in &covered {
                             for label in &backings[key].labels {
+                                if panel.opacity < 1. && translated {
+                                    supported.insert(*label);
+                                }
                                 if next.remove(label) && !sources.is_empty() {
                                     backed.insert(*label);
                                 }
@@ -1674,8 +1885,18 @@ impl Scene {
                 }
             }
         }
+        for h in self.motions.static_depth_layers() {
+            self.depth_text(h, None, &mut next, &mut supported);
+        }
         self.overlap_text(&mut next);
         next.extend(caret_labels.iter().copied());
+        supported.retain(|h| !next.contains(h));
+        for h in self.layer_text.symmetric_difference(&supported) {
+            if let Some(d) = self.nodes.get(&h.1).and_then(|n| n.draw) {
+                self.damage.invalidate(d.clip);
+            }
+        }
+        self.layer_text = supported;
         for h in self.foreground_text.symmetric_difference(&next) {
             if let Some(n) = self.nodes.get_mut(&h.1) {
                 n.gray_foreground = next.contains(h);
@@ -1759,8 +1980,7 @@ impl Scene {
         // PendingLayer::CanMerge uses logical area and a DPR-squared
         // tolerance. The rectangles here are already in physical pixels.
         let budget = 10000. * f64::from(self.scale).powi(4);
-        // WidgetBase::ComputeLCDTextPreference prefers compositing at high DPI.
-        let prefer_lcd = self.scale < 1.5;
+        let prefer_lcd = self.prefers_lcd();
         // At high density the merged editors share one pending foreground.
         // An uncovered later run also disqualifies the earlier glyphs.
         let mut retain_lcd = !prefer_lcd;
@@ -2086,6 +2306,9 @@ impl Scene {
     }
 }
 
+#[cfg(feature = "text-input")]
+const EDITOR_CHUNK_BYTES: usize = 4096;
+
 // Only restart shaping after a measured wrap at a context-independent
 // boundary. Leave contextual scripts and bidi paragraphs together.
 #[cfg(feature = "large-editor")]
@@ -2124,7 +2347,7 @@ impl WrapIndex {
         if !*self.safe.get_or_insert_with(|| Self::independent(s)) {
             return (0, 0..s.len());
         }
-        let mut chunk = 4096;
+        let mut chunk = EDITOR_CHUNK_BYTES;
         loop {
             let before = self.points.partition_point(|p| p.0 <= caret);
             let row = before.checked_sub(1).map_or(0, |i| self.points[i].1);
@@ -2179,7 +2402,7 @@ impl WrapIndex {
                 chunk = chunk.saturating_mul(2)
             } else {
                 self.scanned = self.points.last().unwrap().0;
-                chunk = 4096
+                chunk = EDITOR_CHUNK_BYTES
             }
         }
     }
@@ -2238,7 +2461,7 @@ impl Fonts {
         #[cfg(not(feature = "large-editor"))]
         let (source, view) = e.view();
         #[cfg(feature = "large-editor")]
-        if view.len() > 4096 && !e.composing() {
+        if view.len() > EDITOR_CHUNK_BYTES && !e.composing() {
             let caret = e.position();
             if let Some(rows) = &mut e.window
                 && rows.single()
@@ -2600,8 +2823,49 @@ impl Fonts {
             let bounds =
                 [horizontal_clip[0], pt, horizontal_clip[1], bottom].map(|v| v.round() as i32);
             for run in aligned_runs(&buf, scale) {
-                for glyph in &run.glyphs {
-                    let mut g = glyph.physical((paint_left, run.line_y));
+                // SkParagraph subtracts the absolute advance of the wrapped
+                // line from paragraph-wide f32 coordinates. Rebase only
+                // visible long-document strikes. Keep the original wrapping,
+                // bidi order, caret geometry and selection byte ranges.
+                let mut local = None;
+                if e.multi
+                    && source.len() > EDITOR_CHUNK_BYTES
+                    && !e.composing()
+                    && run.line_y + top >= pt - line
+                    && run.line_y + top <= bottom + line
+                    && let Some(first) = run.clusters.first()
+                    && let Some(last) = run.clusters.last()
+                    && run.clusters.iter().all(|c| !c.rtl)
+                    && let Some(span) = text.get(
+                        starts[run.line_i] - base_offset + first.start
+                            ..starts[run.line_i] - base_offset + last.end,
+                    )
+                {
+                    let segment = self.field_runs(
+                        &node.typography,
+                        span,
+                        physical_size,
+                        weight,
+                        &field_style,
+                        Some(avail),
+                        e,
+                        scale,
+                    );
+                    if let [row] = segment.lines.as_slice()
+                        && row.glyphs.len() == run.glyphs.len()
+                        && row.glyphs.iter().zip(&run.glyphs).all(|(a, b)| {
+                            a.start + first.start == b.start
+                                && a.end + first.start == b.end
+                                && a.font_id == b.font_id
+                                && a.glyph_id == b.glyph_id
+                        })
+                    {
+                        local = Some(segment);
+                    }
+                }
+                for (i, glyph) in run.glyphs.iter().enumerate() {
+                    let positioned = local.as_ref().map_or(glyph, |s| &s.lines[0].glyphs[i]);
+                    let mut g = positioned.physical((paint_left, run.line_y));
                     g.y += (top + baseline_shift - phase).round() as i32;
                     sink(
                         Some(g),

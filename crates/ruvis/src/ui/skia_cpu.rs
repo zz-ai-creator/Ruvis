@@ -24,7 +24,7 @@ fn draw(pixels: &mut [u32], stride: usize, clip: Rect, f: impl FnOnce(&sk::Canva
         None,
     );
     // Only this final, opaque framebuffer has a known display geometry.
-    // Intermediate alpha layers keep Skia's unknown geometry.
+    // Only layers with proven opaque text backings may preserve it.
     let props = sk::SurfaceProps::new(
         Default::default(),
         if cfg!(windows) {
@@ -55,6 +55,23 @@ fn label_lcd(_n: &Node) -> bool {
     {
         false
     }
+}
+
+// The rect blitter rounds its leading and trailing spans differently.
+// Use Skia's closed contours for fractional coverage on either edge.
+fn rect_contour(r: sk::Rect) -> sk::Path {
+    sk::Path::polygon(
+        &[
+            (r.left, r.top),
+            (r.right, r.top),
+            (r.right, r.bottom),
+            (r.left, r.bottom),
+        ]
+        .map(sk::Point::from),
+        true,
+        None,
+        None,
+    )
 }
 
 fn edging(lcd: bool) -> sk::font::Edging {
@@ -224,7 +241,12 @@ fn draw_label(
                 };
                 deco.set_color(color(rule.ink, accent))
                     .set_anti_alias(!rule.solid);
-                canvas.draw_rect(sk::Rect::new(start, t as f32, end, b as f32), &deco);
+                let bounds = sk::Rect::new(start, t as f32, end, b as f32);
+                if rule.solid {
+                    canvas.draw_rect(bounds, &deco);
+                } else {
+                    canvas.draw_path(&rect_contour(bounds), &deco);
+                }
                 canvas.restore_to_count(stamp);
             }
         }
@@ -611,11 +633,21 @@ pub(super) fn shadow_filter(
 ) -> Option<sk::ImageFilter> {
     let shadow =
         sk::image_filters::drop_shadow_only((0., 0.), (sigma, sigma), tint, None, input, None)?;
-    sk::image_filters::matrix_transform(
+    let shifted = sk::image_filters::matrix_transform(
         &sk::Matrix::translate((offset[0], offset[1])),
         sk::FilterMode::Linear,
         shadow,
-    )
+    )?;
+    // A hard shadow at a fractional origin has a sampled alpha mask.
+    // Materialize its RGBA8 precision before source-over. Without this
+    // boundary Ganesh may fuse the linear sample into the final blend.
+    if sigma == 0. && offset.iter().any(|x| x.fract() != 0.) {
+        let identity = std::array::from_fn::<_, 256, _>(|i| i as u8);
+        let rgba8 = sk::color_filters::table_argb(&identity, &identity, &identity, &identity)?;
+        sk::image_filters::color_filter(rgba8, shifted, None)
+    } else {
+        Some(shifted)
+    }
 }
 // CSS Gaussian blur requires a sampled normal distribution. The native
 // box approximation has different edge values (blur_step, backdrop_halo).
@@ -715,6 +747,8 @@ fn editor(scene: &mut Scene, h: Handle, c: &sk::Canvas, _index: usize) -> Option
         let field = node.editor.as_ref()?;
         let opaque = matches!(node.visual, Visual::Panel(bg,_) if paint::alpha(bg)==255);
         let deferred = scene.can_defer_editor_lcd(h);
+        #[cfg(feature = "vulkan")]
+        let deferred = deferred && c.recording_context().is_none();
         let gray = deferred && scene.overlay_editors.binary_search(&_index).is_ok();
         (
             (field.subpixel || field.is_password())
@@ -872,6 +906,14 @@ impl FieldBatch {
                     &paint,
                 );
                 c.restore_to_count(mark);
+            } else if op.color.a() != 255 {
+                // Quantize the premultiplied source and the retained
+                // backdrop independently before adding their channels.
+                paint.set_blend_mode(sk::BlendMode::DstOut);
+                c.draw_rect(op.clip, &paint);
+                paint.set_blend_mode(sk::BlendMode::Plus);
+                c.draw_rect(op.clip, &paint);
+                paint.set_blend_mode(sk::BlendMode::SrcOver);
             } else {
                 c.draw_rect(op.clip, &paint);
             }
@@ -1197,8 +1239,21 @@ fn issue_path(
             .is_none_or(|(_, _, ink)| paint::alpha(ink) == 0)
     {
         p.set_alpha_f(p.alpha_f() * state.alpha.clamp(0., 1.));
-        if boundary.is_none() && p.alpha_f() < 1. && aligned_fill(c, path) {
-            p.set_anti_alias(false);
+        if boundary.is_none() && p.alpha_f() < 1. {
+            if aligned_fill(c, path) {
+                p.set_anti_alias(false);
+            } else if primitives::effects::axis_rect(path).is_some() {
+                // Keep the translucent source in floating point while Skia
+                // applies fractional area coverage. Quantize on restore.
+                let mark = c.save_layer(
+                    &sk::canvas::SaveLayerRec::default()
+                        .bounds(shape.bounds())
+                        .flags(sk::canvas::SaveLayerFlags::F16_COLOR_TYPE),
+                );
+                c.draw_path(&shape, &p);
+                c.restore_to_count(mark);
+                return;
+            }
         }
         c.draw_path(&shape, &p);
         return;

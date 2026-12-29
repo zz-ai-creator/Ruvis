@@ -337,15 +337,28 @@ impl RenderBackend for Graphics {
     fn submit(&mut self, frame: Frame<'_>, s: &mut Scene, stats: &mut Stats) -> Result<(), Error> {
         self.driver.scratch_limit(s.gpu_budget.isolation_bytes);
         s.paint_error = None;
+        // The driver retains the target between presents. A backdrop filter
+        // is a non-local reader and needs pixels outside the dirty rectangles.
+        let viewport = Rect::new(0, 0, s.width as i32, s.height as i32).ok_or(Error::Surface)?;
+        let all = [viewport];
+        let parts = if s.effects.values().any(|f| f.backdrop_blur > 0.) {
+            &all[..]
+        } else {
+            frame.regions
+        };
         self.driver
             .submit(|canvas| {
-                skia_cpu::retained::composite::render(s, frame.commands, canvas, stats)
+                let mark = canvas.save();
+                skia_cpu::retained::clip_damage(canvas, parts);
+                let result =
+                    skia_cpu::retained::composite::render(s, frame.commands, canvas, stats);
+                canvas.restore_to_count(mark);
+                result
             })
             .map_err(|_| Error::Surface)??;
         stats.gpu_scratch_bytes = self.driver.scratch_bytes();
-        let viewport = Rect::new(0, 0, s.width as i32, s.height as i32).ok_or(Error::Surface)?;
-        stats.damage = Some(viewport);
-        stats.regions = vec![viewport];
+        stats.damage = parts.iter().copied().reduce(Rect::bounding_box);
+        stats.regions = parts.to_vec();
         Ok(())
     }
 }
@@ -765,7 +778,9 @@ mod ganesh {
                 assert_eq!(stats.gpu_atlas_bytes, 0);
                 assert!(stats.gpu_renderer.is_some() && stats.gpu_fallback.is_none());
                 if step < 4 {
-                    assert_eq!(stats.composition_bytes, 60 * 28 * 4);
+                    // Skia retains the full parent group, plus any nested isolation.
+                    let child = if step == 3 { 60 * 28 } else { 0 };
+                    assert_eq!(stats.composition_bytes, (820 * 460 + child) * 4);
                 }
                 if matches!(step, 17 | 18) {
                     for scene in [&gpu, &cpu] {
