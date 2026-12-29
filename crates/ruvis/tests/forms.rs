@@ -167,15 +167,15 @@ fn indicator_state_and_damage() {
     }
 }
 
-#[cfg(all(feature = "gles", windows))]
+#[cfg(all(feature = "skia-gpu", windows))]
 #[test]
-#[ignore = "Requires ANGLE beside the executable"]
-fn controls_angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn controls_skia_gpu() {
     for z in [1, 2] {
         let (mut s, _, _, _) = controls(z);
         s.render().unwrap();
         let before = s.pixels().to_vec();
-        let result = s.render_angle().unwrap();
+        let result = s.render_skia_gpu().unwrap();
         assert!(result.gpu_renderer.is_some());
         assert_eq!(
             s.pixels()

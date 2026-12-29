@@ -76,6 +76,89 @@ fn signed_rect_evenodd_curves_and_dashes() {
     assert!(c.arc([0., 0.], -1., 0., 1., false).is_err());
 }
 #[test]
+fn arcs_keep_contours_transforms_and_hit_limits() {
+    use core::f32::consts::{FRAC_PI_2, TAU};
+    let mut c = Canvas2D::new(80, 80).unwrap();
+    c.translate(40., 40.);
+    c.scale(2., 1.);
+    for ccw in [false, true] {
+        let start = 0.3;
+        let end = start + if ccw { -2. * TAU } else { 2. * TAU };
+        c.ellipse([0., 0.], [18., 5.], FRAC_PI_2, start, end, ccw)
+            .unwrap();
+        if !ccw {
+            assert!(c.is_point_in_path([40., 55.], FillRule::Winding));
+            assert!(!c.is_point_in_path([53., 40.], FillRule::Winding));
+            c.close_path();
+        }
+    }
+    assert!(!c.is_point_in_path([40., 40.], FillRule::Winding));
+    c.begin_path();
+    c.move_to(-10., -10.);
+    c.arc_to([10., -10.], [10., 10.], 5.).unwrap();
+    c.line_to(10., 10.);
+    c.close_path();
+    c.reset_transform();
+    assert!(c.is_point_in_path([50., 34.], FillRule::Winding));
+    assert!(!c.is_point_in_path([59., 30.1], FillRule::Winding));
+    let before = c.current_path();
+    assert!(c.arc_to([10., 0.], [0., 2.], -1.).is_err());
+    assert_eq!(c.current_path(), before);
+    for _ in 0..4100 {
+        c.line_to(20., 30.);
+    }
+    assert!(!c.is_point_in_path([50., 34.], FillRule::Winding));
+}
+
+#[test]
+fn degenerate_arcs_and_reflected_rounded_rectangles() {
+    let mut c = Canvas2D::new(60, 60).unwrap();
+    c.arc_to([1., 1.], [2., 2.], 12.).unwrap();
+    c.arc_to([10., 1.], [30., 1.], 12.).unwrap();
+    c.arc_to([20., 1.], [20., 30.], 0.).unwrap();
+    assert!(c.is_point_in_stroke([17., 1.]));
+    assert!(!c.is_point_in_path([17., 1.], FillRule::Winding));
+    c.begin_path();
+    c.round_rect([42., 42., -40., -40.], [20., 0., 0., 0.])
+        .unwrap();
+    assert!(c.is_point_in_path([3., 3.], FillRule::Winding));
+    assert!(!c.is_point_in_path([41., 41.], FillRule::Winding));
+    c.fill(FillRule::Winding);
+    assert_eq!(pixel(&c, 3, 3)[3], 255);
+    assert_eq!(pixel(&c, 41, 41), [0; 4]);
+}
+
+#[test]
+fn short_sweeps_and_zero_radii_keep_the_connection() {
+    for sweep in [0., 1e-9, -1e-9] {
+        let mut c = Canvas2D::new(40, 40).unwrap();
+        c.move_to(1., 10.);
+        c.arc([20., 10.], 10., 0., sweep, sweep < 0.).unwrap();
+        assert!(c.is_point_in_stroke([26., 10.]));
+        c.arc([30., 30.], 0., 0., 1., false).unwrap();
+        assert!(c.is_point_in_stroke([30., 20.]));
+    }
+}
+
+#[test]
+fn curve_hits_respect_subdivision_and_coordinate_budgets() {
+    let mut c = Canvas2D::new(24, 24).unwrap();
+    c.rect([0., 0., 12., 12.]);
+    assert!(c.is_point_in_path([5., 5.], FillRule::Winding));
+    for _ in 0..80 {
+        c.move_to(16., 0.);
+        c.bezier_curve_to([50., 1024.], [34., -1024.], [18., 0.]);
+    }
+    assert!(c.current_path().unwrap().len() < 4096);
+    assert!(!c.is_point_in_path([5., 5.], FillRule::Winding));
+    c.begin_path();
+    c.rect([0., 0., 12., 12.]);
+    c.move_to(1_000_001., 10.);
+    c.line_to(10., 10.);
+    assert!(!c.is_point_in_path([5., 5.], FillRule::Winding));
+}
+
+#[test]
 fn transform_order_and_reusable_geometry() {
     let mut c = Canvas2D::new(32, 32).unwrap();
     c.translate(20., 2.);
@@ -237,10 +320,10 @@ fn text_metrics_and_outline_share_anchor() {
     c.stroke_text("Hello", [64., 30.]);
     assert_ne!(pixels, c.get_image_data([0, 0], c.size()).unwrap());
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE and an explicitly selected adapter"]
-fn canvas_angle() {
+#[ignore = "requires Skia GPU and an explicitly selected adapter"]
+fn canvas_skia_gpu() {
     use ruvis::ui::{Scene, Visual, taffy::prelude::*};
     for scale in [1., 1.25, 2.] {
         let n = (128. * scale) as u32;
@@ -274,10 +357,10 @@ fn canvas_angle() {
         s.render().unwrap();
         let sw = s.pixels().to_vec();
         assert_ne!(sw[0], sw[(n * n / 2 + n / 2) as usize]);
-        s.set_angle_adapter(Some(
+        s.set_skia_gpu_adapter(Some(
             std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap(),
         ));
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_fallback.is_none() && stats.gpu_batches > 0);
         let count = sw
             .iter()
@@ -417,4 +500,24 @@ fn translucent_geometry_rounds_paint_before_coverage() {
             &[0, 0, 0, 0, 73, 16, 35, 86]
         );
     }
+}
+
+#[test]
+fn builder_reports_pending_moves_and_the_final_verb_budget() {
+    let mut path = ruvis::ui::canvas::PathBuilder::new();
+    assert!(path.is_empty());
+    assert_eq!(path.len(), 0);
+    path.move_to(2., 3.);
+    assert!(!path.is_empty());
+    assert_eq!(path.len(), 1);
+    path.move_to(3., 4.);
+    assert_eq!(path.len(), 1);
+    path.line_to(5., 7.);
+    path.quad_to(6., 8., 7., 9.);
+    path.close();
+    assert_eq!(path.len(), 4);
+    assert_eq!(path.clone().finish().unwrap().len(), path.len());
+    path.clear();
+    assert!(path.is_empty());
+    assert_eq!(path.len(), 0);
 }

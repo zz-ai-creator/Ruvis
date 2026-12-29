@@ -1,4 +1,4 @@
-"""Windows real-window protocol check. Pass native client, demo executable and optionally --gles."""
+"""Windows real-window protocol check. Pass native client, demo executable and optionally --skia-gpu."""
 import ctypes
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from test_live_inspector import user, wait, window
+from gpu_probe import require_hardware
 
 
 def demo_window(pid):
@@ -48,6 +49,7 @@ def run(client, demo, backend, directory, write):
                     print("renderer", gpu.get("renderer"), "edits", write)
                     if backend:
                         assert gpu["renderer"] and not gpu["fallback"]
+                        require_hardware(gpu["renderer"])
                     h = next(n["id"] for n in base["nodes"] if n["role"] == "Button")
                     def node():
                         return next(n for n in ask("snapshot")["nodes"] if n["id"] == h)

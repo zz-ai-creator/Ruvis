@@ -16,15 +16,15 @@ Run from the workspace root. The first pair checks the default core and the READ
 cargo check --locked -p ruvis --no-default-features
 cargo test --locked -p ruvis --doc
 cargo test --locked -p ruvis --features ui --tests
-cargo test --locked -p ruvis --features desktop,gles --tests
-cargo clippy --locked -p ruvis --features desktop,gles --lib -- -D warnings
+cargo test --locked -p ruvis --features skia-gpu --tests
+cargo clippy --locked -p ruvis --features skia-gpu --lib -- -D warnings
 ```
 
 For a snapshot without a window, run `cargo run --locked -p ruvis --features desktop --example settings -- --snapshot`. It writes `target/settings.png`.
 
 Run `cargo run --locked -p ruvis --features desktop --example settings -- --smoke` with an interactive desktop. A worker wakes the window and changes one switch. The test verifies the damage and presentation region, the new track color and a subsequent 960 × 600 logical window. Direct fills can repaint without raster cache misses. For the offscreen regression at three scales, run `cargo test --locked -p ruvis --features desktop --example settings`.
 
-Use the [platform probes](docs/platforms.md) for runtime checks. Hardware tests may require matching libraries and a display. Record skipped tests.
+Use the [platform probes](docs/platforms.md) to verify [Skia Ganesh on Vulkan 1.1](docs/skia-gpu.md). Exercise offscreen and window modes separately, then inspect the actual renderer, fallback and readback counts. Run `cargo run --locked -p ruvis --features skia-gpu --example grid -- --skia-gpu` for interactive checks. Keep `RUVIS_ALLOW_SOFTWARE_VULKAN=1` confined to CPU driver diagnostics. Report skipped tests, hardware results and [browser Skia CPU checks](docs/web-settings.md) separately. Preserve existing ANGLE measurements as historical evidence.
 
 ## Release branches
 

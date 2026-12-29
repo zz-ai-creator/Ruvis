@@ -100,7 +100,7 @@ fn bounded_trace_does_not_consume_or_disclose_content() {
     );
 }
 
-#[cfg(any(feature = "gles", feature = "webgl2"))]
+#[cfg(feature = "skia-gpu")]
 #[test]
 fn backend_notices_do_not_export_free_form_errors() {
     let mut s = Scene::new(32, 32, 1.).unwrap();

@@ -319,7 +319,7 @@ impl Scene {
         }
         let images = l.images;
         let elapsed = now.saturating_duration_since(l.start).as_micros();
-        #[cfg(any(feature = "gles", feature = "webgl2"))]
+        #[cfg(feature = "vulkan")]
         let gpu = frame.gpu_renderer.as_ref().map(|_| {
             (
                 frame.gpu_resident_bytes,
@@ -328,7 +328,7 @@ impl Scene {
                 frame.gpu_readback_bytes,
             )
         });
-        #[cfg(not(any(feature = "gles", feature = "webgl2")))]
+        #[cfg(not(feature = "vulkan"))]
         let gpu: Option<(usize, usize, usize, usize)> = None;
         let sample = json!({"us":elapsed,"layout":frame.layout_time.as_micros(),"paint":frame.paint_time.as_micros(),
             "present":frame.present_time.map(|d|d.as_micros()),"swap":frame.swap_time.as_micros(),

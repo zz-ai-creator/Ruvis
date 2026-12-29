@@ -160,15 +160,15 @@ fn inline_runs_wrap_restyle_and_reset() {
     }
 }
 
-#[cfg(all(feature = "gles", windows))]
+#[cfg(all(feature = "skia-gpu", windows))]
 #[test]
-#[ignore = "requires Windows ANGLE D3D11"]
-fn inline_runs_angle() {
+#[ignore = "requires Windows Vulkan"]
+fn inline_runs_skia_gpu() {
     for scale in [1, 2] {
         let (mut scene, _, _) = fixture(scale);
         scene.render().unwrap();
         let expected = scene.pixels().to_vec();
-        scene.render_angle().unwrap();
+        scene.render_skia_gpu().unwrap();
         assert_eq!(
             expected
                 .iter()

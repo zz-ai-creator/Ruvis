@@ -1,5 +1,7 @@
 # GPU 启动性能与渲染稳定性
 
+> **历史记录。** 下文的构建命令、接口和测量只适用于原测试版本。当前请查阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)和[外部表面](surfaces.zh-CN.md)。
+
 [English](gpu-start.md) · [效果与合成](gpu-effects.zh-CN.md)
 
 能力标记 `gpu-startup = 1`。默认软件渲染保持不变。原生效果仍由 `Scene::set_gpu_effects(true)` 开启。部署时同步更新 GLES 驱动、着色器和 WebGL 宿主。WASM 新增了快照保留、回放和预算相关导入，旧的自定义宿主需要同步。
@@ -21,10 +23,11 @@
 
 原始日志、诊断与 JSON 写入 `$CARGO_TARGET_DIR/gpu-start/<run>`。默认检查设备、二进制命中次数、快照预算、恢复首帧、RGB 精确一致、计时帧像素零传输及桌面配对性能。可加 `--baseline <上次结果.json>`，要求同设备桌面含同步中位与浏览器提交中位不超过相应基线 P90。仅在相同系统、驱动、浏览器及电源条件下比较。加 `--startup-targets` 则空缓存首个效果耗时达到 200 ms 或下一进程初始化达到 30 ms 时失败。这两个指标分开测量。新建 Ruvis 缓存不会清空系统或驱动缓存。
 
+浏览器工具现按需构建匹配的 Skia 模块。请先按[浏览器构建说明](web-settings.zh-CN.md)准备 Emscripten。以往的 WebGL2 数据仅供历史对照。
+
 ```powershell
 python -B tools/verify.py L3
 cargo build --locked --release -p ruvis --features desktop,gles --example effect_matrix
-cargo build --locked --release -p ruvis --features webgl2 --target wasm32-unknown-unknown --example effect_matrix
 python -B tools/gpu_start.py "$env:CARGO_TARGET_DIR/release/examples/effect_matrix.exe" $intelLuid $nvidiaLuid --chrome $chrome
 ```
 

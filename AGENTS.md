@@ -13,8 +13,9 @@ For exceptions record the reproducer, alternatives, transitive cost, tests and r
 - `crates/ruvis/src/geometry.rs` owns physical rectangles and damage. Preserve the allocation-free, dependency-free default build and `no_std`.
 - `crates/ruvis/src/ui.rs` and `ui/` own retained nodes, layout, input, editing, resource lifetime and painting. Keep application policies and framework syntax outside this layer.
 - `crates/ruvis/src/desktop/` owns native events and presentation. Keep platform calls in the corresponding driver crates. The public engine crate forbids unsafe code.
-- `crates/ruvis-gles/` contains native and browser submission paths and shared shaders. `tools/settings/` contains the browser example host. Both browser backends share Rust editor semantics.
-- `crates/ruvis-dwrite/` and `crates/ruvis-surface-win/` isolate Windows-specific code. Preserve target guards.
+- `crates/ruvis-skia/` owns the Skia Ganesh platform adapters. Native `skia-gpu` uses Vulkan 1.1 for offscreen surfaces and swapchain presentation. The browser host in `tools/settings/` uses Skia CPU. Keep the standalone `texture` protocol independent of platform backends. Ruvis has no shared texture importer.
+- Use Skia FontMgr, Typeface and Paragraph for font matching, shaping and layout. Share the resulting metrics and glyphs across measurement, editing and drawing. Windows builds of Skia may use DirectWrite internally. Keep platform font APIs behind Skia.
+- `crates/ruvis-surface-win/` isolates Windows-specific surface code. Preserve target guards.
 
 ## Preserve native input behavior
 
@@ -39,3 +40,5 @@ Run python tools/verify.py locally before pushing (L2 by default, L3 for unknown
 3. For visual changes, compare identical fixtures and scales. Keep exact assertions. Report differing pixels and channel maxima. Fix shared geometry or sampling without adding control-specific offsets or colors.
 4. Report actual renderer, target, and what ran. Separate compilation, window presentation and pixel validation. A fallback does not count as a successful hardware run.
 5. Update public Rust docs, relevant guides and capability revisions when contracts change. Preserve unrelated work and inspect the staged diff for artifacts and private paths.
+
+For [Skia GPU verification](docs/skia-gpu.md), distinguish offscreen readback, window presentation and a desktop capture. Keep `RUVIS_ALLOW_SOFTWARE_VULKAN=1` confined to software-driver diagnostics. Preserve historical ANGLE measurements with their original renderer and revision.

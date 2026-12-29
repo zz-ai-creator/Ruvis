@@ -26,7 +26,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Layout, sizing and overflow](layout.md)
 - [Retained vector graphics](vectors.md)
 - [Drawing models and renderers](path-submission.md)
-- [Incremental GPU painting](gpu-pipeline.md)
+- [Historical ANGLE incremental painting](gpu-pipeline.md)
 - [Immediate drawing with Canvas2D](canvas.md)
 - [Indexed drawings and editor viewports](drawing.md)
 - [Scrolling and virtual lists](lists.md)
@@ -34,7 +34,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Runtime and memory at scale](scale.md)
 - [Incremental updates and virtualization](incremental.md)
 - [Lazy rows and resource budgets](budgets.md)
-- [GPU device lifetime and presentation stability](device-runtime.md)
+- [Historical ANGLE device and presentation measurements](device-runtime.md)
 - [Text layout and glyph rendering](text.md)
 
 ## Interaction
@@ -49,7 +49,7 @@ Choose a guide by the part of the application you are building. Examples use the
 
 - [Images and resource loading](images.md)
 - [External windows and bitmap surfaces](surfaces.md)
-- [Shared textures and synchronization](textures.md)
+- [Texture slot ownership and synchronization protocol](textures.md)
 
 ## Rendering
 
@@ -61,7 +61,7 @@ Choose a guide by the part of the application you are building. Examples use the
 
 - [Desktop event loop and windows](desktop.md)
 - [Platform backends and runtime checks](platforms.md)
-- [Windows GLES and ANGLE D3D11](gles.md)
+- [Skia GPU deployment, Vulkan presentation and diagnostics](skia-gpu.md)
 - [WebAssembly and browser input](web-settings.md)
 
 ## Diagnostics and limitations

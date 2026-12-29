@@ -70,12 +70,10 @@ impl Paint {
 #[derive(Default)]
 pub(super) struct FontCache {
     fonts: Option<text::FontSystem>,
-    strikes: [Option<Box<text::GlyphCache>>; 2],
 }
 impl FontCache {
     fn swap(&mut self, c: &mut Canvas2D) {
         core::mem::swap(&mut self.fonts, &mut c.fonts);
-        core::mem::swap(&mut self.strikes, &mut c.strikes);
     }
 }
 
@@ -146,7 +144,6 @@ impl Drawing {
             return Err(Error::Invalid);
         }
         let cache = self.fonts.get_mut().map_err(|_| Error::Invalid)?;
-        cache.strikes = Default::default();
         cache
             .fonts
             .get_or_insert_with(text::FontSystem::new)
@@ -170,7 +167,6 @@ impl Drawing {
     /// Images use their destination for selection. Text uses its unhinted outline.
     pub fn set_paint(&mut self, id: u64, mut p: Paint) -> Result<(), Error> {
         // A state copied from a live context may contain a backing-sized mask.
-        p.state.clip = None;
         p.state.clip_paths.clear();
         let (path, rule, stroke) = match &p.source {
             PaintSource::Fill(path, rule) => (path.clone(), *rule, false),

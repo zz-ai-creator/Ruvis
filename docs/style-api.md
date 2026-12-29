@@ -18,7 +18,7 @@ Set the panel fill with `Visual::Panel`. `Ink::Rgb` uses 0xRRGGBB and `Ink::Rgba
 
 ## Radial alpha masks
 
-`Scene::set_radial_mask(handle, Some(mask))` masks the whole painted subtree within its border box. Use `None` to clear it. Layout and hit testing stay unchanged. The software and GLES compositors multiply the mask by the rounded clip and group opacity. Native child windows do not participate.
+`Scene::set_radial_mask(handle, Some(mask))` masks the whole painted subtree within its border box. Use `None` to clear it. Layout and hit testing stay unchanged. Skia combines the mask by the rounded clip and group opacity. Native child windows do not participate.
 
 `RadialMask` uses a fractional border-box `center` measured from the top left plus signed logical pixel `offset`. The two `radii` must be nonnegative and strictly increasing in logical pixels. The two `alpha` values are in [0, 1]. Alpha varies linearly between stops and stays constant outside them. For a transparent center inset from the bottom right, use `center: [1., 1.]`, negative offsets and `alpha: [0., 1.]`.
 
@@ -26,7 +26,7 @@ Set the panel fill with `Visual::Panel`. `Ink::Rgb` uses 0xRRGGBB and `Ink::Rgba
 
 Call `Scene::set_clip_children(h, true)` to clip descendant drawing and pointer hits to the padding box on both axes. The clip stays fixed during scrolling. The parent paints its own background, border and scrollbars separately. Pass `false` to restore the existing overflow policy.
 
-Corners use `Decoration::radii` in top-left, top-right, bottom-right, bottom-left order, falling back to the panel radius. The inner radius subtracts the larger adjacent border width. Unequal borders use circular inner corners. Software and GLES combine coverage before quantization for a single solid fill and isolate complex content as a group. Existing transform and native child window limitations apply.
+Corners use `Decoration::radii` in top-left, top-right, bottom-right, bottom-left order, falling back to the panel radius. The inner radius subtracts the larger adjacent border width. Unequal borders use circular inner corners. Skia applies the rounded clip to the group. Existing transform and native child window limitations apply.
 
 ## Background gradients
 
@@ -41,6 +41,6 @@ For a stack of inset shadows call `set_inset_shadows(h, &[(spread, ink), ...])`.
 ## Coverage
 
 - Rounded panels apply coverage to premultiplied color and alpha before blending. Miter joins use local distances to the border edges. GPU rasterizers can round fractional coverage differently at shared edges. Pixel equality must be evaluated against a specific backend, scale and font configuration.
-- `box-shadows` revision 1 adds `set_box_shadows(h, &[front, back])?`. The first outer shadow is foremost. An empty slice restores `Decoration::shadow`. Software and GLES approximate Gaussian coverage along the local edge normal, with sigma equal to half of the blur radius. Corners can differ from a full two-dimensional convolution. The software renderer filters a reduced coverage mask for large uniform rounded shadows when the box has room for a stretchable center. GLES keeps the analytic approximation. The results can differ at individual pixels.
+- `box-shadows` revision 1 adds `set_box_shadows(h, &[front, back])?`. The first outer shadow is foremost. An empty slice restores `Decoration::shadow`. Compare shadows at the intended scale and blur radius on each Skia backend. Antialiasing and filtering can produce different edge pixels.
 
 [Transitions and animation clocks](motion.md) · [Layout, sizing and overflow](layout.md)

@@ -1,124 +1,8 @@
-use super::text::{Buffer, Color, FontSystem, GlyphCache, Line};
+#[cfg(feature = "text-input")]
+use super::text::Color;
+use super::text::{Buffer, FontSystem, Line};
 use super::*;
 use std::{collections::VecDeque, rc::Rc};
-use tiny_skia::{self as sk, Transform};
-pub(super) fn draw_prefix(
-    layer: &mut Pixmap,
-    source: &PrefixSource,
-    [w, h]: [f32; 2],
-    scale: f32,
-    left: f32,
-    top: f32,
-) {
-    let mut paint = sk::PixmapPaint::default();
-    let image = match source {
-        PrefixSource::Single(image) => image,
-        PrefixSource::Density(images) => {
-            paint.quality = sk::FilterQuality::Bilinear;
-            &images[usize::from(scale > 1.)]
-        }
-    };
-    let [iw, ih] = image.intrinsic_size();
-    let tr = Transform::from_scale(w * scale / iw, h * scale / ih).post_translate(left, top);
-    match image.0.as_ref() {
-        Source::Bitmap(data) => layer.draw_pixmap(0, 0, data.as_ref(), &paint, tr, None),
-        #[cfg(feature = "svg")]
-        Source::Vector(..) => primitives::images::draw_svg(image, tr, layer),
-    }
-}
-fn panel_image(
-    n: &Node,
-    local: Rect,
-    border: [f32; 4],
-    scale: f32,
-) -> Result<Option<Pixmap>, Error> {
-    let Some((image, fit, position)) = n.background_image.as_deref() else {
-        return Ok(None);
-    };
-    let [l, t, r, b] = local.edges();
-    let (w, h) = (r.abs_diff(l), b.abs_diff(t));
-    let [left, top, right, bottom] = border;
-    let (cw, ch) = (w as f32 - left - right, h as f32 - top - bottom);
-    if cw <= 0. || ch <= 0. {
-        return Ok(None);
-    }
-    if u64::from(w) * u64::from(h) > 16777216 {
-        return Err(Error::Surface);
-    }
-    let mut out = Pixmap::new(w, h).ok_or(Error::Surface)?;
-    let tr = fit
-        .mapping(cw, ch, image.intrinsic_size(), scale, *position)
-        .post_translate(left, top);
-    match image.0.as_ref() {
-        Source::Bitmap(data) => out.draw_pixmap(
-            0,
-            0,
-            data.as_ref(),
-            &sk::PixmapPaint {
-                quality: sk::FilterQuality::Bicubic,
-                ..Default::default()
-            },
-            tr,
-            None,
-        ),
-        #[cfg(feature = "svg")]
-        Source::Vector(..) => primitives::images::draw_svg(image, tr, &mut out),
-    }
-    Ok(Some(out))
-}
-
-fn background_pixel(base: Ink, src: sk::ColorU8, accent: u32) -> Ink {
-    let a = u32::from(src.alpha());
-    if a == 0 {
-        return base;
-    }
-    let behind = u32::from(alpha(base)) * (255 - a);
-    let total = a * 255 + behind;
-    let rgb = solid(base, accent);
-    let c = |v: u8, shift: u32| {
-        ((u32::from(v) * a * 255 + ((rgb >> shift) & 255) * behind + total / 2) / total).min(255)
-    };
-    Ink::Rgba(
-        c(src.red(), 16) << 24
-            | c(src.green(), 8) << 16
-            | c(src.blue(), 0) << 8
-            | ((total + 127) / 255),
-    )
-}
-
-fn filtered(p: &Pixmap, x: f32, y: f32) -> sk::ColorU8 {
-    let x = (x - 0.5).max(0.);
-    let y = (y - 0.5).max(0.);
-    let at = |i: u32, j: u32| {
-        p.pixels()
-            [j.min(p.height() - 1) as usize * p.width() as usize + i.min(p.width() - 1) as usize]
-    };
-    let (i, j) = (x as u32, y as u32);
-    let (u, v) = (x.fract(), y.fract());
-    if u == 0. && v == 0. {
-        return at(i, j).demultiply();
-    }
-    let a = at(i, j);
-    let b = at(i + 1, j);
-    let c = at(i, j + 1);
-    let d = at(i + 1, j + 1);
-    let channel = |f: fn(sk::PremultipliedColorU8) -> u8| {
-        let row = |s, t| f(s) as f32 * (1. - u) + f(t) as f32 * u;
-        (row(a, b) * (1. - v) + row(c, d) * v).round() as u8
-    };
-    use sk::PremultipliedColorU8 as C;
-    // A cubic filter can overshoot the alpha channel at a translucent edge.
-    // Restore the premultiplied invariant before converting to straight color.
-    let alpha = channel(C::alpha);
-    C::from_rgba(
-        channel(C::red).min(alpha),
-        channel(C::green).min(alpha),
-        channel(C::blue).min(alpha),
-        alpha,
-    )
-    .unwrap()
-    .demultiply()
-}
 pub(super) fn solid(ink: Ink, accent: u32) -> u32 {
     (match ink {
         Ink::Rgb(c) => c,
@@ -143,744 +27,87 @@ pub(super) fn mix_ink(a: Ink, b: Ink, t: f32, accent: u32) -> Ink {
     };
     Ink::Rgba(c(16) << 24 | c(8) << 16 | c(0) << 8 | total.round() as u32)
 }
-// Ordered 8x8 dithering spreads a one-level interpolation error across
-// neighboring pixels instead of drawing stripes. Phase follows the raster
-// surface, including the one-pixel guard rows of Chrome's horizontal tiles.
-fn gradient_threshold(x: i32, y: i32, tile: i32) -> f32 {
-    let y = y.rem_euclid(tile - 2);
-    let y = if y == tile - 3 { y + 2 } else { y };
-    super::primitives::gradient_threshold(x, y)
-}
-
-impl BackgroundGradient {
-    // Source-over is affine in premultiplied color for a constant backdrop.
-    // Composite each stop once before interpolating.
-    pub(super) fn colors(self, base: Ink, accent: u32) -> [[f32; 4]; 3] {
-        let rgba = |ink| {
-            let [_, r, g, b] = solid(ink, accent).to_be_bytes();
-            let a = alpha(ink) as f32 / 255.;
-            [r as f32 * a, g as f32 * a, b as f32 * a, a * 255.]
-        };
-        let bg = rgba(base);
-        self.stops.map(|(_, ink)| {
-            let fg = rgba(ink);
-            std::array::from_fn(|i| fg[i] + bg[i] * (1. - fg[3] / 255.))
-        })
-    }
-    fn sample(
-        self,
-        rect: Rect,
-        x: f32,
-        y: f32,
-        colors: &[[f32; 4]; 3],
-        threshold: Option<f32>,
-    ) -> Ink {
-        let [l, t, r, b] = rect.edges().map(|v| v as f32);
-        let (w, h) = (r - l, b - t);
-        let dx = (self.end[0] - self.start[0]) * w;
-        let dy = (self.end[1] - self.start[1]) * h;
-        let u = ((x - l - self.start[0] * w) * dx + (y - t - self.start[1] * h) * dy)
-            / (dx * dx + dy * dy);
-        // Ganesh MakeLinear (crbug.com/938592) resolves pixel-center ties
-        // toward the next stop before evaluating the colorizer.
-        let u = if threshold.is_some() { u + 0.00001 } else { u };
-        let i = usize::from(u >= self.stops[1].0);
-        let v = ((u - self.stops[i].0) / (self.stops[i + 1].0 - self.stops[i].0)).clamp(0., 1.);
-        let ch = |k: usize| colors[i][k] + (colors[i + 1][k] - colors[i][k]) * v;
-        let a = ch(3);
-        if a <= 0. {
-            return Ink::Rgba(0);
-        }
-        let rgb = |k| {
-            threshold.map_or_else(
-                || (ch(k) * 255. / a).round() as u8,
-                |t| super::primitives::mesh_unorm8((ch(k) / a + (t - 0.5) / 255.).clamp(0., 1.)),
-            )
-        };
-        Ink::Rgba(u32::from_be_bytes([
-            rgb(0),
-            rgb(1),
-            rgb(2),
-            a.round() as u8,
-        ]))
-    }
-}
-// Effective UNORM8 transition model measured on independent opaque ramps
-// in Chrome/ANGLE. This approximates the combined shader and framebuffer
-// rounding, not an IEEE half cast after every arithmetic operation.
-fn quantize_channel(value: f32, threshold: f32) -> u32 {
-    let v = value + threshold;
-    let boundary = v.round();
-    // Express the distance to the transition in normalized half ULPs.
-    // The upper binade alternates with the low bit of the destination code.
-    let normalized = ((boundary - 0.5) / 255.).max(1. / 16384.);
-    let binade = f32::from_bits(normalized.to_bits() & 0x7f800000);
-    let ulp = binade / 1024.;
-    let offset = if binade >= 0.5 {
-        let parity = (boundary as u32 & 1) as f32;
-        ulp * (5. - 2. * parity) / 64.
-    } else {
-        ulp.min(1. / 8192.) / 16.
-    };
-    (v.mul_add(65536. / 65535., -255. * offset)).clamp(0., 255.) as u32
-}
-
-impl LinearGradient {
-    fn sample(self, rect: Rect, x: f32, y: f32, accent: u32, threshold: f32) -> Ink {
-        let [l, t, r, b] = rect.edges().map(|v| v as f32);
-        let (w, h) = (r - l, b - t);
-        let (dx, dy) = (
-            (self.end[0] - self.start[0]) * w,
-            (self.end[1] - self.start[1]) * h,
-        );
-        let u = ((x - l - self.start[0] * w) * dx + (y - t - self.start[1] * h) * dy)
-            / (dx * dx + dy * dy);
-        if alpha(self.from) == 255 && alpha(self.to) == 255 {
-            let a = solid(self.from, accent);
-            let b = solid(self.to, accent);
-            // Small forward stop bias measured independently of ramp length.
-            let t = (u + 1e-5).clamp(0., 1.);
-            let channel = |shift: u32| {
-                let from = ((a >> shift) & 255) as f32;
-                let to = ((b >> shift) & 255) as f32;
-                quantize_channel((to - from).mul_add(t, from), threshold)
-            };
-            return Ink::Rgb(channel(16) << 16 | channel(8) << 8 | channel(0));
-        }
-        mix_ink(self.from, self.to, u, accent)
-    }
-}
-// The foreground and background must have the same row length.
-fn composite(foreground: &mut [u32], background: &[u32], alpha: u32) {
-    for (dst, &old) in foreground.iter_mut().zip(background) {
-        *dst = over(*dst, old, alpha);
-    }
-}
-
-#[inline]
-fn over(rgb: u32, old: u32, alpha: u32) -> u32 {
-    let channel = |shift: u32| {
-        // Quantize the two premultiplied contributions independently, as
-        // when blending into an eight-bit surface with source-over.
-        let src = ((rgb >> shift) & 255) * alpha;
-        let dst = ((old >> shift) & 255) * (255 - alpha);
-        (src + 127) / 255 + (dst + 127) / 255
-    };
-    (channel(16) << 16) | (channel(8) << 8) | channel(0)
-}
-
-impl OuterOutline {
-    fn stroke_mask(
-        &self,
-        pattern: OutlinePattern,
-        inverse: sk::Transform,
-    ) -> Result<Pixmap, Error> {
-        let [x, y, r, b] = self.clip.edges();
-        let mut img = Pixmap::new((r - x) as u32, (b - y) as u32).ok_or(Error::Surface)?;
-        let [l, t, r, b] = self.edges;
-        let w = self.width;
-        let (l, t, r, b) = (l + w / 2., t + w / 2., r - w / 2., b - w / 2.);
-        let [a, c, d, e] = self.radii.map(|v| (v - w / 2.).max(0.));
-        let mut path = sk::PathBuilder::new();
-        let k = 4. * (2_f32.sqrt() - 1.) / 3.;
-        path.move_to(l + a, t);
-        path.line_to(r - c, t);
-        path.cubic_to(r - c + k * c, t, r, t + c - k * c, r, t + c);
-        path.line_to(r, b - d);
-        path.cubic_to(r, b - d + k * d, r - d + k * d, b, r - d, b);
-        path.line_to(l + e, b);
-        path.cubic_to(l + e - k * e, b, l, b - e + k * e, l, b - e);
-        path.line_to(l, t + a);
-        path.cubic_to(l, t + a - k * a, l + a - k * a, t, l + a, t);
-        path.close();
-        let dotted = pattern == OutlinePattern::Dotted;
-        let stroke = sk::Stroke {
-            width: w,
-            line_cap: if dotted {
-                sk::LineCap::Round
-            } else {
-                sk::LineCap::Butt
-            },
-            dash: sk::StrokeDash::new(
-                if dotted {
-                    vec![0., 2. * w]
-                } else {
-                    vec![3. * w, 3. * w]
-                },
-                0.,
-            ),
-            ..Default::default()
-        };
-        if let Some(path) = path.finish()
-            && let Some(tr) = inverse.invert()
-        {
-            img.stroke_path(
-                &path,
-                &sk::Paint::default(),
-                &stroke,
-                tr.post_translate(-(x as f32), -(y as f32)),
-                None,
-            );
-        }
-        Ok(img)
-    }
-}
-impl Scene {
-    // A single solid fill can combine both coverages before quantization.
-    // More complex subtrees need an isolated backdrop instead.
-    pub(super) fn clipped_fill(&self, h: Handle) -> Option<(Ink, [f32; 4])> {
-        let n = &self.nodes[&h.1];
-        let Visual::Panel(ink, radius) = n.visual else {
-            return None;
-        };
-        if n.transformed
-            || n.opacity != 1.
-            || n.clip_radius != 0.
-            || n.radial_mask.is_some()
-            || n.indicator.is_some()
-            || n.inset_outline.is_some()
-            || n.outer_outline.is_some()
-            || n.decoration.border.is_some()
-            || !single_panel(n, self.layout.layout(h.1).unwrap().border)
-            || self.draws_focus_ring(h)
-            || self.scrollbars(h).iter().any(Option::is_some)
-        {
-            return None;
-        }
-        let corners = if n.decoration.radii == [0.; 4] {
-            [radius; 4]
-        } else {
-            n.decoration.radii
-        };
-        Some((ink, corners.map(|v| v * self.scale)))
-    }
-}
-
 pub(super) struct GroupMask {
-    pub inverse: Transform,
     pub edges: [f32; 4],
     pub radii: [f32; 4],
-    pub radial: Option<RadialMask>,
-}
-impl GroupMask {
-    // With equal radii each scanline's distance is monotone away from the
-    // centre. Test the extreme pixel centres with the same AA math as blend.
-    fn covers_span(&self, left: i32, right: i32, y: i32) -> bool {
-        self.radial.is_none()
-            && self.inverse.is_identity()
-            && self.radii == [self.radii[0]; 4]
-            && [left, right - 1].into_iter().all(|x| {
-                coverage::edge(distance_edges(
-                    self.edges,
-                    self.radii,
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                )) == 1.
-            })
-    }
-}
-
-struct Group {
-    picture_clip: bool,
-    mask: Option<GroupMask>,
-    bars: Option<Handle>,
-    end: usize,
-    outline: Option<Handle>,
-    backdrop: Option<(Rect, Vec<u32>, f32)>,
 }
 pub(super) fn widths(b: taffy::Rect<f32>, scale: f32) -> [f32; 4] {
     [b.left, b.top, b.right, b.bottom].map(|w| w * scale)
 }
 
-fn border_ink(
-    colors: [Ink; 4],
-    local: Rect,
-    widths: [f32; 4],
-    p: sk::Point,
-    accent: u32,
-    mesh: bool,
-) -> Ink {
-    let [l, t, r, b] = local.edges().map(|v| v as f32);
-    let [left, top, right, bottom] = widths;
-    let dist = [p.y - t, r - p.x, b - p.y, p.x - l];
-    let w = [top, right, bottom, left];
-    // At joins, interpolate by signed distance to the
-    // diagonal between the two padding edges.
-    let mut side = 0;
-    let mut second = 0;
-    let (mut nearest, mut next) = (f32::INFINITY, f32::INFINITY);
-    for i in [0, 2, 1, 3] {
-        if w[i] == 0. {
-            continue;
-        }
-        let d = dist[i] / w[i];
-        if d <= nearest {
-            next = nearest;
-            second = side;
-            nearest = d;
-            side = i;
-        } else if d < next {
-            next = d;
-            second = i;
-        }
-    }
-    if !next.is_finite() || side % 2 == second % 2 {
-        return colors[side];
-    }
-    let delta = (next - nearest) * w[side] * w[second] / w[side].hypot(w[second]);
-    if delta >= 0.5 {
-        return colors[side];
-    }
-    // Horizontal borders are painted first. Composite the vertical side
-    // over them with independently quantized premultiplied channels.
-    let (base, over, weight) = if side % 2 == 1 {
-        (second, side, 0.5 + delta)
-    } else {
-        (side, second, 0.5 - delta)
-    };
-    if alpha(colors[base]) == 255 && alpha(colors[over]) == 255 {
-        if solid(colors[base], accent) == solid(colors[over], accent) {
-            return colors[base];
-        }
-        let mut rgb = solid(colors[base], accent);
-        // Match the native opaque border mesh. Rounded, translucent and
-        // transformed boxes retain the analytic coverage path.
-        let src = premultiplied(colors[over], accent, 1.);
-        if mesh
-            && left + right < r - l
-            && top + bottom < b - t
-            && widths.iter().all(|w| *w >= 1. && w.fract() == 0.)
-            && colors.iter().all(|&ink| alpha(ink) == 255)
-        {
-            let poly = if over == 1 {
-                [
-                    [r - right, t + top],
-                    [r - right, b - bottom],
-                    [r, b],
-                    [r, t],
-                ]
-            } else {
-                [[l, t], [l, b], [l + left, b - bottom], [l + left, t + top]]
-            };
-            let coverage =
-                primitives::strips::fan_edge(poly, if base == 0 { 3 } else { 1 }, [p.x, p.y])
-                    .unwrap_or(weight);
-            let src = mesh_source(src, coverage);
-            blend_premul(&mut rgb, src, 1., 255 - u32::from(src[3]));
-        } else {
-            blend_single(&mut rgb, src, weight);
-        }
-        Ink::Rgb(rgb)
-    } else {
-        mix_ink(colors[base], colors[over], weight, accent)
-    }
-}
-// Fold opacity into a single solid paint before quantizing the source.
-// Multiple paints must first flatten into a group at full precision.
-pub(super) fn single_panel(n: &Node, border_width: taffy::Rect<f32>) -> bool {
-    if n.native
-        || n.background_image.is_some()
-        || n.border_pattern != OutlinePattern::Solid
-        || !n.inset_shadows.is_empty()
-    {
-        return false;
-    }
-    let Visual::Panel(ink, _) = n.visual else {
-        return false;
-    };
-    let border = widths(border_width, 1.).iter().any(|w| *w > 0.)
-        && n.decoration.border.is_some_and(|c| alpha(c) > 0);
-    n.border_colors.is_none()
-        && n.gradient.is_none()
-        && !n.has_editor()
-        && n.shadows().is_empty()
-        && (alpha(ink) > 0) != border
-}
-
-pub(super) fn premultiplied(ink: Ink, accent: u32, opacity: f32) -> [u8; 4] {
-    let [_, r, g, b] = solid(ink, accent).to_be_bytes();
-    let a = opacity * (alpha(ink) as f32 / 255.);
-    [r, g, b, 255].map(|v| (v as f32 * a).round() as u8)
-}
-
-// Opaque direct draws use coverage as a blend factor. A translucent
-// premultiplied layer also passes through the color attachment conversion.
-fn resolve_channel(channel: u8, coverage: f32, alpha: u8) -> u32 {
-    let value = channel as f32 * coverage;
-    if alpha == 255 {
-        value.round() as u32
-    } else {
-        quantize_channel(value, 0.5)
-    }
-}
-
-#[cfg(test)]
-use super::primitives::mesh_unorm8;
-
-/// Apply fractional mesh coverage to premultiplied RGBA before blending.
-/// The supplied coverage is in [0, 1], without an intermediate A8 conversion.
-pub(super) fn mesh_source(src: [u8; 4], coverage: f32) -> [u8; 4] {
-    src.map(|channel| super::primitives::truncate_unorm8((channel as f32 / 255.) * coverage))
-}
-
-/// Source-over with A8 geometric coverage. Inputs and output are premultiplied.
-/// Retain both coverage and source opacity until the final channel rounding.
-/// Other blend modes require their own compositing equations.
-pub(super) fn source_over_a8(
-    dst: sk::PremultipliedColorU8,
-    src: sk::PremultipliedColorU8,
-    coverage: u8,
-) -> sk::PremultipliedColorU8 {
-    let mask = u32::from(coverage);
-    let inv = 255 * 255 - mask * u32::from(src.alpha());
-    let mix =
-        |d: u8, s: u8| ((u32::from(d) * inv + u32::from(s) * mask * 255 + 32512) / 65025) as u8;
-    sk::PremultipliedColorU8::from_rgba(
-        mix(dst.red(), src.red()),
-        mix(dst.green(), src.green()),
-        mix(dst.blue(), src.blue()),
-        mix(dst.alpha(), src.alpha()),
+/// The display list, hit testing and LCD backing proof share one physical shape.
+pub(super) fn rounded_box([l, t, r, b]: [f32; 4], radii: [f32; 4]) -> skia_safe::RRect {
+    skia_safe::RRect::new_rect_radii(
+        skia_safe::Rect::new(l, t, r, b),
+        &radii.map(|v| skia_safe::Vector::new(v, v)),
     )
-    .unwrap()
 }
 
-// A text layer rasterizes with the fractional device phase. Resolve the
-// border over its centerline-clipped fill in each texel before sampling.
-// A standalone surface clamps its trailing sample to the nearest texel
-// center. The raster phase is independent of the outer quad coverage.
-fn translated_edge(fill: [u8; 4], rim: [u8; 4], stroke: f32, c: f32, trailing: bool) -> [u8; 4] {
-    let depth = if trailing && c < 0.5 { c + 1. } else { c };
-    let border = depth.min(1.) - (depth - stroke).clamp(0., 1.);
-    let face = (depth - stroke * 0.5).clamp(0., 1.) * (1. - border);
-    std::array::from_fn(|i| (face * f32::from(fill[i]) + border * f32::from(rim[i])).round() as u8)
-}
-
-fn blend_single(dst: &mut u32, src: [u8; 4], coverage: f32) {
-    let inv = 255 - resolve_channel(src[3], coverage, src[3]);
-    blend_premul(dst, src, coverage, inv);
-}
-
-fn blend_premul(dst: &mut u32, src: [u8; 4], coverage: f32, inv: u32) {
-    let [r, g, b, _] = src;
-    let ch = |v: u8, shift: u32| {
-        (resolve_channel(v, coverage, src[3]) + (((*dst >> shift) & 255) * inv + 127) / 255)
-            .min(255)
-    };
-    *dst = ch(r, 16) << 16 | ch(g, 8) << 8 | ch(b, 0);
-}
-
-pub(super) fn blend(dst: &mut u32, ink: Ink, accent: u32, coverage: f32) {
-    if coverage == 1. && alpha(ink) == 255 {
-        *dst = solid(ink, accent);
-        return;
-    }
-    let a = (alpha(ink) as f32 * coverage).round() as u32;
-    if a == 0 {
-        return;
-    }
-    let c = solid(ink, accent);
-    let ch =
-        |shift: u32| (((c >> shift) & 255) * a + ((*dst >> shift) & 255) * (255 - a) + 127) / 255;
-    *dst = (ch(16) << 16) | (ch(8) << 8) | ch(0);
-}
-// Straight section of a stretchable rounded shadow mask. Reduce the
-// coverage plane in linear steps before filtering large Gaussian kernels.
-struct ShadowProfile {
-    samples: Vec<f32>,
-    ratio: f32,
-    edge: f32,
-}
-
-impl ShadowProfile {
-    fn linear(values: &[f32], center: f32) -> f32 {
-        let x = (center - 0.5).clamp(0., (values.len() - 1) as f32);
-        let i = x as usize;
-        values[i] + (values[(i + 1).min(values.len() - 1)] - values[i]) * x.fract()
-    }
-
-    fn new(bounds: Rect, corners: [f32; 4], blur: f32) -> Option<Self> {
-        const MAX_SIGMA: f32 = 4.;
-        let sigma = blur * 0.5;
-        let radius = corners[0];
-        if sigma <= MAX_SIGMA || radius <= 0. || corners != [radius; 4] {
-            return None;
-        }
-        let pad = 3. * (sigma - 1. / 6.).ceil();
-        let span = 2. * (radius.ceil() + pad) + 1.;
-        let [l, t, r, b] = bounds.edges();
-        let extent = span + 2. * pad;
-        // Bound temporary storage and use analytic coverage for small boxes.
-        if span > (r - l).min(b - t) as f32 || extent > 4096. {
-            return None;
-        }
-        let n = (extent * MAX_SIGMA / sigma).floor() as usize;
-        let mut mask = vec![0.; extent as usize];
-        mask[pad as usize..(extent - pad) as usize].fill(255.);
-        while mask.len() > n {
-            let next = n.max(mask.len().div_ceil(2));
-            mask = (0..next)
-                .map(|i| {
-                    Self::linear(&mask, (i as f32 + 0.5) * mask.len() as f32 / next as f32).round()
-                })
-                .collect();
-        }
-        let ratio = n as f32 / extent;
-        let sigma = sigma * ratio;
-        let support = (3. * sigma).ceil() as isize;
-        let kernel = primitives::tables::gaussian(sigma);
-        let sum = kernel.iter().sum::<f32>();
-        let samples = (0..n)
-            .map(|i| {
-                let total = kernel
-                    .iter()
-                    .enumerate()
-                    .map(|(j, w)| w * mask[(i + j).saturating_sub(support as usize).min(n - 1)])
-                    .sum::<f32>();
-                (total / sum).round() / 255.
-            })
-            .collect();
-        Some(Self {
-            samples,
-            ratio,
-            edge: extent - pad,
-        })
-    }
-    // Signed distances to the nearest vertical and horizontal edges.
-    // Convolve the rectangle, then subtract the missing quarter-circle
-    // corner in strips. The caller bounds the radius to one sigma.
-    fn corner(&self, x: f32, y: f32, radius: f32) -> f32 {
-        let (x, y) = (x.max(y), x.min(y));
-        let cx = self.coverage(x);
-        if cx == 0. || self.coverage(y + radius) == 1. {
-            return cx;
-        }
-        let mut last = self.coverage(y);
-        let mut sum = cx * last;
-        for i in 1..=4 {
-            let next = self.coverage(y + radius * i as f32 / 4.);
-            let t = 1. - (i as f32 - 0.5) / 4.;
-            let inset = radius * (1. - (1. - t * t).sqrt());
-            sum -= (last - next) * (cx - self.coverage(x + inset));
-            last = next;
-        }
-        sum.max(0.)
-    }
-    fn coverage(&self, d: f32) -> f32 {
-        Self::linear(
-            &self.samples,
-            ((self.edge + d) * self.ratio).max(self.samples.len() as f32 * 0.5),
-        )
-    }
-}
-
-// Unlike a stretched corner, a short mask receives contributions from
-// opposing edges. Cache the Gaussian masses along each device axis.
-struct ShadowAxis {
-    full: f32,
-    bands: [f32; 4],
-    gaps: [f32; 4],
-}
-
-impl ShadowAxis {
-    fn new(lo: f32, hi: f32, radius: f32, blur: f32) -> Self {
-        let mass = |d: f32| (shadow_coverage(lo + d, blur) - shadow_coverage(hi - d, blur)).max(0.);
-        let full = mass(0.);
-        let mut last = full;
-        let bands = std::array::from_fn(|i| {
-            let next = mass(radius * (i + 1) as f32 / 4.);
-            let band = last - next;
-            last = next;
-            band
-        });
-        let gaps = std::array::from_fn(|i| {
-            let t = 1. - (i as f32 + 0.5) / 4.;
-            full - mass(radius * (1. - (1. - t * t).sqrt()))
-        });
-        Self { full, bands, gaps }
-    }
-
-    fn coverage(&self, other: &Self) -> f32 {
-        // Subtract the four corner gaps in strips as in ShadowProfile.
-        // Average both sweep directions to preserve axis symmetry.
-        let mut missing = 0.;
-        for i in 0..4 {
-            missing += self.bands[i] * other.gaps[i] + other.bands[i] * self.gaps[i];
-        }
-        (self.full * other.full - missing * 0.5).clamp(0., 1.)
-    }
-}
-
-// A rectangle's blurred mask is the product of two one-dimensional
-// Gaussian integrals. Quantize the integral before bilinear sampling, as
-// for an A8 coverage texture. Small rectangles need both opposing edges.
-// A nonuniform rounded outline needs a filtered mask rather than a
-// stretched corner or a continuous Gaussian evaluated on the normal.
-struct MaskKernel(Vec<f32>);
-impl MaskKernel {
-    fn new(sigma: f32) -> Option<Self> {
-        if !(0.0..=8.).contains(&sigma) || sigma == 0. {
-            return None;
-        }
-        let mut weights = if sigma < 2. {
-            // Discrete heat kernel exp(-t) I_n(t), t = variance.
-            let t = sigma * sigma;
-            let mut band = Vec::new();
-            let mut base = (-t).exp();
-            for n in 0..16 {
-                let mut term = base;
-                let mut sum = term;
-                for k in 1..=16 {
-                    term *= t * t / (4. * (k * (n + k)) as f32);
-                    sum += term;
-                }
-                if sum < 0.01 {
-                    break;
-                }
-                band.push(sum);
-                base *= t / (2. * (n + 1) as f32);
-            }
-            band.iter()
-                .skip(1)
-                .rev()
-                .chain(&band)
-                .copied()
-                .collect::<Vec<_>>()
-        } else {
-            let w = (sigma * 3. * (2. * std::f32::consts::PI).sqrt() / 4.).round() as usize;
-            let mut kernel = vec![1.];
-            for width in [w, w, w + 1 - w % 2] {
-                let mut next = vec![0.; kernel.len() + width - 1];
-                for (i, v) in kernel.into_iter().enumerate() {
-                    for x in &mut next[i..i + width] {
-                        *x += v
-                    }
-                }
-                kernel = next;
-            }
-            kernel
-        };
-        let total = weights.iter().sum::<f32>();
-        for v in &mut weights {
-            *v /= total
-        }
-        Some(Self(weights))
-    }
-    fn sample(&self, edges: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
-        let rad = (self.0.len() / 2) as f32;
-        let [l, t, r, b] = edges;
-        let axis = |d: f32| {
-            self.0
-                .iter()
-                .enumerate()
-                .map(|(i, w)| w * coverage::edge(d + i as f32 - rad))
-                .sum()
-        };
-        let [a, c, e, f] = radii;
-        if y >= t + a.max(c) + rad && y <= b - e.max(f) - rad && r - l > 2. * rad {
-            return axis((l - x).max(x - r));
-        }
-        if x >= l + a.max(f) + rad && x <= r - c.max(e) - rad && b - t > 2. * rad {
-            return axis((t - y).max(y - b));
-        }
-        let mut sum = 0.;
-        for (j, wy) in self.0.iter().enumerate() {
-            for (i, wx) in self.0.iter().enumerate() {
-                sum += wx
-                    * wy
-                    * coverage::edge(distance_edges(
-                        edges,
-                        radii,
-                        x + i as f32 - rad,
-                        y + j as f32 - rad,
-                    ));
-            }
-        }
-        sum
-    }
-}
-struct RectShadow {
-    edges: [f32; 4],
-    integral: Rc<[f32]>,
-    scale: f32,
-}
-impl RectShadow {
-    fn new(edges: [f32; 4], blur: f32, spread: f32) -> Self {
-        let [l, t, r, b] = edges;
-        let n = ((6. * blur).ceil().clamp(32., 1024.) as usize).next_power_of_two();
-        let integral = primitives::tables::get(primitives::tables::Key::RectFalloff(n), || {
-            let mut integral: Vec<_> = (0..n)
-                .map(|i| {
-                    let d = ((i as f32 + 0.5) / n as f32 - 0.5) * 3.;
-                    (shadow_coverage(d, 1.) * 255.).round()
-                })
-                .collect();
-            integral[0] = 255.;
-            integral[n - 1] = 0.;
-            integral
-        });
-        Self {
-            edges: [l - spread, t - spread, r + spread, b + spread],
-            integral,
-            scale: n as f32 / (3. * blur),
+/// Scale all corners together when adjacent radii overlap.
+pub(super) fn normalize_corners([l, t, r, b]: [f32; 4], c: [f32; 4]) -> [f32; 4] {
+    let [tl, tr, br, bl] = c;
+    let mut f = 1.0_f32;
+    for (span, sum) in [
+        (r - l, (tl + tr).max(bl + br)),
+        (b - t, (tl + bl).max(tr + br)),
+    ] {
+        if sum > span && sum > 0. {
+            f = f.min(span / sum);
         }
     }
-
-    fn coverage(&self, x: f32, y: f32) -> f32 {
-        let half = self.integral.len() as f32 * 0.5;
-        // Bilinear sampling uses eight fractional bits in texel space.
-        // Quantize the coordinate, not the A8 values or filtered product.
-        let sample = |d: f32| {
-            let u = half + d * self.scale;
-            ShadowProfile::linear(&self.integral, primitives::tables::phase(u)) / 255.
-        };
-        let axis = |a: f32, b: f32| {
-            if (a + b) * self.scale <= -2. * half {
-                sample(a.max(b))
-            } else {
-                (sample(a) + sample(b) - 1.).max(0.)
-            }
-        };
-        let [l, t, r, b] = self.edges;
-        axis(l - x, x - r) * axis(t - y, y - b)
+    // A rounded product can exceed the available span by one ulp.
+    // Keep valid sub-tangent radii on their original raster path.
+    if c == [tl; 4] && f < 1. {
+        let limit = (r - l).min(b - t).max(0.) * 0.5;
+        return [(tl * f.max(0.)).min(limit); 4];
     }
+    c.map(|v| v * f.max(0.))
 }
 
-// Gaussian half-plane coverage along the local edge normal. CSS blur
-// radius is twice sigma. Approximate erfc using A&S 7.1.26.
-fn shadow_coverage(distance: f32, blur: f32) -> f32 {
-    if blur == 0. {
-        return coverage::edge(distance);
+// Signed distance is only an independent test oracle for tangent points.
+#[cfg(test)]
+fn distance_edges(edges: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> f32 {
+    let [l, t, r, b] = edges;
+    let rr = rounded_box(edges, radii);
+    let mut dist = (l - x).max(x - r).max(t - y).max(y - b);
+    for (corner, (u, v)) in rr.radii_ref().iter().zip([
+        (x - l, y - t),
+        (r - x, y - t),
+        (r - x, b - y),
+        (x - l, b - y),
+    ]) {
+        let rad = corner.x;
+        if u < rad && v < rad {
+            dist = dist.max(((rad - u).powi(2) + (rad - v).powi(2)).sqrt() - rad);
+        }
     }
-    let x = distance.abs() * std::f32::consts::SQRT_2 / blur;
-    let t = 1. / (1. + 0.3275911 * x);
-    let tail = 0.5
-        * t
-        * (0.2548296 + t * (-0.28449672 + t * (1.4214138 + t * (-1.4531521 + t * 1.0614054))))
-        * (-x * x).exp();
-    if distance < 0. { 1. - tail } else { tail }
+    assert_eq!(rr.contains_point((x, y)), dist <= 0.);
+    dist
 }
-// Estimate fwidth of the implicit circle over the same 2x2 fragment quad.
-fn conic_clip([x, y]: [f32; 2], [dx, dy]: [f32; 2], radius: f32, distance: f32) -> f32 {
-    let derivative =
-        |v: f32, z: f32| (2. * v + if z.floor() as i32 & 1 == 0 { 1. } else { -1. }).abs();
-    let gradient = derivative(dx, x) + derivative(dy, y);
-    if gradient > 0. {
-        coverage::edge((dx * dx + dy * dy - radius * radius) / gradient)
-    } else {
-        coverage::edge(distance)
+#[test]
+fn normalized_uniform_corners_only_clamp_overshoot() {
+    for size in [24_f32, 48., 96.] {
+        let result = normalize_corners([0., 0., size, size], [10000.; 4]);
+        assert_eq!(result, [size * 0.5; 4]);
+    }
+    for size in [28_f32, 56., 112.] {
+        let below = 10000. * (size / 20000.);
+        assert!(below < size * 0.5);
+        assert_eq!(
+            normalize_corners([0., 0., size, size], [10000.; 4]),
+            [below; 4]
+        );
+    }
+    for (width, height) in [(24_f32, 80.), (65., 24.)] {
+        let edges = [0., 0., width, height];
+        assert_eq!(normalize_corners(edges, [10000.; 4]), [12.; 4]);
+        assert_eq!(normalize_corners(edges, [4.; 4]), [4.; 4]);
     }
 }
-
-// Signed distance to a rounded box, evaluated at pixel centers.
-pub(super) fn distance(b: Rect, radii: [f32; 4], x: f32, y: f32) -> f32 {
-    distance_edges(b.edges().map(|v| v as f32), radii, x, y)
-}
-pub(super) use super::coverage::{distance_edges, normalize_corners};
 
 pub(super) struct AlignedLine<'a> {
     line: &'a Line,
     pub line_y: f32,
-    #[cfg(windows)]
     pub baseline: f32,
 }
 impl std::ops::Deref for AlignedLine<'_> {
@@ -898,51 +125,10 @@ pub(super) fn aligned_runs(buffer: &Buffer, scale: f32) -> impl Iterator<Item = 
         AlignedLine {
             line,
             line_y: baseline.round(),
-            #[cfg(windows)]
             baseline,
         }
     })
 }
-#[allow(clippy::too_many_arguments)]
-fn draw_aligned(
-    y_clip: Option<std::ops::Range<i32>>,
-    buffer: &Buffer,
-    origin: impl Fn(usize, f32) -> (f32, f32),
-    scale: f32,
-    font_system: &mut FontSystem,
-    cache: &mut GlyphCache,
-    color: impl Fn(usize, usize, usize, Option<Ink>) -> Color,
-    callback: impl FnMut(i32, i32, u32, u32, Color),
-) {
-    let mut callback = callback;
-    for run in aligned_runs(buffer, scale) {
-        for rule in &run.underlines {
-            let [l, t, r, b] = rule.bounds(origin(run.line_i, run.line_y));
-            if r > l {
-                callback(
-                    l,
-                    t,
-                    (r - l) as u32,
-                    (b - t) as u32,
-                    color(run.line_i, 0, 0, Some(rule.ink)),
-                );
-            }
-        }
-        for glyph in &run.glyphs {
-            let g = glyph.physical(origin(run.line_i, run.line_y));
-            cache.with_pixels(
-                font_system,
-                g.cache_key,
-                color(run.line_i, glyph.start, glyph.end, glyph.ink),
-                y_clip
-                    .as_ref()
-                    .map(|r| r.start.saturating_sub(g.y)..r.end.saturating_sub(g.y)),
-                |x, y, c| callback(x + g.x, y + g.y, 1, 1, c),
-            );
-        }
-    }
-}
-
 /// Logical metrics for the first baseline and the entire shaped label.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMetrics {
@@ -954,153 +140,6 @@ pub struct TextMetrics {
     pub height: f32,
 }
 impl Scene {
-    fn paint_inset_shadow(&mut self, h: Handle, clip: Rect, shadow: Shadow) -> Result<(), Error> {
-        let spread = shadow.spread * self.scale;
-        let ink = shadow.color;
-        let Some(mask) = self.padding_mask(h) else {
-            return Ok(());
-        };
-        let [x, y, u, v] = mask.edges;
-        if x >= u || y >= v {
-            return Ok(());
-        }
-        let dx = shadow.x * self.scale;
-        let dy = shadow.y * self.scale;
-        let hole = [
-            x + spread + dx,
-            y + spread + dy,
-            u - spread + dx,
-            v - spread + dy,
-        ];
-        let inner = mask
-            .radii
-            .map(|r| if r == 0. { 0. } else { (r - spread).max(0.) });
-        let distance = |a, b| {
-            if hole[0] >= hole[2] || hole[1] >= hole[3] {
-                f32::INFINITY
-            } else {
-                distance_edges(hole, inner, a, b)
-            }
-        };
-        let [l, t, r, b] = clip.edges();
-        let sigma = shadow.blur * self.scale * 0.5;
-        let blurred = if sigma > 0. {
-            let pad = (3. * sigma).ceil() + 1.;
-            let (left, top) = (x.floor() - pad, y.floor() - pad);
-            let (w, h) = (
-                (u.ceil() - left + pad) as u32,
-                (v.ceil() - top + pad) as u32,
-            );
-            if u64::from(w) * u64::from(h) > 16777216 {
-                return Err(Error::Surface);
-            }
-            let mut img = Pixmap::new(w, h).ok_or(Error::Surface)?;
-            for (k, p) in img.pixels_mut().iter_mut().enumerate() {
-                let a = coverage::edge(distance(
-                    left + (k as u32 % w) as f32 + 0.5,
-                    top + (k as u32 / w) as f32 + 0.5,
-                ));
-                *p = sk::ColorU8::from_rgba(0, 0, 0, (255. * a).round() as u8).premultiply();
-            }
-            primitives::effects::apply_group(
-                &mut img,
-                &Effect::GaussianBlur(sigma),
-                1.,
-                self.accent,
-            );
-            Some((img, left, top))
-        } else {
-            None
-        };
-        for j in t..b {
-            for i in l..r {
-                let mut p = sk::Point::from_xy(i as f32 + 0.5, j as f32 + 0.5);
-                mask.inverse.map_point(&mut p);
-                let d = distance_edges(mask.edges, mask.radii, p.x, p.y);
-                let outer = coverage::edge(d);
-                if outer <= 0. {
-                    continue;
-                }
-                let inside = if let Some((img, left, top)) = &blurred {
-                    outer
-                        * img
-                            .pixel((p.x - left) as u32, (p.y - top) as u32)
-                            .map_or(0., |v| v.alpha() as f32 / 255.)
-                } else {
-                    coverage::edge(d.max(distance(p.x, p.y)))
-                };
-                if outer > inside {
-                    blend_single(
-                        &mut self.pixels[j as usize * self.width as usize + i as usize],
-                        premultiplied(ink, self.accent, 1.),
-                        outer - inside,
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-    // The texture quad clips the rasterized contour only where the panel
-    // reaches the source layer boundary. Use the full pre-filter draw list:
-    // damage and the filter kernel can both change the scratch rectangle.
-    fn filtered_text_edges(&self, commands: &[Draw], index: usize) -> Option<[bool; 2]> {
-        let cmd = commands[index];
-        let n = &self.nodes[&cmd.node.1];
-        let style = self.effects.get(&cmd.node)?;
-        if style.filters.is_empty()
-            || style.mask.is_some()
-            || !style.backgrounds.is_empty()
-            || style.backdrop_blur != 0.
-            || style.blend != BlendMode::SourceOver
-            || !cfg!(windows)
-            || self.has_compositing_hint(cmd.node)
-            || !self.motions.translates_depth_layer(cmd.node)
-        {
-            return None;
-        }
-        let axis = usize::from(n.world.ty.fract() != 0.);
-        let mut extent = cmd.clip;
-        let mut text = false;
-        let mut next = index + 1;
-        let subtree = commands.get(..n.end)?;
-        while next < subtree.len() {
-            let child = &subtree[next];
-            let c = &self.nodes[&child.node.1];
-            next += 1;
-            if c.opacity == 0. {
-                next = next.max(c.end);
-                continue;
-            }
-            let paints = match &c.visual {
-                Visual::Empty => false,
-                Visual::Text(label, _, _, ink) => {
-                    let visible = !label.trim().is_empty() && alpha(*ink) != 0;
-                    text |= visible;
-                    visible || c.text_border() || c.prefix.is_some()
-                }
-                Visual::Panel(ink, _) => {
-                    alpha(*ink) != 0
-                        || c.decoration.border.is_some()
-                        || c.border_colors.is_some()
-                        || c.gradient.is_some()
-                }
-                _ => true,
-            };
-            if paints {
-                extent = extent.bounding_box(child.clip);
-            }
-            if let Some(shadow) = c.shadow_clip {
-                extent = extent.bounding_box(shadow);
-            }
-        }
-        let edges = extent.edges();
-        let bounds = cmd.bounds.edges();
-        text.then_some([
-            edges[axis] == bounds[axis],
-            edges[axis + 2] == bounds[axis + 2],
-        ])
-    }
-
     pub(super) fn paint_region(&self, commands: &[Draw], index: usize) -> Rect {
         let cmd = commands[index];
         let n = &self.nodes[&cmd.node.1];
@@ -1128,7 +167,13 @@ impl Scene {
                     _ => 0.,
                 }
             }
-            let pad = (pad * self.scale).ceil() as i32;
+            // Never shrink the CSS invalidation envelope. A chain of fractional
+            // filters can round out at each stage rather than just at its end.
+            let pad = ((pad * self.scale).ceil() as i32).max(skia_cpu::effect_margin(
+                &style.filters,
+                style.backdrop_blur,
+                self.scale,
+            ));
             let [l, t, r, b] = region.edges();
             if pad > 0
                 && let Some(expanded) = Rect::new(
@@ -1196,26 +241,6 @@ impl Scene {
         Ok(m)
     }
 }
-impl Default for Fonts {
-    fn default() -> Self {
-        Self {
-            #[cfg(windows)]
-            lcd: Default::default(),
-            #[cfg(all(windows, feature = "skia-glyphs"))]
-            sk_faces: Default::default(),
-            system: None,
-            #[cfg(feature = "window")]
-            pending: None,
-            #[cfg(feature = "window")]
-            wait: Default::default(),
-            shapes: VecDeque::new(),
-            metrics: Default::default(),
-            metric_order: Default::default(),
-            measure_work: None,
-            cache: GlyphCache::new(),
-        }
-    }
-}
 // Retain numerical results independently of the much larger glyph buffers.
 // Keys include all inputs to shaping. A digest collision is always a miss.
 #[derive(Clone, Copy)]
@@ -1258,50 +283,18 @@ pub(super) struct MeasureWork {
     pub evictions: usize,
     pub shapes: usize,
 }
-// Only windows with overlapping warmups share the immutable discovery seed.
-// Keep a weak reference so closing a batch cannot pin installed fonts.
-#[cfg(feature = "window")]
 #[derive(Default)]
-struct Discovery {
-    task: Option<std::thread::JoinHandle<FontSystem>>,
-    seed: Option<parley::FontContext>,
-}
-#[cfg(feature = "window")]
-impl Discovery {
-    fn acquire(&mut self, last: bool) -> FontSystem {
-        if let Some(seed) = self.seed.take() {
-            if last {
-                return FontSystem::from_seed(seed);
-            }
-            self.seed = Some(seed.clone());
-            return FontSystem::from_seed(seed);
-        }
-        // new() configures platform generic families, unlike Default.
-        let fonts = match self.task.take().and_then(|job| job.join().ok()) {
-            Some(system) => system,
-            None => FontSystem::new(),
-        };
-        if !last {
-            self.seed = Some(fonts.context.clone());
-        }
-        fonts
-    }
-}
 pub(super) struct Fonts {
-    #[cfg(all(windows, feature = "skia-glyphs"))]
-    pub(super) sk_faces: std::collections::HashMap<usize, skia_safe::Typeface>,
+    pub(super) sk_runs: skia_cpu::GlyphRuns,
     pub(super) measure_work: Option<MeasureWork>,
-    #[cfg(windows)]
-    pub(super) lcd: lcd::Cache,
     #[cfg(feature = "window")]
-    pending: Option<Rc<std::cell::RefCell<Discovery>>>,
+    pending: Option<Rc<skia_safe::FontMgr>>,
     #[cfg(feature = "window")]
     pub(super) wait: std::time::Duration,
     shapes: VecDeque<Shaped>,
     metrics: std::collections::HashMap<u64, MetricEntry>,
     metric_order: VecDeque<u64>,
     pub(super) system: Option<FontSystem>,
-    pub(super) cache: GlyphCache,
 }
 #[cfg(feature = "text-input")]
 pub(super) struct EditorMetrics {
@@ -1329,24 +322,20 @@ impl Fonts {
         );
         let glyph = sample.layout_runs().next()?.glyphs.first()?;
         let face = self.system.as_ref()?.faces.get(glyph.font_id)?;
-        let font = face.font();
-        let head = font.table(u32::from_be_bytes(*b"head"))?;
+        let font = &face.typeface;
+        let head = font.copy_table_data(u32::from_be_bytes(*b"head"))?;
         let word = |i: usize| Some(i16::from_be_bytes(head.get(i..i + 2)?.try_into().ok()?));
-        let units = font.metrics(&face.coords).units_per_em;
+        let units = u16::try_from(font.units_per_em()?).ok()?;
         if units == 0 {
             return None;
         }
         // Round the advance and final column in device pixels, then return CSS units.
         let scale = size * dpr / f32::from(units);
-        let advance = font
-            .glyph_metrics(&face.coords)
-            .advance_width(glyph.glyph_id)
-            * scale;
         // Blink rounds ascent, descent and line gap separately at the target DPI.
         let line = if let Some(height) = n.text_style.line_height {
             height
         } else if let Some(hhea) = font
-            .table(u32::from_be_bytes(*b"hhea"))
+            .copy_table_data(u32::from_be_bytes(*b"hhea"))
             .filter(|t| t.len() >= 10)
         {
             let metric =
@@ -1363,16 +352,9 @@ impl Fonts {
         } else {
             size * dpr
         };
-        let advance = if bitmap {
-            (font
-                .glyph_metrics(&face.coords)
-                .advance_width(glyph.glyph_id)
-                * physical_size
-                / f32::from(units))
-            .round()
-        } else {
-            advance
-        };
+        let mut widths = [0.];
+        skia_cpu::outline_font(face, physical_size).get_widths(&[glyph.glyph_id], &mut widths);
+        let advance = if bitmap { widths[0].round() } else { widths[0] };
         if e.multi {
             let gutter = if e.web_rows.is_some_and(|v| v.1) {
                 (15. * dpr).round()
@@ -1502,14 +484,10 @@ impl Fonts {
         #[cfg(feature = "window")]
         if let Some(job) = self.pending.take() {
             let start = std::time::Instant::now();
-            self.system = Some(match Rc::try_unwrap(job) {
-                Ok(cell) => cell.into_inner().acquire(true),
-                Err(shared) => shared.borrow_mut().acquire(false),
-            });
+            self.system = Some(FontSystem::from_seed(Rc::unwrap_or_clone(job)));
             self.wait += start.elapsed();
         }
         let system = self.system.get_or_insert_with(FontSystem::new);
-        use unicode_segmentation::UnicodeSegmentation;
         let scaled;
         let runs = if scale != 1. && !runs.is_empty() {
             scaled = runs
@@ -1524,11 +502,8 @@ impl Fonts {
         } else {
             runs
         };
-        let mut build = |value: &str| {
-            if let Some(w) = &mut self.measure_work {
-                w.shapes += 1;
-            }
-            system.shape_content(
+        let mut build = |value: &str, style: &TextStyle| {
+            let (buffer, end) = system.shape_content(
                 typography.as_deref(),
                 value,
                 size,
@@ -1537,26 +512,26 @@ impl Fonts {
                 width,
                 (bidi_grid != BidiGrid::Logical).then_some(runs),
                 scale,
-            )
+            );
+            if let Some(w) = &mut self.measure_work {
+                w.shapes += 1 + usize::from(end.is_some());
+            }
+            (buffer, end)
         };
         let line = if style.ellipsis {
             text.lines().next().unwrap_or("")
         } else {
             text
         };
-        let mut buffer = build(line);
-        if let Some(limit) = width.filter(|_| style.ellipsis) {
-            let fits = |b: &Buffer| b.layout_runs().all(|r| r.line_w <= limit);
-            if !fits(&buffer) {
-                let ends: Vec<_> = line.grapheme_indices(true).map(|(i, _)| i).collect();
-                let candidate = |i: usize| format!("{}…", &line[..i]);
-                let count = ends.partition_point(|&i| fits(&build(&candidate(i))));
-                buffer = if count == 0 {
-                    build("")
-                } else {
-                    build(&candidate(ends[count - 1]))
-                };
-            }
+        let (mut buffer, end) = build(line, style);
+        if let Some(limit) = width.filter(|_| style.ellipsis)
+            && buffer.layout_runs().any(|r| r.line_w > limit)
+        {
+            let plain = TextStyle {
+                ellipsis: false,
+                ..style.clone()
+            };
+            buffer = Self::ellipsize(line, limit, end, |s| build(s, &plain).0);
         }
         if bidi_grid == BidiGrid::Device {
             for line in &mut buffer.lines {
@@ -1581,6 +556,38 @@ impl Fonts {
             });
         }
         buffer
+    }
+    fn ellipsize(
+        line: &str,
+        limit: f32,
+        end: Option<usize>,
+        mut build: impl FnMut(&str) -> Buffer,
+    ) -> Buffer {
+        use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+        let fits = |b: &Buffer| b.layout_runs().all(|r| r.line_w <= limit);
+        let candidate = |i: usize| format!("{}…", &line[..i]);
+        // Re-shape the visible text, including the marker, so its byte indices,
+        // bidi placement and fragment widths agree with a literal ellipsis.
+        if let Some(end) = end.filter(|&i| i < line.len() && line.is_char_boundary(i)) {
+            let mut cursor = GraphemeCursor::new(end, line.len(), true);
+            if cursor.is_boundary(line, 0) == Ok(true)
+                && let Ok(Some(next)) = cursor.next_boundary(line, 0)
+            {
+                let visible = build(&candidate(end));
+                if fits(&visible) && (next == line.len() || !fits(&build(&candidate(next)))) {
+                    return visible;
+                }
+            }
+        }
+        // The native cut can differ after tab expansion, embedded bitmap
+        // snapping, or a change in contextual shaping at the truncation edge.
+        let ends: Vec<_> = line.grapheme_indices(true).map(|(i, _)| i).collect();
+        let count = ends.partition_point(|&i| fits(&build(&candidate(i))));
+        if count == 0 {
+            build("")
+        } else {
+            build(&candidate(ends[count - 1]))
+        }
     }
     // A max-content box must enclose the shaped advance. Use the next
     // 1/64 logical pixel, leaving glyph positions and metrics untouched.
@@ -1735,337 +742,6 @@ impl Fonts {
             _ => Size::ZERO,
         }
     }
-    fn raster(
-        &mut self,
-        node: &Node,
-        width: u32,
-        height: u32,
-        scale: f32,
-        accent: u32,
-    ) -> Result<Pixmap, Error> {
-        if u64::from(width) * u64::from(height) > 32_000_000 {
-            return Err(Error::Surface);
-        }
-        let v = if node.has_editor() && matches!(node.visual, Visual::Panel(..)) {
-            &Visual::Empty
-        } else {
-            &node.visual
-        };
-        let mut layer = Pixmap::new(width, height).ok_or(Error::Surface)?;
-        let rgb = |ink: &Ink| {
-            let c = match ink {
-                Ink::Rgb(c) => *c,
-                Ink::Rgba(c) => c >> 8,
-                Ink::Accent => accent,
-            };
-            [(c >> 16) as u8, (c >> 8) as u8, c as u8]
-        };
-        let w = width as f32;
-        let h = height as f32;
-        match v {
-            Visual::Vector(vector) if node.vector_fringe().is_some() => vector.paint_at(
-                &mut layer,
-                Matrix::from_scale(scale, scale).post_translate(1., 1.),
-                accent,
-            ),
-            Visual::Vector(vector) => vector.paint(&mut layer, scale, accent),
-            Visual::Empty => {}
-            Visual::Panel(ink, r) => {
-                let [red, green, blue] = rgb(ink);
-                let mut p = sk::Paint::default();
-                p.set_color_rgba8(red, green, blue, alpha(*ink));
-                let r = (r * scale).min(w / 2.).min(h / 2.);
-                let mut path = sk::PathBuilder::new();
-                path.move_to(r, 0.);
-                path.line_to(w - r, 0.);
-                let k = r * 0.447715;
-                path.cubic_to(w - k, 0., w, k, w, r);
-                path.line_to(w, h - r);
-                path.cubic_to(w, h - k, w - k, h, w - r, h);
-                path.line_to(r, h);
-                path.cubic_to(k, h, 0., h - k, 0., h - r);
-                path.line_to(0., r);
-                path.cubic_to(0., k, k, 0., r, 0.);
-                path.close();
-                layer.fill_path(
-                    &path.finish().ok_or(Error::Surface)?,
-                    &p,
-                    sk::FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            }
-            Visual::Text(_, _, _, ink) => {
-                let [left, top, _] = node.text_insets.map(|v| (v * scale).round());
-                if let Some((image, [w, h])) = node.prefix.as_deref() {
-                    draw_prefix(&mut layer, image, [*w, *h], scale, left, top);
-                }
-                let limit = node.label_width(scale);
-                let buffer = node.label_buffer(self, scale, limit);
-                let mut p = sk::Paint {
-                    anti_alias: false,
-                    ..Default::default()
-                };
-                if let Some(range) = &node.selected_text {
-                    let [r, g, b] = rgb(&Ink::Accent);
-                    p.set_color_rgba8(r, g, b, 88);
-                    for line in &buffer.lines {
-                        let base = node.source_line_start(line.line_i);
-                        let (x, y) = node.text_origin(line.line_i, scale, line.line_top);
-                        for c in &line.clusters {
-                            if c.start + base < range.end
-                                && c.end + base > range.start
-                                && let Some(rect) = sk::Rect::from_xywh(
-                                    left + x + c.x,
-                                    top + y,
-                                    c.w,
-                                    line.line_height,
-                                )
-                            {
-                                layer.fill_rect(rect, &p, Transform::identity(), None);
-                            }
-                        }
-                    }
-                }
-                let background = node
-                    .text_shadows
-                    .as_ref()
-                    .map(|_| std::mem::replace(&mut layer, Pixmap::new(width, height).unwrap()));
-                draw_aligned(
-                    None,
-                    &buffer,
-                    |line, y| node.text_origin(line, scale, y),
-                    scale,
-                    self.system.as_mut().unwrap(),
-                    &mut self.cache,
-                    |_, _, _, span| {
-                        let ink = span.unwrap_or(*ink);
-                        let [r, g, b] = rgb(&ink);
-                        Color::rgba(r, g, b, alpha(ink))
-                    },
-                    |x, y, w, h, c| {
-                        let (x, y) = (x + left as i32, y + top as i32);
-                        // Swash usually emits one coverage pixel at a time. Avoid
-                        // constructing a fill pipeline unless glyphs overlap.
-                        if w == 1 && h == 1 && (x as u32) < width && (y as u32) < height {
-                            let dst =
-                                &mut layer.pixels_mut()[y as usize * width as usize + x as usize];
-                            if dst.alpha() == 0 || c.a() == 255 {
-                                *dst = sk::ColorU8::from_rgba(c.r(), c.g(), c.b(), c.a())
-                                    .premultiply();
-                                return;
-                            }
-                        }
-                        p.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
-                        if let Some(rect) =
-                            sk::Rect::from_xywh(x as f32, y as f32, w as f32, h as f32)
-                        {
-                            layer.fill_rect(rect, &p, Transform::identity(), None);
-                        }
-                    },
-                );
-                if let Some(mut dst) = background {
-                    // shadow_only overwrites every pixel. Share one scratch image
-                    // across the stack and keep the original glyph coverage intact.
-                    let mut mask = Pixmap::new(width, height).ok_or(Error::Surface)?;
-                    for shadow in node.text_shadows.iter().flat_map(|v| v.iter()).rev() {
-                        primitives::effects::shadow_only(
-                            &mut mask,
-                            &layer,
-                            [shadow.x, shadow.y],
-                            shadow.blur,
-                            shadow.color,
-                            scale,
-                            accent,
-                        );
-                        dst.draw_pixmap(
-                            0,
-                            0,
-                            mask.as_ref(),
-                            &Default::default(),
-                            Matrix::identity(),
-                            None,
-                        );
-                    }
-                    dst.draw_pixmap(
-                        0,
-                        0,
-                        layer.as_ref(),
-                        &Default::default(),
-                        Matrix::identity(),
-                        None,
-                    );
-                    layer = dst;
-                }
-            }
-            Visual::Picture(image) => {
-                let [edges, insets] = node.image_box.as_deref().copied().unwrap_or_default();
-                let [left, top, right, bottom] = insets.map(|x| (x * scale).round());
-                let (cw, ch) = (w - left - right, h - top - bottom);
-                let draw = |surface: &mut Pixmap| {
-                    let natural = if node.surface_base.is_some() {
-                        node.surface_size.unwrap_or_else(|| image.intrinsic_size())
-                    } else {
-                        image.intrinsic_size()
-                    };
-                    let transform = node
-                        .fit
-                        .mapping(cw, ch, natural, scale, node.image_position);
-                    // Snap fitted image edges in logical space before raster scaling.
-                    // Preserve the constrained axis and subpixel strips that would collapse.
-                    let mut transform = transform;
-                    if node.surface_base.is_some() {
-                        let [iw, ih] = image.intrinsic_size();
-                        transform.sx *= natural[0] / iw;
-                        transform.sy *= natural[1] / ih;
-                    } else if matches!(node.fit, ImageFit::Contain | ImageFit::ScaleDown) {
-                        let snap =
-                            |origin: &mut f32, factor: &mut f32, pixels: f32, extent: f32| {
-                                let size = pixels * *factor;
-                                if size < extent - f32::EPSILON * extent {
-                                    let start = (*origin / scale).round() * scale;
-                                    let end = ((*origin + size) / scale).round() * scale;
-                                    if end > start {
-                                        *origin = start;
-                                        *factor = (end - start) / pixels;
-                                    }
-                                }
-                            };
-                        snap(&mut transform.tx, &mut transform.sx, natural[0], cw);
-                        snap(&mut transform.ty, &mut transform.sy, natural[1], ch);
-                    }
-                    match image.0.as_ref() {
-                        Source::Bitmap(p)
-                            if transform.is_identity()
-                                && node.surface_base.is_none()
-                                && node.image_background.is_none()
-                                && p.width() == surface.width()
-                                && p.height() == surface.height() =>
-                        {
-                            surface.data_mut().copy_from_slice(p.data());
-                        }
-                        Source::Bitmap(p)
-                            if node.surface_base.is_none()
-                                && transform.sx >= 1.
-                                && transform.sy >= 1.
-                                && (transform.sx > 1. || transform.sy > 1.) =>
-                        {
-                            primitives::images::enlarge_bitmap(p.as_ref(), transform, surface);
-                        }
-                        Source::Bitmap(p) => surface.draw_pixmap(
-                            0,
-                            0,
-                            p.as_ref(),
-                            &sk::PixmapPaint {
-                                quality: sk::FilterQuality::Bicubic,
-                                ..Default::default()
-                            },
-                            transform,
-                            None,
-                        ),
-                        #[cfg(feature = "svg")]
-                        Source::Vector(_, viewport, _) => {
-                            if node.fit == ImageFit::Stretch
-                                && let Some(viewport) = viewport
-                            {
-                                transform = viewport.mapping(natural, [cw, ch]);
-                            }
-                            if node.fit == ImageFit::Cover && node.surface_base.is_none() {
-                                let crop = |pos: &mut f32, k: &mut f32, n: f32, extent: f32| {
-                                    let span = *k * n / scale;
-                                    let start = *pos / scale;
-                                    let width = (start + span).round() - start.round();
-                                    if span > extent / scale && width > 0. {
-                                        // Map the crop origin through the rounded SVG viewport,
-                                        // then rasterize between the snapped destination edges.
-                                        *pos = start.round() * scale
-                                            + *pos * (1. - span.round() / span);
-                                        *k = width * scale / n;
-                                    }
-                                };
-                                crop(&mut transform.tx, &mut transform.sx, natural[0], cw);
-                                crop(&mut transform.ty, &mut transform.sy, natural[1], ch);
-                            }
-                            primitives::images::draw_svg(image, transform, surface)
-                        }
-                    }
-                };
-                let colors = node
-                    .border_colors
-                    .or(node.decoration.border.map(|ink| [ink; 4]));
-                let background = node
-                    .image_background
-                    .or(match node.surface_base.as_deref() {
-                        Some(Visual::Panel(ink, _)) => Some(*ink),
-                        _ => None,
-                    });
-                if let Some(ink) = background {
-                    let [r, g, b] = rgb(&ink);
-                    layer.fill(sk::Color::from_rgba8(r, g, b, alpha(ink)));
-                }
-                if cw > 0. && ch > 0. {
-                    if cw == w && ch == h && background.is_none() {
-                        draw(&mut layer);
-                    } else {
-                        let mut content =
-                            Pixmap::new(cw as u32, ch as u32).ok_or(Error::Surface)?;
-                        draw(&mut content);
-                        layer.draw_pixmap(
-                            left as i32,
-                            top as i32,
-                            content.as_ref(),
-                            &sk::PixmapPaint::default(),
-                            Transform::identity(),
-                            None,
-                        );
-                    }
-                }
-                if let Some(colors) = colors {
-                    let widths = edges.map(|v| v * scale);
-                    let [l, t, r, b] = widths;
-                    let rect =
-                        Rect::new(0, 0, width as i32, height as i32).ok_or(Error::Surface)?;
-                    let (start, end) = (
-                        (l.round() as u32).min(width),
-                        width.saturating_sub(r.round() as u32),
-                    );
-                    for (row, pixels) in layer
-                        .pixels_mut()
-                        .chunks_exact_mut(width as usize)
-                        .enumerate()
-                    {
-                        let y = row as f32 + 0.5;
-                        let left_end = if y < t || y >= h - b { width } else { start };
-                        for col in (0..left_end).chain(end.max(left_end)..width) {
-                            let ink = border_ink(
-                                colors,
-                                rect,
-                                widths,
-                                sk::Point::from_xy(col as f32 + 0.5, y),
-                                accent,
-                                false,
-                            );
-                            let [r, g, b] = rgb(&ink);
-                            let src = sk::ColorU8::from_rgba(r, g, b, alpha(ink)).premultiply();
-                            let dst = &mut pixels[col as usize];
-                            let over = |s: u8, d: u8| {
-                                s + ((u16::from(d) * u16::from(255 - src.alpha()) + 127) / 255)
-                                    as u8
-                            };
-                            *dst = sk::PremultipliedColorU8::from_rgba(
-                                over(src.red(), dst.red()),
-                                over(src.green(), dst.green()),
-                                over(src.blue(), dst.blue()),
-                                over(src.alpha(), dst.alpha()),
-                            )
-                            .unwrap();
-                        }
-                    }
-                }
-            }
-        }
-        Ok(layer)
-    }
 }
 impl Scene {
     /// Start discovery while the native host is opening. Empty windows stay lazy.
@@ -2078,48 +754,35 @@ impl Scene {
                 .values()
                 .any(|n| matches!(&n.visual, Visual::Text(s,..) if !s.is_empty()) || n.has_editor())
         {
+            // SkFontMgr stays on its owning UI thread. Overlapping window
+            // warmups share a seed, never mutable paragraph or glyph caches.
             std::thread_local! {
-                static ACTIVE:std::cell::RefCell<std::rc::Weak<std::cell::RefCell<Discovery>>>=const {std::cell::RefCell::new(std::rc::Weak::new())};
+                static ACTIVE:std::cell::RefCell<std::rc::Weak<skia_safe::FontMgr>>=const {std::cell::RefCell::new(std::rc::Weak::new())};
             }
             self.fonts.pending = Some(ACTIVE.with(|slot| {
                 if let Some(existing) = slot.borrow().upgrade() {
                     return existing;
                 }
-                let task = std::thread::Builder::new()
-                    .name("ruvis-fonts".into())
-                    .spawn(FontSystem::new)
-                    .ok();
-                let pool = Rc::new(std::cell::RefCell::new(Discovery { task, seed: None }));
+                let pool = Rc::new(super::text::system_manager());
                 *slot.borrow_mut() = Rc::downgrade(&pool);
                 pool
             }));
         }
     }
-    /// Byte limit for retired plain label rasters. Zero disables recycling.
-    /// Only the Windows software LCD path retains these rasters.
+    /// Byte limit for reusable Skia label runs. Zero disables recycling.
     pub fn set_label_reuse_budget(&mut self, bytes: usize) {
-        #[cfg(windows)]
-        {
-            self.fonts.lcd.budget = Some(bytes);
-            self.fonts.lcd.trim(bytes);
-        }
-        #[cfg(not(windows))]
-        let _ = bytes;
+        self.fonts.sk_runs.set_budget(bytes);
     }
-    /// Estimated retained label payload including keys, excluding allocator overhead.
+    /// Estimated run and key payload, excluding global Skia caches.
     pub fn recycled_label_bytes(&self) -> usize {
-        #[cfg(windows)]
-        return self.fonts.lcd.retained;
-        #[cfg(not(windows))]
-        0
+        self.fonts.sk_runs.bytes()
     }
     /// Discard derived scene rasters, text metrics and glyph caches on memory pressure.
     /// Registered fonts, live images and GPU device resources are unaffected.
     pub fn trim_window_caches(&mut self) {
         // Only derived data owned by this scene. Other windows may still
         // need shared image sources, font registrations and device objects.
-        self.software.discard();
-        #[cfg(all(windows, feature = "skia-renderer"))]
+
         {
             self.retained = Default::default();
             self.invalidate_layers();
@@ -2127,12 +790,11 @@ impl Scene {
         for n in self.nodes.values_mut() {
             n.clear_layer();
         }
+        self.gradients = Default::default();
         self.clear_text_entries();
     }
     pub(super) fn text_entries(&self) -> usize {
         let (layouts, glyphs) = self.text_cache_entries();
-        #[cfg(windows)]
-        let layouts = layouts + self.fonts.lcd.extra_entries();
         layouts + glyphs + self.fonts.metrics.len()
     }
     pub(super) fn trim_text_entries(&mut self, limit: usize) {
@@ -2147,24 +809,17 @@ impl Scene {
                 rows.wraps = WrapIndex::default();
             }
         }
-        #[cfg(all(windows, feature = "skia-glyphs"))]
-        self.fonts.sk_faces.clear();
-        self.fonts.cache = GlyphCache::new();
+        self.fonts.sk_runs.clear();
+        if let Some(fonts) = self.fonts.system.as_mut() {
+            fonts.context.collection().paragraph_cache_mut().reset();
+        }
         self.fonts.shapes = Default::default();
         self.fonts.metrics = Default::default();
         self.fonts.metric_order = Default::default();
-        #[cfg(windows)]
-        {
-            let budget = self.fonts.lcd.budget;
-            self.fonts.lcd = Default::default();
-            self.fonts.lcd.budget = budget;
-        }
     }
-    /// Count of cached short text layouts and glyph images.
+    /// Cached short layouts and glyph placements, excluding process-wide cache entries.
     pub fn text_cache_entries(&self) -> (usize, usize) {
-        let count = self.fonts.cache.image_cache.len();
-        #[cfg(windows)]
-        let count = count + self.fonts.lcd.len();
+        let count = self.fonts.sk_runs.glyphs();
         (self.fonts.shapes.len(), count)
     }
     #[cfg(windows)]
@@ -3027,7 +1682,6 @@ impl Scene {
                 if n.has_editor() {
                     n.clear_layer();
                 }
-                n.lcd_layer = None;
                 if let Some(draw) = n.draw {
                     self.damage.invalidate(draw.clip);
                 }
@@ -3164,10 +1818,9 @@ impl Scene {
                         bounds.edges().map(|v| v as f32),
                         radii.map(|v| v * self.scale),
                     );
-                    let [l, t, r, b] = clip.edges();
-                    [(l, t), (r, t), (l, b), (r, b)]
-                        .into_iter()
-                        .all(|(x, y)| distance(bounds, radii, x as f32, y as f32) <= 0.)
+                    let [l, t, r, b] = clip.edges().map(|v| v as f32);
+                    rounded_box(bounds.edges().map(|v| v as f32), radii)
+                        .contains(skia_safe::Rect::new(l, t, r, b))
                 });
                 for g in groups.iter_mut().rev() {
                     let merged = g.bounds.bounding_box(guest);
@@ -3404,7 +2057,7 @@ impl Scene {
     }
 
     #[cfg(all(windows, feature = "text-input"))]
-    fn can_defer_editor_lcd(&self, h: Handle) -> bool {
+    pub(super) fn can_defer_editor_lcd(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];
         if !n
             .editor
@@ -3430,2245 +2083,6 @@ impl Scene {
             id = self.layout.parent(k);
         }
         true
-    }
-
-    pub(super) fn prepare_layer(
-        &mut self,
-        cmd: Draw,
-        local: Rect,
-        transformed: bool,
-        _focused: Option<Handle>,
-        stats: &mut Stats,
-        _software: bool,
-    ) -> Result<u32, Error> {
-        #[cfg(windows)]
-        #[cfg(feature = "text-input")]
-        if self.nodes[&cmd.node.1].has_editor() {
-            let defer = _software && self.can_defer_editor_lcd(cmd.node);
-            let n = self.nodes.get_mut(&cmd.node.1).unwrap();
-            let e = n.editor.as_mut().unwrap();
-            if e.deferred_lcd != defer {
-                e.deferred_lcd = defer;
-                n.layer = None;
-            }
-        }
-        let native = if self.nodes[&cmd.node.1].native {
-            Some((
-                match self.nodes[&cmd.node.1].native_indicator {
-                    Some(indicator) => indicator.paint_role(),
-                    None => self.semantics(cmd.node).ok_or(Error::Invalid)?.1.clone(),
-                },
-                ControlState {
-                    hover: self.input.native_hover == Some(cmd.node),
-                    ..self.control_state(cmd.node)?
-                },
-            ))
-        } else {
-            None
-        };
-        let n = self.nodes.get_mut(&cmd.node.1).unwrap();
-        let [x, y, right, bottom] = local.edges();
-        let w = right.abs_diff(x);
-        let h = bottom.abs_diff(y);
-        // Rasterize enlarged labels and paths at their effective device density.
-        let density = if transformed
-            && !n.has_editor()
-            && matches!(n.visual, Visual::Text(..) | Visual::Vector(_))
-        {
-            let factor = n
-                .world
-                .sx
-                .hypot(n.world.ky)
-                .max(n.world.kx.hypot(n.world.sy))
-                .ceil()
-                .clamp(1., 4.) as u32;
-            if u64::from(w) * u64::from(h) <= 32_000_000 / u64::from(factor * factor) {
-                factor
-            } else {
-                1
-            }
-        } else {
-            1
-        };
-        if n.layer_density != density {
-            n.layer = None;
-            n.layer_density = density
-        }
-        let (w, h) = (w * density, h * density);
-        // A fractional translation can change outward-rounded dimensions
-        // by one pixel. Unwrapped text is independent of the clip extent.
-        let text = n.text_style == TextStyle::default()
-            && !n.has_editor()
-            && matches!(n.visual, Visual::Text(..));
-        if n.layer.as_ref().is_none_or(|p| {
-            if text {
-                p.width() < w || p.height() < h || p.width() - w > 2 || p.height() - h > 2
-            } else {
-                p.width() != w || p.height() != h
-            }
-        }) {
-            let pad = u32::from(text && (u64::from(w) + 1) * (u64::from(h) + 1) <= 32_000_000);
-            n.layer = if let Some((role, state)) = native {
-                if u64::from(w) * u64::from(h) > 32_000_000 {
-                    return Err(Error::Surface);
-                }
-                let mut layer = Pixmap::new(w, h).ok_or(Error::Surface)?;
-                forms::draw(
-                    &mut layer,
-                    ([x as f32, y as f32], n.native_edges(self.scale)),
-                    &role,
-                    state,
-                    n.progress.as_deref(),
-                    self.scale,
-                    self.appearance == Appearance::Dark,
-                );
-                Some(layer)
-            } else {
-                Some(self.fonts.raster(
-                    n,
-                    w + pad,
-                    h + pad,
-                    self.scale * density as f32,
-                    self.accent,
-                )?)
-            };
-            #[cfg(feature = "text-input")]
-            if n.has_editor() {
-                let border = self.layout.layout(cmd.node.1).unwrap().border;
-                self.fonts.field(
-                    n,
-                    self.scale,
-                    _focused == Some(cmd.node),
-                    self.accent,
-                    border,
-                    None,
-                );
-                if n.editor.as_ref().unwrap().resize != ResizeMode::None {
-                    let web = n.editor.as_ref().unwrap().web_rows.is_some();
-                    resize::paint_grip(n.layer.as_mut().unwrap(), self.scale, border, web);
-                }
-            }
-            if self.fonts.cache.image_cache.len() > 1024
-                || matches!(n.visual,Visual::Text(_,size,_,_) if size*self.scale>128.)
-            {
-                #[cfg(all(windows, feature = "skia-glyphs"))]
-                self.fonts.sk_faces.clear();
-                self.fonts.cache = GlyphCache::new();
-            }
-            stats.rasterized += 1;
-        }
-        Ok(density)
-    }
-    pub(super) fn paint(
-        &mut self,
-        commands: &[Draw],
-        area: Rect,
-        stats: &mut Stats,
-        resources: &mut backend::Software,
-    ) -> Result<(), Error> {
-        self.paint_span(commands, area, stats, resources, None)
-    }
-    pub(super) fn paint_span(
-        &mut self,
-        commands: &[Draw],
-        area: Rect,
-        stats: &mut Stats,
-        resources: &mut backend::Software,
-        pass: Option<(usize, u32, u8)>,
-    ) -> Result<(), Error> {
-        let focused = self.focused();
-        let inline_skia = self.inline_skia();
-        let (first, background, depth) = pass.unwrap_or((0, 0xffffff, 0));
-        // The filter rasterizes its descendants together, even without a
-        // compositing hint. Only share its phase on the same translation.
-        // The surface's own edges still depend on its transform source.
-        let moving_filter = pass.and_then(|_| {
-            let owner = commands[first].node;
-            let matrix = self.nodes[&owner.1].world;
-            (cfg!(windows)
-                && matrix.is_translate()
-                && self
-                    .effects
-                    .get(&owner)
-                    .is_some_and(|s| !s.filters.is_empty())
-                && self.motions.independent_translation(owner))
-            .then_some(matrix)
-        });
-        let mut skip = first;
-
-        let stride = self.width as usize;
-        // GPU tiles include a guard texel on either side and are rounded
-        // up in blocks of 32. Wide surfaces split horizontally.
-        let width = if self.width > 1280 {
-            self.width.div_ceil(2)
-        } else {
-            self.width
-        };
-        let arc_tile = [
-            ((width + 2).div_ceil(32) * 32).min(self.width.div_ceil(64) * 64) as f32,
-            ((self.height.div_ceil(4) + 2).div_ceil(32) * 32).clamp(256, 512) as f32,
-        ];
-        let tile = (self.height.div_ceil(128) * 32).clamp(256, 512) as i32;
-        let [left, top, right, bottom] = area.edges();
-        let base = match self.nodes[&self.root].visual {
-            Visual::Panel(ink, 0.)
-                if pass.is_none()
-                    && alpha(ink) == 255
-                    && self.nodes[&self.root].gradient.is_none()
-                    && self.nodes[&self.root].border_colors.is_none()
-                    && self.nodes[&self.root].opacity == 1.
-                    && self.nodes[&self.root].radial_mask.is_none()
-                    && !self.nodes[&self.root].transformed
-                    && self.nodes[&self.root].decoration == Decoration::default()
-                    && !self.nodes[&self.root].has_editor()
-                    && self.nodes[&self.root]
-                        .draw
-                        .is_some_and(|d| d.clip.intersection(area) == Some(area)) =>
-            {
-                Some(solid(ink, self.accent))
-            }
-            _ => None,
-        };
-        for y in top..bottom {
-            let row = y as usize * stride;
-            self.pixels[row + left as usize..row + right as usize].fill(base.unwrap_or(background));
-        }
-        let mut ancestors = Vec::new();
-        let mut groups: Vec<Group> = Vec::new();
-        let mut bytes = 0;
-        // A uniform clear needs only one saved scanline, replayed on every row.
-        let snapshot = |rect: Rect,
-                        uniform: bool,
-                        pixels: &[u32],
-                        resources: &mut backend::Software,
-                        stats: &mut Stats,
-                        bytes: &mut usize|
-         -> Result<Vec<u32>, Error> {
-            let [l, t, r, b] = rect.edges();
-            let b = if uniform { t + 1 } else { b };
-            let count = (r - l) as usize * (b - t) as usize;
-            *bytes += count * 4;
-            if *bytes > 128_000_000 {
-                return Err(Error::Surface);
-            }
-            stats.composition_bytes = stats.composition_bytes.max(*bytes);
-            let mut back = resources.snapshot(count, stats);
-            for j in t..b {
-                let row = j as usize * stride;
-                back.extend_from_slice(&pixels[row + l as usize..row + r as usize]);
-            }
-            Ok(back)
-        };
-        let mut pending: Option<(Rect, GroupMask, usize)> = None;
-        let mut inset: Option<(Handle, Rect)> = None;
-        // Only propagate the clear through commands proven to leave it intact.
-        // Inset shadows and closing groups can draw before the next command.
-        let mut clear = true;
-        for index in first..=commands.len() {
-            if index < skip {
-                continue;
-            }
-            let mut pristine = std::mem::take(&mut clear) && inset.is_none();
-            // Finish the previous background before opening its child clip or
-            // restoring an enclosing opacity group.
-            if let Some((h, rect)) = inset.take() {
-                for i in (0..self.nodes[&h.1].inset_shadows.len()).rev() {
-                    let shadow = self.nodes[&h.1].inset_shadows[i];
-                    self.paint_inset_shadow(h, rect, shadow)?;
-                }
-            }
-            while groups
-                .last()
-                .is_some_and(|g| g.end <= index || index == commands.len())
-            {
-                let g = groups.pop().unwrap();
-                pristine &= g.bars.is_none() && g.outline.is_none();
-                if let Some(h) = g.bars {
-                    self.paint_bars(h, area)
-                }
-                if let Some(h) = g.outline {
-                    self.paint_indicator(h, area);
-                    if let Some((stroke, color, radii)) = self.inset_outline(h) {
-                        let n = &self.nodes[&h.1];
-                        let local = n.local.unwrap();
-                        if let Some(clip) = n.draw.and_then(|d| d.clip.intersection(area)) {
-                            let [l, t, r, b] = clip.edges();
-                            for y in t..b {
-                                for x in l..r {
-                                    if n.transformed && !self.inside_clip(h, x, y) {
-                                        continue;
-                                    }
-                                    let p = self.unmap_pixel(h, x, y);
-                                    let d = distance(local, radii, p.x, p.y);
-                                    let edge = coverage::band(d, d + stroke);
-                                    if edge > 0. {
-                                        blend(
-                                            &mut self.pixels[y as usize * stride + x as usize],
-                                            color,
-                                            self.accent,
-                                            edge,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    } else if self.draws_focus_ring(h) && !self.native_focus(h) {
-                        self.paint_focus(area)
-                    }
-                    if let Some(outline) = self.outer_outline(h, area) {
-                        let [l, t, r, b] = outline.clip.edges();
-                        let [l0, t0, r0, b0] = outline.edges;
-                        let w = outline.width;
-                        let pattern = self.nodes[&h.1].outline_pattern;
-                        let dashed = if pattern != OutlinePattern::Solid {
-                            Some(outline.stroke_mask(pattern, self.nodes[&h.1].inverse)?)
-                        } else {
-                            None
-                        };
-                        let stroke_ring = (outline.radii != [outline.radii[0]; 4]
-                            && dashed.is_none()
-                            && !self.nodes[&h.1].transformed)
-                            .then(|| coverage::corner::Ring::new(outline.edges, outline.radii, w));
-                        let inner = [l0 + w, t0 + w, r0 - w, b0 - w];
-                        let inverse = self.nodes[&h.1].inverse;
-                        let radii = outline.radii.map(|v| (v - outline.width).max(0.));
-                        for y in t..b {
-                            for x in l..r {
-                                let mut p = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
-                                inverse.map_point(&mut p);
-                                let px = p.x;
-                                let radius = outline.radii[0];
-                                let edge = if let Some(img) = &dashed {
-                                    img.pixel((x - l) as u32, (y - t) as u32).unwrap().alpha()
-                                        as f32
-                                        / 255.
-                                } else if let Some(a) =
-                                    stroke_ring.as_ref().and_then(|ring| ring.sample(px, p.y))
-                                {
-                                    a
-                                } else if outline.radii == [radius; 4]
-                                    && radius >= w + 0.5
-                                    && w >= 1.
-                                {
-                                    coverage::round_stroke(outline.edges, radius, w, px, p.y)
-                                } else {
-                                    let outer =
-                                        distance_edges(outline.edges, outline.radii, px, p.y);
-                                    let inside = distance_edges(inner, radii, px, p.y);
-                                    coverage::band(outer, inside)
-                                };
-                                if edge > 0. {
-                                    blend(
-                                        &mut self.pixels[y as usize * stride + x as usize],
-                                        outline.ink,
-                                        self.accent,
-                                        edge,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some((rect, back, opacity)) = g.backdrop {
-                    let [l, t, r, b] = rect.edges();
-                    bytes -= back.len() * 4;
-                    // No command in this group changed the clear. Its saved
-                    // background and foreground are therefore identical.
-                    if pristine {
-                        resources.recycle(back);
-                        continue;
-                    }
-                    let alpha = (opacity * 255.).round() as u32;
-                    for (j, background) in (t..b).zip(back.chunks_exact((r - l) as usize).cycle()) {
-                        let row = j as usize * stride;
-                        let foreground = &mut self.pixels[row + l as usize..row + r as usize];
-                        if let Some(mask) = &g.mask {
-                            if opacity == 1. && mask.covers_span(l, r, j) {
-                                continue;
-                            }
-                            for (i, (dst, &old)) in
-                                foreground.iter_mut().zip(background).enumerate()
-                            {
-                                // Mask coverage cannot change an unchanged RGB pixel.
-                                if *dst == old {
-                                    continue;
-                                }
-                                let mut p =
-                                    sk::Point::from_xy(l as f32 + i as f32 + 0.5, j as f32 + 0.5);
-                                mask.inverse.map_point(&mut p);
-                                let edge = coverage::edge(distance_edges(
-                                    mask.edges, mask.radii, p.x, p.y,
-                                ));
-                                // Replaced content clips to its own rounded box before
-                                // the mask layer clips the flattened group.
-                                let content = if g.picture_clip { edge } else { 1. };
-                                let coverage = content
-                                    * edge
-                                    * mask.radial.map_or(1., |m| m.coverage(mask.edges, p.x, p.y));
-                                let color = *dst;
-                                *dst = old;
-                                blend(dst, Ink::Rgb(color), self.accent, opacity * coverage);
-                            }
-                        } else {
-                            composite(foreground, background, alpha);
-                        }
-                    }
-                    resources.recycle(back);
-                }
-            }
-            let Some(&cmd) = commands.get(index) else {
-                break;
-            };
-            // Start the child group only after the parent's own paint.
-            if let Some((rect, mask, end)) = pending.take() {
-                if end == index + 1
-                    && !self.effects.contains_key(&cmd.node)
-                    && !self.has_fields(cmd.node)
-                    && let Some((ink, radii)) = self.clipped_fill(cmd.node)
-                {
-                    let parent = &self.nodes[&commands[index - 1].node.1];
-                    if radii == [0.; 4]
-                        && alpha(ink) == 255
-                        && parent.clear_disk_surface()
-                        && let Some(env) = parent.disk_envelope()
-                        && let Some(clip) = parent
-                            .shadow_clip
-                            .and_then(|c| c.intersection(env))
-                            .and_then(|c| c.intersection(area))
-                        && let Some(local) = parent.local
-                        && mask.edges == parent.paint_edges()
-                        && mask.radii == [(mask.edges[2] - mask.edges[0]) * 0.5; 4]
-                        && cmd.clip == local
-                        && self.nodes[&cmd.node.1].shift_phase() == 0.
-                    {
-                        // Fragment centres use the half-open raster domain, including
-                        // the minimum edge. Axis tangencies belong to straight spans.
-                        let [l, t, r, b] = local.edges();
-                        let [x0, y0, x1, y1] = clip.edges();
-                        let radius = (r - l) as f32 * 0.5;
-                        let mut shade = |u: i32, v: i32| {
-                            let dx = (u - l) as f32 + 0.5 - radius;
-                            let dy = (v - t) as f32 + 0.5 - radius;
-                            if dx == 0. || dy == 0. {
-                                return;
-                            }
-                            let coverage = conic_clip([u as f32, v as f32], [dx, dy], radius, 1.);
-                            if coverage > 0. {
-                                blend(
-                                    &mut self.pixels[v as usize * stride + u as usize],
-                                    ink,
-                                    self.accent,
-                                    coverage,
-                                );
-                            }
-                        };
-                        if x0 < l {
-                            for y in t.max(y0)..b.min(y1) {
-                                shade(l - 1, y)
-                            }
-                        }
-                        if y0 < t {
-                            for x in l.max(x0)..r.min(x1) {
-                                shade(x, t - 1)
-                            }
-                        }
-                    }
-                    if let Some(region) = cmd.clip.intersection(rect) {
-                        let [l, t, r, b] = region.edges();
-                        let bounds = self.nodes[&cmd.node.1].paint_edges();
-                        let color = premultiplied(ink, self.accent, 1.);
-                        for y in t..b {
-                            for x in l..r {
-                                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                                let clip =
-                                    coverage::edge(distance_edges(mask.edges, mask.radii, px, py));
-                                let fill = coverage::edge(distance_edges(bounds, radii, px, py));
-                                blend_single(
-                                    &mut self.pixels[y as usize * stride + x as usize],
-                                    color,
-                                    coverage::clip_mask(clip) * fill,
-                                );
-                            }
-                        }
-                        stats.painted += 1;
-                    }
-                    continue;
-                }
-                let back = snapshot(rect, pristine, &self.pixels, resources, stats, &mut bytes)?;
-                groups.push(Group {
-                    mask: Some(mask),
-                    picture_clip: false,
-                    bars: None,
-                    end,
-                    outline: None,
-                    backdrop: Some((rect, back, 1.)),
-                });
-            }
-            if !(index == first && pass.is_some())
-                && let Some(style) = self
-                    .effects
-                    .get(&cmd.node)
-                    .cloned()
-                    .or_else(|| self.has_fields(cmd.node).then(Arc::default))
-            {
-                skip = self.nodes[&cmd.node.1]
-                    .end
-                    .min(commands.len())
-                    .max(index + 1);
-                self.paint_effects(
-                    &commands[..skip],
-                    area,
-                    stats,
-                    resources,
-                    (index, depth),
-                    &style,
-                )?;
-                continue;
-            }
-            let node = &self.nodes[&cmd.node.1];
-            if !node.inset_shadows.is_empty()
-                && let Some(rect) = cmd.clip.intersection(area)
-            {
-                inset = Some((cmd.node, rect));
-            }
-            if node.clip_children
-                && node.end > index + 1
-                && let Some(rect) = cmd.clip.intersection(area)
-                && let Some(mask) = self.child_mask(cmd.node)
-            {
-                pending = Some((rect, mask, node.end));
-            }
-            let local = node.local.unwrap();
-            let transformed = node.transformed;
-            let translated_content = index > first && moving_filter == Some(node.world);
-            let focus = node.indicator.is_some()
-                || node.inset_outline.is_some()
-                || node.outer_outline.is_some()
-                || self.draws_focus_ring(cmd.node);
-            let bars = self
-                .scrollbars(cmd.node)
-                .iter()
-                .any(Option::is_some)
-                .then_some(cmd.node);
-            let mask = (node.clip_radius > 0. || node.radial_mask.is_some()).then_some(GroupMask {
-                inverse: node.inverse,
-                edges: node.paint_edges(),
-                radii: [node.clip_radius * self.scale; 4],
-                radial: node
-                    .radial_mask
-                    .map(|m| m.resolve(node.paint_edges(), self.scale)),
-            });
-            // A leaf has no children to flatten. Blend its cached fill directly.
-            let direct = node.inset_shadows.is_empty()
-                && node.end == index + 1
-                && !focus
-                && bars.is_none()
-                && mask.is_none();
-            let single = direct
-                && node.opacity < 1.
-                && single_panel(node, self.layout.layout(cmd.node.1).unwrap().border);
-            let accent = self.accent;
-            let fill = |resources: &mut backend::Software,
-                        stats: &mut Stats,
-                        target: &mut [u32],
-                        opacity: f32| {
-                let cached = if !inline_skia
-                    && matches!(node.visual, Visual::Panel(_, 0.))
-                    && !transformed
-                    && !node.has_editor()
-                    && node.border_colors.is_none()
-                    && node.shadows().is_empty()
-                    && node.decoration == Decoration::default()
-                    && node.background_image.is_none()
-                    && node.shift_phase() == 0.
-                    && let Some(GradientFill::Linear(g)) = node.gradient
-                    && alpha(g.from) == 255
-                    && alpha(g.to) == 255
-                    && let Some(clip) = cmd.clip.intersection(area)
-                    && local.intersection(clip) == Some(clip)
-                {
-                    let [x, y, r, b] = local.edges();
-                    let w = r.abs_diff(x) as usize;
-                    let h = b.abs_diff(y) as usize;
-
-                    resources
-                        .layer(
-                            backend::Key(g, accent, w, h, [x & 7, y.rem_euclid(tile - 2), tile]),
-                            stats,
-                            || {
-                                let mut pixels = Vec::with_capacity(w * h);
-                                for j in y..b {
-                                    for i in x..r {
-                                        pixels.push(solid(
-                                            g.sample(
-                                                local,
-                                                i as f32 + 0.5,
-                                                j as f32 + 0.5,
-                                                accent,
-                                                gradient_threshold(i, j, tile),
-                                            ),
-                                            accent,
-                                        ));
-                                    }
-                                }
-                                pixels.into_boxed_slice()
-                            },
-                        )
-                        .map(|pixels| (pixels, clip, x, y, w))
-                } else {
-                    None
-                };
-                if let Some((pixels, clip, x, y, w)) = cached {
-                    let [l, t, r, b] = clip.edges();
-                    let a = (opacity * 255.).round() as u32;
-                    {
-                        for j in t..b {
-                            let offset = j.abs_diff(y) as usize * w + l.abs_diff(x) as usize;
-                            let row = j as usize * stride;
-                            let dst = &mut target[row + l as usize..row + r as usize];
-                            let src = &pixels[offset..offset + dst.len()];
-                            if a == 255 {
-                                dst.copy_from_slice(src);
-                            } else {
-                                for (d, &c) in dst.iter_mut().zip(src) {
-                                    *d = over(c, *d, a);
-                                }
-                            }
-                        }
-                        return true;
-                    }
-                }
-                false
-            };
-            if direct && fill(resources, stats, &mut self.pixels, node.opacity) {
-                stats.painted += 1;
-                continue;
-            }
-            if focus || bars.is_some() || (node.opacity < 1. && !single) || mask.is_some() {
-                let region = self.paint_region(commands, index);
-                let backdrop = if (node.opacity < 1. || mask.is_some())
-                    && let Some(rect) = region.intersection(area)
-                {
-                    let back =
-                        snapshot(rect, pristine, &self.pixels, resources, stats, &mut bytes)?;
-                    Some((rect, back, node.opacity))
-                } else {
-                    None
-                };
-                let end = if focus
-                    && bars.is_none()
-                    && mask.is_none()
-                    && backdrop.is_none()
-                    && node.indicator.is_none()
-                    && node.inset_outline.is_none()
-                {
-                    self.table_outline_end(
-                        cmd.node.1,
-                        groups.last().map_or(commands.len(), |g| g.end),
-                        commands,
-                        index,
-                    )
-                } else {
-                    node.end
-                };
-                groups.push(Group {
-                    mask,
-                    picture_clip: matches!(node.visual, Visual::Picture(_))
-                        && node.radial_mask.is_some()
-                        && node.clip_radius > 0.,
-                    bars,
-                    end,
-                    outline: focus.then_some(cmd.node),
-                    backdrop,
-                });
-            }
-            if !direct && fill(resources, stats, &mut self.pixels, 1.) {
-                stats.painted += 1;
-                continue;
-            }
-            ancestors.clear();
-            if transformed {
-                let mut parent = self.layout.parent(cmd.node.1);
-                while let Some(id) = parent {
-                    let a = &self.nodes[&id];
-                    if !a.transformed {
-                        break;
-                    }
-                    // A fully overflowing ancestor imposes no rectangular clip.
-                    // Its own box may be empty. Still visit outer clip owners.
-                    if a.visible_axes == [true; 2] && !a.clip_children && a.clip_radius == 0. {
-                        parent = self.layout.parent(id);
-                        continue;
-                    }
-                    // A constrained ancestor without a box has empty coverage.
-                    let Some(local) = a.local else {
-                        ancestors.push((a.inverse, [0.; 4]));
-                        break;
-                    };
-                    let mut edges = local.edges().map(|x| x as f32);
-                    if a.clip_radius == 0. {
-                        for axis in 0..2 {
-                            if a.visible_axes[axis] {
-                                edges[axis] = f32::NEG_INFINITY;
-                                edges[axis + 2] = f32::INFINITY;
-                            }
-                        }
-                    }
-                    ancestors.push((a.inverse, edges));
-                    parent = self.layout.parent(id)
-                }
-            }
-            let inverse = node.inverse;
-            let rotated = inverse.kx.abs() > 0.0001 || inverse.ky.abs() > 0.0001;
-            let footprint = if rotated {
-                [
-                    inverse.sx.hypot(inverse.kx).max(0.001),
-                    inverse.ky.hypot(inverse.sy).max(0.001),
-                ]
-            } else {
-                [1., 1.]
-            };
-            let [ll, tt, rr, bb] = local.edges().map(|x| x as f32);
-            let phase = node.shift_phase();
-            // A rotated or translated solid panel can partially cover a pixel even when
-            // its center falls outside. Ancestor clips still apply.
-            let aa_rect = (rotated || coverage::Quad::fractional_translation(inverse))
-                && matches!(node.visual, Visual::Panel(_, 0.))
-                && node.decoration == Decoration::default()
-                && node.border_colors.is_none()
-                && !node.has_editor()
-                && node.gradient.is_none();
-            let rotated_mask = rotated && self.rotated_mask_size(cmd.node).is_some();
-            let fringe = if aa_rect {
-                coverage::Quad::new(node.world, [ll + phase, tt, rr + phase, bb], footprint)
-            } else {
-                None
-            };
-            let contour = node
-                .continuous_panel()
-                .then(|| node.panel_edges(self.scale));
-            // A text box paints its decoration through the same panel path.
-            // The pixel center may lie outside even when its border covers
-            // part of the pixel. The ancestor clip still applies below.
-            let fractional_panel = coverage::Quad::fractional_translation(inverse)
-                && (matches!(node.visual, Visual::Panel(..)) || node.text_border());
-            // A translation reuses local texels. Keep scaled contours at device resolution.
-            let animated_panel = transformed
-                && self.motions.geometry(cmd.node).is_some()
-                && node.rounded_fill()
-                && node.world.sx == 1.
-                && node.world.sy == 1.
-                && node.world.kx == 0.
-                && node.world.ky == 0.;
-            let sample = |x: i32, y: i32, shadow: bool| {
-                let world = sk::Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
-                if !transformed {
-                    return Some(sk::Point::from_xy(world.x - phase, world.y));
-                }
-                let mut p = world;
-                inverse.map_point(&mut p);
-                p.x -= phase;
-                if !shadow
-                    && !aa_rect
-                    && contour.is_none()
-                    && !rotated_mask
-                    && !animated_panel
-                    && !fractional_panel
-                    && (!(ll..rr).contains(&p.x) || !(tt..bb).contains(&p.y))
-                {
-                    return None;
-                }
-                for &(matrix, [l, t, r, b]) in &ancestors {
-                    let mut q = world;
-                    matrix.map_point(&mut q);
-                    if !(l..r).contains(&q.x) || !(t..b).contains(&q.y) {
-                        return None;
-                    }
-                }
-                Some(p)
-            };
-            if let Some(region) = node.shadow_clip.and_then(|r| r.intersection(area)) {
-                for sh in node.shadows().iter().rev() {
-                    let radii = node.decoration.radii.map(|v| v * self.scale);
-                    let blur = sh.blur * self.scale;
-                    #[cfg(feature = "skia-cpu")]
-                    if inline_skia
-                        && !transformed
-                        && phase == 0.
-                        && sh.spread == 0.
-                        && blur > 0.
-                        && let Visual::Panel(ink, _) = node.visual
-                        && alpha(ink) == 255
-                        && radii.iter().all(|r| *r == radii[0])
-                        && skia_cpu::shadow(
-                            &mut self.pixels,
-                            stride,
-                            region,
-                            local,
-                            radii[0],
-                            *sh,
-                            self.scale,
-                            accent,
-                        )
-                    {
-                        stats.skia_shadows += 1;
-                        continue;
-                    }
-                    let profile = ShadowProfile::new(local, radii, blur);
-                    // For a circular blur the radial lookup begins at a texel
-                    // center. The mean recession of a circular boundary under
-                    // a tangential Gaussian is sigma squared over twice the
-                    // radius. At large radii the profile becomes a flat edge.
-                    let radius = (rr - ll) * 0.5;
-                    let sigma = blur * 0.5;
-                    let disk_offset = if sigma > 0.
-                        && sigma < radius
-                        && rr - ll == bb - tt
-                        && radii.iter().all(|r| *r >= radius)
-                        && sh.spread == 0.
-                    {
-                        0.5 + if sigma * 10. <= radius {
-                            0.
-                        } else {
-                            sigma * sigma / (2. * radius)
-                        }
-                    } else {
-                        0.
-                    };
-                    // Small asymmetric masks use discrete filtering. Beyond the
-                    // 64-device-pixel mask tile, retain the analytic profile.
-                    let mask = if radii != [radii[0]; 4]
-                        && sh.spread == 0.
-                        && !transformed
-                        && (rr - ll).max(bb - tt) <= 64.
-                    {
-                        MaskKernel::new(blur * 0.5)
-                    } else {
-                        None
-                    };
-                    let rect = (radii == [0.; 4] && blur > 0.)
-                        .then(|| RectShadow::new([ll, tt, rr, bb], blur, sh.spread * self.scale));
-                    let shadow_color = premultiplied(sh.color, self.accent, 1.);
-                    let [l, t, r, b] = region.edges();
-                    let radius = radii[0];
-                    let axes = (profile.is_none()
-                        && !transformed
-                        && sh.spread == 0.
-                        && sigma > 4.
-                        && radii == [radius; 4]
-                        && radius > 0.
-                        && radius <= sigma
-                        && 2. * radius < (rr - ll).min(bb - tt))
-                    .then(|| {
-                        let axis = |lo: f32, hi: f32, pos: f32| {
-                            ShadowAxis::new(lo - pos, hi - pos, radius, blur)
-                        };
-                        let xs: Vec<_> = (l..r)
-                            .map(|x| axis(ll, rr, x as f32 + 0.5 - phase - sh.x * self.scale))
-                            .collect();
-                        let ys: Vec<_> = (t..b)
-                            .map(|y| axis(tt, bb, y as f32 + 0.5 - sh.y * self.scale))
-                            .collect();
-                        (xs, ys)
-                    });
-                    for y in t..b {
-                        for x in l..r {
-                            let Some(p) = sample(x, y, true) else {
-                                continue;
-                            };
-                            let (px, py) = (p.x, p.y);
-                            // Keep the shadow behind partial coverage of an opaque
-                            // rounded or translated silhouette, including the inner AA half.
-                            let inset = if (fractional_panel || radii != [0.; 4])
-                                && (matches!(node.visual,Visual::Panel(ink,_) if alpha(ink)==255)
-                                    || node.text_background.is_some_and(|ink| alpha(ink) == 255))
-                                && node.gradient.is_none()
-                            {
-                                -0.5
-                            } else {
-                                0.
-                            };
-                            let edge_distance = distance(local, radii, px, py);
-                            // A translucent face exposes the inner edge of an outer
-                            // shadow. Use complementary coverage for the rounded cutout.
-                            let translucent = match node.visual {
-                                Visual::Empty => true,
-                                Visual::Panel(ink, _) => alpha(ink) < 255,
-                                _ => false,
-                            };
-                            let cutout = if translucent && radii != [0.; 4] {
-                                coverage::edge(-edge_distance)
-                            } else if edge_distance < inset {
-                                0.
-                            } else {
-                                1.
-                            };
-                            if cutout == 0. {
-                                continue;
-                            }
-                            if let Some(mask) = &rect {
-                                let coverage =
-                                    mask.coverage(px - sh.x * self.scale, py - sh.y * self.scale);
-                                // A filtered mask modulates the destination by the
-                                // inverse alpha before conversion to UNORM8.
-                                let inv = (255. - shadow_color[3] as f32 * coverage).round() as u32;
-                                blend_premul(
-                                    &mut self.pixels[y as usize * stride + x as usize],
-                                    shadow_color,
-                                    coverage,
-                                    inv,
-                                );
-                                continue;
-                            }
-                            if let Some((xs, ys)) = &axes {
-                                let coverage = xs[(x - l) as usize].coverage(&ys[(y - t) as usize]);
-                                blend(
-                                    &mut self.pixels[y as usize * stride + x as usize],
-                                    sh.color,
-                                    self.accent,
-                                    coverage * cutout,
-                                );
-                                continue;
-                            }
-                            let spread = sh.spread * self.scale;
-                            let [a, b, c, e] = local.edges().map(|v| v as f32);
-                            if a - spread >= c + spread || b - spread >= e + spread {
-                                continue;
-                            }
-                            let d = distance_edges(
-                                [a - spread, b - spread, c + spread, e + spread],
-                                radii.map(|v| if v == 0. { 0. } else { (v + spread).max(0.) }),
-                                px - sh.x * self.scale,
-                                py - sh.y * self.scale,
-                            );
-                            let a = if let Some(kernel) = &mask {
-                                if d > kernel.0.len() as f32 {
-                                    continue;
-                                }
-                                kernel.sample(
-                                    [a, b, c, e],
-                                    normalize_corners([a, b, c, e], radii),
-                                    px - sh.x * self.scale,
-                                    py - sh.y * self.scale,
-                                )
-                            } else {
-                                profile.as_ref().map_or_else(
-                                    || shadow_coverage(d + disk_offset, blur),
-                                    |profile| {
-                                        if radii[0] <= blur * 0.5 && spread == 0. {
-                                            let x = px - sh.x * self.scale;
-                                            let y = py - sh.y * self.scale;
-                                            profile.corner(
-                                                (a - x).max(x - c),
-                                                (b - y).max(y - e),
-                                                radii[0],
-                                            )
-                                        } else {
-                                            profile.coverage(d)
-                                        }
-                                    },
-                                )
-                            };
-                            blend(
-                                &mut self.pixels[y as usize * stride + x as usize],
-                                sh.color,
-                                self.accent,
-                                a * cutout,
-                            );
-                        }
-                    }
-                }
-            }
-            let paint_clip = node
-                .arc_bounds()
-                .and_then(|bounds| bounds.intersection(node.shadow_clip?))
-                .map_or(cmd.clip, |r| cmd.clip.bounding_box(r));
-            let pristine = pristine && node.shadows().is_empty();
-            let mut strips = Vec::new();
-            let panel_clip = paint_clip
-                .intersection(area)
-                .and_then(|clip| self.table_background_clip(cmd.node.1, clip, &mut strips));
-            if !strips.is_empty()
-                && let Visual::Panel(ink, _) = node.visual
-            {
-                let src = premultiplied(ink, accent, 1.);
-                for rect in strips {
-                    let [x, y, r, b] = rect.edges();
-                    for line in y..b {
-                        let offset = line as usize * stride;
-                        for dst in &mut self.pixels[offset + x as usize..offset + r as usize] {
-                            blend_single(dst, src, 1.);
-                        }
-                    }
-                }
-            }
-            let Some(clip) = panel_clip else {
-                // An off-damage command with no shadows left the clear untouched.
-                clear = pristine;
-                continue;
-            };
-            let n = node;
-            if !n.native && matches!(n.visual, Visual::Empty) && !n.has_editor() {
-                clear = pristine;
-                continue;
-            }
-            #[cfg(feature = "skia-cpu")]
-            if inline_skia
-                && let Visual::Panel(ink, radius) = n.visual
-                && !transformed
-                && !n.native
-                && !n.has_editor()
-                && !single
-                && n.decoration == Decoration::default()
-                && n.background_image.is_none()
-                && n.border_colors.is_none()
-                && n.shift_phase() == 0.
-                && n.opacity == 1.
-                && self.layout.layout(cmd.node.1).unwrap().border == taffy::Rect::zero()
-                && skia_cpu::panel(
-                    &mut self.pixels,
-                    stride,
-                    clip,
-                    local,
-                    ink,
-                    radius * self.scale,
-                    n.gradient,
-                    self.accent,
-                )
-            {
-                stats.skia_draws[0] += 1;
-                stats.painted += 1;
-                clear = false;
-                continue;
-            }
-            let text_border = n.text_border();
-            let panel = match n.visual {
-                Visual::Panel(ink, radius) => Some((ink, radius)),
-                _ if text_border => Some((n.text_background.unwrap_or(Ink::Rgba(0)), 0.)),
-                _ => None,
-            };
-            if let Some((ink, radius)) = panel
-                && !n.native
-                && (radius > 0.
-                    || text_border
-                    || n.background_image.is_some()
-                    || single
-                    || n.has_editor()
-                    || n.border_colors.is_some()
-                    || n.decoration != Decoration::default()
-                    || alpha(ink) != 255
-                    || transformed
-                    || n.gradient.is_some())
-            {
-                let [l, t, r, b] = if text_border {
-                    clip.intersection(cmd.bounds).map_or([0; 4], |v| v.edges())
-                } else {
-                    clip.edges()
-                };
-                let radii = if n.decoration.radii == [0.; 4] {
-                    [radius * self.scale; 4]
-                } else {
-                    n.decoration.radii.map(|v| v * self.scale)
-                };
-                let radii = normalize_corners(local.edges().map(|v| v as f32), radii);
-                if rotated_mask {
-                    let mask = coverage::rotated::Mask::new(
-                        n.world,
-                        [ll + phase, tt, rr + phase, bb],
-                        radii,
-                    );
-                    let src = premultiplied(ink, accent, 1.);
-                    for y in t..b {
-                        for x in l..r {
-                            let Some(p) = sample(x, y, false) else {
-                                continue;
-                            };
-                            let d = (p.x - ll).min(rr - p.x).min(p.y - tt).min(bb - p.y);
-                            if d > -0.5 {
-                                // Integrate only the boundary band. The circular distance
-                                // leaves room for both chord error and device snapping.
-                                let amount = match distance(local, radii, p.x, p.y) {
-                                    v if v < -2. => 1.,
-                                    v if v > 2. => continue,
-                                    _ => (0.5 + d).min(1.) * mask.area(x as f32, y as f32),
-                                };
-                                blend_single(
-                                    &mut self.pixels[y as usize * stride + x as usize],
-                                    src,
-                                    amount,
-                                );
-                            }
-                        }
-                    }
-                    stats.painted += 1;
-                    continue;
-                }
-                let widths = widths(self.layout.layout(cmd.node.1).unwrap().border, self.scale);
-                // An opaque border matching the fill shares its outer coverage.
-                // Painting it twice would darken the antialiased silhouette.
-                let patterned = n.border_pattern != OutlinePattern::Solid;
-                let image = panel_image(n, local, widths, self.scale)?;
-                let stroke = if !patterned
-                    && image.is_none()
-                    && n.gradient.is_none()
-                    && n.border_colors.is_none()
-                    && !n.separate_border_paint
-                    && n.decoration.border == Some(ink)
-                    && alpha(ink) == 255
-                {
-                    0.
-                } else {
-                    widths.into_iter().fold(0., f32::max)
-                };
-                // Native buttons stroke a rounded centerline.
-                let button = !patterned
-                    && image.is_none()
-                    && !single
-                    && n.inset_shadows.is_empty()
-                    && widths == [self.scale; 4]
-                    && stroke == self.scale
-                    && radii == [2. * self.scale; 4]
-                    && n.gradient.is_none()
-                    && n.border_colors.is_none()
-                    && alpha(ink) == 255
-                    && n.decoration.border.is_some_and(|c| alpha(c) == 255)
-                    && matches!(self.semantics(cmd.node), Some((_, Role::Button)));
-                let radii = if button {
-                    normalize_corners(
-                        local.edges().map(|v| v as f32),
-                        [radii[0] + stroke * 0.5; 4],
-                    )
-                } else {
-                    radii
-                };
-                #[cfg(feature = "text-input")]
-                let native_frame = n
-                    .editor
-                    .as_ref()
-                    .is_some_and(|e| e.web_rows.is_some_and(|v| v.2))
-                    && !transformed
-                    && !patterned
-                    && image.is_none()
-                    && n.gradient.is_none()
-                    && n.border_colors.is_none()
-                    && n.inset_shadows.is_empty()
-                    && stroke > 0.
-                    && widths == [stroke; 4]
-                    && n.decoration.border.is_some();
-                #[cfg(not(feature = "text-input"))]
-                let native_frame = false;
-                let bevel = native_frame
-                    || !transformed
-                        && (n.has_editor() || n.indicator.is_some())
-                        && radii == [self.scale; 4]
-                        && widths == [self.scale; 4];
-                // Tangent quarters sharing a center form one semicircle.
-                // A chord mesh introduces a kink where the two halves meet.
-                let [tl, tr, br, bl] = radii;
-                let hairline_arc = stroke == 1.
-                    && [
-                        (tl, bl, bb - tt),
-                        (tr, br, bb - tt),
-                        (tl, tr, rr - ll),
-                        (bl, br, rr - ll),
-                    ]
-                    .iter()
-                    .any(|&(a, b, extent)| a == b && 2. * a == extent);
-                let ring = (!hairline_arc
-                    && radii != [radii[0]; 4]
-                    && stroke >= 1.
-                    && !transformed
-                    && widths == [stroke; 4]
-                    // A side override may resolve to the same ink as the other sides.
-                    && n.border_colors.is_none_or(|colors| colors == [colors[0]; 4]))
-                .then(|| {
-                    coverage::corner::Ring::new(local.edges().map(|v| v as f32), radii, stroke)
-                });
-                // A lone solid side is a strip clipped by the outer contour.
-                // A circular inset would leave ink on the absent adjacent side.
-                // Count transparent sides too: their widths still affect joins.
-                let strip = !patterned
-                    && !transformed
-                    && radii != [0.; 4]
-                    && widths.iter().filter(|&&w| w > 0.).count() == 1;
-                let inner = |x: f32, y: f32, d: f32| {
-                    if strip {
-                        let depth = match widths {
-                            [w, _, _, _] if w > 0. => x - ll,
-                            [_, w, _, _] if w > 0. => y - tt,
-                            [_, _, w, _] if w > 0. => rr - x,
-                            _ => bb - y,
-                        };
-                        return coverage::edge(d) * coverage::edge(stroke - depth);
-                    }
-                    if widths == [stroke; 4] {
-                        return coverage::edge(d + stroke);
-                    }
-                    let [l, t, r, b] = local.edges().map(|v| v as f32);
-                    let [a, c, e, f] = widths;
-                    let bounds = [l + a, t + c, r - e, b - f];
-                    if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-                        return 0.;
-                    }
-                    let corners = [a.max(c), e.max(c), e.max(f), a.max(f)];
-                    let rs = std::array::from_fn(|i| (radii[i] - corners[i]).max(0.));
-                    coverage::edge(distance_edges(bounds, rs, x, y).max(d))
-                };
-                let background = match n.gradient {
-                    Some(GradientFill::Background(g)) => Some((g, g.colors(ink, self.accent))),
-                    _ => None,
-                };
-                let source = single.then(|| {
-                    premultiplied(
-                        if alpha(ink) > 0 {
-                            ink
-                        } else {
-                            n.decoration.border.unwrap()
-                        },
-                        accent,
-                        n.opacity,
-                    )
-                });
-                if let Some(src) = source
-                    && alpha(ink) > 0
-                    && !transformed
-                    && radii == [0.; 4]
-                {
-                    for y in t..b {
-                        let row = y as usize * stride;
-                        for dst in &mut self.pixels[row + l as usize..row + r as usize] {
-                            blend_single(dst, src, 1.);
-                        }
-                    }
-                    stats.painted += 1;
-                    continue;
-                }
-                // A background behind a transparent border is clipped to the
-                // outer contour. An exact disk has a single implicit conic,
-                // without the four separate corner mesh boundaries.
-                let [x0, y0, x1, y1] = local.edges();
-                let disk = !transformed
-                    && radii == [radii[0]; 4]
-                    && (x1 - x0) as f32 == 2. * radii[0]
-                    && (y1 - y0) as f32 == 2. * radii[0];
-                let disk_clip = disk
-                    && stroke > 0.
-                    && n.border_colors.map_or_else(
-                        || n.decoration.border.is_some_and(|c| alpha(c) == 0),
-                        |cs| cs.iter().all(|c| alpha(*c) == 0),
-                    );
-                // Avoid double coverage at the silhouette by ending the fill
-                // on the centerline of the opaque stroke.
-                let rect_dashes = n.border_pattern == OutlinePattern::Dashed
-                    && radii == [0.; 4]
-                    && widths == [stroke; 4]
-                    && stroke > 0.;
-                let dashed = if patterned && !rect_dashes && stroke > 0. && widths == [stroke; 4] {
-                    Some(
-                        OuterOutline {
-                            clip,
-                            ink,
-                            width: stroke,
-                            edges: local.edges().map(|x| x as f32),
-                            radii,
-                        }
-                        .stroke_mask(n.border_pattern, n.inverse)?,
-                    )
-                } else {
-                    None
-                };
-                // Restrict translated ring coverage to a promoted running animation.
-                let moving = stroke >= 1.
-                    && transformed
-                    && n.world.is_translate()
-                    && (n.world.tx.fract() != 0. || n.world.ty.fract() != 0.)
-                    && (translated_content || {
-                        let mut key = Some(cmd.node.1);
-                        while let Some(id) = key {
-                            let h = Handle(self.id, id);
-                            if self.hinted_transform_active(h) {
-                                break;
-                            }
-                            key = self.layout.parent(id);
-                        }
-                        key.is_some()
-                    });
-                let uniform_ring = !patterned
-                    && image.is_none()
-                    && !button
-                    && !bevel
-                    && !single
-                    && (!transformed
-                        || moving
-                        || (n.world.is_translate()
-                            && n.world.tx.fract() == 0.
-                            && n.world.ty.fract() == 0.))
-                    && stroke >= 1.
-                    && widths == [stroke; 4]
-                    && radii == [radii[0]; 4]
-                    && radii[0] >= stroke
-                    && n.gradient.is_none();
-                let concentric = uniform_ring
-                    && n.border_colors.map_or_else(
-                        || n.decoration.border.is_some_and(|c| alpha(c) == 255),
-                        |cs| cs.iter().all(|c| alpha(*c) == 255),
-                    );
-                // A rounded, opaque ring with different inks is clipped per side.
-                // Keep degenerate inner arcs (smaller than a pixel diagonal)
-                // and transformed boxes on the original coverage path.
-                let miters = n.border_colors.filter(|cs| {
-                    concentric
-                        && !transformed
-                        && alpha(ink) == 255
-                        && radii[0] - stroke >= std::f32::consts::SQRT_2
-                        && n.inset_shadows.is_empty()
-                        && *cs != [cs[0]; 4]
-                });
-                // At a uniform rim at least one pixel wide, the outer AA
-                // band cannot overlap the inner edge. Mask the combined
-                // border and fill once to avoid darkening the silhouette.
-                let rim_pixel = if uniform_ring && alpha(ink) > 0 {
-                    let border = match n.border_colors {
-                        Some(cs) => cs.iter().all(|c| *c == cs[0]).then_some(cs[0]),
-                        None => n.decoration.border,
-                    };
-                    border.filter(|c| (1..255).contains(&alpha(*c))).map(|c| {
-                        let fill = premultiplied(ink, accent, 1.);
-                        let rim = premultiplied(c, accent, 1.);
-                        std::array::from_fn(|i| {
-                            (u32::from(rim[i])
-                                + (u32::from(fill[i]) * (255 - u32::from(rim[3])) + 127) / 255)
-                                .min(255) as u8
-                        })
-                    })
-                } else {
-                    None
-                };
-                let padding_arc = rim_pixel
-                    .filter(|_| radii[0] > stroke && radii[0].fract() == 0. && stroke.fract() == 0.)
-                    .map(|_| coverage::PaddingArc::new(radii[0] - stroke));
-                // Composite concentric inset rings before the border.
-                let clear_border = n.border_colors.map_or_else(
-                    || n.decoration.border.is_some_and(|c| alpha(c) == 0),
-                    |cs| cs.iter().all(|c| alpha(*c) == 0),
-                );
-                let transparent_rim = uniform_ring && clear_border;
-                // Borderless rounded boxes also clip each inset layer to the corner conic.
-                let rounded_inset = !transformed
-                    && radii[0] > 0.
-                    && radii == [radii[0]; 4]
-                    && widths == [0.; 4]
-                    && !single
-                    && !bevel
-                    && !button
-                    && n.gradient.is_none();
-                let rings = (concentric || transparent_rim || rounded_inset)
-                    && !n.inset_shadows.is_empty()
-                    && n.inset_shadows.iter().all(|s| {
-                        s.x == 0.
-                            && s.y == 0.
-                            && s.blur == 0.
-                            && s.spread >= 0.
-                            && (rounded_inset || s.spread * self.scale + stroke <= radii[0])
-                    });
-                let phase_candidate = transformed
-                    && n.world.is_translate()
-                    && ((n.world.tx.fract() != 0.) != (n.world.ty.fract() != 0.))
-                    && image.is_none()
-                    && n.gradient.is_none()
-                    && !button
-                    && !bevel
-                    && !patterned
-                    && n.inset_shadows.is_empty()
-                    && n.shadows().is_empty();
-                let phase_rim = if phase_candidate
-                    && radii == [radii[0]; 4]
-                    && alpha(ink) == 255
-                    && (widths == [0.; 4] || clear_border)
-                    && let Some(edges) = self.filtered_text_edges(commands, index)
-                {
-                    // A transparent border exposes the same fill as a bare edge.
-                    Some((premultiplied(ink, accent, 1.), [0; 4], 0., edges))
-                } else if phase_candidate
-                    && !self.effects.contains_key(&cmd.node)
-                    && (concentric || (stroke == 0. && widths == [0.; 4] && radii == [radii[0]; 4]))
-                    && self.hinted_transform_active(cmd.node)
-                    && commands[index + 1..n.end.min(commands.len())]
-                        .iter()
-                        .any(|child| {
-                            let visual = &self.nodes[&child.node.1].visual;
-                            matches!(visual, Visual::Text(text, ..) if !text.trim().is_empty())
-                        })
-                {
-                    let color = match n.border_colors {
-                        Some(cs) => cs.iter().all(|v| *v == cs[0]).then_some(cs[0]),
-                        None => n.decoration.border,
-                    };
-                    color.or((stroke == 0.).then_some(ink)).map(|c| {
-                        (
-                            premultiplied(ink, accent, 1.),
-                            premultiplied(c, accent, 1.),
-                            stroke,
-                            [true; 2],
-                        )
-                    })
-                } else {
-                    None
-                };
-                let filtered_rim =
-                    moving && transparent_rim && self.fractional_filter_motion(cmd.node);
-                if rings {
-                    inset = None;
-                }
-                // For a solid box with concentric edges, every pixel between
-                // the two corner bands has the same coverage on a scanline.
-                // Use the original edge equations for fractional strokes.
-                let band = if !patterned
-                    && image.is_none()
-                    && !rings
-                    && !transformed
-                    && !single
-                    && alpha(ink) == 255
-                    && n.gradient.is_none()
-                    && n.border_colors.is_none()
-                    && radii == [radii[0]; 4]
-                    && widths == [widths[0]; 4]
-                {
-                    let [x0, y0, x1, y1] = local.edges();
-                    let margin = (radii[0].min((y1 - y0) as f32 * 0.5).max(stroke).ceil() as i32)
-                        .saturating_add(1);
-                    let a = x0.saturating_add(margin).max(l);
-                    let z = x1.saturating_sub(margin).min(r);
-                    (a < z).then_some((a, z))
-                } else {
-                    None
-                };
-                for y in t..b {
-                    let (a, z) = if let Some((a, z)) = band {
-                        // Between the corner bands a borderless convex box
-                        // covers the full clipped scanline, including both ends.
-                        let [x0, y0, x1, y1] = local.edges();
-                        if stroke == 0.
-                            && l >= x0
-                            && r <= x1
-                            && (y - y0).min(y1 - y - 1) as f32 >= radii[0]
-                        {
-                            let row = y as usize * stride;
-                            self.pixels[row + l as usize..row + r as usize]
-                                .fill(solid(ink, accent));
-                            continue;
-                        }
-                        let px = a as f32 + 0.5;
-                        let py = y as f32 + 0.5;
-                        let d = distance(local, radii, px, py);
-                        let mut color = solid(ink, accent);
-                        if stroke > 0.
-                            && let Some(border) = n.decoration.border
-                        {
-                            blend(&mut color, border, accent, 1. - inner(px, py, d));
-                        }
-                        let offset = y as usize * stride;
-                        self.pixels[offset + a as usize..offset + z as usize].fill(color);
-                        (a, z)
-                    } else {
-                        (r, r)
-                    };
-                    for x in (l..a).chain(z..r) {
-                        let Some(p) = sample(x, y, false) else {
-                            continue;
-                        };
-                        if let Some(edges) = contour {
-                            let d = distance_edges(edges, radii, p.x, p.y);
-                            let amount = coverage::edge(d / footprint[0].max(footprint[1]));
-                            let dst = &mut self.pixels[y as usize * stride + x as usize];
-                            if let Some(src) = source {
-                                blend_single(dst, src, amount);
-                            } else {
-                                blend(dst, ink, accent, amount);
-                            }
-                            continue;
-                        }
-                        if let Some((fill, rim, edge_stroke, edges)) = phase_rim {
-                            let (near, far, cross) = if n.world.tx.fract() != 0. {
-                                (p.x - ll, rr - p.x, (p.y - tt).min(bb - p.y))
-                            } else {
-                                (p.y - tt, bb - p.y, (p.x - ll).min(rr - p.x))
-                            };
-                            let c = near.min(far) + 0.5;
-                            if c > 0.
-                                && c < 1.
-                                && cross >= radii[0].max(edge_stroke)
-                                && edges[usize::from(far < near)]
-                            {
-                                let src = translated_edge(fill, rim, edge_stroke, c, far < near);
-                                blend_single(
-                                    &mut self.pixels[y as usize * stride + x as usize],
-                                    src,
-                                    c,
-                                );
-                                continue;
-                            }
-                        }
-                        if image.is_none()
-                            && animated_panel
-                            && radii == [radii[0]; 4]
-                            && stroke == 0.
-                        {
-                            let mut a = 0.;
-                            let u = p.x - 0.5;
-                            let v = p.y - 0.5;
-                            for yy in [v.floor(), v.floor() + 1.] {
-                                for xx in [u.floor(), u.floor() + 1.] {
-                                    let weight = (1. - (u - xx).abs()) * (1. - (v - yy).abs());
-                                    a += weight
-                                        * coverage::edge(distance(
-                                            local,
-                                            radii,
-                                            xx + 0.5,
-                                            yy + 0.5,
-                                        ));
-                                }
-                            }
-                            let dst = &mut self.pixels[y as usize * stride + x as usize];
-                            if let Some(src) = source {
-                                blend_single(dst, src, a);
-                            } else {
-                                blend(dst, ink, accent, a);
-                            }
-                            continue;
-                        }
-                        if let Some(src) = source {
-                            let d = distance(local, radii, p.x, p.y);
-                            let mut coverage = if let Some(quad) = &fringe {
-                                quad.coverage([x as f32 + 0.5, y as f32 + 0.5])
-                            } else if aa_rect {
-                                let dx = (p.x - ll).min(rr - p.x) / footprint[0];
-                                let dy = (p.y - tt).min(bb - p.y) / footprint[1];
-                                (0.5 + dx.min(dy)).clamp(0., 1.)
-                            } else if alpha(ink) > 0 {
-                                coverage::path_cover(
-                                    local.edges().map(|v| v as f32),
-                                    radii,
-                                    p.x,
-                                    p.y,
-                                    d,
-                                    arc_tile,
-                                )
-                            } else {
-                                coverage::edge(d)
-                            };
-                            if alpha(ink) == 0 {
-                                coverage -= inner(p.x, p.y, d);
-                            }
-                            blend_single(
-                                &mut self.pixels[y as usize * stride + x as usize],
-                                src,
-                                coverage,
-                            );
-                            continue;
-                        }
-                        let ink = if let Some((g, colors)) = &background {
-                            g.sample(
-                                local,
-                                p.x,
-                                p.y,
-                                colors,
-                                n.gradient_dither.then(|| gradient_threshold(x, y, tile)),
-                            )
-                        } else if let Some(GradientFill::Linear(g)) = n.gradient {
-                            g.sample(local, p.x, p.y, self.accent, gradient_threshold(x, y, tile))
-                        } else {
-                            ink
-                        };
-                        let ink = if let Some(img) = &image {
-                            background_pixel(ink, filtered(img, p.x - ll, p.y - tt), accent)
-                        } else {
-                            ink
-                        };
-                        if radii == [0.; 4]
-                            && n.decoration.border.is_none()
-                            && n.border_colors.is_none()
-                        {
-                            let coverage = if let Some(quad) = &fringe {
-                                quad.coverage([x as f32 + 0.5, y as f32 + 0.5])
-                            } else if rotated || aa_rect {
-                                let horizontal = (p.x - ll).min(rr - p.x) / footprint[0];
-                                let vertical = (p.y - tt).min(bb - p.y) / footprint[1];
-                                (0.5 + horizontal.min(vertical)).clamp(0., 1.)
-                            } else {
-                                1.
-                            };
-                            blend(
-                                &mut self.pixels[y as usize * stride + x as usize],
-                                ink,
-                                self.accent,
-                                coverage,
-                            );
-                            continue;
-                        }
-                        let d = distance(local, radii, p.x, p.y);
-                        let dst = &mut self.pixels[y as usize * stride + x as usize];
-                        if native_frame {
-                            // The unstyled text field has a hard-edged rounded
-                            // centerline, inset by half the snapped stroke.
-                            let radius = (2. * self.scale).floor().max(1.) + stroke * 0.5;
-                            let d = distance(local, [radius; 4], p.x, p.y);
-                            if d <= 0. {
-                                let color = if d > -stroke {
-                                    n.decoration.border.unwrap()
-                                } else {
-                                    ink
-                                };
-                                blend(dst, color, self.accent, 1.);
-                            }
-                            continue;
-                        }
-                        let cover = if disk_clip && d.abs() < 1. {
-                            let radius = radii[0];
-                            let dx = p.x - x0 as f32 - radius;
-                            let dy = p.y - y0 as f32 - radius;
-                            conic_clip([p.x, p.y], [dx, dy], radius, d)
-                        } else if concentric
-                            || (!transformed && stroke >= 1. && radii != [radii[0]; 4] && {
-                                let xi = if p.x - ll < rr - p.x { 0 } else { 2 };
-                                let yi = if p.y - tt < bb - p.y { 1 } else { 3 };
-                                widths[xi] == stroke
-                                    && widths[yi] == stroke
-                                    && n.border_colors.map_or_else(
-                                        || n.decoration.border.is_some_and(|c| alpha(c) == 255),
-                                        |colors| {
-                                            alpha(colors[if xi == 0 { 3 } else { 1 }]) == 255
-                                                && alpha(colors[yi - 1]) == 255
-                                        },
-                                    )
-                            })
-                        {
-                            // Clip the fill to the centerline of the adjacent opaque
-                            // sides, even if the opposite side has a different color.
-                            let half = stroke * 0.5;
-                            coverage::path_cover(
-                                [ll + half, tt + half, rr - half, bb - half],
-                                radii.map(|r| (r - half).max(0.)),
-                                p.x,
-                                p.y,
-                                d + half,
-                                arc_tile,
-                            )
-                        } else if stroke == 0. {
-                            coverage::path_cover(
-                                local.edges().map(|v| v as f32),
-                                radii,
-                                p.x,
-                                p.y,
-                                d,
-                                arc_tile,
-                            )
-                        } else {
-                            coverage::edge(d)
-                        };
-                        // The filtered surface clips its antialiased fill again at the transparent rim.
-                        let cover = if filtered_rim { cover * cover } else { cover };
-                        if bevel
-                            && (p.x - ll).min(rr - p.x) + (p.y - tt).min(bb - p.y)
-                                < 1.5 * self.scale
-                        {
-                            continue;
-                        }
-                        if button && cover > 0. && d > -stroke - 0.5 {
-                            // Native buttons fill the centerline path before stroking it.
-                            let face = coverage::edge(d + stroke * 0.5);
-                            let rim = coverage::band(d, d + stroke);
-                            let border = n.decoration.border.unwrap();
-                            if rim >= 1. {
-                                *dst = solid(border, accent);
-                            } else if n.disabled && n.themed_button {
-                                let layer = coverage::gray_layers(&[
-                                    (169, 51, face),
-                                    (239, 77, face),
-                                    (118, 77, rim),
-                                ]);
-                                let pixel =
-                                    [layer.red(), layer.green(), layer.blue(), layer.alpha()];
-                                blend_single(dst, pixel, 1.);
-                            } else {
-                                blend_single(dst, premultiplied(ink, accent, 1.), face);
-                                blend_single(dst, premultiplied(border, accent, 1.), rim);
-                            }
-                            continue;
-                        }
-                        if cover > 0. && cover < 1. {
-                            if let Some(pixel) = rim_pixel {
-                                blend_single(dst, pixel, cover);
-                                continue;
-                            }
-                            let color = premultiplied(ink, self.accent, 1.);
-                            if stroke == 0. && radii != [radii[0]; 4] {
-                                let src = mesh_source(color, cover);
-                                blend_premul(dst, src, 1., 255 - u32::from(src[3]));
-                            } else {
-                                blend_single(dst, color, cover);
-                            }
-                        } else {
-                            blend(dst, ink, self.accent, cover);
-                        }
-                        if rings {
-                            // The rounded padding clip uses the implicit circle gradient over a fragment quad.
-                            let [x0, y0, x1, y1] = local.edges();
-                            let radius = radii[0];
-                            let axis = |v: f32, l: i32, r: i32| {
-                                (v - (r as f32 - radius)).max(0.)
-                                    + (v - (l as f32 + radius)).min(0.)
-                            };
-                            let dx = axis(p.x, x0, x1);
-                            let dy = axis(p.y, y0, y1);
-                            // A transparent rim exposes the padding clip's AA fringe. The
-                            // raster quad extends half a pixel and excludes its far edges.
-                            let inset = stroke - 0.5;
-                            let outer = if transparent_rim
-                                && !transformed
-                                && (!(ll + inset..rr - inset).contains(&p.x)
-                                    || !(tt + inset..bb - inset).contains(&p.y))
-                            {
-                                0.
-                            } else if dx != 0. && dy != 0. {
-                                conic_clip([p.x, p.y], [dx, dy], radius - stroke, d + stroke)
-                            } else {
-                                coverage::edge(d + stroke)
-                            };
-                            for shadow in n.inset_shadows.iter().rev() {
-                                let inset_width = stroke + shadow.spread * self.scale;
-                                let inside = if inset_width <= radius {
-                                    coverage::edge(d + inset_width)
-                                } else {
-                                    coverage::edge(
-                                        inset_width
-                                            - (p.x - ll).min(rr - p.x).min(p.y - tt).min(bb - p.y),
-                                    )
-                                };
-                                if outer > inside {
-                                    blend_single(
-                                        dst,
-                                        premultiplied(shadow.color, accent, 1.),
-                                        outer - inside,
-                                    );
-                                }
-                            }
-                        }
-                        let edge = if d.abs() < 1. || (d + stroke).abs() < 1. {
-                            ring.as_ref().and_then(|ring| ring.sample(p.x, p.y))
-                        } else {
-                            None
-                        };
-                        let coverage = edge.unwrap_or_else(|| {
-                            if let Some(arc) = &padding_arc
-                                && (d + stroke).abs() < 1.
-                            {
-                                let x = radii[0] - (p.x - ll).min(rr - p.x);
-                                let y = (p.y - tt).min(bb - p.y);
-                                if x > 0. && y < radii[0] && y >= stroke {
-                                    return 1. - arc.sample(x, y - stroke);
-                                }
-                            }
-                            coverage::edge(d) - inner(p.x, p.y, d)
-                        });
-                        let coverage = if rect_dashes {
-                            // Restart each side with a full dash and distribute gaps evenly.
-                            let on = |p: f32, span: f32| {
-                                let dash = 3. * stroke;
-                                let gaps = ((span - dash) / (5. * stroke)).round();
-                                gaps < 1. || p.rem_euclid((span - dash) / gaps) < dash
-                            };
-                            if (p.y - tt).min(bb - p.y) < stroke && on(p.x - ll, rr - ll)
-                                || (p.x - ll).min(rr - p.x) < stroke && on(p.y - tt, bb - tt)
-                            {
-                                coverage
-                            } else {
-                                0.
-                            }
-                        } else if let Some(mask) = &dashed {
-                            mask.pixel((x - l) as u32, (y - t) as u32).unwrap().alpha() as f32
-                                / 255.
-                        } else {
-                            coverage
-                        };
-                        if coverage > 0.
-                            && let Some(cs) = miters
-                        {
-                            let dx = (p.x - ll).min(rr - p.x);
-                            let dy = (p.y - tt).min(bb - p.y);
-                            let h = if p.y - tt < bb - p.y { 0 } else { 2 };
-                            let v = if p.x - ll < rr - p.x { 3 } else { 1 };
-                            if dx.max(dy) < radii[0]
-                                && solid(cs[h], self.accent) != solid(cs[v], self.accent)
-                            {
-                                // Blink BoxBorderPainter::ClipBorderSidePolygon:
-                                // dissimilar miter modes extend the soft clip along
-                                // the side by 0.1 logical pixels before projection.
-                                let clip = |side: usize, adjacent: usize, offset: f32| {
-                                    let extension = if solid(cs[side], self.accent)
-                                        == solid(cs[adjacent ^ 2], self.accent)
-                                    {
-                                        0.1 * self.scale
-                                    } else {
-                                        0.
-                                    };
-                                    coverage
-                                        * coverage::edge(
-                                            (offset - extension) * std::f32::consts::FRAC_1_SQRT_2,
-                                        )
-                                };
-                                blend(dst, cs[h], self.accent, clip(h, v, dy - dx));
-                                blend(dst, cs[v], self.accent, clip(v, h, dx - dy));
-                                continue;
-                            }
-                        }
-                        if stroke > 0.
-                            && coverage > 0.
-                            && let Some(color) = n
-                                .border_colors
-                                .map(|colors| {
-                                    border_ink(
-                                        colors,
-                                        local,
-                                        widths,
-                                        p,
-                                        self.accent,
-                                        !transformed && radii == [0.; 4],
-                                    )
-                                })
-                                .or(n.decoration.border)
-                        {
-                            if edge.is_some() {
-                                let src =
-                                    mesh_source(premultiplied(color, self.accent, 1.), coverage);
-                                blend_premul(dst, src, 1., 255 - u32::from(src[3]));
-                            } else if alpha(ink) == 0 && n.border_colors.is_none() && coverage < 1.
-                            {
-                                blend_single(dst, premultiplied(color, self.accent, 1.), coverage);
-                            } else {
-                                blend(dst, color, self.accent, coverage);
-                            }
-                        }
-                    }
-                }
-                if !n.has_editor() && !text_border {
-                    stats.painted += 1;
-                    continue;
-                }
-            }
-            if let Visual::Panel(ink, 0.) = n.visual
-                && !n.native
-                && !n.has_editor()
-            {
-                let rgb = solid(ink, self.accent);
-                clear = pristine && rgb == base.unwrap_or(background);
-                if !clear && (cmd.node.1 != self.root || base.is_none()) {
-                    let [l, t, r, b] = clip.edges();
-                    for j in t..b {
-                        let row = j as usize * stride;
-                        self.pixels[row + l as usize..row + r as usize].fill(rgb);
-                    }
-                }
-                stats.painted += 1;
-                continue;
-            }
-            #[cfg(windows)]
-            let [x, y, _, _] = local.edges();
-            let text_start = (self.render_timing
-                && (n.has_editor() || matches!(n.visual, Visual::Text(..))))
-            .then(std::time::Instant::now);
-            #[cfg(windows)]
-            if transformed
-                && matches!(n.visual, Visual::Text(..))
-                && !n.has_editor()
-                && n.text_shadows.is_none()
-                && n.selected_text.is_none()
-                && n.prefix.is_none()
-                && ancestors.iter().all(|&(m, [l, t, r, b])| {
-                    let [x, y, right, bottom] = clip.edges();
-                    m.kx == 0.
-                        && m.ky == 0.
-                        && m.sx > 0.
-                        && m.sy > 0.
-                        && (x as f32 + 0.5) * m.sx + m.tx >= l
-                        && (y as f32 + 0.5) * m.sy + m.ty >= t
-                        && (right as f32 - 0.5) * m.sx + m.tx < r
-                        && (bottom as f32 - 0.5) * m.sy + m.ty < b
-                })
-                && n.world.sx == n.world.sy
-                && (0.0..1.).contains(&n.world.sx)
-                && n.world.kx == 0.
-                && n.world.ky == 0.
-                && {
-                    let mut key = Some(cmd.node.1);
-                    while let Some(id) = key {
-                        let h = Handle(self.id, id);
-                        if self.hinted_transform_active(h) {
-                            break;
-                        }
-                        key = self.layout.parent(id);
-                    }
-                    key.is_some()
-                }
-            {
-                let scale = self.scale * n.world.sx;
-                let ox = (n.layout_bounds[0] + n.text_insets[0]) * scale + n.world.tx;
-                let oy = (n.layout_bounds[1] + n.text_insets[1]) * scale + n.world.ty;
-                if let Some(layer) = lcd::Layer::build(
-                    n,
-                    &mut self.fonts,
-                    scale,
-                    n.label_width(scale),
-                    true,
-                    [ox - ox.round(), oy - oy.round()],
-                    self.accent,
-                ) {
-                    let touched = layer.paint(
-                        &mut self.pixels,
-                        stride,
-                        clip,
-                        [ox.round() as i32, oy.round() as i32],
-                    );
-                    clear = pristine && !text_border && !touched;
-                    stats.painted += 1;
-                    stats.rasterized += 1;
-                    if let Some(t) = text_start {
-                        stats.text_paint_time += t.elapsed();
-                    }
-                    continue;
-                }
-            }
-            #[cfg(windows)]
-            // A translated compositing surface keeps its glyph raster scale.
-            // Preserve horizontal subpixel phase and snap the baseline once.
-            let hinted_translation =
-                transformed && n.world.is_translate() && matches!(n.visual, Visual::Text(..)) && {
-                    let mut key = Some(cmd.node.1);
-                    while let Some(id) = key {
-                        if self.compositing_hints.contains(&Handle(self.id, id)) {
-                            break;
-                        }
-                        key = self.layout.parent(id);
-                    }
-                    key.is_some()
-                };
-            #[cfg(windows)]
-            let filtered_glyphs =
-                translated_content && ancestors.iter().all(|(m, _)| m.is_translate());
-            // A whole-device-pixel translation preserves the raster grid even
-            // without a promoted layer. Do not bypass transformed child clips.
-            #[cfg(windows)]
-            let translated = hinted_translation
-                || filtered_glyphs
-                || (transformed
-                    && n.world.is_translate()
-                    && n.world.tx.fract() == 0.
-                    && n.world.ty.fract() == 0.
-                    && ancestors.is_empty());
-            #[cfg(windows)]
-            if let Visual::Text(_, _, _, ink) = &n.visual
-                && (!transformed || translated)
-                && !n.has_editor()
-                && n.text_shadows.is_none()
-                && n.selected_text.is_none()
-                && (alpha(*ink) == 255 || n.runs.is_empty())
-            {
-                let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
-                #[cfg(feature = "skia-glyphs")]
-                if inline_skia
-                    && !transformed
-                    && n.plain_label()
-                    && !text_border
-                    && n.opacity == 1.
-                    && skia_cpu::label(
-                        &mut self.pixels,
-                        stride,
-                        clip,
-                        n,
-                        &mut self.fonts,
-                        self.scale,
-                        [x + left, y + top],
-                        *ink,
-                        self.accent,
-                    )
-                {
-                    stats.skia_draws[1] += 1;
-                    stats.painted += 1;
-                    clear = false;
-                    if let Some(t) = text_start {
-                        stats.text_paint_time += t.elapsed();
-                    }
-                    continue;
-                }
-                let width = n.label_width(self.scale);
-                // Keep glyph phase on both mattes. Channel-specific LCD masks
-                // cannot be reconstructed as a single alpha for a later backdrop.
-                let grayscale = pass.is_some()
-                    || groups
-                        .iter()
-                        .any(|g| g.mask.as_ref().is_some_and(|m| m.radial.is_some()))
-                    || n.gray_foreground
-                    || !hinted_translation
-                        && groups.iter().any(|g| {
-                            g.backdrop
-                                .as_ref()
-                                .is_some_and(|(_, _, opacity)| *opacity < 1.)
-                        });
-                // Retain the unsnapped text origin relative to the raster box.
-                let mut offset = n.lcd_offset(self.scale);
-                if translated {
-                    let tx = n.world.tx + n.paint_shift;
-                    offset[0] += tx - tx.round();
-                }
-                if n.lcd_layer.as_ref().is_none_or(|cache| {
-                    cache.grayscale != grayscale || cache.width != width || cache.offset != offset
-                }) {
-                    let layer = self
-                        .fonts
-                        .lcd
-                        .reuse(n, self.scale, width, grayscale, offset)
-                        .or_else(|| {
-                            let layer = lcd::Layer::build(
-                                n,
-                                &mut self.fonts,
-                                self.scale,
-                                width,
-                                grayscale,
-                                offset,
-                                self.accent,
-                            );
-                            stats.rasterized += usize::from(layer.is_some());
-                            layer
-                        });
-                    self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer.map(Box::new);
-                }
-                if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {
-                    let (x, y) = if translated {
-                        let n = &self.nodes[&cmd.node.1];
-                        let snap = |v: f32| ((v + 0.5).floor() * self.scale).round() as i32;
-                        (
-                            snap(n.layout_bounds[0])
-                                .saturating_add((n.world.tx + n.paint_shift).round() as i32),
-                            snap(n.layout_bounds[1]).saturating_add(n.world.ty.round() as i32),
-                        )
-                    } else {
-                        (x, y)
-                    };
-                    let mut clip = clip;
-                    if filtered_glyphs && !hinted_translation {
-                        // Match the fallback sampler's half-open pixel-center test.
-                        // Rounded masks are applied when the group is composited.
-                        let [mut l, mut t, mut r, mut b] = clip.edges();
-                        for &(m, [x0, y0, x1, y1]) in &ancestors {
-                            let edge = |v: f32, d: f32| (v - d - 0.5).ceil() as i32;
-                            l = l.max(edge(x0, m.tx));
-                            t = t.max(edge(y0, m.ty));
-                            r = r.min(edge(x1, m.tx));
-                            b = b.min(edge(y1, m.ty));
-                        }
-                        let Some(rect) = Rect::new(l, t, r, b) else {
-                            continue;
-                        };
-                        clip = rect;
-                    }
-                    let clip = if self.nodes[&cmd.node.1].prefix.is_some() {
-                        let Some(rect) = clip.intersection(cmd.bounds) else {
-                            continue;
-                        };
-                        rect
-                    } else {
-                        clip
-                    };
-                    let touched = layer.paint(&mut self.pixels, stride, clip, [x + left, y + top]);
-                    clear = pristine && !text_border && !touched;
-                    stats.painted += 1;
-                    if let Some(t) = text_start {
-                        stats.text_paint_time += t.elapsed();
-                    }
-                    continue;
-                }
-            }
-            // A fallback pixmap is limited to its own box even when the LCD
-            // glyphs would have covered a fractional edge outside that box.
-            let fringe = self.nodes[&cmd.node.1].vector_fringe();
-            let local = fringe.unwrap_or(local);
-            let [x, y, _, _] = local.edges();
-            #[cfg(windows)]
-            let Some(clip) = clip.intersection(fringe.unwrap_or(cmd.bounds)) else {
-                // A layer's inherited clip can cover the entire window even
-                // when its raster box misses the damage. Editors and text
-                // borders may already have painted underneath this layer.
-                clear = pristine && panel.is_none() && !self.nodes[&cmd.node.1].has_editor();
-                continue;
-            };
-            // Recheck on paint for editors returning from a culled subtree.
-            #[cfg(all(windows, feature = "text-input"))]
-            if self.nodes[&cmd.node.1].has_editor() {
-                let gray = self.overlay_editors.binary_search(&index).is_ok();
-                let node = self.nodes.get_mut(&cmd.node.1).unwrap();
-                let e = node.editor.as_mut().unwrap();
-                if e.grayscale_layer != gray {
-                    e.grayscale_layer = gray;
-                    node.layer = None;
-                }
-            }
-            // Keep the SVG viewport in local coordinates but rasterize its paths
-            // at the animated device phase. Filtering the snapped bitmap again
-            // softens both sides of diagonal strokes and holes.
-            #[cfg(feature = "svg")]
-            let n = &self.nodes[&cmd.node.1];
-            #[cfg(feature = "svg")]
-            if transformed
-                && n.world.is_translate()
-                && (n.world.tx.fract() != 0. || n.world.ty.fract() != 0.)
-                && let Visual::Picture(image) = &n.visual
-                && let Source::Vector(_, viewport, _) = image.0.as_ref()
-                && n.surface_base.is_none()
-                && n.image_background.is_none()
-                && n.image_box.is_none()
-                && n.decoration.border.is_none()
-                && n.border_colors.is_none()
-                && n.clip_radius == 0.
-                && n.fit != ImageFit::Cover
-                && std::iter::successors(Some(cmd.node.1), |id| self.layout.parent(*id)).any(|id| {
-                    let h = Handle(self.id, id);
-                    self.hinted_transform_active(h)
-                })
-            {
-                #[cfg(not(windows))]
-                let Some(clip) = clip.intersection(cmd.bounds) else {
-                    continue;
-                };
-                let [l, t, r, b] = cmd.bounds.edges();
-                let mut layer = Pixmap::new(r.abs_diff(l), b.abs_diff(t)).ok_or(Error::Surface)?;
-                let [_, _, x2, y2] = local.edges();
-                let (w, h) = ((x2 - x) as f32, (y2 - y) as f32);
-                let natural = image.intrinsic_size();
-                let mut tr = n.fit.mapping(w, h, natural, self.scale, n.image_position);
-                if n.fit == ImageFit::Stretch
-                    && let Some(viewport) = viewport
-                {
-                    tr = viewport.mapping(natural, [w, h]);
-                }
-                primitives::images::draw_svg(
-                    image,
-                    tr.post_translate(
-                        (x - l) as f32 + n.world.tx + phase,
-                        (y - t) as f32 + n.world.ty,
-                    ),
-                    &mut layer,
-                );
-                let [left, top, right, bottom] = clip.edges();
-                for j in top..bottom {
-                    for i in left..right {
-                        if sample(i, j, false).is_none() {
-                            continue;
-                        }
-                        let c = layer.pixels()
-                            [(j - t) as usize * layer.width() as usize + (i - l) as usize]
-                            .demultiply();
-                        blend(
-                            &mut self.pixels[j as usize * stride + i as usize],
-                            Ink::Rgba(u32::from_be_bytes([
-                                c.red(),
-                                c.green(),
-                                c.blue(),
-                                c.alpha(),
-                            ])),
-                            self.accent,
-                            1.,
-                        );
-                    }
-                }
-                stats.painted += 1;
-                continue;
-            }
-            let density = self.prepare_layer(cmd, local, transformed, focused, stats, true)?;
-            stats.painted += 1;
-            let pixmap = self.nodes[&cmd.node.1].layer.as_ref().unwrap();
-            let w = pixmap.width();
-            let layer = pixmap.pixels();
-            let [left, top, right, bottom] = clip.edges();
-            if transformed {
-                for j in top..bottom {
-                    for i in left..right {
-                        let Some(p) = sample(i, j, false) else {
-                            continue;
-                        };
-                        let c = filtered(
-                            pixmap,
-                            (p.x - x as f32) * density as f32,
-                            (p.y - y as f32) * density as f32,
-                        );
-                        let ink = Ink::Rgba(u32::from_be_bytes([
-                            c.red(),
-                            c.green(),
-                            c.blue(),
-                            c.alpha(),
-                        ]));
-                        blend(
-                            &mut self.pixels[j as usize * stride + i as usize],
-                            ink,
-                            self.accent,
-                            1.,
-                        );
-                    }
-                }
-                if let Some(t) = text_start {
-                    stats.text_paint_time += t.elapsed();
-                }
-                continue;
-            }
-            for j in top..bottom {
-                let start = j.abs_diff(y) as usize * w as usize + left.abs_diff(x) as usize;
-                let offset = j as usize * stride;
-                let dst = &mut self.pixels[offset + left as usize..offset + right as usize];
-                // A premultiplied transparent texel is all zeros. Skip entire
-                // transparent spans before entering the scalar blend loop.
-                let len = dst.len().min(layer.len() - start);
-                for (index, block) in dst[..len].chunks_mut(32).enumerate() {
-                    let pos = start + index * 32;
-                    if block.len() == 32 && pixmap.data()[pos * 4..pos * 4 + 128] == [0u8; 128] {
-                        continue;
-                    }
-                    for (to, p) in block.iter_mut().zip(&layer[pos..]) {
-                        if p.alpha() == 0 {
-                            continue;
-                        }
-                        if p.alpha() == 255 {
-                            *to = (u32::from(p.red()) << 16)
-                                | (u32::from(p.green()) << 8)
-                                | u32::from(p.blue());
-                            continue;
-                        }
-                        let a = 255 - u32::from(p.alpha());
-                        let mix = |c: u8, shift: u32| {
-                            u32::from(c) + (((*to >> shift) & 255) * a + 127) / 255
-                        };
-                        *to =
-                            (mix(p.red(), 16) << 16) | (mix(p.green(), 8) << 8) | mix(p.blue(), 0);
-                    }
-                }
-            }
-            #[cfg(all(windows, feature = "text-input"))]
-            {
-                let n = &self.nodes[&cmd.node.1];
-                if let Some(bounds) = n.editor.as_ref().and_then(|e| e.lcd_clip)
-                    && let Some(glyphs) = &n.lcd_layer
-                {
-                    let [l, t, r, b] = bounds.edges();
-                    if let Some(region) =
-                        Rect::new(x + l, y + t, x + r, y + b).and_then(|r| r.intersection(clip))
-                    {
-                        glyphs.paint_over_field(&mut self.pixels, stride, region, [x, y], pixmap);
-                    }
-                }
-            }
-            if let Some(t) = text_start {
-                stats.text_paint_time += t.elapsed();
-            }
-        }
-        Ok(())
     }
 }
 
@@ -5782,23 +2196,16 @@ impl Fonts {
         focused: bool,
         accent: u32,
         _border: taffy::Rect<f32>,
-        mut sink: Option<&mut FieldSink<'_>>,
+        sink: &mut FieldSink<'_>,
     ) {
         use unicode_segmentation::UnicodeSegmentation;
-        let direct = sink.is_some();
-        let [width, height] = if direct {
-            let [l, t, r, b] = node.local.unwrap().edges();
-            [(r - l) as u32, (b - t) as u32]
-        } else {
-            let p = node.layer.as_ref().unwrap();
-            [p.width(), p.height()]
-        };
+        let [l, t, r, b] = node.local.unwrap().edges();
+        let [width, height] = [(r - l) as u32, (b - t) as u32];
         let web = if node.editor.as_ref().is_some_and(|e| e.web_rows.is_some()) {
             self.editor_measure(node, scale)
         } else {
             None
         };
-        let mut layer = node.layer.as_mut().filter(|_| !direct);
         let e = node.editor.as_mut().unwrap();
         let style = &node.text_style;
 
@@ -6137,36 +2544,13 @@ impl Fonts {
             (top + cy).round() as i32,
             line.ceil() as i32,
         ];
-        let mut paint = sk::Paint {
-            anti_alias: false,
-            ..Default::default()
-        };
-        let mut rect = |sink: &mut Option<&mut FieldSink>,
-                        layer: &mut Option<&mut Pixmap>,
-                        x: f32,
-                        y: f32,
-                        w: f32,
-                        h: f32,
-                        c: Color| {
+        let rect = |sink: &mut FieldSink, x: f32, y: f32, w: f32, h: f32, c: Color| {
             let x0 = (left + x).max(pl);
             let y0 = (top + y).max(pt);
             let x1 = (left + x + w).min(right);
             let y1 = (top + y + h).min(bottom);
-            if x0 < x1
-                && y0 < y1
-                && let Some(r) = sk::Rect::from_ltrb(x0, y0, x1, y1)
-            {
-                if let Some(emit) = sink {
-                    if let Some(px) = r.round() {
-                        emit(None, [px.left(), px.top(), px.right(), px.bottom()], c);
-                    }
-                    return;
-                }
-                paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
-                layer
-                    .as_mut()
-                    .unwrap()
-                    .fill_rect(r, &paint, Transform::identity(), None);
+            if x0 < x1 && y0 < y1 {
+                sink(None, [x0, y0, x1, y1].map(|v| v.round() as i32), c);
             }
         };
         let color = |ink| {
@@ -6176,8 +2560,7 @@ impl Fonts {
         // One translucent highlight above the actual panel or ancestor surface.
         for (x, y, end) in highlights {
             rect(
-                &mut sink,
-                &mut layer,
+                sink,
                 x,
                 y,
                 end - x,
@@ -6189,21 +2572,10 @@ impl Fonts {
             );
         }
         for (x, y, w, h, c) in marks {
-            rect(&mut sink, &mut layer, x, y, w, h, c)
+            rect(sink, x, y, w, h, c)
         }
         // Include the fractional origin in the glyph cache key. Applying
         // it after rasterization loses the subpixel phase of aligned text.
-        #[cfg(windows)]
-        let panel = match node.visual {
-            Visual::Panel(bg, radius) => Some((bg, radius)),
-            Visual::Empty if e.deferred_lcd => Some((Ink::Rgba(0), 0.)),
-            _ => None,
-        };
-        #[cfg(windows)]
-        {
-            e.lcd_clip = None;
-            node.lcd_layer = None;
-        }
         #[cfg(windows)]
         let horizontal_clip = if e.multi && e.web_rows.is_some() {
             // A textarea clips horizontal glyph overhang at the padding box.
@@ -6212,71 +2584,6 @@ impl Fonts {
         } else {
             [pl - e.phase[0] * scale, right - e.phase[1] * scale]
         };
-        #[cfg(windows)]
-        let lcd = if !direct
-            && let Some((bg, radius)) = panel
-            && (e.subpixel || e.is_password())
-            && e.colors.selected.is_none_or(|c| alpha(c) == 255)
-            && e.layout_padding
-            && (alpha(bg) == 255 || e.deferred_lcd)
-            && node.gradient.is_none()
-            && !node.transformed
-            && (ink.is_none_or(|v| alpha(v) == 255) || empty)
-            && let Some(clip) = Rect::new(
-                // Clip at snapped padding edges, independent of glyph phase.
-                horizontal_clip[0].round() as i32,
-                pt.round() as i32,
-                horizontal_clip[1].round() as i32,
-                bottom.round() as i32,
-            ) {
-            let [l, t, r, b] = clip.edges();
-            let insets = [l, t, width as i32 - r, height as i32 - b];
-            let radius = node.decoration.radii.into_iter().fold(radius, f32::max) * scale;
-            let inside = insets
-                .into_iter()
-                .zip(widths(_border, scale))
-                .all(|(v, border)| v as f32 >= border);
-            let clear_of_corners =
-                l.min(insets[2]) as f32 >= radius || t.min(insets[3]) as f32 >= radius;
-            inside
-                && lcd::Layer::shape(
-                    Some(clip),
-                    self,
-                    &buf,
-                    node.gray_foreground
-                        || (e.deferred_lcd && e.grayscale_layer)
-                        || ink.is_some_and(|v| alpha(v) < 255),
-                    scale,
-                    accent,
-                    |_, y| (paint_left, y.round() + top + baseline_shift - phase),
-                    |row, glyph| {
-                        if selected(starts[row] + glyph.start, starts[row] + glyph.end) {
-                            e.colors.selected.map_or(0xffffff, |v| solid(v, accent))
-                        } else {
-                            ink.map_or(0x202139, |v| solid(v, accent))
-                        }
-                    },
-                )
-                .is_some_and(|mut glyphs| {
-                    // An unpadded field can extend into the rounded corners
-                    // while the visible glyph samples remain inside the face.
-                    if !clear_of_corners && glyphs.touches_corner(clip, width, height, radius) {
-                        return false;
-                    }
-                    glyphs.opacity = ink.map_or(255, alpha);
-                    if e.deferred_lcd {
-                        node.lcd_layer = Some(Box::new(glyphs));
-                        e.lcd_clip = Some(clip);
-                    } else {
-                        glyphs.paint_field(layer.as_mut().unwrap(), clip, solid(bg, accent));
-                    }
-                    true
-                })
-        } else {
-            false
-        };
-        #[cfg(not(windows))]
-        let lcd = false;
         let foreground = |row: usize, start: usize, end: usize, _: Option<Ink>| {
             if !selection.is_empty() && selected(starts[row] + start, starts[row] + end) {
                 e.colors
@@ -6287,44 +2594,22 @@ impl Fonts {
                 ink.map(color).unwrap_or(Color::rgb(32, 33, 57))
             }
         };
-        if let Some(emit) = &mut sink {
-            let bounds = [pl, pt, right, bottom].map(|v| v.round() as i32);
+        {
+            #[cfg(not(windows))]
+            let horizontal_clip = [pl, right];
+            let bounds =
+                [horizontal_clip[0], pt, horizontal_clip[1], bottom].map(|v| v.round() as i32);
             for run in aligned_runs(&buf, scale) {
                 for glyph in &run.glyphs {
                     let mut g = glyph.physical((paint_left, run.line_y));
                     g.y += (top + baseline_shift - phase).round() as i32;
-                    emit(
+                    sink(
                         Some(g),
                         bounds,
                         foreground(run.line_i, glyph.start, glyph.end, glyph.ink),
                     );
                 }
             }
-        } else if !lcd {
-            // Clip the actual strike, including overshoots, before walking its pixels.
-            draw_aligned(
-                Some(
-                    (pt - top - baseline_shift + phase).floor() as i32
-                        ..(bottom - top - baseline_shift + phase).ceil() as i32,
-                ),
-                &buf,
-                |_, y| (paint_left, y),
-                scale,
-                self.system.as_mut().unwrap(),
-                &mut self.cache,
-                foreground,
-                |x, y, w, h, c| {
-                    rect(
-                        &mut sink,
-                        &mut layer,
-                        x as f32 - left,
-                        y as f32 + baseline_shift - phase,
-                        w as f32,
-                        h as f32,
-                        c,
-                    )
-                },
-            );
         }
         if focused
             && !e.is_read_only()
@@ -6332,8 +2617,7 @@ impl Fonts {
             && (selection.is_empty() || !pre.is_empty())
         {
             rect(
-                &mut sink,
-                &mut layer,
+                sink,
                 caret_x - left,
                 cy,
                 scale.max(1.),
@@ -6349,6 +2633,89 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paragraph_ellipsis_uses_the_native_cut_for_a_long_label() {
+        use super::{Fonts, TextStyle};
+        let mut fonts = Fonts {
+            measure_work: Some(Default::default()),
+            ..Default::default()
+        };
+        let style = TextStyle {
+            ellipsis: true,
+            ..Default::default()
+        };
+        let label = "W".repeat(256);
+        let result = fonts.styled(&label, 16., 400, &style, Some(180.));
+        let count = result.lines[0].clusters.len();
+        assert!((2..256).contains(&count));
+        // Full text, finite-width paragraph, the literal cut and its next neighbour.
+        assert_eq!(fonts.measure_work.as_ref().unwrap().shapes, 4);
+    }
+
+    #[test]
+    fn paragraph_ellipsis_keeps_complete_graphemes_and_shaped_width() {
+        use super::{Fonts, Rc, Shaping, TextAlign, TextStyle};
+        use std::prelude::rust_2021::*;
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut fonts = Fonts::default();
+        for (line, dir) in [
+            ("A\u{301}BCD\u{301}EF", taffy::Direction::Ltr),
+            ("office file", taffy::Direction::Ltr),
+            ("A👨‍👩‍👧‍👦Z  ", taffy::Direction::Ltr),
+            ("قراءة ملف PDF", taffy::Direction::Rtl),
+            ("פרק (12) שלום", taffy::Direction::Rtl),
+        ] {
+            let ty = Some(Rc::new(Shaping {
+                direction: Some(dir),
+                ..Default::default()
+            }));
+            let input = format!("{line}\r\nignored");
+            let plain = TextStyle {
+                align: TextAlign::Right,
+                ..Default::default()
+            };
+            let ellipsis = TextStyle {
+                ellipsis: true,
+                ..plain.clone()
+            };
+            for width in [0., 3., 25.25, 43., 75.5, 1000.] {
+                let mut shape = |s: &str, style: &TextStyle| {
+                    fonts.styled_runs(&ty, s, 17., 400, style, Some(width), &[], 1.25)
+                };
+                let actual = shape(&input, &ellipsis);
+                let mut expected = shape(line, &plain);
+                if expected.lines[0].line_w > width {
+                    expected = shape("", &plain);
+                    for (cut, _) in line.grapheme_indices(true) {
+                        let candidate = shape(&format!("{}…", &line[..cut]), &plain);
+                        if candidate.lines[0].line_w <= width {
+                            expected = candidate;
+                        }
+                    }
+                }
+                assert_eq!(actual.lines.len(), 1);
+                let actual = &actual.lines[0];
+                let expected = &expected.lines[0];
+                assert_eq!(actual.line_w, expected.line_w, "{line:?} {width}");
+                assert_eq!(actual.line_height, expected.line_height);
+                let cells = |r: &super::Line| {
+                    r.clusters
+                        .iter()
+                        .map(|c| (c.start, c.end, c.x, c.w, c.rtl))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(cells(actual), cells(expected), "{line:?} {width}");
+                let glyphs = |r: &super::Line| {
+                    r.glyphs
+                        .iter()
+                        .map(|g| (g.start, g.end, g.font_id, g.glyph_id, g.x, g.y))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(glyphs(actual), glyphs(expected), "{line:?} {width}");
+            }
+        }
+    }
+
     #[cfg(feature = "text-input")]
     #[test]
     fn bidi_field_cache_distinguishes_single_line_web_metrics() {
@@ -6486,195 +2853,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn translated_edge_samples_the_nearest_clamped_texel_before_quad_coverage() {
-        use super::translated_edge;
-        let white = [255; 4];
-        // At phase .4 the preceding texel straddles the inner border.
-        // At phase .6 the outer texel is nearer. A two-pixel rim covers
-        // the preceding texel entirely, even with a transparent fill.
-        for (phase, single, double) in [
-            (0.4, [153, 0, 92, 245], [255, 0, 0, 255]),
-            (0.5, [128, 0, 0, 128], [128, 0, 0, 128]),
-            (0.6, [153, 0, 10, 163], [153, 0, 0, 153]),
-            (0.8, [204, 0, 15, 219], [204, 0, 0, 204]),
-        ] {
-            let rim = [255, 0, 0, 255];
-            assert_eq!(
-                translated_edge([0, 0, 255, 255], rim, 1., phase, true),
-                single
-            );
-            assert_eq!(translated_edge([0; 4], rim, 2., phase, true), double);
-            assert_eq!(
-                translated_edge(white, rim, 0., phase, false),
-                [(255_f32 * phase).round() as u8; 4]
-            );
-        }
-    }
-
-    #[test]
-    fn span_shortcut_only_accepts_fully_covered_pixels() {
-        use super::{GroupMask, Transform, coverage, distance_edges};
-        for radius in [0., 0.25, 1., 4.75, 14., 100.] {
-            for phase in [-0.75, 0., 0.125, 0.5] {
-                let mut mask = GroupMask {
-                    inverse: Transform::identity(),
-                    edges: [phase, 0.25, 29. + phase, 18.75],
-                    radii: [radius; 4],
-                    radial: None,
-                };
-                for y in 0..21 {
-                    for left in 0..32 {
-                        let mut full = true;
-                        for x in left..32 {
-                            full &= coverage::edge(distance_edges(
-                                mask.edges,
-                                mask.radii,
-                                x as f32 + 0.5,
-                                y as f32 + 0.5,
-                            )) == 1.;
-                            assert_eq!(mask.covers_span(left, x + 1, y), full);
-                        }
-                    }
-                }
-                mask.inverse = Transform::from_translate(0.5, 0.);
-                assert!(!mask.covers_span(10, 15, 9));
-                mask.inverse = Transform::identity();
-                mask.radii[0] += 1.;
-                assert!(!mask.covers_span(10, 15, 9));
-            }
-        }
-    }
-
-    #[test]
-    fn mesh_quantization_respects_grid_boundaries() {
-        for code in 0..255 {
-            let threshold = (code as f32 + 0.5) / 255.;
-            // The transition approaches the grid point from below.
-            let binade = f32::from_bits(threshold.next_down().to_bits() & 0x7f80_0000);
-            let step = binade.max(1. / 16.) / 16384.;
-            let upper = (threshold / step).ceil() * step;
-            let transition = if binade < 1. / 16. {
-                upper
-            } else {
-                upper - step / 128.
-            };
-            assert_eq!(super::mesh_unorm8(transition.next_down()), code as u8);
-            assert_eq!(super::mesh_unorm8(transition), code as u8 + 1);
-        }
-    }
-
-    #[test]
-    fn a8_source_over_rounds_translucent_channels_once() {
-        use super::sk::PremultipliedColorU8 as Color;
-        let dst = Color::from_rgba(0, 0, 128, 128).unwrap();
-        let src = Color::from_rgba(128, 0, 0, 128).unwrap();
-        assert_eq!(super::source_over_a8(dst, src, 0), dst);
-        assert_eq!(
-            super::source_over_a8(dst, src, 128),
-            Color::from_rgba(64, 0, 96, 160).unwrap()
-        );
-        assert_eq!(
-            super::source_over_a8(dst, src, 255),
-            Color::from_rgba(128, 0, 64, 192).unwrap()
-        );
-        for mask in 0..=255u8 {
-            let opaque = Color::from_rgba(255, 0, 0, 255).unwrap();
-            let pixel = super::source_over_a8(dst, opaque, mask);
-            assert_eq!(pixel.red(), mask);
-            assert_eq!(
-                pixel.blue(),
-                ((128 * (255 - u32::from(mask)) + 127) / 255) as u8
-            );
-        }
-    }
-
-    #[test]
-    fn full_precision_mesh_output_truncates_before_unorm_conversion() {
-        for code in 0..255 {
-            let threshold = (code as f32 + 0.5) / 255.;
-            let binade = f32::from_bits(threshold.next_down().to_bits() & 0x7f80_0000);
-            let step = binade.max(1. / 16.) / 16384.;
-            let boundary = (threshold / step).ceil() * step;
-            assert_eq!(
-                super::mesh_source([255; 4], boundary.next_down()),
-                [code; 4]
-            );
-            assert_eq!(super::mesh_source([255; 4], boundary), [code + 1; 4]);
-        }
-    }
-
-    #[test]
-    fn mesh_source_uses_fixed_spacing_in_dark_range() {
-        // Adjacent grid points bracketing each half-code boundary.
-        let step = 1. / 262144.;
-        for code in 0..15u8 {
-            let threshold = (code as f32 + 0.5) / 255.;
-            let lower = (threshold / step).floor() * step;
-            assert_eq!(super::mesh_source([255; 4], lower), [code; 4]);
-            assert_eq!(super::mesh_source([255; 4], lower + step), [code + 1; 4]);
-        }
-    }
-
-    #[test]
-    fn mesh_source_preserves_endpoints_and_premultiplication() {
-        for alpha in 0..=255u8 {
-            let src = [alpha, alpha / 2, 0, alpha];
-            assert_eq!(super::mesh_source(src, 0.), [0; 4]);
-            assert_eq!(super::mesh_source(src, 1.), src);
-            let mut previous = 0;
-            for n in 0..=256 {
-                let [r, g, b, a] = super::mesh_source(src, n as f32 / 256.);
-                assert!(a >= previous && a <= alpha);
-                assert_eq!(r, a);
-                assert!(g <= r);
-                assert_eq!(b, 0);
-                previous = a;
-            }
-        }
-    }
-
-    #[test]
-    fn dither_is_balanced_and_repeats_across_tiles() {
-        let mut seen = [false; 64];
-        for y in 0..8 {
-            for x in 0..8 {
-                let t = super::gradient_threshold(x, y, 288);
-                for code in 0..=255 {
-                    assert_eq!(super::quantize_channel(code as f32, t), code);
-                }
-                seen[(64. * t) as usize] = true;
-                assert_eq!(t, super::gradient_threshold(x + 8, y + 286, 288));
-            }
-        }
-        assert!(seen.into_iter().all(|v| v));
-    }
-
-    #[test]
-    fn asymmetric_shadow_mask_preserves_straight_edge_and_corner_falloff() {
-        for (scale, expected) in [(1., [67, 13, 0]), (2., [105, 64, 32])] {
-            let mask = super::MaskKernel::new(scale).unwrap();
-            let edges = [0., 0., 24. * scale, 32. * scale];
-            let radii = [0., 4. * scale, 4. * scale, 0.];
-            let sample = |x, y| (mask.sample(edges, radii, x, y) * 255.).round() as i32;
-            for (i, expected) in expected.into_iter().enumerate() {
-                assert_eq!(sample(-0.5 - i as f32, 16. * scale), expected);
-            }
-            assert!(sample(-0.5, -0.5) < sample(-0.5, 16. * scale));
-            assert!(sample(24. * scale + 0.5, -0.5) < sample(-0.5, -0.5));
-        }
-    }
-
-    #[test]
-    fn rectangular_blur_integrates_both_axes() {
-        let shadow = super::RectShadow::new([0., 0., 100., 100.], 8., 0.);
-        assert!((shadow.coverage(0., 0.) - 0.25).abs() < 0.001);
-        assert!((shadow.coverage(0., 50.) - 0.5).abs() < 0.001);
-        assert_eq!(shadow.coverage(102., 10.), shadow.coverage(-2., 90.));
-        let thin = super::RectShadow::new([0., 0., 1., 100.], 8., 0.);
-        assert!(thin.coverage(0.5, 50.) < 0.15);
     }
 
     #[test]
@@ -6876,6 +3054,25 @@ mod tests {
 
     #[test]
     fn transparent_border_clips_disk_background_without_changing_its_radius() {
+        compare_disk_background(|scene| {
+            scene.render().unwrap();
+        });
+    }
+
+    #[cfg(all(windows, feature = "vulkan"))]
+    #[test]
+    #[ignore = "Requires Windows Skia GPU and RUVIS_TEST_LUID"]
+    fn rounded_background_on_skia_gpu() {
+        let luid = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
+        let mut renderer = super::super::gpu::SkiaGpuRenderer::new(Some(luid)).unwrap();
+        compare_disk_background(|scene| {
+            let stats = renderer.render(scene, true).unwrap();
+            assert!(stats.gpu_renderer.is_some() && !stats.skia_fallback);
+            eprintln!("Skia Skia GPU {:?}", stats.gpu_renderer);
+        });
+    }
+
+    fn compare_disk_background(mut submit: impl FnMut(&mut Scene)) {
         use taffy::prelude::*;
         for scale in [1., 2.] {
             let side = (40. * scale) as u32;
@@ -6909,66 +3106,42 @@ mod tests {
                         },
                     )
                     .unwrap();
-                scene.render().unwrap();
-                // Chrome 159 D3D11, black on white, first row at the silhouette.
+                submit(&mut scene);
+                // Chrome 159 on Windows, black on white, first row at the silhouette.
                 let (x, ref_gray) = match (side, width == 0.) {
                     (40, true) => (13, 255),
                     (40, false) => (13, 236),
                     (_, true) => (31, 231),
                     (_, false) => (31, 213),
                 };
-                assert!((scene.pixels()[x] & 255).abs_diff(ref_gray) <= 3);
+                eprintln!(
+                    "side={side} border={width} x={x} gray={} reference={ref_gray}",
+                    scene.pixels()[x] & 255
+                );
+                assert!(
+                    (scene.pixels()[x] & 255).abs_diff(ref_gray) <= 3,
+                    "side={side} border={width} got {} expected {ref_gray}",
+                    scene.pixels()[x] & 255
+                );
                 scene.remove(h).unwrap();
             }
         }
     }
 
     #[test]
-    fn short_rounded_shadow_integrates_opposing_edges() {
-        for scale in [1., 2.] {
-            let axis =
-                |lo: f32, hi: f32| ShadowAxis::new(lo * scale, hi * scale, 6. * scale, 40. * scale);
-            let x = axis(0., 200.);
-            let y = axis(0., 20.);
-            let corner = x.coverage(&y);
-            assert_eq!(corner, y.coverage(&x));
-            // Gaussian mass over [0, inf) x [0, sigma], minus two corner gaps.
-            assert!(corner < 0.17068 && corner > 0.16);
-            assert!(corner < x.coverage(&axis(0., 40.)));
-            assert!((corner - x.coverage(&axis(-20., 0.))).abs() < 1e-6);
-            assert!((x.coverage(&axis(-200., 200.)) - 0.5).abs() < 1e-5);
-        }
-    }
-
-    #[test]
-    fn rounded_shadow_preserves_filtered_edge_across_scales() {
-        let bounds = Rect::new(0, 0, 400, 400).unwrap();
-        for (scale, alpha) in [(1., 26.), (2., 27.)] {
-            let profile = ShadowProfile::new(bounds, [4. * scale; 4], 16. * scale).unwrap();
-            assert_eq!((36. * profile.coverage(0.5 - 5. * scale)).round(), alpha);
-            let corner = profile.corner(0., 0., 4. * scale);
-            assert!(corner > 0.20 && corner < profile.coverage(0.).powi(2));
-            assert_eq!(
-                profile.corner(2., -3., 4. * scale),
-                profile.corner(-3., 2., 4. * scale)
-            );
-            assert_eq!(profile.corner(2., -100., 4. * scale), profile.coverage(2.));
-            let line: Vec<_> = (-100..100).map(|i| profile.coverage(i as f32)).collect();
-            assert!(line.windows(2).all(|v| v[0] >= v[1]));
-            assert_eq!((line[0], line[199]), (1., 0.));
-        }
-    }
-    #[test]
     #[cfg(feature = "svg")]
     fn vector_area_resolve_preserves_translucent_diagonal_coverage() {
         let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0 L8 8 H0 Z" fill="red" opacity="0.5"/></svg>"#;
-        let tree = resvg::usvg::Tree::from_data(svg, &Default::default()).unwrap();
         let mut p = Pixmap::new(8, 8).unwrap();
-        primitives::images::raster_vector(&tree, Transform::identity(), &mut p);
+        primitives::images::draw_svg(
+            &Image::svg(svg).unwrap(),
+            crate::ui::graphics::Transform::identity(),
+            &mut p,
+        );
         let diagonal = p.pixel(4, 4).unwrap();
-        assert_eq!(diagonal.red(), diagonal.alpha());
-        assert!(diagonal.alpha() > 0 && diagonal.alpha() < p.pixel(0, 7).unwrap().alpha());
-        assert_eq!(p.pixel(7, 0).unwrap().alpha(), 0);
+        assert_eq!(diagonal.r(), diagonal.a());
+        assert!(diagonal.a() > 0 && diagonal.a() < p.pixel(0, 7).unwrap().a());
+        assert_eq!(p.pixel(7, 0).unwrap().a(), 0);
     }
     #[cfg(target_os = "windows")]
     #[test]
@@ -7033,31 +3206,17 @@ mod tests {
             let run = aligned_runs(&b, 1.).next().unwrap();
             let glyph = &run.glyphs[0];
             let system = fonts.system.as_mut().unwrap();
-            if system
-                .context
-                .collection
-                .family_by_name("Segoe UI")
-                .is_some()
-            {
+            if system.context.family_by_name("Segoe UI").is_some() {
                 let face = &system.faces[glyph.font_id];
-                let font = face.font();
-                assert_eq!(
-                    font.localized_strings()
-                        .find_by_id(swash::StringId::PostScript, None)
-                        .unwrap()
-                        .to_string(),
-                    "SegoeUI"
-                );
-                assert_eq!(font.attributes().weight().0, 400);
-                assert!(
-                    fonts
-                        .lcd
-                        .glyph(
-                            fonts.system.as_ref().unwrap(),
-                            glyph.physical((0., run.line_y))
-                        )
-                        .is_some()
-                );
+                let font = &face.typeface;
+                assert_eq!(font.post_script_name().unwrap(), "SegoeUI");
+                assert_eq!(*font.font_style().weight(), 400);
+                let key = glyph.physical((0., run.line_y)).cache_key;
+                let (image, _) = super::skia_cpu::atlas_glyph(&mut fonts, key, 0x123456ff, 512)
+                    .unwrap()
+                    .unwrap();
+                assert!(image.pixels().iter().any(|pixel| pixel.a() > 0));
+                assert!(super::skia_cpu::atlas_glyph(&mut fonts, key, 0x123456ff, 1).is_err());
             }
         }
     }
@@ -7075,7 +3234,6 @@ mod tests {
             .as_mut()
             .unwrap()
             .context
-            .collection
             .family_by_name("Microsoft YaHei")
             .is_none()
         {
@@ -7123,7 +3281,6 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .context
-                .collection
                 .family_by_name(family)
                 .is_none()
             {
@@ -7161,7 +3318,6 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .context
-                .collection
                 .family_by_name("Microsoft YaHei")
                 .is_some();
             if has_cjk {

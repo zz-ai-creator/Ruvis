@@ -1,5 +1,7 @@
 # GPU device lifetime and presentation stability
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 The Windows desktop host owns device policy. The GLES driver owns EGL handles, the program cache and GL state. Software stays the default. Browser WebGL2 uses the browser's own context lifecycle. No Windows adapter identifier is inferred from a browser renderer string.
 
 ## Implementation and validation plan

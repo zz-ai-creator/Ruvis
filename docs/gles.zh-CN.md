@@ -2,6 +2,8 @@
 
 [文档导航](README.zh-CN.md) · [English](gles.md)
 
+> **历史记录**　以下命令、部署依赖和测量值仅适用于原后端。当前桌面后端请参阅 [Skia GPU](skia-gpu.zh-CN.md) 和[迁移核验记录](skia-migration.zh-CN.md)。
+
 ## 启用窗口
 
 使用 `cargo build --locked -p ruvis --features gles --example gles` 构建。选择可信、架构匹配且支持 D3D11 与 GLES 3 的 [ANGLE](https://github.com/google/angle) 构建，将配套的 `libEGL.dll` 和 `libGLESv2.dll` 放到可执行文件旁，并提供该构建所需的运行库。再分发时保留其许可证和第三方声明。crate 不携带 ANGLE 二进制文件。程序目录仅应放置受应用控制的可信二进制文件。
@@ -51,6 +53,6 @@ Windows 下运行构建好的示例并传入 `--verify`，可添加 `--luid=<十
 
 Windows 启用 `gles` 后，`scene.render_angle() -> Result<Stats, String>` 会创建无窗口的 D3D11 上下文，绘制完整一帧并同步读回 `scene.pixels()`。通过 `Stats::gpu_renderer` 查看实际适配器。两份 ANGLE DLL 需放在可执行文件旁。活动窗口和离屏截图共用同一事件线程。设备不可用、其他线程正在使用设备或场景不受支持时，接口返回错误。诊断调用后下一帧会完整重绘。`scene.render()` 仍使用软件渲染。
 
-直角面板具有独立四边颜色、各边完全不透明且宽度为正整数、内部空间非空时，GLES 使用三角网格。先画上下横条，再为左右梯形边框从面积重心到各边插值有符号距离，并用外侧条带覆盖抗锯齿区域。圆角、半透明和退化交界继续使用解析距离。保留式帧缓冲按逻辑坐标从上向下排列，呈现时翻转。直接绘制到窗口时保留原生方向。
+Skia Ganesh 负责 GPU 光栅化。Ruvis 将边框的分色几何、圆角裁剪和图层组合提交给 Skia，ANGLE 提供图形上下文和呈现。
 
 [平台后端与运行检查](platforms.zh-CN.md) · [共享纹理与同步](textures.zh-CN.md)

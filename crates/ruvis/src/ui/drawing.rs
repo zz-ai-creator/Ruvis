@@ -1,9 +1,9 @@
 //! Retained graphics in logical world coordinates. Each graphic is an isolated
 //! group of vector parts with its own transform, clip stack and filter chain.
 use super::*;
+use crate::ui::graphics as sk;
 pub use sk::{BlendMode, Transform as Matrix};
 use std::collections::{BTreeMap, BTreeSet};
-use tiny_skia as sk;
 mod effects;
 mod paint_ops;
 pub use paint_ops::{Paint, PaintSource};
@@ -236,8 +236,6 @@ impl Item {
 /// Retained world with one optional scene attachment. Export is independent of that attachment.
 #[derive(Default)]
 pub struct Drawing {
-    #[cfg(all(windows, feature = "skia-renderer"))]
-    skia_renderer: bool,
     items: HashMap<u64, Item>,
     global: BTreeSet<u64>,
     fonts: std::sync::Mutex<paint_ops::FontCache>,
@@ -272,7 +270,7 @@ pub struct PathFrame {
     pub vector_tiles: usize,
     /// Image and pattern operations, including cached text masks, in encoded batches.
     pub image_ops: usize,
-    /// Vector glyph runs evaluated by the fragment shader in encoded batches.
+    /// Positioned vector glyph runs submitted to Skia in recorded batches.
     pub glyph_runs: usize,
     /// Tiles isolated into software images to preserve composition.
     pub bitmap_tiles: usize,
@@ -285,12 +283,9 @@ pub struct PathFrame {
 }
 impl Drawing {
     /// Create an empty world with Skia rasterization of supported vector tiles.
-    #[cfg(all(windows, feature = "skia-renderer"))]
+    #[cfg(feature = "skia-renderer")]
     pub fn new_skia() -> Self {
-        Self {
-            skia_renderer: true,
-            ..Self::default()
-        }
+        Self::new()
     }
     /// Create an empty world.
     pub fn new() -> Self {
@@ -391,11 +386,11 @@ impl Drawing {
     ) -> Result<DrawingFrame, Error> {
         Ok(self.sync_impl(scene, parent, size, camera, false)?.frame)
     }
-    /// Submit simple graphics as reusable paths to software, ANGLE or WebGL2.
+    /// Submit simple graphics as reusable paths to Skia CPU or Vulkan.
     /// Retained paints use the shared bounded paint program. Unsupported batches
     /// and tiles mixing paints with isolated graphics can fall back to software.
     /// Source-over tiles may interleave paths with isolated layers. Destination-dependent
-    /// blends and tiles beyond segmentation limits use the CPU tile rasterizer.
+    /// blends and tiles beyond segmentation limits use Skia CPU to rasterize tiles.
     pub fn sync_paths(
         &mut self,
         scene: &mut Scene,
@@ -419,10 +414,6 @@ impl Drawing {
             || scene.surfaces.contains_key(&parent)
             || scene.nodes[&parent.1].surface_base.is_some()
         {
-            return Err(Error::Invalid);
-        }
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        if scene.textures.contains_key(&parent) {
             return Err(Error::Invalid);
         }
         scene.resolve_layout(&mut Stats::default())?;
@@ -513,10 +504,6 @@ impl Drawing {
             view.mark([0., 0., w as f32, h as f32])
         }
         let mut cache = core::mem::take(&mut view.cache);
-        #[cfg(all(windows, feature = "skia-renderer"))]
-        {
-            cache.skia_renderer = self.skia_renderer;
-        }
         cache.hits = 0;
         let mut result = PathFrame::default();
         let frame = &mut result.frame;
@@ -630,10 +617,6 @@ impl Drawing {
         Box2::region(region)?;
         let [width, height] = dimensions(w, h, scale)?;
         let mut cache = effects::LayerCache::default();
-        #[cfg(all(windows, feature = "skia-renderer"))]
-        {
-            cache.skia_renderer = self.skia_renderer;
-        }
         let mut result = Pixmap::new(width, height).ok_or(Error::Surface)?;
         for j in (0..height).step_by(256) {
             for i in (0..width).step_by(256) {

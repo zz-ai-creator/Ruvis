@@ -4,7 +4,7 @@
 
 ## Architecture and implementation plan
 
-The host owns durable records, I/O, ordering and scheduling. A Scene tracks geometry, stable keys, mounted views and derived caches. Software, GLES and WebGL2 consume that tree. The optional APIs require UI support. Check lazy-rows, row-transactions and resource-budgets at revision 1.
+The host owns durable records, I/O, ordering and scheduling. A Scene tracks geometry, stable keys, mounted views and derived caches. Skia CPU and Vulkan consume that tree. The optional APIs require UI support. Check `lazy-rows` and `row-transactions` at revision 1 and `resource-budgets` at revision 2.
 
 | Stage | Contract and acceptance |
 |---|---|
@@ -27,11 +27,13 @@ Apply limits at host-selected checkpoints. Images and software scratch trim imme
 
 ## Reproduction
 
-Run cargo test --locked --release -p ruvis --features gles --test budgets --test checkpoints --test patches --test scale -- --include-ignored --nocapture --test-threads=1. For a paired comparison compile the same checkpoints.rs against both trees. Use the original application and hardware commands in the incremental guide. Empty rows isolate native costs. They do not predict host object construction or directory enumeration.
+Run cargo test --locked --release -p ruvis --features ui --test budgets --test checkpoints --test patches --test scale -- --include-ignored --nocapture --test-threads=1. For a paired comparison compile the same checkpoints.rs against both trees. Check [Vulkan](skia-gpu.md) separately. Empty rows isolate native costs. They do not predict host object construction or directory enumeration.
 
 ## Checkpoint comparison
 
-Place the same tests/checkpoints.rs in both 27f0dff and 58cead8. Use independent build directories and run cargo test --locked --release -p ruvis --features gles --test checkpoints --no-run. Run python tools/checkpoint_compare.py BASE CANDIDATE target/pairs.json. The tool rejects identical binaries and records SHA256 and six pairs in alternating order. Each edit includes a software render call. Check five anchors at the end. Measure peak index payload, individual durations and total time. P99 alone misses the four compactions per run.
+> **Historical results.** The figures below refer to the original builds. Current checks use [desktop Skia CPU or Vulkan](skia-gpu.md) and [browser Skia CPU](web-settings.md).
+
+Place the same tests/checkpoints.rs in both 27f0dff and 58cead8. The comparison used independent release directories and `python tools/checkpoint_compare.py BASE CANDIDATE target/pairs.json`. The tool rejects identical binaries and records SHA256 and six pairs in alternating order. Each edit includes a software render call. Check five anchors at the end. Measure peak index payload, individual durations and total time. P99 alone misses the four compactions per run.
 
 An earlier candidate repeatedly looked up the height of each frozen range during prefix reconstruction. Its median update at one million reached 25.95 µs under concurrent load. The final version caches the extent within the existing span variant, recomputing it on splitting or rebasing. Scattered sorting can still grow the number of runs. Periodic compaction offers no hard frame deadline.
 

@@ -17,9 +17,9 @@ fn block(width: f32, height: f32) -> Style {
 
 fn main() {
     let mut scene = Scene::new(560, 320, 1.).unwrap();
-    #[cfg(feature = "gles")]
-    if std::env::args().any(|a| a == "--gles") {
-        scene.prefer_angle(true);
+    #[cfg(feature = "skia-gpu")]
+    if std::env::args().any(|a| a == "--skia-gpu") {
+        scene.prefer_skia_gpu(true);
     }
     let root = scene.root();
     let page = scene

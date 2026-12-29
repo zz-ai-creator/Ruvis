@@ -1,5 +1,4 @@
 use super::*;
-use core::f32::consts::TAU;
 /// Tiling outside the source image.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Repeat {
@@ -62,108 +61,7 @@ impl Gradient {
         self.stops.insert(i, (at, color));
         Ok(())
     }
-    fn sample(&self, p: P, threshold: f32) -> Rgba {
-        self.covered(p, threshold, 1.)
-    }
-    fn covered(&self, [x, y]: P, threshold: f32, coverage: f32) -> Rgba {
-        let t = match self.geometry {
-            Geometry::Linear([a, b], [c, d]) => {
-                let (u, v) = (c - a, d - b);
-                // Skia linear layout advances the projected parameter before
-                // selecting color stops, including coincident hard stops.
-                let projected = ((x - a) * u + (y - b) * v) / (u * u + v * v);
-                if self.dither {
-                    projected + 1e-5
-                } else {
-                    projected
-                }
-            }
-            Geometry::Conic([a, b], angle) if self.dither => {
-                (primitives::shader_atan2(y - b, x - a) - angle).rem_euclid(TAU) / TAU
-            }
-            Geometry::Conic([a, b], angle) => ((y - b).atan2(x - a) - angle).rem_euclid(TAU) / TAU,
-            Geometry::Radial([a, b], r, [c, d], s) => {
-                let (u, v, w) = (c - a, d - b, s - r);
-                let (px, py) = (x - a, y - b);
-                let aa = u * u + v * v - w * w;
-                let bb = px * u + py * v + r * w;
-                let cc = px * px + py * py - r * r;
-                if aa == 0. {
-                    let t = cc / (2. * bb);
-                    if r + w * t < 0. {
-                        return [0; 4];
-                    }
-                    t
-                } else {
-                    let det = (bb * bb - aa * cc).sqrt();
-                    let t = (bb + det.copysign(aa)) / aa;
-                    if r + w * t >= 0. {
-                        t
-                    } else {
-                        let other = (bb - det.copysign(aa)) / aa;
-                        if r + w * other < 0. {
-                            return [0; 4];
-                        }
-                        other
-                    }
-                }
-            }
-        };
-        if !t.is_finite() || self.stops.is_empty() {
-            return [0; 4];
-        }
-        let resolve = |a: Rgba, b: Rgba, u: f32| {
-            if !self.dither {
-                return premix(a, b, u);
-            }
-            let value = |i: usize| a[i] as f32 + (b[i] as f32 - a[i] as f32) * u;
-            core::array::from_fn(|i| {
-                if i == 3 {
-                    return if coverage == 1. {
-                        value(i).round() as u8
-                    } else {
-                        primitives::truncate_unorm8(value(i) / 255. * coverage)
-                    };
-                }
-                let v = ((value(i) + threshold - 0.5) / 255.).clamp(0., 1.) * coverage;
-                if coverage == 1. {
-                    primitives::mesh_unorm8(v)
-                } else {
-                    primitives::truncate_unorm8(v)
-                }
-            })
-        };
-        let i = self.stops.partition_point(|s| s.0 <= t);
-        if i == 0 {
-            return resolve(self.stops[0].1, self.stops[0].1, 0.);
-        }
-        let (lo, a) = self.stops[i - 1];
-        let Some(&(hi, b)) = self.stops.get(i) else {
-            return resolve(a, a, 0.);
-        };
-        resolve(a, b, (t - lo) / (hi - lo))
-    }
-    pub(super) fn paint_rect(&self, layer: &mut Pixmap, bounds: Box4, m: Matrix) -> Option<()> {
-        let inv = m.invert()?;
-        let [l, t, r, b] = bounds;
-        let w = layer.width() as usize;
-        for y in t as usize..(layer.height() as usize).min(b.ceil() as usize) {
-            for x in l as usize..w.min(r.ceil() as usize) {
-                let p = [x as f32 + 0.5, y as f32 + 0.5];
-                let cov = primitives::strips::rect(bounds, p);
-                let color = self.covered(
-                    map(inv, p),
-                    primitives::gradient_threshold(x as i32, y as i32),
-                    cov,
-                );
-                let i = (y * w + x) * 4;
-                layer.data_mut()[i..i + 4].copy_from_slice(&color);
-            }
-        }
-        Some(())
-    }
 }
-use primitives::images::{premix, raster, sample};
 /// Paint in current user coordinates.
 #[derive(Clone)]
 pub enum Brush {
@@ -173,61 +71,6 @@ pub enum Brush {
     Gradient(Gradient),
     /// Image tiles with an additional source-to-user transform.
     Pattern(Image, Repeat, Matrix),
-}
-fn premultiply([r, g, b, a]: Rgba) -> Rgba {
-    let p = sk::ColorU8::from_rgba(r, g, b, a).premultiply();
-    [p.red(), p.green(), p.blue(), a]
-}
-fn shade(
-    mut layer: Pixmap,
-    mask: &sk::Mask,
-    m: Matrix,
-    shader: impl Fn(P, i32, i32) -> Rgba,
-) -> Option<Pixmap> {
-    let inverse = m.invert()?;
-    let w = mask.width();
-    for (i, &a) in mask.data().iter().enumerate() {
-        if a == 0 {
-            continue;
-        }
-        let p = map(
-            inverse,
-            [(i % w as usize) as f32 + 0.5, (i / w as usize) as f32 + 0.5],
-        );
-        let color = shader(p, (i % w as usize) as i32, (i / w as usize) as i32)
-            .map(|v| ((v as u16 * a as u16 + 127) / 255) as u8);
-        layer.data_mut()[4 * i..4 * i + 4].copy_from_slice(&color);
-    }
-    Some(layer)
-}
-impl Brush {
-    pub(super) fn layer(
-        &self,
-        layer: Pixmap,
-        mask: &sk::Mask,
-        m: Matrix,
-        smooth: bool,
-        pad: u32,
-    ) -> Option<Pixmap> {
-        match self {
-            Self::Solid(c) => {
-                let color = premultiply(*c);
-                shade(layer, mask, Matrix::identity(), |_, _, _| color)
-            }
-            Self::Gradient(g) => shade(layer, mask, m, |p, x, y| {
-                premultiply(g.sample(
-                    p,
-                    primitives::gradient_threshold(x - pad as i32, y - pad as i32),
-                ))
-            }),
-            Self::Pattern(img, repeat, t) => {
-                let pixels = raster(img)?;
-                shade(layer, mask, m.pre_concat(*t), |p, _, _| {
-                    sample(&pixels, p, Some(*repeat), smooth)
-                })
-            }
-        }
-    }
 }
 fn normalize([x, y, w, h]: Box4) -> Box4 {
     [x.min(x + w), y.min(y + h), w.abs(), h.abs()]
@@ -280,19 +123,18 @@ impl Canvas2D {
         image: &Image,
         m: Matrix,
     ) -> Result<(), Error> {
-        let pad = self.padding();
-        let mask = self
-            .resources
-            .coverage(self.size(), Some(path), FillRule::Winding, pad);
-        let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(m);
-        let pixels = raster(image).ok_or(Error::Surface)?;
-        let buf = self.resources.layer(&mask).ok_or(Error::Surface)?;
-        let layer = shade(buf, &mask, m, |p, _, _| {
-            sample(&pixels, p, None, self.state.smoothing)
-        });
-        self.resources.recycle_mask(mask);
-        if let Some(layer) = layer {
-            self.composite(layer, None)
+        self.materialize();
+        let pattern = Brush::Pattern(image.clone(), Repeat::None, Matrix::identity());
+        if !skia_cpu::canvas_path(
+            &mut self.pixels,
+            &self.state,
+            path,
+            FillRule::Winding,
+            (&pattern, m),
+            false,
+            None,
+        ) {
+            return Err(Error::Surface);
         }
         Ok(())
     }
@@ -302,23 +144,76 @@ impl Canvas2D {
 mod tests {
     use super::*;
 
+    fn projected(mut gradient: Gradient) -> Canvas2D {
+        gradient.set_dither(true);
+        gradient.add_stop(0., [255, 0, 0, 255]).unwrap();
+        gradient.add_stop(1., [0, 0, 255, 255]).unwrap();
+        let mut canvas = Canvas2D::new(64, 64).unwrap();
+        canvas.state.fill = Brush::Gradient(gradient);
+        canvas.fill_rect([0., 0., 64., 64.]);
+        canvas
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn dithered_projection_matches_skia_for_every_pixel() {
+        use skia_safe as sk;
+        let colors = [sk::Color::RED, sk::Color::BLUE];
+        let stops = [0., 1.];
+        let clamp = sk::TileMode::Clamp;
+        for (gradient, shader) in [
+            (
+                Gradient::linear([0., 0.], [64., 0.]),
+                sk::gradient_shader::linear(
+                    ((0., 0.), (64., 0.)),
+                    colors.as_slice(),
+                    Some(stops.as_slice()),
+                    clamp,
+                    None,
+                    None,
+                ),
+            ),
+            (
+                Gradient::conic([32., 32.], 0.),
+                sk::gradient_shader::sweep(
+                    (32., 32.),
+                    colors.as_slice(),
+                    Some(stops.as_slice()),
+                    clamp,
+                    None,
+                    None,
+                    None,
+                ),
+            ),
+        ] {
+            let mut expected = Pixmap::new(64, 64).unwrap();
+            assert!(skia_cpu::on_pixmap(&mut expected, |c| {
+                let mut paint = sk::Paint::default();
+                paint
+                    .set_shader(shader.unwrap())
+                    .set_dither(true)
+                    .set_anti_alias(true);
+                c.draw_rect(sk::Rect::from_wh(64., 64.), &paint);
+            }));
+            assert_eq!(projected(gradient).premultiplied_pixels(), expected.data());
+        }
+    }
+
     #[test]
     fn dithered_projection_matches_chrome_rgba8() {
-        let sample = |mut gradient: Gradient, x: i32, y: i32| {
-            gradient.set_dither(true);
-            gradient.add_stop(0., [255, 0, 0, 255]).unwrap();
-            gradient.add_stop(1., [0, 0, 255, 255]).unwrap();
-            gradient.sample(
-                [x as f32 + 0.5, y as f32 + 0.5],
-                primitives::gradient_threshold(x, y),
-            )
+        let sample = |canvas: &Canvas2D, x: usize, y: usize| {
+            let i = (y * 64 + x) * 4;
+            <[u8; 4]>::try_from(&canvas.premultiplied_pixels()[i..i + 4]).unwrap()
         };
-        let linear = Gradient::linear([0., 0.], [64., 0.]);
-        assert_eq!(sample(linear.clone(), 0, 0), [253, 0, 2, 255]);
-        assert_eq!(sample(linear, 43, 0), [81, 0, 173, 255]);
+        let linear = projected(Gradient::linear([0., 0.], [64., 0.]));
+        let conic = projected(Gradient::conic([32., 32.], 0.));
         assert_eq!(
-            sample(Gradient::conic([32., 32.], 0.), 10, 14),
-            [99, 0, 155, 255]
+            [
+                sample(&linear, 0, 0),
+                sample(&linear, 43, 0),
+                sample(&conic, 10, 14)
+            ],
+            [[253, 0, 2, 255], [81, 0, 173, 255], [99, 0, 155, 255]]
         );
     }
 }

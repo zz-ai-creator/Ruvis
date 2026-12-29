@@ -26,7 +26,7 @@
 - [布局、尺寸与溢出](layout.zh-CN.md)
 - [保留模式矢量绘图](vectors.zh-CN.md)
 - [绘制模式和渲染后端](path-submission.zh-CN.md)
-- [GPU 增量绘制](gpu-pipeline.zh-CN.md)
+- [历史 ANGLE 增量绘制方案](gpu-pipeline.zh-CN.md)
 - [Canvas2D 即时绘图](canvas.zh-CN.md)
 - [带空间索引的绘图与编辑器视口](drawing.zh-CN.md)
 - [滚动与虚拟列表](lists.zh-CN.md)
@@ -34,7 +34,7 @@
 - [大规模应用的运行效率与内存](scale.zh-CN.md)
 - [增量更新与虚拟化运行时](incremental.zh-CN.md)
 - [按需行与资源预算](budgets.zh-CN.md)
-- [GPU 设备生命周期与呈现稳定性](device-runtime.zh-CN.md)
+- [历史 ANGLE 设备与呈现实测](device-runtime.zh-CN.md)
 - [文字排版与字形绘制](text.zh-CN.md)
 
 ## 交互
@@ -49,7 +49,7 @@
 
 - [图像与资源加载](images.zh-CN.md)
 - [外部窗口与位图表面](surfaces.zh-CN.md)
-- [共享纹理与同步](textures.zh-CN.md)
+- [纹理槽位所有权与同步协议](textures.zh-CN.md)
 
 ## 渲染
 
@@ -61,7 +61,7 @@
 
 - [桌面事件循环与窗口](desktop.zh-CN.md)
 - [平台后端与运行检查](platforms.zh-CN.md)
-- [Windows GLES 与 ANGLE D3D11](gles.zh-CN.md)
+- [Skia GPU 部署、Vulkan 呈现与诊断](skia-gpu.zh-CN.md)
 - [WebAssembly 与浏览器输入](web-settings.zh-CN.md)
 
 ## 诊断与能力边界

@@ -6,6 +6,12 @@ Use `desktop::run_interactive` for activation and presentation callbacks. Use `r
 
 `desktop::run_with_frame` runs `before_render: impl FnMut(&mut Scene) + 'static` after window resize and before layout and paint. Read input and appearance and write styles for this frame. Geometry still reflects the previous layout. The callback does not schedule another frame. Only a successful presentation triggers `on_present`. Run `cargo run --features desktop --example frame` to verify pointer and keyboard focus changes.
 
+## Request Skia GPU presentation
+
+Enable `skia-gpu` and call `scene.prefer_skia_gpu(true)` before entering the loop. Software remains the default. Inspect `gpu_renderer`, `gpu_fallback` and `provisional` in the presentation callback. `set_skia_gpu_readback(true)` updates the CPU-visible scene for diagnostics and can delay presentation. `vk_present_time` includes the window image acquisition, GPU submission and presentation call on the host. It is part of `swap_time`. See [Vulkan requirements](skia-gpu.md).
+
+Windows can prepare the device while the host opens the window. `set_skia_gpu_prewarm(false)` disables that preparation. `set_skia_gpu_start_delay(n)` defers startup by `n` successful software presentations without scheduling redraws. `set_skia_gpu_retention(duration)` keeps a device between windows for up to 30 seconds, with zero as the default. After `request_skia_gpu_reset()` schedule a redraw.
+
 ## Multiple windows
 
 Declare windows in owner-first order at startup. Wake handles address individual windows. Closing an owner closes descendants. Windows uses native ownership. Other platforms use host lifecycle and modal input routing. Transparency requests go to the window manager. RGB software buffers cannot guarantee per-pixel desktop transparency. Request a native drag during an active press. AccessKit exposes nested roles, values, disabled, expanded and selected states with focus and activation actions. Character-level assistive editing needs additional integration.
@@ -26,8 +32,8 @@ Run `cargo run -p ruvis --features desktop --example window_events` for the [win
 
 The desktop host stops presenting and scheduling visual ticks while a window is minimized or reported occluded. Application timers still run. On return, animations sample elapsed time without replaying skipped frames. Other windows keep their own schedules.
 
-After 30 seconds minimized, the host releases the software presentation surface. After five minutes it also drops rebuildable window caches, including text masks and scratch layers. A platform memory warning can trigger both steps early for minimized windows. Occlusion alone never starts these deadlines. Restoring cancels pending releases. Scene pixels, editor state, live assets and GPU contexts survive. The first successful software presentation after restoration covers the entire client area before damage-only updates resume.
+After 30 seconds minimized, the host releases the software presentation surface. After five minutes it also drops rebuildable window caches, including text masks and scratch layers. A platform memory warning can trigger both steps early for minimized windows. Occlusion alone never starts these deadlines. Restoring cancels pending releases. Editor state and live assets survive. The cache trim can release the Vulkan renderer and force a full redraw on restoration. The first successful software presentation after restoration covers the entire client area before damage-only updates resume.
 
-Run `cargo run -p ruvis --features desktop --example restore` on an interactive Windows desktop. The [two-window check](../crates/ruvis/examples/restore.rs) exercises timers, redraw suppression, a background change, restoration and resizing. For ANGLE, enable `desktop,gles` and pass a decimal adapter LUID after `--`. This check enables readback to verify pixels.
+Run `cargo run -p ruvis --features desktop --example restore` on an interactive Windows desktop. The [two-window check](../crates/ruvis/examples/restore.rs) exercises timers, redraw suppression, a background change, restoration and resizing. For Vulkan, enable `skia-gpu` and pass a decimal DXGI adapter LUID after `--`. Without the LUID the example uses software. This check enables readback to verify pixels.
 
 [Platform backends and runtime checks](platforms.md) · [Pointer, keyboard and focus](input.md) · [Damage, caches and presentation](rendering.md)

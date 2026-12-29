@@ -189,9 +189,9 @@ fn main() {
     let count = args.next().unwrap().parse::<usize>().unwrap();
     assert!(count >= 2);
     let adapter = args.next();
-    #[cfg(feature = "gles")]
-    let mut gpu = adapter.map(|id| AngleRenderer::new(Some(id.parse().unwrap())).unwrap());
-    #[cfg(not(feature = "gles"))]
+    #[cfg(feature = "skia-gpu")]
+    let mut gpu = adapter.map(|id| SkiaGpuRenderer::new(Some(id.parse().unwrap())).unwrap());
+    #[cfg(not(feature = "skia-gpu"))]
     assert!(adapter.is_none());
     let only = std::env::var("RUVIS_STRESS_CASE")
         .ok()
@@ -209,7 +209,7 @@ fn main() {
         for i in 0..count + 4 {
             let t = std::time::Instant::now();
             state.update(i as u32);
-            #[cfg(feature = "gles")]
+            #[cfg(feature = "skia-gpu")]
             if let Some(g) = gpu.as_mut() {
                 let st = g.render(&mut state.scene, false).unwrap();
                 assert!(st.gpu_fallback.is_none() && st.gpu_readback_bytes == 0);
@@ -224,13 +224,13 @@ fn main() {
             } else {
                 state.scene.render().unwrap();
             }
-            #[cfg(not(feature = "gles"))]
+            #[cfg(not(feature = "skia-gpu"))]
             state.scene.render().unwrap();
             if i >= 4 {
                 times.push(t.elapsed().as_micros());
             }
         }
-        #[cfg(feature = "gles")]
+        #[cfg(feature = "skia-gpu")]
         if let Some(g) = gpu.as_mut() {
             g.render(&mut state.scene, true).unwrap();
         }
@@ -269,45 +269,17 @@ fn main() {}
 mod web {
     use super::*;
     thread_local! {static STATE:std::cell::RefCell<Option<Run>>=const{std::cell::RefCell::new(None)};}
-    #[cfg(feature = "webgl2")]
-    thread_local! {static GPU:std::cell::RefCell<Option<WebGlRenderer>>=const{std::cell::RefCell::new(None)};}
     #[unsafe(no_mangle)]
     pub extern "C" fn start(case: u32, w: u32) {
         STATE.set(Some(Run::new(case, w)));
-        #[cfg(feature = "webgl2")]
-        GPU.set(Some(WebGlRenderer::new().unwrap()));
-    }
-    #[cfg(feature = "webgl2")]
-    #[unsafe(no_mangle)]
-    pub extern "C" fn restored() {
-        STATE.with_borrow_mut(|state| {
-            GPU.with_borrow_mut(|gpu| {
-                let renderer = gpu.as_mut().unwrap();
-                renderer.context_restored().unwrap();
-                renderer.render(&mut state.as_mut().unwrap().scene).unwrap();
-            })
-        });
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn frame(i: u32) -> usize {
         STATE.with_borrow_mut(|s| {
             let state = s.as_mut().unwrap();
             state.update(i);
-            #[cfg(feature = "webgl2")]
-            {
-                GPU.with_borrow_mut(|g| {
-                    g.as_mut()
-                        .unwrap()
-                        .render(&mut state.scene)
-                        .unwrap()
-                        .gpu_upload_bytes
-                })
-            }
-            #[cfg(not(feature = "webgl2"))]
-            {
-                state.scene.render().unwrap();
-                state.scene.pixels().as_ptr() as usize
-            }
+            state.scene.render().unwrap();
+            state.scene.pixels().as_ptr() as usize
         })
     }
 }

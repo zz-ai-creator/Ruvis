@@ -31,16 +31,16 @@
 
 每轴最多十亿项，单项 1 至 100 万逻辑像素。合并前可见行列乘积上限为 16,384，超过时返回 `Error::Surface`。定长定位为常数时间，稀疏尺寸更新和前缀查询为对数时间。额外存储取决于尺寸覆盖项、合并区和可见节点。每格一个文本标签。行列总数或合并定义改变后需重新挂载。排序、筛选和编辑由宿主负责。
 
-每格使用实色背景与裁剪标签。共享间隙透出视口底色。相同数据及缩放下，最长 256 个 UTF-8 字节的短标签可复用排版缓冲，GPU 另复用字形图集。不会分配整表位图。
+每格使用实色背景与裁剪标签。共享间隙透出视口底色。相同数据及缩放下，最长 256 个 UTF-8 字节的短标签可复用排版缓冲，Skia 负责字形缓存。不会分配整表位图。
 
 ## 复现性能测试
 
 ```sh
 cargo run --locked --features desktop --example grid
-cargo build --locked --release --features gles --example grid
+cargo build --locked --release --features skia-gpu --example grid
 ```
 
-在可执行文件旁部署 [ANGLE](platforms.zh-CN.md)。传入 `--snapshot=target/grid.png` 可输出滚动选区截图，增加 `--angle --luid=<十进制编号>` 可验证硬件输出。按[运行命令](grid.md#reproducible-desktop-measurement)向脚本传递当前 DXGI 适配器编号、名称片段和新的输出目录。
+核实 [Skia Vulkan 运行条件](skia-gpu.zh-CN.md)。传入 `--snapshot=target/grid.png` 可输出滚动选区截图，增加 `--skia-gpu --luid=<十进制编号>` 可验证硬件输出。按[运行命令](grid.md#reproducible-desktop-measurement)向脚本传递当前 DXGI 适配器编号、名称片段和新的输出目录。
 
 测试窗口为 1920 × 1080、1 倍缩放，数据为 100 万行 × 100 列，行高 32、列宽 120，首行首列冻结。每轮计入 120 次对角滚动（向右 8、向下 32 像素）、60 次单格更新、100 次批量更新（每次 495 个可见数据格）。排除初始帧和各阶段预热，计时过程中不读回截图。脚本轮换运行顺序，检查回退、渲染器、窗口尺寸和样本序列。
 

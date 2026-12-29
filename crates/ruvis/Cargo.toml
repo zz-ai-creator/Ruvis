@@ -9,7 +9,7 @@ readme.workspace = true
 description = "Retained UI engine for Rust with layout, text, accessibility, software rendering and optional GPU backends"
 keywords = ["gui", "ui", "rendering", "geometry", "no-std"]
 categories = ["gui", "no-std"]
-include = ["src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "LICENSE-Skia", "Cargo.toml"]
+include = ["build.rs", "build_support/*.rs", "src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "LICENSE-Skia", "Cargo.toml"]
 
 [package.metadata.ruvis.capabilities]
 positioned-paint = 1
@@ -122,7 +122,8 @@ scroll-chain-axes = 1
 visibility = 1
 inline-context = 1
 gpu-effects = 1
-gpu-startup = 1
+gpu-startup = 2
+skia-gpu = 1
 layer-effects = 1
 relative-background = 1
 relative-mask = 1
@@ -131,6 +132,8 @@ top-layer = 1
 display-contents = 1
 size-containment = 1
 paragraph-style = 1
+skia-paragraph = 1
+skia-icu-data = 1
 text-language = 1
 run-styles = 1
 run-typography = 1
@@ -164,27 +167,31 @@ default-target = "x86_64-pc-windows-msvc"
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 
 [features]
-skia-cpu = ["desktop", "dep:skia-safe", "dep:bytemuck"]
+skia-cpu = ["dep:skia-safe", "dep:bytemuck"]
 skia-renderer = ["skia-glyphs"]
 skia-glyphs = ["skia-cpu"]
 inspector-live = ["inspector", "window", "dep:getrandom"]
 inspector = ["ui-core", "dep:serde_json"]
-complex-scripts = ["ui", "parley/complex-scripts"]
-authoring = ["ui", "dep:i_overlay", "dep:moxcms"]
-media = ["ui", "image/gif", "image/png", "dep:avif-rust"]
+complex-scripts = ["ui"]
+authoring = ["ui", "dep:moxcms"]
+animation = ["webp"]
+apng = ["animation", "png", "dep:image", "image/png"]
+avif = ["animation", "dep:avif-rust"]
+media = ["ui", "apng", "avif"]
 default = []
 texture = []
-texture-d3d11 = ["texture", "gles", "ruvis-gles/texture-d3d11"]
-webgl2 = ["ui", "dep:ruvis-gles"]
-gles = ["desktop", "dep:ruvis-gles"]
+skia-gpu = ["desktop", "vulkan"]
+vulkan = ["window", "ruvis-skia/native", "skia-bindings?/ganesh", "skia-bindings?/vulkan"]
 text-input = ["ui-core"]
 large-editor = ["text-input"]
 ui = ["text-input", "svg", "png", "jpeg", "webp"]
-ui-core = ["dep:unicode-bidi", "dep:ruvis-dwrite", "dep:tiny-skia", "dep:taffy", "dep:parley", "dep:fontique", "dep:swash", "dep:read-fonts", "dep:unicode-segmentation"]
-svg = ["ui-core", "dep:resvg", "dep:svgtypes", "dep:kurbo"]
-png = ["ui-core", "tiny-skia/png-format"]
-jpeg = ["ui-core", "dep:image", "image/jpeg"]
-webp = ["ui-core", "dep:image", "image/webp"]
+ui-core = ["skia-renderer", "skia-safe/textlayout", "dep:skia-bindings", "dep:sha2", "dep:unicode-bidi", "dep:taffy", "dep:unicode-segmentation"]
+svg = ["ui-core", "dep:roxmltree", "skia-safe/svg", "skia-bindings?/svg"]
+skia-webp = ["webp"]
+skia-bundle = ["skia-webp", "svg", "skia-safe/ganesh", "skia-safe/vulkan", "skia-safe/textlayout", "skia-bindings?/ganesh", "skia-bindings?/vulkan"]
+png = ["ui-core"]
+jpeg = ["ui-core", "skia-safe/jpeg"]
+webp = ["ui-core", "skia-safe/webp", "skia-bindings?/webp-decode", "skia-bindings?/webp-encode"]
 desktop = ["window", "ui", "clipboard-files", "clipboard-image", "accessibility"]
 window = ["ui-core", "dep:ruvis-surface-win", "dep:winit", "dep:softbuffer"]
 clipboard = ["window", "dep:arboard", "dep:clipboard-win"]
@@ -193,44 +200,41 @@ clipboard-image = ["clipboard", "arboard/image-data"]
 accessibility = ["window", "dep:accesskit", "dep:accesskit_winit", "dep:accesskit_windows"]
 
 [target.'cfg(not(windows))'.dependencies]
+arboard = { version = "3.7", optional = true, default-features = false }
 accesskit_winit = { version = "0.34.3", optional = true }
 
+[target.'cfg(windows)'.build-dependencies]
+# Extract the same pinned SDK's data at build time only, without downloading a second SDK.
+skia-bindings = { version = "=0.157.0", default-features = false, optional = true, features = ["binary-cache", "textlayout", "pdf", "jpeg"] }
+sha2 = { version = "0.10", optional = true }
+
 [target.'cfg(windows)'.dependencies]
-clipboard-win = { version = "5.5", optional = true }
+sha2 = { version = "0.10", optional = true }
+clipboard-win = { version = "5.5", features = ["std"], optional = true }
 ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.2", optional = true }
 accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/accesskit_windows", version = "=0.35.3", optional = true }
-ruvis-dwrite = { path = "../ruvis-dwrite", version = "=0.2.0", optional = true }
-[target.'cfg(any(windows, target_os = "linux", target_os = "macos", target_arch = "wasm32"))'.dependencies]
-ruvis-gles = { path = "../ruvis-gles", version = "=0.2.2", optional = true }
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+ruvis-skia = { path = "../ruvis-skia", version = "=0.1.0", optional = true }
 
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 # Resolve system Fontconfig at runtime for cross builds without a host sysroot.
-fontique = { version = "0.14", optional = true, features = ["fontconfig-dlopen"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = { version = "0.4", optional = true }
 
 [dependencies]
-skia-safe = { version = "=0.157.0", optional = true }
+skia-safe = { version = "=0.157.0", optional = true, default-features = false, features = ["binary-cache", "pdf", "jpeg"] }
 bytemuck = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
-tiny-skia = { version = "0.12", optional = true, default-features = false, features = ["std", "simd"] }
-i_overlay = { version = "9.3", optional = true }
+roxmltree = { version = "0.21", optional = true }
 moxcms = { version = "0.8", optional = true }
 avif-rust = { version = "0.3", optional = true }
 image = { version = "0.25", default-features = false, optional = true }
-arboard = { version = "3.7", optional = true, default-features = false }
 unicode-segmentation = { version = "1.14", optional = true }
 accesskit = { version = "0.25.2", optional = true }
 taffy = { version = "0.16.1", optional = true, features = ["block_layout", "float_layout", "flexbox_balance"] }
-kurbo = { version = "0.13", optional = true }
-svgtypes = { version = "0.16", optional = true }
-resvg = { version = "0.49", optional = true, default-features = false }
 unicode-bidi = { version = "0.3.18", optional = true }
-parley = { version = "0.14", optional = true }
-read-fonts = { version = "0.47", optional = true, default-features = false }
-swash = { version = "0.2", optional = true }
-winit = { version = "0.30.13", optional = true }
+winit = { version = "0.30.13", optional = true, default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 softbuffer = { version = "0.4.8", optional = true }
 
 [[example]]
@@ -266,6 +270,10 @@ name = "transfer"
 required-features = ["desktop"]
 
 [[example]]
+name = "language_layout"
+required-features = ["ui"]
+
+[[example]]
 name = "grid"
 required-features = ["desktop"]
 
@@ -293,8 +301,8 @@ name = "controls"
 required-features = ["ui"]
 
 [[example]]
-name = "gles"
-required-features = ["gles"]
+name = "skia_gpu"
+required-features = ["skia-gpu"]
 
 [[example]]
 name = "baseline"

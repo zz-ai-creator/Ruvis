@@ -288,10 +288,10 @@ fn clipping_at_tile_edges_matches_a_single_render() {
     }
     assert_eq!(differences, 0);
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE with an explicitly selected adapter"]
-fn drawing_angle() {
+#[ignore = "requires Skia GPU with an explicitly selected adapter"]
+fn drawing_skia_gpu() {
     for scale in [1., 1.25, 2.] {
         let (mut s, h) = scene(scale);
         let mut d = art();
@@ -299,8 +299,8 @@ fn drawing_angle() {
         s.render().unwrap();
         let sw = s.pixels().to_vec();
         let id = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
-        s.set_angle_adapter(Some(id));
-        let stats = s.render_angle().unwrap();
+        s.set_skia_gpu_adapter(Some(id));
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_fallback.is_none());
         assert!(stats.gpu_batches > 0);
         let count = sw
@@ -337,8 +337,8 @@ fn drawing_angle() {
         direct
             .set_matrix(shape, Matrix::from_row(1., 0., 0.5, 1., 12., 12.))
             .unwrap();
-        direct.set_angle_adapter(Some(id));
-        let frame = direct.render_angle().unwrap();
+        direct.set_skia_gpu_adapter(Some(id));
+        let frame = direct.render_skia_gpu().unwrap();
         assert!(frame.gpu_fallback.is_none());
         assert!(frame.gpu_batches > 0);
         let px = |a: f32| (a * scale) as usize;

@@ -1,5 +1,4 @@
 //! Isolated premultiplied layers. Halo pixels come from the full source geometry.
-use super::super::primitives::apply;
 use super::*;
 impl Graphic {
     fn halo(&self, scale: f32) -> Result<u32, Error> {
@@ -17,7 +16,12 @@ impl Graphic {
         if pad > 2048. {
             return Err(Error::Surface);
         }
-        Ok(pad as u32)
+        let support = skia_cpu::effect_margin(&self.effects, 0., scale) as u32;
+        let pad = (pad as u32).max(support.saturating_add(2));
+        if pad > 2048 {
+            return Err(Error::Surface);
+        }
+        Ok(pad)
     }
     // Device-aligned rectangles have binary coverage. Other clips keep their A8 masks.
     fn scissor(&self, world: Matrix, size: [u32; 2]) -> Option<Option<Rect>> {
@@ -88,30 +92,16 @@ impl Graphic {
             .pre_concat(self.transform)
             .post_translate(-(x as f32), -(y as f32));
         let mut group = Pixmap::new(w, h).ok_or(Error::Surface)?;
-        for part in &self.parts {
-            cache.paint_part(&mut group, part, t, accent);
-        }
-        let mut rect = match (self.effects.first(), self.parts.as_slice()) {
-            (Some(Effect::Shadow(..)), [part]) => match part.shapes() {
-                [shape] if paint::alpha(shape.ink) == 255 => shape
-                    .path
-                    .clone()
-                    .transform(t)
-                    .and_then(|p| primitives::effects::axis_rect(&p)),
-                _ => None,
-            },
-            _ => None,
-        };
-        for fx in &self.effects {
-            apply(&mut group, fx, scale, accent, rect.take())
-        }
-        if let Some(((first, rule), tail)) = self.clips.split_first() {
-            let mut mask = sk::Mask::new(w, h).ok_or(Error::Surface)?;
-            mask.fill_path(first, *rule, true, t);
-            for (path, rule) in tail {
-                mask.intersect_path(path, *rule, true, t)
-            }
-            group.apply_mask(&mask);
+        if !skia_cpu::graphic_layer(
+            &mut group,
+            &self.parts,
+            &self.clips,
+            &self.effects,
+            t,
+            scale,
+            accent,
+        ) {
+            return Err(Error::Surface);
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let layer = Arc::new(primitives::RasterLayer {
@@ -128,18 +118,12 @@ impl Graphic {
 }
 #[derive(Default)]
 pub(super) struct LayerCache {
-    #[cfg(all(windows, feature = "skia-renderer"))]
-    pub(super) skia_renderer: bool,
     layers: HashMap<u64, Arc<primitives::RasterLayer>>,
     pub(super) bytes: usize,
     pub(super) hits: usize,
 }
 impl LayerCache {
     fn paint_part(&self, target: &mut Pixmap, part: &Vector, device: Matrix, accent: u32) {
-        #[cfg(all(windows, feature = "skia-renderer"))]
-        if self.skia_renderer && skia_cpu::vector_tile(target, part, device, accent) {
-            return;
-        }
         part.paint_at(target, device, accent);
     }
     pub(super) fn forget(&mut self, id: u64) {
@@ -228,18 +212,9 @@ impl Drawing {
             let (x, y, layer) = item
                 .g
                 .isolate([w, h], view, accent, item.bounds, cache, *id)?;
-            target.draw_pixmap(
-                x,
-                y,
-                layer.pixels.as_ref(),
-                &sk::PixmapPaint {
-                    opacity: item.g.opacity,
-                    blend_mode: item.g.blend,
-                    ..Default::default()
-                },
-                Matrix::identity(),
-                None,
-            );
+            if !skia_cpu::blit(target, &layer.pixels, [x, y], item.g.opacity, item.g.blend) {
+                return Err(Error::Surface);
+            }
         }
         Ok(())
     }

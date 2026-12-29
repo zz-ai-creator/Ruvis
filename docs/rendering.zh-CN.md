@@ -28,4 +28,4 @@
 
 对照测试应区分窗口显示前的软件提交和显示后的首次提交，分别测量队列延迟与绘制耗时。使用相同更新频率采样 CPU，确认资源和各状态图像一致后再计时。参见[回归测试](../crates/ruvis/tests/performance.rs)。
 
-[性能分析与基准测试](profiling.zh-CN.md) · [Windows GLES 与 ANGLE D3D11](gles.zh-CN.md)
+[性能分析与基准测试](profiling.zh-CN.md) · [Skia Vulkan](skia-gpu.zh-CN.md)

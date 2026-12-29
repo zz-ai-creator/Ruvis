@@ -40,6 +40,6 @@ Use `scene.set_surface_bitmap(node, Some(frame))` on an empty or panel node. The
 
 Read `surface_layout` and `surface_diagnostics` after layout. Transformed rectangles are host-space bounding boxes. Keep the layout snapshot intact for inverse mapping. Coordinate conversion tests rectangular clips and the local fitted and content boxes, without testing individual alpha samples or rounded masks. Visibility precedes occlusion. Overlap is a potential intersection. Occlusion requires a single later opaque rectangular panel covering the whole visible region. These hints cannot establish visibility through unrelated operating system windows.
 
-Run `cargo test -p ruvis --features ui --test surface_bitmap`. On Windows with ANGLE available, enable `gles` and append `-- --ignored` for hardware validation. Run `cargo test -p ruvis --features desktop --lib bitmap_worker_redraw -- --ignored` on an interactive Windows desktop.
+Run `cargo test -p ruvis --features ui --test surface_bitmap` for the software path. On Windows with a Vulkan 1.1 hardware driver, run `cargo test -p ruvis --features skia-gpu --test surface_bitmap -- --ignored --test-threads=1` for [Skia GPU](skia-gpu.md) validation. Run `cargo test -p ruvis --features desktop --lib bitmap_worker_redraw -- --ignored` on an interactive Windows desktop.
 
-[Shared textures and synchronization](textures.md) · [Images and resource loading](images.md)
+[Texture slot ownership protocol](textures.md) · [Images and resource loading](images.md)

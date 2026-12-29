@@ -8,14 +8,15 @@ This page describes the source tree. For a packaged build, check the enabled Car
 
 | Area | Current boundary | Application guidance |
 | --- | --- | --- |
-| Linux ANGLE | The Vulkan backend uses X11. There is no native Wayland EGL surface. | Use X11 for ANGLE or select software rendering. |
-| Embedded windows and textures | `surface-hwnd` requires Windows. Direct D3D11 texture import requires the same adapter. | Use a bitmap surface when a native handle or shared texture is unavailable. Account for CPU copies. |
+| Native Skia GPU | Vulkan 1.1 and a compatible driver are required. Window presentation also needs a present-capable graphics queue and an RGBA8 or BGRA8 UNORM swapchain. | Verify the [platform surface](platforms.md) and both probe modes. Test Linux X11 and Wayland separately. |
+| Embedded windows and textures | Child windows require Windows. The `texture` protocol tracks ownership only. Ruvis cannot import shared textures. | Supply straight-alpha RGBA8 through a bitmap surface and account for CPU copies. |
+| Browser | Only Skia CPU is available. | Use the [browser host](web-settings.md) with Canvas 2D. |
 | File selection (CSS-48) | `Wake::pick_files` opens a Windows picker. Other platforms report failure. | Match results by request ID. Distinguish cancellation from failure and keep file authorization in the host. |
 | File clipboard | `Transfer::Files` carries paths without a system cut or move intent. | Check platform errors. Keep the Linux clipboard instance alive. Never infer permission to delete a source from a copied path. |
 | System environment (CSS-28, CSS-30) | Windows desktop supplies optional forced colors, palette, pointer precision and hover capabilities. Primary device information can be unknown. | Read `Scene::system_environment()` and subscribe with `on_system_environment`. Preserve unknown values. The last input event cannot establish device capabilities. |
 | System cursors (CSS-22) | `Cursor` has no built-in wait, help or progress shape. | Custom cursor images are limited to 256 × 256 pixels. |
 
-See [platform backends](platforms.md), [surfaces](surfaces.md), [shared textures](textures.md) and [input devices](devices.md).
+See [platform backends](platforms.md), [surfaces](surfaces.md), [texture protocol](textures.md) and [input devices](devices.md).
 
 ## Text, layout and accessibility
 
@@ -30,11 +31,12 @@ See [inline layout](inline.md), [editing](editor.md) and [accessibility](accessi
 
 | Area | What remains open | How to check |
 | --- | --- | --- |
-| Gaussian blur | A 320 × 224 isolated Intel ANGLE test at σ = 12 differed from software by 572 and 592 pixels on two frames. Both filter implementations showed the discrepancy. | Compare the same inputs and edge mode with software. Retain exact pixel assertions separately from timing. |
-| GPU composition | Transformed groups and some blend modes can require software replay. Transparent or external targets can reject unsafe replay. Transparent editor LCD rendering is software-only. | Inspect `gpu_effect_passes`, `gpu_effect_fallback_pixels`, `gpu_fallback`, uploads and readbacks together. |
-| Device startup | The 30 ms disk-cache initialization gate remains unmet. Measured times were 46.35 ms on Intel and 249.76 ms on NVIDIA. NVIDIA steady P90 also rose from 0.426 to 0.473 ms in paired tests. | Record device initialization, first completed GPU draw and first visible frame separately. A provisional software frame does not satisfy the GPU gate. |
+| Gaussian blur (historical ANGLE) | A 320 × 224 isolated Intel ANGLE test at σ = 12 differed from software by 572 and 592 pixels on two frames. Both filter implementations showed the discrepancy. | Compare the same inputs and edge mode with software. Retain exact pixel assertions separately from timing. |
+| Vulkan presentation | The retained GPU image is drawn into the entire acquired swapchain image. `gpu_partial` is false. Native readback synchronizes CPU and GPU when enabled. | Record `gpu_renderer`, `gpu_fallback`, `gpu_readback_bytes` and `vk_present_time`. Exclude diagnostic readback from normal presentation measurements. |
+| GPU composition | Ganesh can merge or split logical effect steps. A supported operation on one backend can still differ on another. | Check `gpu_effect_passes`, `gpu_effect_fallback_pixels` and the actual pixels. Compare local and full redraw on the same backend. |
+| Device startup (historical ANGLE) | The 30 ms disk-cache initialization gate remains unmet. Measured times were 46.35 ms on Intel and 249.76 ms on NVIDIA. NVIDIA steady P90 also rose from 0.426 to 0.473 ms in paired tests. | Record device initialization, first completed GPU draw and first visible frame separately. A provisional software frame does not satisfy the GPU gate. |
 
-The [device measurements](device-runtime.md) and [GPU effects](gpu-effects.md) describe the test conditions. Passing a [Canvas2D](canvas.md) fixture does not certify [Drawing](drawing.md), a different driver or untested geometry.
+The [device measurements](device-runtime.md) and [GPU effects](gpu-effects.md) document the earlier ANGLE runs. [Skia Vulkan](skia-gpu.md) needs fresh startup, memory and pixel measurements. Passing a [Canvas2D](canvas.md) fixture does not certify [Drawing](drawing.md), a different driver or untested geometry.
 
 ## Host integration checks
 
@@ -48,7 +50,7 @@ Ruvis owns layout, font measurement, rendering and input. Hosts own CSS evaluati
 
 - Test native IME candidate placement during composition, scrolling and wrapping. Synthetic [browser input](web-settings.md) cannot verify a system candidate window.
 - Check late UI Automation subscriptions, live monitor and DPI changes, device attachment and removal, and recovery after an actual driver reset.
-- Record the adapter, driver, backend and scale. CPU Vulkan, virtual Metal and software WebGL results apply only to those environments. Browser WebGL2 does not guarantee ANGLE.
+- Record the adapter, driver, backend and scale. Separate software Vulkan, virtual Metal and browser Skia CPU results from desktop hardware evidence.
 - Compare a [frame trace](profiling.md) with the presented client area. A clipped rectangle alone does not demonstrate accidental overflow. Verify the capture process's DPI context and distinguish offscreen output from a window screenshot.
 
 See [verification levels](verification.md) for the local and hosted checks.

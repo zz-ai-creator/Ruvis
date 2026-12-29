@@ -46,10 +46,7 @@ fn shared_image_resources() {
     drop(img);
     assert!(cache.lock().unwrap().load("v1", &[]).is_err());
     assert!(Image::decode(b"<html/>").is_err());
-    let png = resvg::tiny_skia::Pixmap::new(4, 8)
-        .unwrap()
-        .encode_png()
-        .unwrap();
+    let png = Canvas2D::new(4, 8).unwrap().png().unwrap();
     assert_eq!(Image::decode(&png).unwrap().intrinsic_size(), [4., 8.]);
 }
 #[test]
@@ -129,19 +126,13 @@ fn picture_box() {
     s.render().unwrap();
     check(&s);
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn picture_angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn picture_skia_gpu() {
     let mut s = decorated();
-    let stats = s.render_angle().unwrap();
-    assert!(
-        stats
-            .gpu_renderer
-            .as_deref()
-            .unwrap()
-            .contains("Direct3D11")
-    );
+    let stats = s.render_skia_gpu().unwrap();
+    assert!(stats.gpu_renderer.as_deref().unwrap().contains("Vulkan"));
     assert!(stats.gpu_fallback.is_none());
     eprintln!("renderer={:?}", stats.gpu_renderer);
     check(&s);
@@ -151,7 +142,7 @@ fn picture_angle() {
     s.set_image_position(h, [1., 0.]).unwrap();
     s.set_opacity(h, 0.5).unwrap();
     s.set_clip_radius_ratio(h, 0.5).unwrap();
-    let stats = s.render_angle().unwrap();
+    let stats = s.render_skia_gpu().unwrap();
     assert!(stats.gpu_fallback.is_none() && stats.gpu_renderer.is_some());
     assert_eq!(s.pixels()[0], 0xffffff);
     assert!(matches!(s.pixels()[80 * 160 + 40], 0x7f7fff | 0x8080ff));
@@ -298,10 +289,7 @@ fn block_and_flex_picture_sizing() {
                 Visual::Empty,
             )
             .unwrap();
-        let png = resvg::tiny_skia::Pixmap::new(64, 24)
-            .unwrap()
-            .encode_png()
-            .unwrap();
+        let png = Canvas2D::new(64, 24).unwrap().png().unwrap();
         let image = Image::decode(&png).unwrap();
         let id = s
             .append(cell, Style::default(), Visual::Picture(image))
@@ -333,10 +321,8 @@ fn block_and_flex_picture_sizing() {
 
 #[test]
 fn bitmap_sampling_clamps_to_object_crop_only() {
-    let mut src = resvg::tiny_skia::Pixmap::new(3, 1).unwrap();
-    src.data_mut()
-        .copy_from_slice(&[0, 0, 0, 255, 200, 0, 0, 255, 0, 200, 0, 255]);
-    let image = Image::decode(&src.encode_png().unwrap()).unwrap();
+    let src = Image::from_rgba8(3, 1, &[0, 0, 0, 255, 200, 0, 0, 255, 0, 200, 0, 255]).unwrap();
+    let image = Image::decode(&src.encode_bitmap(canvas::Encoding::Png).unwrap()).unwrap();
     let mut s = Scene::new(8, 4, 2.).unwrap();
     let fixed = |w| Style {
         position: Position::Absolute,
@@ -377,10 +363,7 @@ fn bitmap_sampling_clamps_to_object_crop_only() {
 fn picture_replacement_preserves_authored_sizing() {
     let mut scene = Scene::new(120, 80, 1.).unwrap();
     let id = picture(&mut scene, length(40.), auto());
-    let png = resvg::tiny_skia::Pixmap::new(4, 4)
-        .unwrap()
-        .encode_png()
-        .unwrap();
+    let png = Canvas2D::new(4, 4).unwrap().png().unwrap();
     let square = Visual::Picture(Image::decode(&png).unwrap());
     let height = |s: &mut Scene| {
         s.render().unwrap();
@@ -424,10 +407,7 @@ fn picture_replacement_preserves_authored_sizing() {
 #[test]
 fn budget_reduction_keeps_live_images_and_recent_keys() {
     let mut cache = ImageCache::new(128);
-    let png = resvg::tiny_skia::Pixmap::new(4, 4)
-        .unwrap()
-        .encode_png()
-        .unwrap();
+    let png = Canvas2D::new(4, 4).unwrap().png().unwrap();
     let a = cache.load("a", &png).unwrap();
     cache.load("b", &png).unwrap();
     cache.load("a", &[]).unwrap();

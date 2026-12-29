@@ -8,14 +8,15 @@
 
 | 范围 | 当前限制 | 应用接入建议 |
 | --- | --- | --- |
-| Linux ANGLE | Vulkan 后端使用 X11，尚无原生 Wayland EGL 表面。 | 使用 X11 运行 ANGLE，或选择软件渲染。 |
-| 嵌入窗口与共享纹理 | `surface-hwnd` 仅支持 Windows。直接导入 D3D11 纹理要求使用同一适配器。 | 无法使用原生句柄或共享纹理时可用位图表面，需计入 CPU 复制成本。 |
+| 原生 Skia GPU | 需要 Vulkan 1.1 和兼容驱动。窗口还需支持呈现的图形队列，以及 RGBA8 或 BGRA8 UNORM 交换链。 | 核查[平台表面](platforms.zh-CN.md)和两种探针模式。Linux 的 X11 与 Wayland 分别验证。 |
+| 嵌入窗口与纹理 | 原生子窗口仅支持 Windows。`texture` 仅管理所有权，Ruvis 不提供共享纹理导入。 | 通过位图表面提供非预乘 RGBA8 并计入 CPU 复制成本。 |
+| 浏览器 | 仅支持 Skia CPU。 | 使用带 Canvas 2D 的[浏览器宿主](web-settings.zh-CN.md)。 |
 | 文件选择（CSS-48） | `Wake::pick_files` 在 Windows 打开系统选择器，其他平台报告失败。 | 按请求 ID 匹配结果，区分取消和失败，由宿主管理文件授权。 |
 | 文件剪贴板 | `Transfer::Files` 传递路径，不携带系统剪切或移动意图。 | 检查平台错误。Linux 需保持剪贴板实例存活。不能凭复制的路径推断用户已授权删除源文件。 |
 | 系统环境（CSS-28、CSS-30） | Windows 桌面提供可选的强制颜色、系统调色板、指针精度及悬停能力。主设备信息可能未知。 | 通过 `Scene::system_environment()` 读取，使用 `on_system_environment` 订阅变化。保留未知状态，不能用最近一次输入推断设备能力。 |
 | 系统光标（CSS-22） | `Cursor` 缺少内置的等待、帮助和后台忙碌形状。 | 自定义光标图像上限为 256 × 256 像素。 |
 
-详见[平台后端](platforms.zh-CN.md)、[渲染表面](surfaces.zh-CN.md)、[共享纹理](textures.zh-CN.md)和[输入设备](devices.zh-CN.md)。
+详见[平台后端](platforms.zh-CN.md)、[渲染表面](surfaces.zh-CN.md)、[纹理协议](textures.zh-CN.md)和[输入设备](devices.zh-CN.md)。
 
 ## 文字、布局与无障碍
 
@@ -30,11 +31,12 @@
 
 | 范围 | 未解决的问题 | 核查方法 |
 | --- | --- | --- |
-| 高斯模糊 | Intel ANGLE 在 320 × 224 独立场景中使用 σ = 12 时，两帧分别与软件相差 572 和 592 个像素。两种滤镜实现都出现该差异。 | 用相同输入和边缘模式对照软件渲染。逐像素断言与计时分开执行。 |
-| GPU 合成 | 变换组和部分混合模式可能需要软件重绘。透明或外部目标可能拒绝不安全的重绘。透明编辑器 LCD 仅支持软件路径。 | 同时检查 `gpu_effect_passes`、`gpu_effect_fallback_pixels`、`gpu_fallback`、上传量和回读量。 |
-| 设备启动 | 磁盘缓存初始化仍未通过 30 ms 门禁。Intel 实测 46.35 ms，NVIDIA 实测 249.76 ms。配对测试中 NVIDIA 稳态 P90 从 0.426 升至 0.473 ms。 | 分别记录设备初始化、首次 GPU 绘制完成和首个可见帧。过渡软件帧不能计入 GPU 首绘验收。 |
+| 高斯模糊（历史 ANGLE） | Intel ANGLE 在 320 × 224 独立场景中使用 σ = 12 时，两帧分别与软件相差 572 和 592 个像素。两种滤镜实现都出现该差异。 | 用相同输入和边缘模式对照软件渲染。逐像素断言与计时分开执行。 |
+| Vulkan 呈现 | 保留的 GPU 图像完整绘制到取得的交换链图像中。`gpu_partial` 为假。开启原生同步读回会让 CPU 等待 GPU。 | 记录 `gpu_renderer`、`gpu_fallback`、`gpu_readback_bytes` 和 `vk_present_time`。常规呈现计时应关闭诊断读回。 |
+| GPU 合成 | Ganesh 可能合并或拆分逻辑效果步骤，不同后端对同一操作仍可能有画面差异。 | 同时检查 `gpu_effect_passes`、`gpu_effect_fallback_pixels` 和实际像素。同一后端对照局部更新与全量重绘。 |
+| 设备启动（历史 ANGLE） | 磁盘缓存初始化仍未通过 30 ms 门禁。Intel 实测 46.35 ms，NVIDIA 实测 249.76 ms。配对测试中 NVIDIA 稳态 P90 从 0.426 升至 0.473 ms。 | 分别记录设备初始化、首次 GPU 绘制完成和首个可见帧。过渡软件帧不能计入 GPU 首绘验收。 |
 
-测试条件见[设备实测](device-runtime.zh-CN.md)与 [GPU 效果](gpu-effects.zh-CN.md)。[Canvas2D](canvas.zh-CN.md) 样例通过的结论不能直接用于 [Drawing](drawing.zh-CN.md)、其他驱动或未测几何图形。
+旧版 ANGLE 测试条件见[设备实测](device-runtime.zh-CN.md)与 [GPU 效果](gpu-effects.zh-CN.md)。[Skia Vulkan](skia-gpu.zh-CN.md) 的启动、内存与像素需重新测量。[Canvas2D](canvas.zh-CN.md) 样例通过的结论不能直接用于 [Drawing](drawing.zh-CN.md)、其他驱动或未测几何图形。
 
 ## 宿主集成核查
 
@@ -48,7 +50,7 @@ Ruvis 负责布局、字体测量、绘制和输入。宿主负责 CSS 求值、
 
 - 在预编辑、滚动和换行时检查系统输入法候选窗位置。[浏览器输入](web-settings.zh-CN.md)的合成事件无法验证系统候选窗。
 - 验证 UI Automation 后接入订阅、运行中切换显示器与 DPI、设备插拔及真实驱动重置后的恢复。
-- 记录适配器、驱动、后端和缩放比例。CPU Vulkan、虚拟 Metal 和软件 WebGL 的结论只适用于对应环境。浏览器 WebGL2 不保证使用 ANGLE。
+- 记录适配器、驱动、后端和缩放比例。软件 Vulkan、虚拟 Metal 和浏览器 Skia CPU 结果与桌面硬件验证分开报告。
 - 将[帧跟踪](profiling.zh-CN.md)与实际呈现的客户区对照。仅凭裁剪矩形无法判定意外溢出。核实采集进程的 DPI 上下文，区分离屏输出和实窗截图。
 
 本地和托管环境的检查范围见[验证分级（英文）](verification.md)。

@@ -1,5 +1,7 @@
 # Ruvis 的 Skia 后端验收与三套 UI 实测
 
+> **早期验证记录。** 本文保留原测试版本的后端配置、命令、结果和限制。当前构建请参阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)及[迁移核验](skia-migration.zh-CN.md)。
+
 本轮以 Windows x64 下的独立开发树为准。主线基点为 1e48f52。对照上一轮的[运行记录](skia-runtime.zh-CN.md)。实验构建不代表已经切换默认渲染器。
 
 ## 按实例选择后端的最终复验

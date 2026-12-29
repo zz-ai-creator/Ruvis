@@ -83,24 +83,24 @@ fn scene() -> (Scene, Handle, Handle, [Vector; 2]) {
 }
 fn main() {
     let (mut s, plot, marker, lines) = scene();
-    let gpu = std::env::args().any(|arg| arg == "--angle");
+    let gpu = std::env::args().any(|arg| arg == "--skia-gpu");
     if let Some(path) =
         std::env::args().find_map(|arg| arg.strip_prefix("--snapshot=").map(str::to_owned))
     {
         if gpu {
             #[cfg(all(
-                feature = "gles",
+                feature = "skia-gpu",
                 any(windows, target_os = "linux", target_os = "macos")
             ))]
             {
-                let frame = s.render_angle().unwrap();
+                let frame = s.render_skia_gpu().unwrap();
                 println!("{:?}, {} batches", frame.gpu_renderer, frame.gpu_batches);
             }
             #[cfg(not(all(
-                feature = "gles",
+                feature = "skia-gpu",
                 any(windows, target_os = "linux", target_os = "macos")
             )))]
-            panic!("Enable gles on a supported desktop platform");
+            panic!("Enable skia-gpu on a supported desktop platform");
         } else {
             s.render().unwrap();
         }
@@ -108,11 +108,14 @@ fn main() {
         return;
     }
     #[cfg(all(
-        feature = "gles",
+        feature = "skia-gpu",
         any(windows, target_os = "linux", target_os = "macos")
     ))]
-    s.prefer_angle(gpu);
-    assert!(!gpu || cfg!(feature = "gles"), "Enable the gles feature");
+    s.prefer_skia_gpu(gpu);
+    assert!(
+        !gpu || cfg!(feature = "skia-gpu"),
+        "Enable the skia-gpu feature"
+    );
     let mut current = 0;
     let mut reported = false;
     desktop::run_interactive(

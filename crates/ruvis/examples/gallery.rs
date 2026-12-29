@@ -337,9 +337,14 @@ fn studio() -> Canvas2D {
         (OverlayRule::Intersect, 0xab2851),
     ] {
         c.state.fill = Brush::Solid(color(col));
-        c.fill_path(&a.combine(&b, op).path().unwrap(), FillRule::EvenOdd);
+        c.fill_path(
+            &a.combine(&b, op).unwrap().path().unwrap(),
+            FillRule::EvenOdd,
+        );
     }
-    let ring = circle(609., 248., 133.).combine(&circle(609., 248., 87.), OverlayRule::Difference);
+    let ring = circle(609., 248., 133.)
+        .combine(&circle(609., 248., 87.), OverlayRule::Difference)
+        .unwrap();
     c.state.fill = Brush::Solid(color(0xefa823));
     c.fill_path(&ring.path().unwrap(), FillRule::EvenOdd);
     for (j, col) in [0x252148, 0x317978].into_iter().enumerate() {

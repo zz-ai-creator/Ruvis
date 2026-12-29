@@ -1,5 +1,7 @@
 # 运行时性能与资源效率
 
+> **历史记录。** 下文的构建命令、接口和测量只适用于原测试版本。当前请查阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)和[外部表面](surfaces.zh-CN.md)。
+
 [English](runtime-efficiency.md) · [启动性能](application-performance.zh-CN.md) · [设备生命周期](device-lifetime.zh-CN.md)
 
 ## 架构与实施计划

@@ -1,6 +1,42 @@
 # Ruvis software laboratory
 
-Windows x64 development experiment. Build with PowerShell from the Ruvis repository root using:
+## Windows desktop comparison
+
+The current desktop Scene uses Skia for UI painting. The baseline revision
+`0310602f` already includes a Skia fast path. Build the baseline with
+`retained` and this candidate with `skia-bundle`. Keep distinct build receipts
+in `before` and `after` under a fresh ignored output directory. Use identical
+Ruvue and Rufluent inputs. Copy the same two Slint executables into both
+application directories and keep their original build receipts.
+See the [migration record](../../docs/skia-migration.zh-CN.md) for actual measurements.
+
+Use a 125% Windows desktop with at least 1400 × 1000 usable pixels. The
+scripts move the pointer and activate windows. Keep the desktop unobstructed
+and close any competing test or build tasks before timing. From the root,
+after preparing the six executables per version in each `apps` directory:
+
+~~~powershell
+$root = 'target/desktop-replay'
+foreach ($version in 'before', 'after') {
+    foreach ($stage in 'verify', 'timing', 'memory') {
+        ./tools/software-lab/desktop_compare.ps1 -Root $root -Version $version -Stage $stage
+    }
+}
+python -B -X utf8 tools/software-lab/compare_versions.py $root
+~~~
+
+`results.html` includes a split view and absolute visual difference mode.
+The numeric image metrics use the unscaled screenshots. Independent memory
+runs include minimization and restore. The comparison checks build and sample
+hashes, sample counts and full repaint and window-lifecycle results before
+writing the report.
+
+## Historical selective rendering experiment
+
+The following baseline, hybrid and full descriptions apply to the earlier
+selective renderer only. Building these feature names at the current revision
+cannot reproduce those binaries. Use the corresponding source revision.
+Build with PowerShell from the Ruvis repository root using:
 
 ```powershell
 ./tools/software-lab/build.ps1
@@ -32,7 +68,7 @@ Each direction uses a new process, ten warmup clicks and 120 measured interactio
 
 ## Optional Vaymuu integration
 
-`prepare_editor.py` creates a disposable copy under the ignored `target/editor` directory. It requires the sibling Vaymuu native Rust editor, its shared scene implementation, the local Ruvue and Rufluent sources, and an existing directory with the test images `forest.png` and `wings.png`. Run on a 125% Windows desktop. The independent copy retains the original template and scene logic. The test adapter uses the bitmap surface in place of the production editor's GLES texture bridge. A failure to locate the expected synchronization hook must fail the trial.
+`prepare_editor.py` creates a disposable copy under the ignored `target/editor` directory. It requires the sibling Vaymuu native Rust editor, its shared scene implementation, the local Ruvue and Rufluent sources, and an existing directory with the test images `forest.png` and `wings.png`. Run on a 125% Windows desktop. The independent copy retains the original template and scene logic. The test adapter uses the bitmap surface. A failure to locate the expected synchronization hook must fail the trial.
 
 ```powershell
 python -B tools/software-lab/prepare_editor.py $assets
@@ -40,6 +76,7 @@ $env:CARGO_TARGET_DIR = (Resolve-Path target).Path
 cargo build --release --offline --manifest-path target/editor/app/Cargo.toml
 cargo test --release --offline --locked --manifest-path target/editor/app/Cargo.toml
 Copy-Item target/release/vaymuu-rust-editor.exe target/editor/editor.exe
+Copy-Item target/release/icudtl.dat target/editor/icudtl.dat
 Set-Location target/editor
 python -B editor_check.py
 ```
@@ -86,16 +123,13 @@ for each feature combination:
 
 ~~~powershell
 cargo test --locked --release --manifest-path tools/software-lab/Cargo.toml --features retained --test retained
-cargo run --locked --release --manifest-path tools/software-lab/Cargo.toml --features gpu-probe --bin gpu_surface
 cargo run --release --manifest-path tools/software-lab/text/Cargo.toml --bin text-coverage
 cargo run --release --manifest-path tools/software-lab/text/Cargo.toml --bin text-coverage --features paragraph
 cargo run --release --manifest-path tools/software-lab/text/Cargo.toml --bin webp
 cargo run --release --manifest-path tools/software-lab/text/Cargo.toml --bin webp --features webp-probe
 ~~~
 
-The DX12 presenter and D3D11 readback are restricted to the diagnostic host.
-The device lifecycle test abandons and recreates Skia and the adapter devices,
-without triggering a driver reset. Paragraph includes its ICU data. Its timing
+Paragraph includes its ICU data. Its timing
 compares distinct public operations and must not be interpreted as a drop-in
 replacement for editable text. The optional WebP trial uses the vendor's Windows
 archive including SVG, Vulkan and ICU. That size delta cannot be isolated to WebP.

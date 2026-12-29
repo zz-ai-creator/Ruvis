@@ -24,6 +24,10 @@ Scene 保存焦点、指针捕获、快捷键、选区和拖放会话。宿主�
 
 `Transfer` 支持文字、RGBA8、文件路径和具名私有字节流。接收外部数据后应在解码或打开文件前检查格式和应用限额。`MemoryClipboard` 保留一个值。使用 `desktop` 时，在持有剪贴板期间保持 `SystemClipboard::open()` 返回的对象存活。通过 `Clipboard` 读写，标准格式标识为 `text/plain`、`image/rgba8` 和 `application/x-file-list`。Windows 私有格式注册名为 `Ruvis.Transfer.1/<name>`，数据前附小端 u64 字节数。其他桌面平台对私有格式返回错误。嵌入宿主可以实现自有适配器。
 
+Windows 通过 `clipboard-win` 处理原生文本、UTF-16 文件列表和私有数据。文本和文件列表的原生存储上限各为 16 MiB，写入前拒绝含有 NUL 的文本。私有数据连同长度头最多为 64 MiB。读取时在同一次加锁期间检查分配长度并复制数据，返回前校验 `Transfer`。
+
+启用 `clipboard-image` 后，Skia 将非预乘 RGBA8 编码为 PNG，适配器同时发布自底向上的 `CF_DIBV5`。读取时依次选择 PNG、`CF_DIBV5`、`CF_DIB`，首个可用格式解码失败即报错。每张图片的编码数据上限为 256 MiB，像素上限为 3,200 万。此路径独立于公开的 `png` 特性。其他桌面平台通过 `arboard` 的 `image-data` 功能传输图片。
+
 主指针按下时记录最近的 `set_drag_source`。任一轴移动达到四个逻辑像素后开始拖动并取消点击。`DragOffer::new` 接受可选预览图。桌面宿主将尺寸符合限制的预览用作光标。Enter 和 Over 回调返回是否接收，释放前重新命中并检查，只有接受时才提交 Drop。拒绝或取消时向原目标发送 Leave。Escape 优先取消拖动，删除拖动源或窗口失焦也会终止会话。
 
 自定义宿主可以克隆 `drag_offer()`，跨出原窗口时调用 `drag_leave`，将目标窗口的客户区坐标传给 `drag_over` 和 `drop_offer`，最后在源场景调用 `cancel_drag`。`run_windows` 根据客户区原点和物理尺寸转换鼠标捕获坐标，跳过被模态窗口阻挡的窗口。只有几何信息可用时，重叠窗口按注册顺序逆序查找。无法获得全局原点的平台需要目标窗口提供移动事件。接收系统文件需要已知的客户区指针位置。该协议不提供向其他进程发起系统拖放的能力。
@@ -44,4 +48,4 @@ cargo run --locked -p ruvis --features desktop --example transfer -- --smoke
 cargo run --locked -p ruvis --features desktop --example transfer
 ```
 
-[双窗口示例](../crates/ruvis/examples/transfer.rs) 接收文本和文件。冒烟模式在每个窗口内独立执行拖放。Windows 交互桌面可用 `python tools/transfer_windows.py <transfer.exe路径>` 在两个窗口间发送合成鼠标消息。可选测试 `selected_label_angle` 需要将 ANGLE 放在测试程序旁，并通过 `RUVIS_TEST_LUID` 指定十进制适配器 LUID，对比两档缩放下的整图 RGB。实体触控笔、系统剪贴板所有权和辅助技术需要在目标平台单独验证。
+[双窗口示例](../crates/ruvis/examples/transfer.rs) 接收文本和文件。冒烟模式在每个窗口内独立执行拖放。Windows 交互桌面可用 `python tools/transfer_windows.py <transfer.exe路径>` 在两个窗口间发送合成鼠标消息。可选测试 `selected_label_skia_gpu` 需要启用 `skia-gpu`，并通过 `RUVIS_TEST_LUID` 指定十进制适配器 LUID，对比两档缩放下的整图 RGB。实体触控笔、系统剪贴板所有权和辅助技术需要在目标平台单独验证。

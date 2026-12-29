@@ -76,7 +76,7 @@ args = [base64.b64encode(source.read_bytes()).decode(), list(outlines(source))]
 with sync_playwright() as pw:
     browser = pw.chromium.launch(
         executable_path=sys.argv[1],
-        args=["--enable-gpu", "--use-angle=d3d11"] if sys.platform == "win32" else ["--enable-gpu"],
+        args=["--disable-gpu"],
     )
     page = browser.new_page()
     data = page.evaluate(PROBE, args)

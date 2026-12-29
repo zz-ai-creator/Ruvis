@@ -74,6 +74,7 @@ fn encoders() {
     c.fill_rect([0., 0., 16., 16.]);
     for format in [
         Encoding::Png,
+        #[cfg(feature = "webp")]
         Encoding::WebP,
         Encoding::Jpeg {
             quality: 100,
@@ -125,9 +126,9 @@ fn independent_worker_frames() {
     assert_eq!(frame.image.unwrap().intrinsic_size(), [96., 64.]);
     worker.join().unwrap();
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires native ANGLE and RUVIS_TEST_LUID"]
+#[ignore = "requires native Skia GPU and RUVIS_TEST_LUID"]
 fn accelerated() {
     let (mut s, h) = host();
     let mut c = Canvas2D::accelerated(96, 64).unwrap();
@@ -135,7 +136,7 @@ fn accelerated() {
     c.sync(&mut s, h).unwrap();
     s.render().unwrap();
     let expected = s.pixels().to_vec();
-    let mut renderer = AngleRenderer::new(Some(
+    let mut renderer = SkiaGpuRenderer::new(Some(
         std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap(),
     ))
     .unwrap();

@@ -117,21 +117,24 @@ pub(super) fn window(start: Instant, empty: bool) {
     println!("shutdown rejected=true");
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 pub(super) fn application(start: Instant) {
     let mode = std::env::args().nth(2).unwrap();
     let gpu = mode != "software";
     let verify = std::env::args().nth(4);
     let adapter = Some(std::env::args().nth(3).unwrap().parse().unwrap());
-    let early = (mode == "early").then(|| desktop::AngleStartup::begin(adapter, false));
+    let early = (mode == "early").then(|| desktop::SkiaGpuStartup::begin(adapter, false));
     let (mut scene, model) = settings();
     let setup = start.elapsed();
     let list = model.history.unwrap().1;
     let page = model.pages[2].0;
     scene.set_render_timing(true);
-    scene.prefer_angle(gpu);
-    scene.set_angle_readback(gpu && verify.is_some());
-    scene.set_angle_adapter(adapter);
+    scene.prefer_skia_gpu(gpu);
+    scene.set_skia_gpu_readback(gpu && verify.is_some());
+    if !gpu && verify.is_some() {
+        scene.set_direct_present(false);
+    }
+    scene.set_skia_gpu_adapter(adapter);
     scene.set_progressive_start(mode == "progressive");
     scene.set_immediate_present(mode == "immediate");
     let mut clicked = false;
@@ -141,7 +144,7 @@ pub(super) fn application(start: Instant) {
     let mut finished = false;
     let mut clicks = 0;
     let mut first = true;
-    desktop::AngleStartup::run_interactive(
+    desktop::SkiaGpuStartup::run_interactive(
         early.unwrap_or_default(),
         "Ruvis Settings performance",
         scene,
@@ -184,7 +187,12 @@ pub(super) fn application(start: Instant) {
                     st.program_hits, st.program_links, st.gpu_renderer
                 );
                 if gpu {
-                    assert!(st.program_hits + st.program_links >= 3);
+                    assert!(
+                        st.gpu_renderer
+                            .as_deref()
+                            .is_some_and(|name| name.contains("Vulkan"))
+                            && st.gpu_fallback.is_none()
+                    );
                 }
                 ready = true;
             }
@@ -212,7 +220,7 @@ pub(super) fn application(start: Instant) {
                     st.gpu_atlas_bytes,
                     st.gpu_upload_bytes,
                     st.queue_time.unwrap().as_micros(),
-                    st.egl_time.as_micros(),
+                    st.vk_present_time.as_micros(),
                     st.device_ns.map_or(-1, i64::from),
                     st.rasterized,
                     st.gpu_resident_bytes

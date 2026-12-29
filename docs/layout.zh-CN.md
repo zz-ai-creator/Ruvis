@@ -8,7 +8,7 @@
 
 通过 `CAPABILITIES` 检查 `("layout-axes", 1)`。将 Taffy 0.16.1 样式直接传给 `Scene::append` 或 `Change::Layout`。
 
-- `box_sizing` 支持内容盒与边框盒。用 `border` 分别设置左、上、右、下宽度。软件与 GLES 共用内缩规则。宽度不等时，内圆角半径减去相邻两边较大的宽度。
+- `box_sizing` 支持内容盒与边框盒。用 `border` 分别设置左、上、右、下宽度。软件与 Skia Vulkan 共用内缩规则。宽度不等时，内圆角半径减去相邻两边较大的宽度。
 - `grid_auto_rows`、`grid_auto_columns` 定义隐式轨道，两种密集排列均由 Taffy 定位。`grid_template_areas` 的起止线从 1 开始，终点为排他边界。`grid_template_column_names`、`grid_template_row_names` 按线排列。裸区域名或线名使用 `GridPlacement::NamedLine(name, 0)`，正序号显式指定第几条同名线。
 - `Display::Block`、`contain` 和基线对齐遵循 Taffy 布局语义。非空文本叶节点提供排版后的首末行基线，其余叶节点使用布局引擎的回退值。绘制包含不会额外创建合成层。
 - 按轴设置 `overflow`。`Overflow::Scroll` 按 `scrollbar_width` 预留逻辑宽度，子节点裁剪排除预留区。可见溢出需同时在场景和布局中启用。使用 `scene.set_scroll_axes(h, horizontal, vertical, bars)?` 自动计算范围，双轴关闭会移除自动滚动区。覆盖式指示条与预留空间相互独立。手动滚动区和虚拟列表保留各自的滚动策略。
@@ -35,6 +35,6 @@
 
 [合成测试](../crates/ruvis/tests/composition.rs) 覆盖裁剪、边框混色与混合字号。[输入测试](../crates/ruvis/tests/application.rs) 覆盖键盘和指针操作。[浮动用例](../crates/ruvis/tests/block_flow.rs) 检查行起点、浮动换侧、全宽占用、替换文字和移除浮动元素。
 
-普通布局框在逻辑坐标中对齐边缘，再映射到设备像素。等宽弹性项目边界落在半像素时仍能保留 9 个逻辑单位的间距。变换、细线和视口保留向外覆盖规则。字形前进宽度保留浮点精度。每行先在逻辑像素中对上升和下降高度取整，再将剩余行距的一半向下取整后加到上升高度，最后将绝对基线对齐到设备像素。标签与多行文本在测量、软件绘制和 GLES 中共用此规则。插入符和选区使用完整行框。
+普通布局框在逻辑坐标中对齐边缘，再映射到设备像素。等宽弹性项目边界落在半像素时仍能保留 9 个逻辑单位的间距。变换、细线和视口保留向外覆盖规则。字形前进宽度保留浮点精度。每行先在逻辑像素中对上升和下降高度取整，再将剩余行距的一半向下取整后加到上升高度，最后将绝对基线对齐到设备像素。标签与多行文本在测量、软件绘制和 Skia Vulkan 中共用此规则。插入符和选区使用完整行框。
 
 [滚动与虚拟列表](lists.zh-CN.md) · [文字排版与字形绘制](text.zh-CN.md) · [绘制、裁剪与效果](style-api.zh-CN.md)

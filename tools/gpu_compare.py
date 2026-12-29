@@ -1,4 +1,4 @@
-"""Rotate cold ANGLE builds. Diagnostic only, always run gpu_start.py separately."""
+"""Rotate fresh Vulkan processes. Diagnostic only, always run gpu_start.py separately."""
 import argparse
 import json
 import math
@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from gpu_start import report, require, run
+from gpu_probe import check_contexts, require_hardware, stages
 
 
 def main():
@@ -36,38 +37,23 @@ def main():
             for adapter in args.adapters:
                 folder = root / f"{turn}-{apps.index(app)}-{adapter}"
                 folder.mkdir()
-                env = dict(os.environ, RUVIS_ANGLE_TRACE="1",
-                           RUVIS_PROGRAM_CACHE=str(folder / "programs"))
+                env = dict(os.environ, RUVIS_SKIA_GPU_TRACE="1")
                 log = folder / "frames.log"
                 err = run([app, str(adapter), "--startup"], log, env)
                 renderer, timings = report(log)
                 require(renderers.setdefault(adapter, renderer) == renderer, "Adapter changed")
-                require(not re.search("swiftshader|llvmpipe|warp|software", renderer, re.I),
-                        renderer)
-                require("initial=[0, 4]" in err, "Expected four cold links")
-                # Recreation logs a second, cached link after the measured frame.
+                require_hardware(renderer)
+                require("initial=[0, 0]" in err and "display_reused=false" in err, err)
+                # A second context is created by the recovery test after timing.
+                startup = err.split("submit_us=", 1)[0]
+                check_contexts(startup, [False])
                 row = {k: int(re.search(k + r"=(\d+)", err)[1])
                        for k in ("init_us", "submit_us", "first_us")}
-                row["effects_us"] = int(re.search(r"angle effects (\d+) us", err)[1])
-                # Batched builds report link submission and the remaining
-                # waits separately. Compare the entire batch across builds.
-                for stage in ("initialize", "submit-links", "quad", "mesh", "fill", "bind"):
-                    match = re.search(rf"angle {stage} (\d+) us", err)
-                    if match:
-                        row[stage + "_us"] = int(match[1])
-                row["startup_links_us"] = sum(row.get(stage + "_us", 0)
-                                              for stage in ("submit-links", "quad", "mesh", "fill"))
+                row.update({key + "_us": us for key, us in stages(startup)})
                 row["wait_us"] = row["first_us"] - row["submit_us"]
                 row["total_us"] = row["init_us"] + row["first_us"]
                 row["finish_ms"] = timings[2][0]
                 row["finish_p90_ms"] = timings[2][1]
-                # The queued effects interval overlaps backdrop work. Only
-                # record the wait remaining at the link status query, never
-                # sum it into the separately measured first-frame duration.
-                before_draw = err.split("submit_us=", 1)[0]
-                waits = re.findall(r"^angle program-wait (\d+) us$", before_draw, re.M)
-                if len(waits) == 4:
-                    row["effect_link_wait_us"] = int(waits[-1])
                 samples[str(app)][adapter].append(row)
     require(len(set(renderers.values())) == len(args.adapters), "Duplicate renderer")
     medians = {app: {key: {k: statistics.median(row[k] for row in rows)

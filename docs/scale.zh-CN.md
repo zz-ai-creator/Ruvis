@@ -22,15 +22,17 @@
 把同一份 crates/ruvis/tests/scale.rs 放入两个隔离源码副本。分别使用独立构建目录运行下列命令。向比较工具传入两个测试可执行文件。每组十轮交替，记录索引时间及定位加软件绘制的 P50/P90/P99（纳秒）。Windows 峰值工作集包括测试进程和输入数组。空行不包含字形或业务绑定。
 
 ```sh
-cargo test --locked --release -p ruvis --features gles --test scale --no-run
+cargo test --locked --release -p ruvis --features ui --test scale --no-run
 python -B tools/scale_compare.py <baseline> <candidate> target/scale.json
 python -B tools/verify.py L3
-cargo build --locked --release -p ruvis --features gles --example settings
+cargo build --locked --release -p ruvis --features skia-gpu --example settings
 python -B tools/settings/build.py --release
 python -B tools/application_performance.py <settings-exe> <intel-luid> <nvidia-luid> --chrome <chrome> --runtime --targets --rounds 3
 ```
 
 ## Windows x64 对照
+
+> **历史测量。** 下列数据仅适用于原构建。当前验证请查看[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)和[浏览器 Skia CPU](web-settings.zh-CN.md)。
 
 引擎基线 632a367，候选 2103bfc，Release。四档连续整数键的创建时间及百万行定位如下。P90 和 P99 有回退，不能据此认定所有帧均加速。
 

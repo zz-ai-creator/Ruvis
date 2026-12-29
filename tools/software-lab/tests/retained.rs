@@ -147,7 +147,7 @@ fn cached_matches_full() {
     }
 }
 #[test]
-fn unsupported_group_can_rejoin() {
+fn filtered_group_stays_in_skia_and_can_rejoin() {
     let mut s = Scene::new(128, 96, 1.).unwrap();
     s.set_skia_renderer(true);
     let h = s
@@ -167,7 +167,8 @@ fn unsupported_group_can_rejoin() {
         }),
     )
     .unwrap();
-    assert!(s.render().unwrap().skia_fallback);
+    assert!(!s.render().unwrap().skia_fallback);
+    assert_ne!(s.pixels(), expected);
     s.set_layer_style(h, None).unwrap();
     assert!(!s.render().unwrap().skia_fallback);
     assert!(s.pixels() == expected);
@@ -434,7 +435,9 @@ fn same_geometry_reaches_scene_drawing_and_canvas() {
     );
     c.state.alpha = 0.5;
     c.fill_rect([0., 0., 6., 6.]);
-    assert_eq!(c.stats().legacy_paths, 1);
+    assert_eq!(c.stats().legacy_paths, 0);
+    assert_eq!(c.stats().skia_paths, 2);
+    assert_eq!(c.get_image_data([2, 2], [1, 1]).unwrap()[3], 128);
 }
 
 #[test]
@@ -497,6 +500,66 @@ fn image_codec_coverage() {
                 .unwrap()
         });
         eprintln!("{encoding:?} Skia decoded={decoded} peak={peak:?}");
+    }
+}
+
+#[test]
+fn dense_plain_updates_remain_local() {
+    // This many commands cross the old cap on reverse backdrop scans.
+    // Check plain and filtered variants, and the same edit on a small grid.
+    for (count, glass) in [(65, false), (65, true), (4, false)] {
+        let mut scene = Scene::new(1040, 1040, 1.).unwrap();
+        scene.set_render_timing(true);
+        let label = |text: &str| Visual::Text(text.into(), 11., 600, Ink::Rgb(0xf2f0ec));
+        for y in 0..count {
+            for x in 0..count {
+                scene
+                    .append(
+                        scene.root(),
+                        style(16. * x as f32, 16. * y as f32, 16., 16.),
+                        Visual::Panel(Ink::Rgb(0x123456), 2.),
+                    )
+                    .unwrap();
+            }
+        }
+        if glass {
+            let panel = scene
+                .append(
+                    scene.root(),
+                    style(12., 10., 48., 64.),
+                    Visual::Panel(Ink::Rgba(0), 0.),
+                )
+                .unwrap();
+            scene
+                .set_layer_style(
+                    panel,
+                    Some(LayerStyle {
+                        backdrop_blur: 2.,
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
+        }
+        let h = scene
+            .append(scene.root(), style(30., 32., 16., 16.), label("A"))
+            .unwrap();
+        scene.render().unwrap();
+        let before = scene.pixels().to_vec();
+        scene.apply(vec![Change::Visual(h, label("B"))]).unwrap();
+        let stats = scene.render().unwrap();
+        let partial = scene.pixels().to_vec();
+        assert!(partial != before);
+        let mut full = vec![0u32; 1040 * 1040];
+        scene.render_into_xrgb(&mut full, false).unwrap();
+        eprintln!(
+            "side={count} glass={glass} painted={} damage={:?}",
+            stats.painted, stats.regions
+        );
+        assert!(partial == full, "side={count}, glass={glass}");
+        assert_eq!(stats.skia_blurs, 0);
+        assert_eq!(stats.layout_passes, 0);
+        assert!(stats.painted <= 3, "replayed {} commands", stats.painted);
+        assert_ne!(stats.damage.unwrap().edges(), [0, 0, 1040, 1040]);
     }
 }
 
@@ -649,7 +712,7 @@ fn recover_borrowed_target_during_resize_and_scene_recreation() {
 }
 
 #[test]
-fn renderer_choice_is_local_and_reversible() {
+fn skia_is_default_and_direct_mode_is_reversible() {
     let mut reference = Scene::new(128, 96, 1.).unwrap();
     let mut candidate = Scene::new(128, 96, 1.).unwrap();
     let [a, b] = [&mut reference, &mut candidate].map(|scene| {
@@ -663,7 +726,7 @@ fn renderer_choice_is_local_and_reversible() {
     });
     candidate.set_skia_renderer(true);
     assert!(candidate.render().unwrap().skia_draws[0] > 0);
-    assert_eq!(reference.render().unwrap().skia_draws, [0, 0]);
+    assert!(reference.render().unwrap().skia_draws[0] > 0);
     let original = reference.pixels().to_vec();
     let filter = || {
         Some(LayerStyle {
@@ -675,8 +738,8 @@ fn renderer_choice_is_local_and_reversible() {
     candidate.set_layer_style(b, filter()).unwrap();
     assert!(!reference.render().unwrap().skia_fallback);
     let fallback = candidate.render().unwrap();
-    assert!(fallback.skia_fallback);
-    assert_eq!(fallback.skia_draws, [0, 0]);
+    assert!(!fallback.skia_fallback);
+    assert!(fallback.skia_draws[0] > 0);
     assert!(candidate.pixels() == reference.pixels());
     candidate.set_layer_style(b, None).unwrap();
     candidate.set_direct_present(true);
@@ -689,7 +752,7 @@ fn renderer_choice_is_local_and_reversible() {
             > 0
     );
     candidate.set_skia_renderer(false);
-    assert_eq!(candidate.render().unwrap().skia_draws, [0, 0]);
+    assert!(candidate.render().unwrap().skia_draws[0] > 0);
     assert!(candidate.pixels() == original);
 
     let mut plain = Canvas2D::new(128, 96).unwrap();
@@ -697,6 +760,168 @@ fn renderer_choice_is_local_and_reversible() {
     for context in [&mut plain, &mut enabled] {
         context.fill_rect([1.25, 2.75, 35., 47.]);
     }
-    assert_eq!(plain.stats().skia_paths, 0);
+    assert_eq!(plain.stats().skia_paths, 1);
     assert_eq!(enabled.stats().skia_paths, 1);
+}
+
+#[test]
+fn nested_svg_and_group_opacity_replay_to_all_target_types() {
+    let mut scene = Scene::new(80, 40, 1.).unwrap();
+    let group = scene
+        .append(scene.root(), style(0., 0., 80., 40.), Visual::Empty)
+        .unwrap();
+    let picture = Image::decode(br##"<svg width="80" height="40" xmlns="http://www.w3.org/2000/svg"><path fill="#ff0000" d="M0 0H40V40H0Z"/></svg>"##).unwrap();
+    scene
+        .append(group, style(0., 0., 80., 40.), Visual::Picture(picture))
+        .unwrap();
+    scene
+        .append(
+            group,
+            style(20., 0., 40., 40.),
+            Visual::Panel(Ink::Rgb(0xff0000), 0.),
+        )
+        .unwrap();
+    let mut out = vec![0u32; 80 * 40];
+    let mut wrong = skia_safe::surfaces::raster_n32_premul((81, 40)).unwrap();
+    let mut target = skia_safe::surfaces::raster_n32_premul((80, 40)).unwrap();
+    for opacity in [0.5, 1., 0.25, 0., 0.5] {
+        scene.set_opacity(group, opacity).unwrap();
+        assert!(scene.render_skia_surface(&mut wrong).is_err());
+        assert!(!scene.render().unwrap().skia_fallback);
+        let reference = scene.pixels().to_vec();
+        let row = &reference[20 * 80..21 * 80];
+        // An isolated group filled with opaque red must be identical to a
+        // single premultiplied red layer, even where its children overlap.
+        // Set alpha on the source, avoiding restore-time alpha quantization.
+        let mut reference_bgra = vec![0u8; 80 * 40 * 4];
+        {
+            use skia_safe as sk;
+            let info = sk::ImageInfo::new(
+                (80, 40),
+                sk::ColorType::BGRA8888,
+                sk::AlphaType::Opaque,
+                None,
+            );
+            let mut surface =
+                sk::surfaces::wrap_pixels(&info, &mut reference_bgra, 80 * 4, None).unwrap();
+            let canvas = surface.canvas();
+            canvas.clear(sk::Color::WHITE);
+            canvas.save_layer(&sk::canvas::SaveLayerRec::default());
+            let alpha = (opacity * 255.).round() as u8;
+            canvas.clear(sk::Color::from_argb(alpha, 255, 0, 0));
+            canvas.restore();
+        }
+        for x in [10, 30, 50] {
+            assert_eq!(
+                row[x] & 255,
+                u32::from(reference_bgra[4 * (80 * 20 + x)]),
+                "x={x} color={:x}",
+                row[x]
+            );
+            assert_eq!((row[x] >> 16) & 255, 255);
+            let inv = 255 - (opacity * 255.).round() as u32;
+            assert_eq!(row[x] & 0xffffff, 0xff0000 | inv << 8 | inv);
+        }
+        assert_eq!(row[70] & 0xffffff, 0xffffff);
+        let st = scene.render_skia_surface(&mut target).unwrap();
+        assert!(!st.skia_fallback);
+        let mut rgba = vec![0u8; 80 * 40 * 4];
+        let info = skia_safe::ImageInfo::new(
+            (80, 40),
+            skia_safe::ColorType::BGRA8888,
+            skia_safe::AlphaType::Premul,
+            None,
+        );
+        assert!(target.read_pixels(&info, &mut rgba, 80 * 4, (0, 0)));
+        for (bgra, p) in rgba.chunks_exact(4).zip(&reference) {
+            assert_eq!(
+                u32::from_le_bytes(bgra.try_into().unwrap()) & 0xffffff,
+                *p & 0xffffff
+            );
+        }
+        scene.render_into_xrgb(&mut out, false).unwrap();
+        assert_eq!(reference, out);
+    }
+}
+
+// Independent SkCanvas reference. A CSS border may change the drawing operation
+// even when it contributes no ink. Report each operation before comparing Chrome.
+#[test]
+fn rounded_background_matches_direct_skia() {
+    use skia_safe as sk;
+    for side in [40_i32, 80] {
+        let info = sk::ImageInfo::new(
+            (side, side),
+            sk::ColorType::BGRA8888,
+            sk::AlphaType::Opaque,
+            None,
+        );
+        let mut samples = Vec::new();
+        for op in ["rrect", "clip", "path", "oval"] {
+            let mut pixels = vec![0; side as usize * side as usize * 4];
+            {
+                let mut surface =
+                    sk::surfaces::wrap_pixels(&info, &mut pixels, info.min_row_bytes(), None)
+                        .unwrap();
+                let c = surface.canvas();
+                c.clear(sk::Color::WHITE);
+                let mut paint = sk::Paint::default();
+                paint.set_anti_alias(true).set_color(sk::Color::BLACK);
+                let edge = side as f32;
+                let rect = sk::Rect::from_wh(edge, edge);
+                let rr = sk::RRect::new_rect_xy(rect, edge / 2., edge / 2.);
+                match op {
+                    "clip" => {
+                        c.clip_rrect(rr, None, true);
+                        c.draw_rect(rect, &paint);
+                    }
+                    "oval" => {
+                        c.draw_oval(rect, &paint);
+                    }
+                    "path" => {
+                        c.draw_path(&sk::Path::oval(rect, None), &paint);
+                    }
+                    _ => {
+                        c.draw_rrect(rr, &paint);
+                    }
+                }
+            }
+            let i = if side == 40 { 13 } else { 31 };
+            eprintln!("direct Skia {side} {op} gray={}", pixels[i * 4]);
+            samples.push(pixels);
+        }
+        for border in [0., 1., 2.] {
+            let mut s = Scene::new(side as u32, side as u32, side as f32 / 40.).unwrap();
+            let mut css = style(0., 0., 40., 40.);
+            css.border = taffy::Rect {
+                left: length(border),
+                right: length(border),
+                top: length(border),
+                bottom: length(border),
+            };
+            let h = s
+                .append(s.root(), css, Visual::Panel(Ink::Rgb(0), 20.))
+                .unwrap();
+            s.set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgba(0)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            let reference = &samples[usize::from(border > 0.)];
+            let changed = s
+                .pixels()
+                .iter()
+                .zip(reference.chunks_exact(4))
+                .filter(|(a, b)| {
+                    **a & 0xffffff != u32::from_le_bytes((*b).try_into().unwrap()) & 0xffffff
+                })
+                .count();
+            eprintln!("Ruvis vs direct Skia {side} border={border} changed={changed}");
+            assert_eq!(changed, 0);
+        }
+    }
 }

@@ -5,10 +5,9 @@ Keep the committed UTF-8 model authoritative. Derive a display slice and visible
 ## Choosing a build
 
 - `ui-core` and `window` support static text, hit testing and selection. Add `clipboard` for the system clipboard.
-- A host referencing field APIs needs `text-input` even for a template without fields. The `ui`, `desktop`, `gles` and `webgl2` presets include it. Migrate lean hosts to `window,text-input` or just `text-input` offscreen.
+- A host referencing field APIs needs `text-input` even for a template without fields. The `ui`, `desktop` and `skia-gpu` presets include it. Migrate lean hosts to `window,text-input` or just `text-input` offscreen.
 - Existing users of `set_editor_window` must add `large-editor`. This includes ordinary fields. Enable viewport layout separately per multiline field.
 - Manifest capabilities describe the available source API. Check selected features when generating a host. At runtime use `editor` and `editor-window` in `ui::CAPABILITIES`. Another dependency can enable a feature in the same build graph. Inspect it with `cargo tree -e features -i ruvis`.
-
 
 ## Implementation and verification
 
@@ -19,7 +18,7 @@ Keep the committed UTF-8 model authoritative. Derive a display slice and visible
 5. For long paragraphs, restart only at safe measured line boundaries. Preserve grapheme clusters and retain context when a split cannot be proven safe.
 6. Use global offsets for selection, IME, pointer hits and accessibility. Verify offscreen jumps and reverse selection.
 7. Reuse GPU command storage and respect damage clipping. Keep the existing selection compositing contract.
-8. Measure 100k and 1M lines, long paragraphs and repeated edits separately from renderer submission. Compare software, both adapters and WebGL2. Coordinate host checks with Ruvue without weakening tests.
+8. Measure 100k and 1M lines, long paragraphs and repeated edits separately from renderer submission. Compare desktop CPU, each Vulkan adapter and browser CPU. Coordinate host checks with Ruvue without weakening tests.
 
 ## API and invariants
 
@@ -33,17 +32,20 @@ The Cargo metadata capability is `editor-window = 1`. Call `scene.set_editor_win
 
 ## Reproduction
 
-Use a Release build, keep the same font environment and set RUVIS_MATRIX_ROWS to 1000. Compare RUVIS_MATRIX_WINDOW=0 and 1 on the same binary. Use 1000000 with window mode for the scale probe. Without these variables the original 12-line workload remains active. The WebGL2 script takes an installed Chrome executable. Keep diagnostics outside timed frames.
+Use a Release build, keep the same font environment and set RUVIS_MATRIX_ROWS to 1000. Compare RUVIS_MATRIX_WINDOW=0 and 1 on the same binary. Use 1000000 with window mode for the scale probe. Without these variables the original 12-line workload remains active. The Skia CPU script takes an installed Chrome executable. Keep diagnostics outside timed frames.
+
+Follow the [browser setup](web-settings.md) to activate Emscripten for the Skia CPU check. On Windows, run the native example without an argument for CPU or supply a decimal DXGI LUID for [Vulkan](skia-gpu.md).
 
 ```sh
-cargo test --release -p ruvis --features gles,large-editor --test edit window_stress -- --ignored --nocapture
-cargo run --release -p ruvis --features gles,large-editor --example editor_matrix
-cargo run --release -p ruvis --features gles,large-editor --example editor_matrix -- <adapter-luid>
-cargo build --release -p ruvis --features webgl2,large-editor --example editor_matrix --target wasm32-unknown-unknown
+cargo test --release -p ruvis --features skia-gpu,large-editor --test edit window_stress -- --ignored --nocapture --test-threads=1
+cargo run --release -p ruvis --features skia-gpu,large-editor --example editor_matrix
+cargo run --release -p ruvis --features skia-gpu,large-editor --example editor_matrix -- <adapter-luid>
 python tools/editor_matrix.py <chrome-path>
 ```
 
 ## Measurements on Windows x64
+
+> **Historical results.** The figures below refer to the original builds. Current checks use [desktop Skia CPU or Vulkan](skia-gpu.md) and [browser Skia CPU](web-settings.md).
 
 Release eccec2f, 640 × 320, Chrome 159.0.8154.108. Moving a collapsed caret in the middle of the document. Values are P50 / P90 milliseconds per submission, excluding diagnostic readback and display latency. For 1,000 lines use the median of three rounds per configuration with alternating order, 10 warm-up and 100 measured frames. One million lines is a single scale check. Local regression jobs ran concurrently, so small timing differences are inconclusive.
 

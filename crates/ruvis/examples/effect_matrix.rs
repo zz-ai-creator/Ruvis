@@ -75,22 +75,40 @@ pub fn fixture() -> (Scene, Handle) {
 pub fn step(s: &mut Scene, h: Handle, i: u32) {
     s.set_opacity(h, (i % 10) as f32 / 10.).unwrap()
 }
-#[cfg(any(
-    all(windows, feature = "gles"),
-    all(target_arch = "wasm32", feature = "webgl2")
-))]
+#[cfg(any(all(windows, feature = "skia-gpu"), target_arch = "wasm32"))]
 fn native_fixture() -> (Scene, Handle) {
     let (mut s, h) = fixture();
     let layer = s.node_parent(h).unwrap();
     s.set_outer_outline(layer, None).unwrap();
+    #[cfg(all(windows, feature = "skia-gpu"))]
     s.set_gpu_effects(true);
     (s, h)
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 fn bench(luid: u64) {
+    if std::env::args().any(|v| v == "--probe-device") {
+        use std::io::Write;
+        println!("ready");
+        std::io::stdout().flush().unwrap();
+        let mut command = String::new();
+        std::io::stdin().read_line(&mut command).unwrap();
+        assert_eq!(command.trim(), "start");
+        let start = std::time::Instant::now();
+        let gpu = SkiaGpuRenderer::new(Some(luid)).unwrap();
+        println!(
+            "init_us={} renderer={}",
+            start.elapsed().as_micros(),
+            gpu.renderer()
+        );
+        std::io::stdout().flush().unwrap();
+        command.clear();
+        std::io::stdin().read_line(&mut command).unwrap();
+        assert_eq!(command.trim(), "stop");
+        return;
+    }
     if std::env::args().any(|v| v == "--prewarm") {
         let now = std::time::Instant::now();
-        let task = AngleRenderer::prewarm(Some(luid));
+        let task = SkiaGpuRenderer::prewarm(Some(luid));
         eprintln!(
             "warm={:?} us={}",
             task.join().unwrap().unwrap(),
@@ -99,7 +117,7 @@ fn bench(luid: u64) {
     }
     let lease = std::env::args().any(|v| v == "--prepare-device").then(|| {
         let start = std::time::Instant::now();
-        let (prepared, counts) = AngleRenderer::prepare_device(Some(luid))
+        let (prepared, counts) = SkiaGpuRenderer::prepare_device(Some(luid))
             .join()
             .unwrap()
             .unwrap();
@@ -111,7 +129,7 @@ fn bench(luid: u64) {
         lease
     });
     let start = std::time::Instant::now();
-    let mut gpu = AngleRenderer::new(Some(luid)).unwrap();
+    let mut gpu = SkiaGpuRenderer::new(Some(luid)).unwrap();
     eprintln!("init_us={}", start.elapsed().as_micros());
     drop(lease);
     if std::env::args().any(|v| v == "--startup") {
@@ -131,9 +149,10 @@ fn bench(luid: u64) {
         );
         assert!(st.gpu_effect_passes > 0);
         eprintln!(
-            "submit_us={submit} first_us={} initial={:?}",
+            "submit_us={submit} first_us={} initial={:?} display_reused={}",
             now.elapsed().as_micros(),
-            gpu.program_counts()
+            gpu.program_counts(),
+            st.gpu_display_reused
         );
         let transfer = std::time::Instant::now();
         gpu.request_readback().unwrap();
@@ -172,7 +191,8 @@ fn bench(luid: u64) {
         if i == 0 {
             eprintln!("scratch={}", stats.gpu_scratch_bytes);
         }
-        assert_eq!(stats.gpu_effect_hits, usize::from(i != 0));
+        // Ganesh owns the cache. Ruvis no longer maintains a separate effect cache.
+        assert_eq!(stats.gpu_effect_hits, 0);
         let mut diff = 0;
         let mut peak = 0;
         if i < 12 {
@@ -241,7 +261,8 @@ fn bench(luid: u64) {
             let now = std::time::Instant::now();
             let st = gpu.render(&mut scene, i == 0).unwrap();
             gpu.finish().unwrap();
-            assert_eq!(st.gpu_blur_levels > 0, fast);
+            // Neither setting invokes the retired application blur pyramid.
+            assert_eq!(st.gpu_blur_levels, 0);
             assert_eq!(st.gpu_effect_fallback_pixels, 0);
             if i > 0 {
                 samples.push(now.elapsed().as_micros());
@@ -261,45 +282,40 @@ fn bench(luid: u64) {
         }
         samples.sort();
         eprintln!(
-            "pyramid={fast} median_us={}",
+            "requested_pyramid={fast} median_us={}",
             (samples[4] + samples[5]) as f64 / 2.
         );
     }
     eprintln!("programs={:?}", gpu.program_counts());
     assert_eq!(total, 0);
 }
-#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
+#[cfg(target_arch = "wasm32")]
 mod web {
     use super::*;
-    thread_local! {static STATE:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let (s,h)=fixture();(s,h,WebGlRenderer::new().unwrap())});}
-    thread_local! {static FX:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let (s,h)=native_fixture();(s,h,WebGlRenderer::new().unwrap())});}
-    #[unsafe(no_mangle)]
-    pub extern "C" fn rebuild() {
-        FX.with_borrow_mut(|(_, _, g)| g.context_restored().unwrap());
+    use std::cell::RefCell;
+
+    thread_local! {
+        static STATE: RefCell<(Scene, Handle)> = RefCell::new(fixture());
+        static FX: RefCell<(Scene, Handle)> = RefCell::new(native_fixture());
+        static MASK: RefCell<Option<Scene>> = const { RefCell::new(None) };
     }
-    #[unsafe(no_mangle)]
-    pub extern "C" fn native_frame(i: u32, gpu: bool, transparent: bool) -> usize {
-        FX.with_borrow_mut(|(s, h, g)| {
-            step(s, *h, i);
-            if gpu {
-                if i == 0 {
-                    g.set_transparent(transparent);
-                }
-                let stats = g.render(s).unwrap();
-                assert_eq!(stats.gpu_effect_hits, usize::from(i > 0));
-                assert!(stats.gpu_effect_passes > 0 && stats.gpu_effect_fallback_pixels == 0);
-                stats.gpu_upload_bytes
-            } else {
-                s.render().unwrap();
-                s.pixels().as_ptr() as usize
-            }
-        })
+
+    fn frame((s, h): &mut (Scene, Handle), i: u32) -> usize {
+        step(s, *h, i);
+        s.render().unwrap();
+        s.pixels().as_ptr() as usize
     }
-    // Independent CPU and WebGL instances. Keep this fixture outside timed frames.
+
     #[unsafe(no_mangle)]
-    pub extern "C" fn mask_reference(index: usize, gpu: bool) -> usize {
-        FX.with_borrow_mut(|(s, _, g)| {
-            *s = Scene::new(192, 128, 1.).unwrap();
+    pub extern "C" fn native_frame(i: u32) -> usize {
+        FX.with_borrow_mut(|state| frame(state, i))
+    }
+
+    // Keep the reference separate from the animated scene and its handles.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn mask_reference(index: usize) -> usize {
+        MASK.with_borrow_mut(|mask| {
+            let s = mask.insert(Scene::new(192, 128, 1.).unwrap());
             let root = s.root();
             add(s, panel(0xffffff), root, [0., 0., 192., 128.]);
             if index >= 4 {
@@ -314,10 +330,8 @@ mod web {
                     },
                 )
                 .unwrap();
-                s.set_gpu_effects(true);
-                let st = g.render(s).unwrap();
-                assert!(st.gpu_effect_passes > 0 && st.gpu_effect_fallback_pixels == 0);
-                return st.gpu_upload_bytes;
+                s.render().unwrap();
+                return s.pixels().as_ptr() as usize;
             }
             let h = add(s, panel(0xff0000), root, [0., 0., 96., 96.]);
             let step = |end| PreciseFill {
@@ -371,19 +385,8 @@ mod web {
                 }),
             )
             .unwrap();
-            s.set_gpu_effects(true);
-            if gpu {
-                let st = g.render(s).unwrap();
-                assert!(
-                    st.gpu_effect_passes > 0
-                        && st.gpu_effect_fallback_pixels == 0
-                        && st.gpu_fallback.is_none()
-                );
-                st.gpu_upload_bytes
-            } else {
-                s.render().unwrap();
-                s.pixels().as_ptr() as usize
-            }
+            s.render().unwrap();
+            s.pixels().as_ptr() as usize
         })
     }
     #[unsafe(no_mangle)]
@@ -428,19 +431,11 @@ mod web {
         REFERENCE.with(|s| s.pixels().as_ptr())
     }
     #[unsafe(no_mangle)]
-    pub extern "C" fn effect_frame(i: u32, gpu: bool) -> usize {
-        STATE.with_borrow_mut(|(s, h, g)| {
-            step(s, *h, i);
-            if gpu {
-                g.render(s).unwrap().gpu_upload_bytes
-            } else {
-                s.render().unwrap();
-                s.pixels().as_ptr() as usize
-            }
-        })
+    pub extern "C" fn effect_frame(i: u32) -> usize {
+        STATE.with_borrow_mut(|state| frame(state, i))
     }
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 fn window_bench(start: std::time::Instant, luid: u64) {
     use ruvis::desktop::{self, WindowSpec};
     let flag = |key: &str| std::env::args().any(|a| a == key);
@@ -449,7 +444,7 @@ fn window_bench(start: std::time::Instant, luid: u64) {
     let software = flag("--software");
     let multi = flag("--multi");
     let basic = flag("--basic");
-    let missing = flag("--expect-missing-angle");
+    let missing = flag("--expect-missing-skia-gpu");
     let make = |index: usize| {
         let (mut scene, h) = native_fixture();
         step(&mut scene, h, 5);
@@ -459,10 +454,13 @@ fn window_bench(start: std::time::Instant, luid: u64) {
             add(&mut scene, panel(0x1144aa), root, [0., 0., 96., 128.]);
         }
         let hardware = !software && index != 1;
-        scene.prefer_angle(hardware);
-        scene.set_angle_adapter(Some(luid));
-        scene.set_angle_prewarm(!sync);
-        scene.set_angle_readback(verify && hardware);
+        scene.prefer_skia_gpu(hardware);
+        scene.set_skia_gpu_adapter(Some(luid));
+        scene.set_skia_gpu_prewarm(!sync);
+        scene.set_skia_gpu_readback(verify && hardware);
+        if verify && (!hardware || missing) {
+            scene.set_direct_present(false);
+        }
         let mut spec = WindowSpec::new(format!("Ruvis first presentation {index}"), scene);
         let mut first = true;
         spec.presented = Box::new(move |scene, stats, wake| {
@@ -512,19 +510,19 @@ fn window_bench(start: std::time::Instant, luid: u64) {
         desktop::run(&spec.title, spec.scene, spec.presented).unwrap();
     }
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 fn lifetime(luid: u64) {
     use ruvis::desktop::{self, CloseDecision, DesktopEvent, Wake, WindowSpec};
     use std::time::{Duration, Instant};
     fn child(luid: u64, retention: u64, delay: u32, index: usize, start: Instant) -> WindowSpec {
         let (mut s, h) = native_fixture();
         step(&mut s, h, 5);
-        s.prefer_angle(true);
+        s.prefer_skia_gpu(true);
         let progressive = std::env::args().any(|arg| arg == "--progressive");
         s.set_progressive_start(progressive);
-        s.set_angle_start_delay(delay);
-        s.set_angle_retention(Duration::from_millis(retention));
-        s.set_angle_adapter(Some(luid));
+        s.set_skia_gpu_start_delay(delay);
+        s.set_skia_gpu_retention(Duration::from_millis(retention));
+        s.set_skia_gpu_adapter(Some(luid));
         let mut spec = WindowSpec::new("Ruvis lifecycle", s);
         let mut count = 0;
         let mut done = false;
@@ -603,9 +601,9 @@ fn lifetime(luid: u64) {
 }
 #[allow(dead_code)]
 fn main() {
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "skia-gpu"))]
     let start = std::time::Instant::now();
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "skia-gpu"))]
     if let Some(luid) = std::env::args().nth(1) {
         if std::env::args().nth(2).as_deref() == Some("--lifetime") {
             return lifetime(luid.parse().unwrap());
@@ -618,21 +616,21 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (mut s, h) = fixture();
-        #[cfg(all(windows, feature = "gles"))]
-        let (mut gpu, (mut other, k)) = (AngleRenderer::new(None).unwrap(), fixture());
+        #[cfg(all(windows, feature = "skia-gpu"))]
+        let (mut gpu, (mut other, k)) = (SkiaGpuRenderer::new(None).unwrap(), fixture());
         for i in 0..12 {
             step(&mut s, h, i);
             let start = std::time::Instant::now();
             s.render().unwrap();
             println!("{i} cpu_us={}", start.elapsed().as_micros());
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "skia-gpu"))]
             {
                 step(&mut other, k, i);
                 let cpu = s.pixels();
                 let start = std::time::Instant::now();
                 let stats = gpu.render(&mut other, true).unwrap();
                 println!(
-                    "angle_readback_us={} uploaded={}",
+                    "skia_gpu_readback_us={} uploaded={}",
                     start.elapsed().as_micros(),
                     stats.gpu_upload_bytes
                 );

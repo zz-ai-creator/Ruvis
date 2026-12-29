@@ -8,6 +8,9 @@ import shutil
 import subprocess
 import tempfile
 
+from gpu_probe import require_hardware
+from icu_copy import copy_icu
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("before", type=Path)
 parser.add_argument("after", type=Path)
@@ -23,13 +26,13 @@ target.mkdir(parents=True, exist_ok=True)
 out = Path(tempfile.mkdtemp(prefix="paint-pairs-", dir=target))
 host = out / ("stress.exe" if os.name == "nt" else "stress")
 print(out, flush=True)
-if args.adapter and os.name == "nt":
-    for dll in ("libEGL.dll", "libGLESv2.dll"):
-        shutil.copy2(args.before.resolve().parent / dll, out / dll)
 builds = [args.before, args.after]
 hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p in builds]
 if len(set(hashes)) != 2:
     parser.error("both builds have identical bytes")
+if os.name == "nt":
+    for build in builds:
+        copy_icu(build.parent, out)
 env = os.environ.copy()
 env.pop("RUVIS_STRESS_OUTPUT", None)
 results = []
@@ -51,6 +54,8 @@ for width in (1920, 3840):
                         row.update(error=process.stderr, status=process.returncode)
                     else:
                         fields, renderer = process.stdout.strip().split(" renderer=")
+                        if adapter != "software":
+                            require_hardware(renderer)
                         row.update({k: int(v) for k, v in (s.split("=") for s in fields.split())})
                         row.update(renderer=renderer)
                     pair.append(row)

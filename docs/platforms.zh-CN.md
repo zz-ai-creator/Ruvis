@@ -2,14 +2,16 @@
 
 [文档导航](README.zh-CN.md) · [English](platforms.md)
 
-默认构建只包含几何核心。`desktop` 提供软件窗口。`gles` 在桌面运行时加载 ANGLE，应用通过 `Scene::prefer_angle(true)` 选择。查看实际呈现帧的 `Stats::gpu_renderer` 和 `gpu_fallback`。
+默认构建只包含几何核心。`desktop` 提供软件窗口。`skia-gpu` 包含桌面支持，应用调用 `scene.prefer_skia_gpu(true)` 请求 Skia Ganesh 使用 Vulkan 1.1。通过实际呈现帧的 `Stats::gpu_renderer` 和 `gpu_fallback` 核对后端。参见 [Skia GPU 部署](skia-gpu.zh-CN.md)。
 
-| 平台 | 可选后端 | 配套库与条件 |
+下表中的桌面运行时要求只适用于 Vulkan。CPU 窗口无需 Vulkan 驱动。
+
+| 目标 | 运行时 | 窗口要求 |
 | --- | --- | --- |
-| Windows | ANGLE D3D11 | `libEGL.dll` 和 `libGLESv2.dll`，支持 HWND 和离屏 |
-| Linux | ANGLE Vulkan | `libEGL.so` 和 `libGLESv2.so`，需要 Vulkan 加载器、驱动和 X11。暂不支持原生 Wayland 表面 |
-| macOS | ANGLE Metal | `libEGL.dylib` 和 `libGLESv2.dylib`，窗口需要主线程上的 AppKit 图层 |
-| 浏览器 | WebGL2 | 由浏览器决定图形实现，可能使用软件设备 |
+| Windows | 系统 `vulkan-1.dll` 与 Vulkan 驱动 | Win32 表面。仅 Windows 支持 DXGI LUID 选择。 |
+| Linux | `libvulkan.so.1` 与驱动清单 | 与当前显示连接匹配的 Xlib、XCB 或 Wayland 表面扩展 |
+| macOS | `libvulkan.dylib` 与 MoltenVK 等可移植驱动 | 主线程 AppKit 视图上的 Metal 表面 |
+| 浏览器 | Emscripten 上的 Skia CPU | 用 Canvas 2D 显示像素 |
 
 ## Windows MSVC 运行时
 
@@ -24,32 +26,45 @@ dumpbin /dependents $exe
 & $exe --smoke
 ```
 
-每次重新构建前先检查当前产物。冒烟测试会呈现窗口、局部重绘开关并验证窗口缩放。静态 CRT 产物仍可加载系统 DLL。需单独核查 ANGLE 等运行时加载的库，并在干净的目标系统上验证完整安装包。
+每次重新构建前先检查当前产物。冒烟测试会呈现窗口、局部重绘开关并验证窗口缩放。静态 CRT 产物仍可加载系统 DLL。在干净的目标系统上单独核查 Vulkan 加载器与驱动。
 
 ## 验证原生路径
+
+检查特性隔离时使用独立的构建目录。运行 GPU 探针前先安装 Vulkan 1.1 驱动。加载器检查只解析入口函数，随后两条命令实际检查设备创建和窗口呈现。
 
 ```sh
 cargo check --locked -p ruvis --no-default-features
 cargo run --locked -p ruvis --example platform_probe --features desktop
 cargo run --locked -p ruvis --example platform_probe --features desktop -- --window
-cargo build --locked -p ruvis --example platform_probe --features gles
+cargo build --locked -p ruvis --example platform_probe --features skia-gpu
+python tools/platform/stage.py
+cargo run --locked -p ruvis --example platform_probe --features skia-gpu
+cargo run --locked -p ruvis --example platform_probe --features skia-gpu -- --window
 ```
 
-将可信且同一构建、同一架构的 ANGLE 配套库放到可执行文件旁，确认所有间接依赖可用，再执行以下命令。
+[探针](../crates/ruvis/examples/platform_probe.rs)绘制三个互相重叠的不透明矩形，核对全部 15,360 个 RGB 像素。离屏模式读取保留的画布。窗口模式要求呈现回调，并开启诊断读回。验证桌面合成器的最终结果时需另行采集客户区。
+
+按执行顺序合并两次 GPU 探针日志，用 `python tools/gpu_probe.py renderer.log` 核对两次渲染器名称和像素结果。交互表格可运行 `cargo run --locked -p ruvis --features skia-gpu --example grid -- --skia-gpu`。Windows 上还可以运行 `cargo run --locked -p ruvis --features skia-gpu --example skia_gpu -- --verify` 启动[交互式渲染检查](../crates/ruvis/examples/skia_gpu.rs)。
+
+## 解读渲染器日志
+
+窗口要求所选图形队列支持呈现、设备支持交换链且提供兼容的 RGBA8 或 BGRA8 UNORM 格式。离屏检查不覆盖这些条件。先核实驱动清单与加载器搜索路径。分发时保留许可说明，macOS 应用内的动态库需按要求签名。
+
+[平台工作流](../.github/workflows/platforms.yml)在托管 Windows 和 Linux 上编译、链接 GPU 探针。三平台运行桌面软件探针，macOS 通过 MoltenVK 运行 Vulkan，Linux 单独运行 CPU Vulkan 诊断，浏览器运行两组验证。常规发布要求同一提交的 API documentation 和 Release platforms 均通过。
+
+仅在 CPU 诊断中设置 `RUVIS_ALLOW_SOFTWARE_VULKAN=1`。它允许使用 CPU 设备，实际选择 Lavapipe 还需用 `VK_DRIVER_FILES` 指定驱动清单。用 `python tools/gpu_probe.py renderer.log --device lavapipe` 核对两份日志。软件驱动、虚拟化设备与物理硬件结果分开报告。
+
+硬件验收时，在可信版本上手动触发[硬件专项](../.github/workflows/hardware.yml)，选择带有 `ruvis-gpu` 和 Windows、Linux 或 macOS 标签的专用自托管运行器。需交互桌面、Python、Bash 和平台 Vulkan 运行时，Linux 另需 `vulkaninfo`。保留离屏和窗口渲染器日志、适配器与驱动信息。历史 ANGLE 记录只覆盖旧版后端。
+
+## 浏览器
 
 ```sh
-cargo run --locked -p ruvis --example platform_probe --features gles
-cargo run --locked -p ruvis --example platform_probe --features gles -- --window
+cargo build --locked -p ruvis --example platform_probe --target wasm32-unknown-unknown
+python tools/platform/browser.py /path/to/chrome target/wasm32-unknown-unknown/debug/examples/platform_probe.wasm
 ```
 
-两种模式都逐像素检查 160 × 96 的非对称场景。窗口模式等待呈现回调，并在 GLES 路径进行诊断读回。结果不包含桌面合成器的最终画面。
+无依赖的基础探针核对 Canvas 2D 的三条填充指令和 15,360 个不透明 RGBA 像素。此探针只覆盖几何、填充与读回。
 
-常规发布要求同一提交的 API documentation 和 Release platforms 均通过。托管 Windows 和 Linux 检查并链接 GLES，三平台软件绘制、托管 macOS GLES、Linux CPU Vulkan 和两项浏览器测试仍实际运行。常规通过不代表硬件验收通过。
+实际界面使用 `wasm32-unknown-emscripten` 运行[浏览器设置示例](web-settings.zh-CN.md)。浏览器宿主显示 Skia CPU 像素。基础几何探针之外还需单独检查文字、输入和滚动。
 
-在可信版本上手动触发[硬件专项](../.github/workflows/hardware.yml)，逐个平台选择带有 ruvis-gpu 和 Windows、Linux 或 macOS 标签的专用自托管运行器。需要交互桌面、Python 和 Bash，x86-64 Linux 还需系统 Vulkan 加载器和 vulkaninfo。保留离屏与窗口两次严格校验的渲染器日志。
-
-[平台工作流](../.github/workflows/platforms.yml) 使用测试浏览器中的配套库。Linux 还在程序旁提供系统 Vulkan 加载器的 `libvulkan.so.1` 和 `libvulkan.so` 链接。独立的 Lavapipe 检查只验证 CPU Vulkan。严格检查拒绝软件设备与回退。Apple 虚拟化设备的结果仅代表该设备。发布应用时另行准备运行库、许可声明和必要的签名。
-
-浏览器基础探针只验证矩形绘制和读回。真实场景、输入、字体和回退见 [WebAssembly 设置示例](web-settings.zh-CN.md)。
-
-[WebAssembly 与浏览器输入](web-settings.zh-CN.md) · [Windows GLES 与 ANGLE D3D11](gles.zh-CN.md) · [未实现与未验证能力](limitations.zh-CN.md)
+[WebAssembly 与浏览器输入](web-settings.zh-CN.md) · [Skia GPU 部署](skia-gpu.zh-CN.md) · [未实现与未验证能力](limitations.zh-CN.md)

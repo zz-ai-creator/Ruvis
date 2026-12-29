@@ -1,8 +1,10 @@
 # Immediate drawing with Canvas2D
 
+> **Skia migration branch.** Skia replays marks and reads pixels. Track glyph runs and explicit image operations separately. The legacy rasterizer, coverage formula and atlas metrics below describe prior builds. See the [migration results and known differences](skia-migration.zh-CN.md).
+
 [Documentation](README.md) · [简体中文](canvas.zh-CN.md) · [Rust API](../crates/ruvis/src/ui/canvas.rs) · [Tests](../crates/ruvis/tests/canvas.rs)
 
-Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 4. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
+Use `ui::Canvas2D` for a bitmap that accumulates marks, such as a sketch, chart or generated texture. Enable the `ui` feature and check capability `canvas2d` revision 6. The core build remains dependency-free. The context owns its pixels and needs no window or event loop.
 
 ## Draw once and present
 
@@ -56,17 +58,17 @@ Rectangles use `[x, y, width, height]`, points use `[x, y]` and angles use radia
 
 `save` copies styles, line settings, transform, filters, font and the shared clip. `restore` on an empty stack does nothing. The path and pixels survive both operations. `begin_path` starts fresh geometry. `reset` clears pixels, path, stack and styles. Clips intersect in backing space. `clear_rect` respects transform and clip while bypassing paint and effects.
 
-Build subpaths with line, quadratic, cubic, tangent arc, circular arc, ellipse and rounded rectangle commands. Circular and elliptical segments use cubic approximations. Rounded corners use clockwise radii from the top left. Stroke caps, joins and miter limits live in `state.line`. Odd dash arrays repeat once and zero-only arrays restore a solid line. Path hit testing uses the vector geometry limits and ignores the paint and clip.
+Build subpaths with line, quadratic, cubic, tangent arc, circular arc, ellipse and rounded rectangle commands. Skia constructs the arcs and rounded corners. The canvas converts rational conics to quadratic segments in backing coordinates before storing them in the current path. Rounded corners use clockwise radii from the top left. Stroke caps, joins and miter limits live in `state.line`. Odd dash arrays repeat once and zero-only arrays restore a solid line. Skia tests the path or stroke outline under the chosen fill rule. Hit testing uses the vector geometry limits and ignores the paint and clip.
 
 ### Paint, images and text
 
 Solid colors and stops are straight RGBA8. Gradients sample the current user space at pixel centers. Linear, two-circle radial and conic geometries support ordered stops including hard edges. A pattern takes an image, repetition along both axes, either axis or neither, and its own transform. Bitmap interpolation uses premultiplied channels. Disable `state.smoothing` for nearest sampling. SVG sources rasterize at their intrinsic dimensions. `draw_image_at` uses natural dimensions. `draw_image` accepts an optional source crop and scales the visible fraction into the corresponding destination area.
 
-Parley shapes a single line. Select installed families or register bytes on this context with `register_font` before measuring, especially in a browser. `measure_text` returns advance, ascent, descent and optional tight ink bounds relative to the anchor. Left, center and right alignment combine with top, middle, alphabetic and bottom baselines. Swash supplies unhinted outlines for fill and stroke. Bitmap-only glyphs have no outline. Native editor LCD rendering and browser font matching can differ.
+Skia Paragraph shapes a single line. Select installed families or register bytes on this context with `register_font` before measuring, especially in a browser. `measure_text` returns advance, ascent, descent and optional tight ink bounds relative to the anchor. Left, center and right alignment combine with top, middle, alphabetic and bottom baselines. Skia supplies glyph outlines for fill and stroke. Bitmap-only glyphs have no outline. Native editor LCD rendering and browser font matching can differ.
 
 Use `text_path(value, at)` to capture an untransformed outline at the current font and anchor. Pass it to `Vector::path` and `Graphic::new` for a retained Drawing object. Regenerate geometry when the label or font changes.
 
-By default Canvas2D draws vector outlines. Set `canvas.state.text_masks = true` to reuse the glyph cache for opaque solid text under translation. Fill and stroke have separate unhinted strikes. The cache keys include the font instance, size, glyph and horizontal quarter-pixel phase. The CPU produces coverage and packs the ink bounds into an image. An accelerated canvas can composite that image on the GPU. This is a texture upload, not direct GPU glyph rasterization. The ordinary path recorder keeps outlines. Runs above 256 glyphs, sizes above 96 pixels, ink rectangles above 262,144 pixels, dashes and unsupported strokes fall back to outlines. The option follows save, restore and reset. The extended browser matrix compares both paths separately.
+By default Canvas2D draws vector outlines. Set `canvas.state.text_masks = true` to reuse the glyph cache for opaque solid text under translation. Fill and stroke have separate unhinted strikes. The cache keys include the font instance, size, glyph and horizontal quarter-pixel phase. The CPU produces coverage and packs the ink bounds into an image. Skia composites cached images on the selected surface. The ordinary path recorder keeps outlines. Runs above 256 glyphs, sizes above 96 pixels, ink rectangles above 262,144 pixels, dashes and unsupported strokes fall back to outlines. The option follows save, restore and reset. The extended browser matrix compares both paths separately.
 
 ### Composition and bounds
 
@@ -76,7 +78,7 @@ Use `canvas::filters` for brightness, contrast, grayscale, hue rotation, inversi
 
 For discrete CSS channel transfers, use `canvas::filters::css` for contrast, brightness, inversion and opacity. A floating-point color matrix can round differently. Call `Gradient::set_dither(true)` to enable ordered dithering in backing coordinates. It is off by default.
 
-Simple solid fills can use analytic edge coverage for a full circle under a similarity transform, a rotated rectangle or a single quadratic closed by its chord. Compound paths use general rasterization. Run `python tools/canvas/test.py <chrome> --extended` with the browser fixtures built to check additional rotations, radii, shadow widths and Gaussian kernels. The report separates software and WebGL2 differences from the browser reference.
+After building the [browser fixtures](#reproduce-the-comparisons), run `python tools/canvas/test.py <chrome> --extended` to check rotations, radii, shadow widths and Gaussian kernels against the browser reference. Ruvis uses Skia CPU for these comparisons.
 
 The text report records advance width separately from fill and stroke RGB differences. To isolate the browser rasterizer, install FontTools alongside Playwright and run `python tools/canvas/glyphs.py <chrome>` after building the fixtures. Each sample draws a single glyph with the browser text API and with an independently extracted Inter outline at the same optical size. `glyphs.json` reports sums of absolute alpha differences against default text for the default path, frequent-read text and frequent-read path. The readback hint does not identify the physical device. This diagnostic never replaces the reference image.
 
@@ -84,7 +86,7 @@ The text report records advance width separately from fill and stroke RGB differ
 
 ## Verification and backend boundary
 
-Run `cargo test --locked -p ruvis --features ui --test canvas`. The cross-model fixture compares premultiplied bytes after a transform, clip, blur and shadow. On Windows with ANGLE available and `RUVIS_TEST_LUID` set to a decimal adapter LUID, run `cargo test --locked -p ruvis --features desktop,gles --test canvas canvas_angle -- --ignored --nocapture`. This checks hardware selection, rejects fallback and compares the entire RGB output at three scales.
+Run `cargo test --locked -p ruvis --features ui --test canvas`. The cross-model fixture compares premultiplied bytes after a transform, clip, blur and shadow. On Windows with Vulkan available and `RUVIS_TEST_LUID` set to a decimal adapter LUID, run `cargo test --locked -p ruvis --features skia-gpu --test canvas canvas_skia_gpu -- --ignored --nocapture --test-threads=1`. This checks hardware selection, rejects fallback and compares the entire RGB output at three scales.
 
 Use `Canvas2D::recording` and `sync` to submit compatible paths to the scene renderer. The regular `new`, `snapshot` and `finish` APIs use software bitmaps. Browser DOM bindings and full JavaScript CanvasRenderingContext2D compatibility are outside the Rust API. See [Drawing models and renderers](path-submission.md).
 
@@ -96,15 +98,15 @@ A recording caches one small read rectangle (up to 4,096 pixels) for eligible in
 
 The context reuses one coverage mask, paint layer and pre-clip copy, each up to 8,388,608 pixels. Larger scratch is temporary. Call `release_buffers()` to discard read and scratch caches without changing the image, active state, pending commands or previously returned snapshots.
 
-`Canvas2D::stats()` reports the current fallback and program size after sync. `shared_image_bytes` counts raw payload bytes avoided in the current program. Snapshot, hit, replay and scratch counters accumulate across resets. `buffer_bytes` covers new snapshot, region and scratch storage only. It excludes the original backing store, returned RGBA data, allocator overhead, and internal library allocations. For actual renderer traffic, `Stats::gpu_canvas_upload_bytes` is the packed-program subset of per-frame `gpu_upload_bytes`. Bitmap fallback is outside that subset. Run `cargo test -p ruvis --features ui --test canvas_resources` for replay and resource checks.
+`Canvas2D::stats()` reports the current fallback and program size after sync. `shared_image_bytes` counts raw payload bytes avoided in the current program. Snapshot, hit, replay and scratch counters accumulate across resets. `buffer_bytes` covers new snapshot, region and scratch storage only. It excludes the original backing store, returned RGBA data, allocator overhead, and internal library allocations. The retired atlas upload counters cannot measure Ganesh transfers. Run `cargo test -p ruvis --features ui --test canvas_resources` for replay and resource checks.
 
 ## Isolated GPU painting
 
-Use `Canvas2D::accelerated(w, h)` with `sync(&mut scene, leaf)` for an explicitly sized leaf. Match its physical size to the backing store. Keep a renderer alive across frames. `CanvasSubmission::Paths` describes submitted geometry. Confirm hardware use with the actual renderer, `gpu_paths`, `gpu_layer_bytes` and fallback flags. A software backend can replay the same submission.
+Use `Canvas2D::accelerated(w, h)` with `sync(&mut scene, leaf)` for an explicitly sized leaf. Match its physical size to the backing store. Keep a renderer alive across frames. `CanvasSubmission::Paths` describes submitted geometry. Confirm hardware use with the actual renderer, `gpu_paths` and fallback flags. A software backend can replay the same submission.
 
-Solid source-over paths reuse the compact path pipeline. Moving or removing a cached path invalidates its old and new bounds. Changes to an isolated paint batch invalidate the leaf. Repeated sync without a mutation reuses its compiled data and atlas key. The first advanced paint compiles a separate fragment program on demand. Cold driver compilation can take seconds. Measure it separately from steady-state drawing.
+Moving or removing a retained path invalidates its old and new bounds. Changes to an isolated paint batch invalidate the leaf. Measure cold startup separately from steady drawing.
 
-The isolated shader starts with transparent black and applies operations in order before blending the result over the scene. It supports linear, radial and conic gradients, bitmap patterns, cropped images, nearest and bilinear sampling, clip intersections, partial clears, global alpha, Porter-Duff and artistic blending, color matrices, blur and shadows. Path flattening, stroke expansion, text outlines and software replay masks use the CPU. The GPU evaluates coverage and paint per fragment. Source bitmap bytes travel with a changed batch. Avoid resubmitting large changing images through this path.
+The renderer applies isolated operations in order over transparent black, then composites the result over the scene. Skia replays the same drawing records on a CPU surface or through Ganesh on desktop Vulkan.
 
 | Resource | Direct batch limit |
 | --- | --- |
@@ -121,13 +123,13 @@ On native targets, create `canvas::FrameWorker::new([w,h], wake)`. Each `submit(
 
 Use `Canvas2D::encode`, `Image::encode_bitmap` or `drawing::Export::encode` with `canvas::Encoding`. PNG and lossless WebP preserve alpha. JPEG requires quality 1–100 and an RGB matte. Encoding is synchronous on the calling thread. Move a snapshot to a worker to keep it off the UI thread.
 
-For the actual desktop framebuffer, call `AngleRenderer::request_readback()` after rendering. Poll `poll_readback()` on the owning thread in subsequent ticks. One pixel pack buffer may be outstanding. The zero-timeout fence check returns `None` while pending. A successful result contains the original size and top-down RGBA8 even after a resize. Count the returned request bytes separately from synchronous frame statistics. Mapping and copying completed pixels still take CPU time.
+For a snapshot of the retained desktop GPU image, call `SkiaGpuRenderer::request_readback()` after rendering. Poll `poll_readback()` from later ticks on the owning thread. One request can be outstanding and returns `None` while pending. Completed snapshots preserve the original dimensions and top-down RGBA8 pixels. Account for the request bytes separately from synchronous frame statistics. Check the desktop client area independently.
 
-The [worker example](../tools/canvas/worker.js) owns a transferred OffscreenCanvas and its own WASM instance. The WebGL2 host uses a pixel pack buffer, a fence and asynchronous polling for explicit exports. Ordinary presentation never calls readback. The worker requires module workers, transferable canvases and the selected context. Missing WebGL2 fails the GPU run.
+The [browser worker](../tools/canvas/worker.js) receives an OffscreenCanvas and loads its own WASM instance. Skia CPU renders into memory. The worker uses a 2D context for display and byte conversion.
 
 ## Reproduce the comparisons
 
-Run from the repository root with the WASM target, Pillow, Playwright and Chrome available.
+Follow the [Emscripten setup](web-settings.md). Install Pillow, Playwright and Chrome. Run from the repository root.
 
 ```sh
 cargo test --locked -p ruvis --features ui --test canvas_pipeline
@@ -138,15 +140,17 @@ python tools/path_frames/test.py <chrome> target/run1.json
 python tools/path_frames/gate.py --before target/base1.json target/base2.json target/base3.json --after target/run1.json target/run2.json target/run3.json
 ```
 
-The matrix issues the same commands to browser Canvas2D and both workers. It checks five reference renders per case and compares RGB over white. Any nonzero difference fails. Inspect originals, difference images and channel peaks under `$CARGO_TARGET_DIR/canvas/results` (default `target/canvas/results`). Curve coverage, font outlines, gradient quantization and filter kernels can differ. Run the dynamic chart at least three times per build on the same renderer. The gate compares median P95 submission time (default maximum increase 20%), WASM memory and warmed atlas upload bytes (no increase). Each run excludes 30 warm-up frames and samples 180 updates. These timings exclude GPU completion. For the native transfer test set `RUVIS_TEST_LUID` and run the ignored `accelerated` test with `gles` and the ANGLE libraries available.
+The matrix issues the same commands to the browser reference and the Skia CPU worker. It checks five reference renders per case and compares RGB over white. Inspect originals, differences and channel peaks under `$CARGO_TARGET_DIR/canvas/results` (default `target/canvas/results`). Repeat the dynamic chart at least three times per revision with separate result files. Each run skips 30 warm-up frames and samples 180 updates. The gate compares median P95 times (default maximum increase 20%) and WASM memory (no increase).
+
+For the Windows transfer test, set `RUVIS_TEST_LUID` and run `cargo test --locked -p ruvis --features skia-gpu --test canvas_pipeline accelerated -- --ignored --test-threads=1`.
 
 ## Drawing and Canvas2D regression
 
-Build with `python -B tools/canvas/build.py` and run `python -B tools/canvas/test.py <chrome> --extended --strikes --drawing` with the same Cargo target directory. The report compares RGB on white at 96 × 64. Each reference must be stable across five captures. Drawing replays supported commands independently with `Graphic` and `Drawing::sync_paths`. The report lists excluded operations, GPU path submissions and CPU layers presented by WebGL2. A composited layer verifies the displayed result only.
+Build with `python -B tools/canvas/build.py` and run `python -B tools/canvas/test.py <chrome> --extended --strikes --drawing` with the same Cargo target directory. The report compares RGB on white at 96 × 64. Each reference must be stable across five captures. Drawing replays supported commands independently with `Graphic` and `Drawing::sync_paths`. The browser checks cover CPU replay only.
 
 Drawing revision 3 and Canvas2D revision 5 use Gaussian shadows with sigma equal to half the requested blur width for `Effect::Shadow`. Earlier versions used box passes for this effect. The first shadow on a single opaque axis-aligned rectangle can integrate its coverage directly. `Effect::Blur` retains the three box passes.
 
-## Five-way transparent RGBA regression
+## Transparent RGBA regression
 
 ~~~sh
 python -B tools/canvas/build.py
@@ -157,18 +161,16 @@ The independent RGBA suite retains the 197 original scenes and runs 16 additiona
 
 The full `--rgba` run also checks two batches of 300 deterministic holdout scenes each across 12 families and four scales, for 861 comparisons per rendering path. Use `--random` to run only the 600 holdout scenes. The generator checks the input digest before rendering. Inspect alpha separately for self-intersecting cubic paths. Matching RGB on a white background does not establish equivalent coverage.
 
-Each scene derives its seed from the batch seed (`ruvis-holdout-v1` or `ruvis-holdout-v2`) and its name. Each batch of 160 × 96 CSS pixel fixtures includes 25 scenes per family and 75 per scale. The generator checks both digests and verifies that all 600 command sequences are distinct. The report records `fixtureSha256` for `inputs.json` and `secondFixtureSha256` for `inputs-v2.json`. Both WebGL2 backends must submit paths, and Drawing must report zero uploaded software bitmap tiles for these fixtures.
+Each scene derives its seed from the batch seed (`ruvis-holdout-v1` or `ruvis-holdout-v2`) and its name. Each batch of 160 × 96 CSS pixel fixtures includes 25 scenes per family and 75 per scale. The generator checks both digests and verifies that all 600 command sequences are distinct. The report records `fixtureSha256` for `inputs.json` and `secondFixtureSha256` for `inputs-v2.json`.
+
+> **Historical results.** The figures below refer to the original builds. Current checks use [desktop Skia CPU or Vulkan](skia-gpu.md) and [browser Skia CPU](web-settings.md).
 
 The first batch on Chrome 159.0.8154.59 with ANGLE D3D11 on Intel UHD 0x9A60 matched all five outputs in 273 of 300 cases. Each software backend differed by 8,298 pixels and each WebGL2 backend by 7,765. On the same configuration, 296 of the 300 second-batch scenes matched across all five outputs before further fixes. Two cubic contours differed by three alpha samples in total. Drawing software also differed by 57 alpha samples in a transformed rectangle and a circle tangent to an export tile boundary. Subsequent runs measure regression on the same data. For another independent estimate, add a new seed version while retaining these fixtures.
 
-Chrome getImageData is the reference. Canvas2D and Drawing each render with software and WebGL2. Software reads premultiplied pixels directly or via Drawing export. WebGL2 clears a transparent offscreen RGBA8 target. The worker converts to straight RGBA using browser readback and verifies that every premultiplied byte survives the round trip. The suite saves PNGs, difference masks and report.json in the build's canvas/rgba-results directory. The vsCanvas field compares Drawing to Canvas2D on the same backend. Any RGBA difference from Chrome fails the run. The white RGB suite remains separate.
+Chrome `getImageData` is the reference for both Canvas2D and Drawing. The Skia CPU worker converts premultiplied RGBA8 to straight RGBA and verifies that the source bytes survive the browser round trip. The suite saves PNGs, difference masks and `report.json` in the build’s `canvas/rgba-results` directory. `vsCanvas` compares Drawing with Canvas2D. Any RGBA difference from Chrome fails the run. The white RGB suite remains separate.
 
-### Triangle interpolation profile
+### Skia coverage and color
 
-The shared renderer builds antialiasing strips from device-space contours. The reference implementations are Skia's [GrAATriangulator](https://github.com/google/skia/blob/main/src/gpu/ganesh/geometry/GrAATriangulator.cpp), [GrTriangulator](https://github.com/google/skia/blob/main/src/gpu/ganesh/geometry/GrTriangulator.cpp), [QuadPerEdgeAA](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/QuadPerEdgeAA.cpp), [StrokeRectOp](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/StrokeRectOp.cpp) and [GrOvalOpFactory](https://github.com/google/skia/blob/main/src/gpu/ganesh/ops/GrOvalOpFactory.cpp). Unsupported contours retain the existing winding renderer. Both backends consume the same weight planes.
+Canvas2D and Drawing issue Skia paths, gradients, masks and layer operations. CPU and Ganesh select their own sampling and quantization. Ruvis has no triangle coverage solver or device reciprocal table. Drawing and hit testing share the stroke outline. For `MiterClip`, Ruvis computes the clipped tips from the adjoining tangents and uses Skia PathOps to unite them with the stroke.
 
-The normalized determinant reciprocal is an empirical model of the Intel UHD 0x9A60 D3D11 rasterizer. An offline WebGL2 probe varies triangle geometry to recover a normalized reciprocal on a uniform 4096-point grid. It uses no scene references or screenshots. Each of 256 intervals has a quadratic minimax approximation. The shared renderer uses this fixed profile on all hosts. Other devices, driver versions and untested geometry can differ. To reproduce the coefficients on the reference machine with NumPy and Playwright, compare the generated file with crates/ruvis/src/ui/primitives/reciprocal.rs. This step is independent of the visual tests.
-
-~~~sh
-python -B tools/canvas/reciprocal.py <chrome> target/check-table.rs
-~~~
+For visual regression, compare replay with a full render on the same backend and compare the result with a direct Skia reference. Keep Chrome sample checks separate. The [historical samples](skia-historical-samples.json) describe the retired SVG and shadow paths. They never participate in rendering.

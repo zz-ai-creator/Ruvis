@@ -1,5 +1,7 @@
 # Incremental GPU painting
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 [中文](gpu-pipeline.zh-CN.md) · [Submission model](path-submission.md)
 
 The scene owns damage in device pixels. Drawing owns world space, object order and viewport tiles. Canvas2D owns backing coordinates and the command history required for software replay. The GLES driver owns the retained target, textures and draw queue. WebGL2 shares the Rust submission code. The browser chooses its graphics implementation. Software remains available without either feature.

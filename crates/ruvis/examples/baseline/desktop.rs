@@ -10,16 +10,16 @@ pub fn run() {
     let args: Vec<_> = std::env::args().skip(2).collect();
     let adapter = match args.as_slice() {
         [mode] if mode == "software" => None,
-        [mode, luid, name] if mode == "angle" && !name.is_empty() => {
+        [mode, luid, name] if mode == "skia_gpu" && !name.is_empty() => {
             Some((luid.parse::<u64>().unwrap(), name))
         }
-        _ => panic!("expected software or angle <decimal LUID> <renderer substring>"),
+        _ => panic!("expected software or skia_gpu <decimal LUID> <renderer substring>"),
     };
     let start = Instant::now();
     let (mut scene, field, list, rows) = create("base");
-    scene.prefer_angle(adapter.is_some());
-    scene.set_angle_adapter(adapter.map(|x| x.0));
-    scene.set_angle_readback(false);
+    scene.prefer_skia_gpu(adapter.is_some());
+    scene.set_skia_gpu_adapter(adapter.map(|x| x.0));
+    scene.set_skia_gpu_readback(false);
     let pending = Arc::new(AtomicUsize::new(0));
     let received = pending.clone();
     let applied = std::rc::Rc::new(Cell::new(0));
@@ -59,7 +59,7 @@ pub fn run() {
             let actual = stats.gpu_renderer.as_deref().unwrap_or("software");
             if let Some((_, name)) = adapter {
                 assert!(
-                    actual.contains("Direct3D11")
+                    actual.contains("Vulkan")
                         && actual.contains(name)
                         && !["WARP", "Basic Render", "SwiftShader"]
                             .iter()

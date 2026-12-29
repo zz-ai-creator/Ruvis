@@ -2,7 +2,7 @@
 
 [文档导航](README.zh-CN.md) · [English](surfaces.md)
 
-外部渲染器需要独立呈现表面时使用原生子窗口。需要参与场景裁剪、层叠和透明度合成时使用位图。位图输入为直通透明度的 RGBA8 数据。
+外部渲染器需要独立呈现表面时使用原生子窗口。需要参与场景裁剪、层叠和透明度合成时使用位图。位图输入为非预乘 RGBA8 数据。
 
 ## 外部呈现
 
@@ -40,6 +40,6 @@ fn bind(scene: &mut Scene, node: Handle,
 
 布局后读取 `surface_layout` 和 `surface_diagnostics`。变换后的矩形为宿主坐标中的外接框，逆向映射需保留完整布局快照。坐标转换检查矩形裁剪、局部适配框与内容框，不逐像素检查透明度和圆角遮罩。可见性在遮挡判断前计算。重叠表示可能相交，仅当一个后绘制的不透明矩形面板完全覆盖可见区域时才报告完全遮挡。诊断不判断其他系统窗口的遮挡。
 
-运行 `cargo test -p ruvis --features ui --test surface_bitmap`。Windows 上具备 ANGLE 时启用 `gles` 并追加 `-- --ignored` 验证硬件路径。交互桌面使用 `cargo test -p ruvis --features desktop --lib bitmap_worker_redraw -- --ignored` 验证工作线程唤醒。
+运行 `cargo test -p ruvis --features ui --test surface_bitmap` 验证软件路径。Windows 上具备 Vulkan 1.1 硬件驱动时，运行 `cargo test -p ruvis --features skia-gpu --test surface_bitmap -- --ignored --test-threads=1` 验证 [Skia GPU](skia-gpu.zh-CN.md) 路径。交互桌面使用 `cargo test -p ruvis --features desktop --lib bitmap_worker_redraw -- --ignored` 验证工作线程唤醒。
 
-[共享纹理与同步](textures.zh-CN.md) · [图像与资源加载](images.zh-CN.md)
+[纹理槽位所有权协议](textures.zh-CN.md) · [图像与资源加载](images.zh-CN.md)

@@ -278,10 +278,10 @@ fn overflow_keeps_child_outside_background() {
     assert_eq!(s.pixels()[2065], 0x123456);
 }
 
-#[cfg(all(feature = "gles", windows))]
+#[cfg(all(feature = "skia-gpu", windows))]
 #[test]
-#[ignore = "Requires ANGLE beside the executable"]
-fn angle_box_composition() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn skia_gpu_box_composition() {
     let mut s = Scene::new(200, 180, 1.).unwrap();
     let r = s.root();
     let h = s
@@ -334,7 +334,7 @@ fn angle_box_composition() {
         s.set_visibility(h, flag).unwrap();
         s.render().unwrap();
         let cpu = s.pixels().to_vec();
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         println!("{:?}", stats.gpu_renderer);
         assert!(stats.gpu_renderer.is_some());
         assert_eq!(

@@ -28,7 +28,7 @@ pub struct SurfaceMapping {
     content: [f32; 4],
 }
 fn project(m: Transform, scale: f32, [x, y]: [f32; 2]) -> [f32; 2] {
-    let mut p = tiny_skia::Point::from_xy(x * scale, y * scale);
+    let mut p = crate::ui::graphics::Point::from_xy(x * scale, y * scale);
     m.map_point(&mut p);
     [p.x / scale, p.y / scale]
 }
@@ -144,8 +144,6 @@ impl Scene {
     pub fn set_surface(&mut self, h: Handle, surface: Option<Surface>) -> Result<(), Error> {
         self.check(h)?;
         if let Some(surface) = surface {
-            #[cfg(all(feature = "texture-d3d11", windows))]
-            self.set_surface_texture(h, None)?;
             self.set_surface_bitmap(h, None)?;
             self.surfaces.insert(h, surface);
         } else {
@@ -177,8 +175,6 @@ impl Scene {
         self.check(h).ok()?;
         let node = &self.nodes[&h.1];
         let composited = node.surface_base.is_some();
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        let composited = composited || self.textures.contains_key(&h);
         let size = node
             .natural_surface_size()
             .or_else(|| node.frame().map(Image::intrinsic_size));
@@ -216,7 +212,7 @@ impl Scene {
                 let mut r = f32::NEG_INFINITY;
                 let mut b = r;
                 for (u, v) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-                    let mut p = tiny_skia::Point::from_xy(u * self.scale, v * self.scale);
+                    let mut p = crate::ui::graphics::Point::from_xy(u * self.scale, v * self.scale);
                     node.world.map_point(&mut p);
                     l = l.min(p.x);
                     t = t.min(p.y);
@@ -274,20 +270,14 @@ impl SurfaceBitmap {
     /// Copy tightly packed straight RGBA8 rows after validating dimensions.
     pub fn from_rgba8(width: u32, height: u32, bytes: &[u8]) -> Result<Self, Error> {
         Self::validate(width, height, bytes.len())?;
-        Self::rgba8(width, height, bytes.to_vec())
+        Image::from_rgba8(width, height, bytes).map(Self)
     }
-    /// Premultiply an owned buffer in place. Maximum 32 million pixels.
+    /// Reuse the input buffer with bounded Skia conversion scratch space.
+    /// Maximum 32 million pixels.
     pub fn rgba8(width: u32, height: u32, mut bytes: Vec<u8>) -> Result<Self, Error> {
         Self::validate(width, height, bytes.len())?;
-        for pixel in bytes.as_chunks_mut::<4>().0 {
-            let alpha = u16::from(pixel[3]);
-            if alpha != 255 {
-                for c in &mut pixel[..3] {
-                    *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
-                }
-            }
-        }
-        let size = tiny_skia::IntSize::from_wh(width, height).ok_or(Error::Image)?;
+        skia_cpu::premultiply(&mut bytes)?;
+        let size = crate::ui::graphics::IntSize::from_wh(width, height).ok_or(Error::Image)?;
         Ok(Self(Image(Arc::new(Source::Bitmap(
             Pixmap::from_vec(bytes, size).ok_or(Error::Image)?,
         )))))
@@ -299,10 +289,6 @@ impl SurfaceBitmap {
 }
 impl Node {
     pub(super) fn natural_surface_size(&self) -> Option<[f32; 2]> {
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        if self.surface_size.is_none() {
-            return self.texture_size;
-        }
         self.surface_size
     }
 
@@ -340,10 +326,6 @@ impl Scene {
         frame: Option<SurfaceBitmap>,
     ) -> Result<(), Error> {
         self.check(h)?;
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        if frame.is_some() {
-            self.set_surface_texture(h, None)?;
-        }
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.frame() == frame.as_ref().map(|v| &v.0) {
             return Ok(());

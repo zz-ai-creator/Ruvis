@@ -166,7 +166,7 @@ fn blur_step() {
 }
 
 #[test]
-fn physical_angle_and_mask() {
+fn physical_conic_angle_and_mask() {
     let mut s = Scene::new(160, 80, 1.).unwrap();
     let root = s.root();
     let h = add(&mut s, Visual::Empty, root, [0., 0., 160., 80.]);
@@ -375,7 +375,7 @@ fn operators(mut render: impl FnMut(&mut Scene)) {
     s.set_layer_style(
         h,
         Some(LayerStyle {
-            blend: tiny_skia::BlendMode::Screen,
+            blend: ruvis::ui::BlendMode::Screen,
             ..Default::default()
         }),
     )
@@ -411,11 +411,11 @@ fn mask_stack() {
         s.render().unwrap();
     })
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE"]
-fn mask_stack_angle() {
-    let mut gpu = AngleRenderer::new(
+#[ignore = "requires Skia GPU"]
+fn mask_stack_skia_gpu() {
+    let mut gpu = SkiaGpuRenderer::new(
         std::env::var("RUVIS_TEST_LUID")
             .ok()
             .map(|v| v.parse().unwrap()),
@@ -429,10 +429,10 @@ fn mask_stack_angle() {
     })
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE"]
-fn transformed_mask_replay_angle() {
+#[ignore = "requires Skia GPU"]
+fn transformed_mask_replay_skia_gpu() {
     let mut s = Scene::new(64, 64, 1.).unwrap();
     let root = s.root();
     let h = add(&mut s, panel(0xff0000), root, [8., 8., 48., 48.]);
@@ -449,7 +449,7 @@ fn transformed_mask_replay_angle() {
     s.set_gpu_effects(true);
     s.render().unwrap();
     let expected = s.pixels().to_vec();
-    let mut gpu = AngleRenderer::new(
+    let mut gpu = SkiaGpuRenderer::new(
         std::env::var("RUVIS_TEST_LUID")
             .ok()
             .map(|v| v.parse().unwrap()),
@@ -460,24 +460,24 @@ fn transformed_mask_replay_angle() {
     assert_eq!(s.pixels(), expected);
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE"]
+#[ignore = "requires Skia GPU"]
 fn offscreen_lease_and_cached_translucent_inset() {
     let adapter = std::env::var("RUVIS_TEST_LUID")
         .ok()
         .map(|v| v.parse().unwrap());
     let start = std::time::Instant::now();
-    let first = AngleRenderer::new(adapter).unwrap();
+    let first = SkiaGpuRenderer::new(adapter).unwrap();
     let cold = start.elapsed();
     let lease = first.display_lease();
     drop(first);
     let start = std::time::Instant::now();
-    let mut gpu = AngleRenderer::new(adapter).unwrap();
+    let mut gpu = SkiaGpuRenderer::new(adapter).unwrap();
     eprintln!("first={cold:?} leased={:?}", start.elapsed());
     drop(lease);
     for (w, h) in [(95., 61.), (13., 9.), (2., 3.)] {
-        let render = |gpu: &mut AngleRenderer, ink| {
+        let render = |gpu: &mut SkiaGpuRenderer, ink| {
             let mut s = Scene::new(120, 80, 1.).unwrap();
             s.set_gpu_effects(true);
             let root = s.root();
@@ -607,11 +607,11 @@ fn relative_ticks_follow_layout_and_scale() {
         s.render().unwrap();
     })
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE"]
-fn relative_ticks_angle() {
-    let mut gpu = AngleRenderer::new(
+#[ignore = "requires Skia GPU"]
+fn relative_ticks_skia_gpu() {
+    let mut gpu = SkiaGpuRenderer::new(
         std::env::var("RUVIS_TEST_LUID")
             .ok()
             .map(|v| v.parse().unwrap()),

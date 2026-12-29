@@ -12,12 +12,9 @@ pub struct ResourceBudget {
     pub text_entries: usize,
     /// Estimated subtree charge per keyed viewport. Root count limits still apply.
     pub per_list: usize,
-    #[cfg(any(
-        all(feature = "webgl2", target_arch = "wasm32"),
-        all(
-            feature = "gles",
-            any(windows, target_os = "macos", target_os = "linux")
-        )
+    #[cfg(all(
+        feature = "vulkan",
+        any(windows, target_os = "macos", target_os = "linux")
     ))]
     /// Renderer limits for the next submission.
     pub gpu: GpuBudget,
@@ -62,12 +59,9 @@ impl Scene {
         images: &mut ImageCache,
         b: ResourceBudget,
     ) -> Result<(), Error> {
-        #[cfg(any(
-            all(feature = "webgl2", target_arch = "wasm32"),
-            all(
-                feature = "gles",
-                any(windows, target_os = "macos", target_os = "linux")
-            )
+        #[cfg(all(
+            feature = "vulkan",
+            any(windows, target_os = "macos", target_os = "linux")
         ))]
         self.set_gpu_budget(b.gpu)?;
         images.set_budget(b.images);
@@ -80,23 +74,21 @@ impl Scene {
     }
     /// Explicit diagnostic scan. Includes a traversal of nodes for layer sizes.
     pub fn resource_usage(&self, images: &ImageCache, frame: &Stats) -> ResourceUsage {
-        #[cfg(not(any(feature = "gles", feature = "webgl2")))]
+        #[cfg(not(feature = "vulkan"))]
         let _ = frame;
         let mut usage = ResourceUsage {
             framebuffer: self.pixels.capacity() * 4,
-            scratch: self.software.scratch_bytes(),
+            scratch: 0,
             mounted: self.nodes.len(),
             node_capacity: self.nodes.capacity(),
-            #[cfg(all(windows, feature = "skia-renderer"))]
             underlay: self.retained.underlay_bytes(),
-            #[cfg(all(windows, feature = "skia-renderer"))]
-            recordings: self.retained.bytes() - self.retained.underlay_bytes(),
+            recordings: self.render_cache_bytes() - self.retained.underlay_bytes(),
             images: images.bytes(),
             software: self.render_cache_bytes(),
             pixels: self.pixel_bytes(),
             text_entries: self.text_entries(),
             lifecycle: self.lifecycle_counts(),
-            #[cfg(any(feature = "gles", feature = "webgl2"))]
+            #[cfg(feature = "vulkan")]
             gpu: frame.gpu_resident_bytes,
             ..Default::default()
         };
@@ -157,7 +149,7 @@ pub struct SharedSources {
     pub bitmap_bytes: usize,
     /// Distinct font data blobs, including multiple faces sharing one file.
     pub fonts: usize,
-    /// Total font file lengths. Mapped files need not be fully resident.
+    /// Total table payloads exposed by Skia, counted once per unique typeface.
     pub font_bytes: usize,
 }
 impl ImageCache {
@@ -190,10 +182,15 @@ impl ImageCache {
             }
             if let Some(sys) = &s.fonts.system {
                 for face in &sys.faces {
-                    let b = face.data.data.data();
-                    if fonts.insert(b.as_ptr()) {
+                    let tf = &face.typeface;
+                    if fonts.insert(tf.unique_id()) {
                         out.fonts += 1;
-                        out.font_bytes += b.len();
+                        out.font_bytes += tf
+                            .read_table_tags()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|tag| tf.get_table_size(tag))
+                            .sum::<usize>();
                     }
                 }
             }

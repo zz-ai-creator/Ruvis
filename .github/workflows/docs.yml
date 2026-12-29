@@ -17,7 +17,7 @@ jobs:
       RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add wasm32-unknown-unknown
+      - run: rustup target add wasm32-unknown-emscripten
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ github.job }}-rustdoc-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
@@ -27,10 +27,10 @@ jobs:
       - run: cargo test --locked -p ruvis --doc
       - run: cargo test --locked -p ruvis --all-features --doc
       - run: cargo doc --locked -p ruvis --no-deps --all-features
-      - run: cargo doc --locked -p ruvis --no-deps --features webgl2 --target wasm32-unknown-unknown
+      - run: cargo doc --locked -p ruvis --no-deps --features ui,skia-webp,skia-safe/textlayout --target wasm32-unknown-emscripten
       - shell: bash
         run: |
-          mv target/wasm32-unknown-unknown/doc target/doc/web
+          mv target/wasm32-unknown-emscripten/doc target/doc/web
           echo '<a href="ruvis/">Native API</a> · <a href="web/ruvis/">WebAssembly API</a>' > target/doc/index.html
       - uses: actions/upload-pages-artifact@v3
         with:

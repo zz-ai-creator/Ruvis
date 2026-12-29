@@ -6,9 +6,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tomllib
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from icu_copy import copy_icu
 
 
 def identity(version, number, attempt, target, sha):
@@ -24,6 +28,7 @@ def stage(source, dest, web, meta):
         for name in ("platform_probe.wasm", "probe.html"):
             shutil.copyfile(source / name, dest / name)
     elif "windows" in meta["target"]:
+        copy_icu(source, dest)
         shutil.copyfile(source / "platform_probe.exe", dest / "platform_probe.exe")
     else:
         # Actions ZIP downloads do not preserve executable permissions.

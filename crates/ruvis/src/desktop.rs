@@ -45,13 +45,13 @@ impl From<platform_access::Event> for Message {
         Self::Access(e)
     }
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "vulkan"))]
 mod startup;
 enum Message {
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
     Inspect(Box<dyn FnOnce(&mut Scene) -> bool + Send>),
-    #[cfg(all(windows, feature = "gles"))]
-    AngleReady(Option<crate::ui::PreparedDisplay>),
+    #[cfg(all(windows, feature = "vulkan"))]
+    SkiaGpuReady(Option<crate::ui::PreparedDisplay>),
     Pick(picker::Job),
     RequestRedraw,
     Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
@@ -259,7 +259,7 @@ impl Visibility {
     }
 }
 struct Host<F, G> {
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "vulkan"))]
     startup: startup::Startup,
     visibility: Visibility,
     presentation: SoftwarePresentation,
@@ -283,7 +283,7 @@ struct Host<F, G> {
     title: String,
     scene: Scene,
     #[cfg(all(
-        feature = "gles",
+        feature = "vulkan",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
     gpu: crate::ui::gpu::Slot,
@@ -397,7 +397,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         }
         self.sync_ime();
         if self.editing()
-            || self.scene.dirty
+            || self.scene.redraw_pending()
             || self.scene.selecting_text()
             || action.is_some()
             || before
@@ -463,13 +463,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.presentation.invalidate();
         }
         if trim {
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             {
                 self.startup.lease = None;
             }
             self.scene.trim_window_caches();
             #[cfg(all(
-                feature = "gles",
+                feature = "vulkan",
                 any(windows, target_os = "linux", target_os = "macos")
             ))]
             self.gpu.reclaim(&mut self.scene);
@@ -494,27 +494,32 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             self.presentation.invalidate();
             return Ok(());
         };
+        let scale = self
+            .fixed_scale
+            .unwrap_or_else(|| window.scale_factor() as f32);
         self.scene
-            .resize(
-                w.get(),
-                h.get(),
-                self.fixed_scale
-                    .unwrap_or_else(|| window.scale_factor() as f32),
-            )
+            .resize(w.get(), h.get(), scale)
             .map_err(|e| format!("{e:?}"))?;
         if core::mem::take(&mut self.visibility.resample) {
             self.scene.tick(started);
         }
         #[cfg(windows)]
         self.scene.refresh_environment(false);
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         if self.startup.waiting(&self.scene) && !self.scene.software_start_allowed() {
             return Ok(());
         }
         (self.before_render)(&mut self.scene);
-        #[cfg(all(windows, feature = "gles"))]
+        // Callbacks may request capture or change the CPU/GPU policy. Run them
+        // once before choosing a target, including when submission is retried.
+        self.scene.run_frames();
+        // The native client area remains authoritative for this presentation.
+        self.scene
+            .resize(w.get(), h.get(), scale)
+            .map_err(|e| format!("{e:?}"))?;
+        #[cfg(all(windows, feature = "vulkan"))]
         let (lease, provisional) = {
-            // A callback can switch a software window to ANGLE.
+            // A callback can switch a software window to Skia GPU.
             let waiting = self.startup.waiting(&self.scene);
             if waiting && !self.scene.software_start_allowed() {
                 return Ok(());
@@ -522,7 +527,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             // A prepared display still needs a window context, surface and
             // first GPU draw. In progressive mode keep that work off the first
             // presentation even if preparation raced ahead of the first redraw.
-            if self.scene.angle_reset {
+            if self.scene.skia_gpu_reset {
                 self.startup.lease = None;
             }
             let handoff = self.gate.last.is_none() && self.startup.handoff(&self.scene);
@@ -531,22 +536,22 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             } else {
                 (
                     self.startup.lease.take(),
-                    waiting || self.scene.defer_angle(),
+                    waiting || self.scene.defer_skia_gpu(),
                 )
             }
         };
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         let mut hardware: Option<Stats> = None;
         #[cfg(not(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         )))]
         let hardware: Option<Stats> = None;
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         let reason = {
@@ -558,21 +563,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 self.gpu.draw(&mut self.scene, window, &mut hardware)
             }
         };
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         drop(lease);
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        if !self.scene.textures.is_empty() && hardware.is_none() {
-            return Err(reason.unwrap_or_else(|| "Texture surfaces require ANGLE".into()));
-        }
         let mut stats = if let Some(stats) = hardware {
             self.presentation.invalidate();
             stats
         } else {
-            #[cfg(all(windows, feature = "skia-renderer"))]
-            let direct = self.scene.direct_present
-                && !cfg!(any(feature = "inspector-live", feature = "gles"));
-            #[cfg(not(all(windows, feature = "skia-renderer")))]
-            let direct = false;
+            let direct = self.scene.direct_cpu_frame();
             if self.surface.is_none() {
                 let ctx = Context::new(window.clone()).map_err(|e| e.to_string())?;
                 self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|e| e.to_string())?);
@@ -580,16 +577,13 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             let surface = self.surface.as_mut().unwrap();
             surface.resize(w, h).map_err(|e| e.to_string())?;
             let mut buffer = surface.buffer_mut().map_err(|e| e.to_string())?;
-            #[cfg(all(windows, feature = "skia-renderer"))]
             let mut stats = if direct {
                 let valid = self.presentation.partial(buffer.age(), true);
-                self.scene.render_into_xrgb(&mut buffer, valid)
+                self.scene.render_borrowed(&mut buffer, valid)
             } else {
-                self.scene.render()
+                self.scene.render_owned()
             }
             .map_err(|e| format!("{e:?}"))?;
-            #[cfg(not(all(windows, feature = "skia-renderer")))]
-            let mut stats = self.scene.render().map_err(|e| format!("{e:?}"))?;
             window.pre_present_notify();
             let swap = Instant::now();
             let post;
@@ -660,15 +654,15 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             stats.swap_time = swap.elapsed();
             stats.copy_time = post.duration_since(swap);
             stats.post_time = stats.swap_time.saturating_sub(stats.copy_time);
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             {
                 stats.provisional = provisional;
-                if provisional && !self.startup.pending() && !self.scene.defer_angle() {
+                if provisional && !self.startup.pending() && !self.scene.defer_skia_gpu() {
                     // No worker notification remains. Schedule one handoff.
                     window.request_redraw();
                 }
-                if self.scene.defer_angle() {
-                    self.scene.presented_angle_delay();
+                if self.scene.defer_skia_gpu() {
+                    self.scene.presented_skia_gpu_delay();
                 }
             }
             self.presentation.presented();
@@ -679,7 +673,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             stats
         };
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         {
@@ -699,6 +693,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
         self.sync_ime();
         #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
         self.scene.inspect_presented(&stats, &self.wake, end);
+        self.scene.capture_next = false;
         (self.callback)(&self.scene, &stats, &self.wake);
         Ok(())
     }
@@ -708,11 +703,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
 {
     fn memory_warning(&mut self, _: &ActiveEventLoop) {
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "linux", target_os = "macos")
         ))]
-        ruvis_gles::trim_program_cache();
-        #[cfg(all(windows, feature = "gles"))]
+        ruvis_skia::trim_program_cache();
+        #[cfg(all(windows, feature = "vulkan"))]
         {
             self.startup.lease = None;
         }
@@ -777,10 +772,10 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
     }
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.visibility = Default::default();
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         {
             self.startup.lease = None;
-            self.scene.request_angle_reset();
+            self.scene.request_skia_gpu_reset();
         }
         #[cfg(feature = "accessibility")]
         {
@@ -789,7 +784,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
         self.ime_allowed = false;
         self.scene.dispatch(Input::Blur);
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         {
@@ -808,8 +803,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     w.request_redraw();
                 }
             }
-            #[cfg(all(windows, feature = "gles"))]
-            Message::AngleReady(prepared) => {
+            #[cfg(all(windows, feature = "vulkan"))]
+            Message::SkiaGpuReady(prepared) => {
                 self.startup
                     .ready(&self.scene, prepared.map(|d| std::rc::Rc::new(d.attach())));
                 if let Some(w) = &self.window {
@@ -995,7 +990,7 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 let old = self.scene.interaction_flags().0;
                 self.scene
                     .pointer_move(position.x.floor() as i32, position.y.floor() as i32);
-                if self.scene.dirty
+                if self.scene.redraw_pending()
                     || self.scene.captured().is_some()
                     || self.scene.selecting_text()
                 {
@@ -1181,16 +1176,16 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
     }
 }
 /// Optional Windows prewarm started before constructing the first scene.
-/// Consume on the event thread. Do not open another ANGLE renderer while
+/// Consume on the event thread. Do not open another Skia GPU renderer while
 /// preparation is outstanding. Dropping the ticket abandons the result,
 /// but cannot interrupt an in-flight driver call.
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "vulkan"))]
 #[must_use]
 #[derive(Default)]
-pub struct AngleStartup(Option<startup::Preparation>);
+pub struct SkiaGpuStartup(Option<startup::Preparation>);
 
-#[cfg(all(windows, feature = "gles"))]
-impl AngleStartup {
+#[cfg(all(windows, feature = "vulkan"))]
+impl SkiaGpuStartup {
     /// Start a worker for the requested adapter and optional effect pipeline.
     /// If thread creation fails, normal desktop startup remains available.
     pub fn begin(adapter: Option<u64>, effects: bool) -> Self {
@@ -1245,7 +1240,7 @@ pub fn run_with_frame(
         activate,
         before_render,
         on_present,
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         None,
     )
 }
@@ -1270,7 +1265,7 @@ pub fn run_with_frame_at_scale(
         activate,
         before_render,
         on_present,
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         None,
     )
 }
@@ -1281,10 +1276,10 @@ fn run_frame_loop(
     activate: impl FnMut(&mut Scene, Handle),
     before_render: impl FnMut(&mut Scene) + 'static,
     on_present: impl FnMut(&Scene, &Stats, &Wake),
-    #[cfg(all(windows, feature = "gles"))] early: Option<startup::Preparation>,
+    #[cfg(all(windows, feature = "vulkan"))] early: Option<startup::Preparation>,
 ) -> Result<(), String> {
     let mut scene = scene;
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "vulkan"))]
     let preparation = early.or_else(|| startup::Preparation::begin([&scene]));
     scene.warm_fonts();
     let mut builder = EventLoop::<Message>::with_user_event();
@@ -1293,7 +1288,7 @@ fn run_frame_loop(
     let events = builder.build().map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         startup: preparation
             .map(|p| p.attach(events.create_proxy()))
             .unwrap_or_default(),
@@ -1317,7 +1312,7 @@ fn run_frame_loop(
         title: title.into(),
         scene,
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         gpu: Default::default(),
@@ -1347,6 +1342,87 @@ fn appearance(t: winit::window::Theme) -> crate::ui::Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grid_selection_schedules_paint_without_a_focus_or_layout_change() {
+        use crate::ui::{GridRange, VirtualGrid, Visual, taffy::prelude::*};
+
+        for scale in [1., 1.25, 2.] {
+            let point = |v: usize| (v as f32 * scale) as i32;
+            let width = point(600) as u32;
+            let height = point(192) as u32;
+            let mut scene = Scene::new(width, height, scale).unwrap();
+            let grid = scene
+                .append(
+                    scene.root(),
+                    Style {
+                        size: Size {
+                            width: percent(1.),
+                            height: percent(1.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Empty,
+                )
+                .unwrap();
+            let mut config = VirtualGrid::new(1_000_000, 100, 32., 120.).unwrap();
+            config.headers = [1, 1];
+            config.frozen = [1, 1];
+            scene
+                .virtual_grid(grid, "Grid", config, |[r, c]| format!("{r}/{c}"))
+                .unwrap();
+            scene.render().unwrap();
+            let [a, b, c, y] = [185, 305, 425, 48].map(point);
+            let pixel = |s: &Scene, x: i32| s.pixels()[y as usize * width as usize + x as usize];
+            scene.pointer_move(a, y);
+            scene.dispatch(Input::Down(a, y));
+            scene.dispatch(Input::Up(a, y));
+            scene.render().unwrap();
+            assert_eq!(pixel(&scene, a), 0xcfe6ff);
+            let flags = scene.interaction_flags();
+            scene.pointer_move(b, y);
+            assert!(!scene.redraw_pending());
+            scene.dispatch(Input::Down(b, y));
+            assert_eq!(scene.focused(), Some(grid));
+            assert_eq!(scene.interaction_flags(), flags);
+            assert!(scene.captured().is_none());
+            assert_eq!(scene.grid_selection(grid).unwrap().start, [1, 2]);
+            assert!(!scene.dirty);
+            assert!(scene.redraw_pending(), "a second press needs a frame");
+            let frame = scene.render().unwrap();
+            assert_eq!(frame.layout_passes, 0);
+            let [left, _, right, _] = frame.damage.unwrap().edges();
+            assert!(right - left < width as i32);
+            assert_eq!(pixel(&scene, a), 0xffffff);
+            assert_eq!(pixel(&scene, b), 0xcfe6ff);
+            assert!(!scene.redraw_pending());
+            scene.pointer_move(c, y);
+            assert!(
+                scene.redraw_pending(),
+                "dragging within one grid needs a frame"
+            );
+            assert_eq!(scene.render().unwrap().layout_passes, 0);
+            assert_eq!(pixel(&scene, c), 0xcfe6ff);
+            scene.dispatch(Input::Up(c, y));
+            assert_eq!(
+                scene.grid_selection(grid),
+                Some(GridRange {
+                    start: [1, 2],
+                    end: [2, 4]
+                })
+            );
+            assert!(!scene.redraw_pending());
+            let partial = scene.pixels().to_vec();
+            // Recreate the backing damage at the same final size.
+            scene.resize(width + 1, height, scale).unwrap();
+            scene.resize(width, height, scale).unwrap();
+            assert_eq!(
+                scene.render().unwrap().damage.unwrap().edges(),
+                [0, 0, width as i32, height as i32]
+            );
+            assert!(scene.pixels() == partial);
+        }
+    }
+
     #[test]
     fn retention_deadlines_are_local_and_cancel_on_restore() {
         let mut a = Visibility::default();

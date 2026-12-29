@@ -1,5 +1,7 @@
 # Application startup and interaction performance
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 [简体中文](application-performance.zh-CN.md) · [Device gates](gpu-start.md) · [Runtime efficiency](runtime-efficiency.md)
 
 ## Architecture and implementation order
@@ -17,7 +19,9 @@
 
 With the `gles` feature call `scene.prefer_angle(true)` and `scene.set_progressive_start(true)` before entering the event loop. Keep device prewarming enabled. The default stays off. While the worker is pending, `Stats::provisional` identifies successful software presentations. If the worker finishes before the first redraw, a progressive window with a prepared display presents software first and requests a redraw for GPU handoff. A retained display reused directly without a worker can present hardware immediately. A provisional frame can process input, so a presentation callback must not restart the model when the device becomes available. Inspect `gpu_renderer` and `gpu_fallback` on subsequent submissions. A provisional software frame can differ from hardware rendering, especially in text and effects. Externally shared D3D11 textures require the hardware path.
 
-The font seed lives only during overlapping startup on the same UI thread. Registrations and shape caches stay per scene. Resizing invalidates the root even if the previous layout was clean. The 16 MiB program cache shares immutable binaries across contexts. Pressure clears the in-memory cache. Long-minimized windows drop rebuildable GPU contexts at the existing deep trim threshold unless they own live external textures. Visible windows keep their working sets. No driver objects cross contexts.
+On Windows, each UI thread creates a system font manager on first use and keeps it until the thread exits. Reopening scenes on that thread reuses DirectWrite font identities and Skia glyph strikes. Other platforms share a font seed during overlapping window startup on the same thread. Registrations, paragraph collections and shape caches stay per scene.
+
+Resizing invalidates the root even if the previous layout was clean. The 16 MiB program cache shares immutable binaries across contexts. Pressure clears the in-memory cache. Long-minimized windows drop rebuildable GPU contexts at the existing deep trim threshold unless they own live external textures. Visible windows keep their working sets. No driver objects cross contexts.
 
 ## Reproducing the comparison
 

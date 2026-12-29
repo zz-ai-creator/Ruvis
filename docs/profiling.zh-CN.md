@@ -47,13 +47,13 @@ cargo run --locked --release -p ruvis --features ui --example baseline -- --veri
 
 ## 桌面窗口工况
 
-Windows 桌面基准复用软件场景，直接在可见原生窗口中绘制首帧。使用 Rust 构建，可选的矩阵脚本需要 Python 3.10 或更高版本。将配套的 [ANGLE 动态库](gles.zh-CN.md) 放在 Release 可执行文件旁。示例中的变量应替换为当前 DXGI 适配器的十进制 LUID，名称使用可区分适配器的渲染器子串。仅测软件时省略两个 GPU 参数。
+Windows 桌面基准复用软件场景，直接在可见原生窗口中绘制首帧。使用 Rust 构建，可选的矩阵脚本需要 Python 3.10 或更高版本。请核对 [Vulkan 要求](skia-gpu.zh-CN.md)。示例中的变量应替换为当前 DXGI 适配器的十进制 LUID，名称使用可区分适配器的渲染器子串。仅测软件时省略两个 GPU 参数。
 
 ```powershell
-cargo build --locked --release -p ruvis --features gles --example baseline
+cargo build --locked --release -p ruvis --features skia-gpu --example baseline
 $exe = "target/release/examples/baseline.exe"
 & $exe --window software
-& $exe --window angle $integratedLuid Intel
+& $exe --window skia_gpu $integratedLuid Intel
 python tools/desktop_baseline.py $exe target/desktop-results --gpu $integratedLuid Intel --gpu $discreteLuid NVIDIA
 ```
 
@@ -61,7 +61,7 @@ python tools/desktop_baseline.py $exe target/desktop-results --gpu $integratedLu
 
 - `run_with_frame_at_scale` 将内容缩放固定为 1，要求逻辑和物理尺寸均为 800 × 600。普通窗口继续跟随显示器 DPI。输入法光标位置和无障碍边界均使用客户区物理像素。
 - 每次运行核验 369 次呈现回调，依次为首帧、166 步滚动、一次排队聚焦、100 次单字符提交、100 次整表更新、界面线程休眠 100 ms 后的一次恢复编辑。每步等待上一次呈现完成。滚动与编辑通过帧回调调用场景接口，使用合成操作驱动真实窗口呈现。
-- 逐帧检查后端、渲染器身份、D3D11 和回退状态。关闭 GPU 回读。缺少动态库、设备不匹配、回退、运行不完整或额外呈现均使矩阵检查失败。
+- 逐帧检查后端、渲染器身份、Vulkan 和回退状态。关闭 GPU 回读。缺少驱动、设备不匹配、回退、运行不完整或额外呈现均使矩阵检查失败。
 - `callback_us` 从调度到呈现回调入口，包含无障碍和输入法同步，首帧从构建场景前开始。`interval_us` 为相邻回调入口间隔，恢复帧包含阻塞时间。`present_us` 从桌面绘制入口到呈现或交换返回，包含尺寸同步、帧回调、绘制及同步等待。`queued_us` 仅测聚焦事件从 Wake::input 入队到呈现返回。这些 CPU 墙钟时间无法直接推算 GPU 执行时间、实际显示帧率或输入至屏幕可见的延迟。
 
 ## Windows 进程测量

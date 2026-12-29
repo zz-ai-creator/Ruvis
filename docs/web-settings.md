@@ -2,28 +2,23 @@
 
 [Documentation](README.md) · [简体中文](web-settings.zh-CN.md)
 
-Build both WebAssembly modules and serve the generated directory over HTTP.
+Build the Skia CPU WebAssembly module and serve its directory over HTTP.
+
+Activate the Emscripten SDK and put `emcc` on PATH. The tested toolchain uses Rust 1.100.1 and Emscripten 7.0.5. The build script creates a linker adapter under the target directory to match the Skia archive’s longjmp ABI. Serve matching `.mjs` and `.wasm` files together.
 
 ```sh
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-emscripten
 python tools/settings/build.py
 python -m http.server 8000 --bind 127.0.0.1 --directory target/settings
 ```
 
 With a custom CARGO_TARGET_DIR, serve its settings subdirectory.
-Open [software](http://127.0.0.1:8000/) or [WebGL2](http://127.0.0.1:8000/?gpu).
-The status line reports the selected backend and the renderer when available.
-WebGL2 can run on software. Browser choice of ANGLE and GPU is outside the application.
-The optional webgl2 feature reuses GLES batches, atlas updates and retained drawing.
-The browser host imports are implemented in tools/settings/webgl.js. Presentation
-does not read pixels back or stream a full software canvas each frame. Context
-creation failure, unsupported drawing or context loss switches to Canvas software.
-Desktop GLES uses its existing native driver.
+Open the [browser demo](http://127.0.0.1:8000/). Rust draws with Skia CPU. The host displays those pixels on Canvas 2D. Desktop Vulkan support does not apply to the browser.
 
 Select General and edit Workspace name or Notes. For Chinese glyphs enter
 the font family (for example Noto Sans CJK SC), select the corresponding local
 font file and restart with the font before editing. Restart resets the scene.
-Both modes use the same Rust editor. A transparent textarea receives composition
+A transparent textarea receives composition
 and clipboard events. Its viewport position follows the painted caret including
 wrapping and scrolling. The host converts UTF-16 composition positions to UTF-8
 and passes monotonic browser time to the scene. The history view virtualizes
@@ -31,9 +26,9 @@ and passes monotonic browser time to the scene. The history view virtualizes
 
 Install Playwright and Pillow and run
 `python tools/settings/test.py /path/to/chrome` with optional trailing family
-and font file arguments. The test captures frames, reports full-image differences,
-checks text and SVG regions, scrolls to the end, tests selection and editing,
-and exercises fallback. Clipboard events and IME composition are simulated.
+and font file arguments. The test captures browser frames and exercises
+scrolling, selection and editing.
+Clipboard events and IME composition are simulated.
 Verify OS candidate placement separately by moving the caret in both fields,
 starting composition, wrapping a line and scrolling at different browser zoom
 levels. Confirm the popup tracks the insertion point without covering the line.

@@ -50,7 +50,7 @@ ruvis-inspector --open report.json --tree elements --node button1 --panel source
 
 ## 渲染与分析口径
 
-Render 在客户端闪示采样到的损伤。Clip 对比选中节点边界与裁剪，Overflow 包括被裁剪的候选，Effects 显示效果或光栅缓存节点。GPU layers 显示最近一次记录的桌面 GLES 帧中最多 128 个隔离区域，详见 isolations 和 causes.incomplete，不可据此还原驱动内部的合成树。区域图最多绘制 500 项。Capture once 另需宿主授权，只读取一次客户区图像，静态预览可能过时。常规轮询不读取应用像素。敏感操作前应断开调试。
+Render 在客户端闪示采样到的损伤。Clip 对比选中节点边界与裁剪，Overflow 包括被裁剪的候选，Effects 显示效果或光栅缓存节点。GPU layers 显示可用的隔离层诊断信息。这些计数无法还原 Ganesh 内部的合成树。区域图最多绘制 500 项。Capture once 另需宿主授权，只读取一次客户区图像，静态预览可能过时。常规轮询不读取应用像素。敏感操作前应断开调试。
 
 Performance 可查看全部保留帧或最近 30、60、120 帧。点击堆叠条定位帧，默认选耗时最长的有效帧。呈现时间已包含布局与绘制，余段为其他开销，嵌套子阶段不重复累加。JSON 使用微秒，分位数使用最近秩。界面按 16667 微秒标记慢帧，命令行预算仅用于生成报告。Memory 可固定基准，比较资源变化并列出前 128 个保留 ID。仅同一场景生命周期内可按 ID 判断保留关系，不能直接推断泄漏。
 
@@ -58,4 +58,4 @@ Performance 可查看全部保留帧或最近 30、60、120 帧。点击堆叠�
 
 录制首行是 RUVIS-TRACE/1，随后每行是一份含 elapsedMs 的完整 UTF-8 JSON 报告。采样间隔为 250 毫秒加请求耗时，最多 600 次或 256 MiB，必须指定新文件。--sample 从 0 开始，默认最后一份，单份最多包含最近 180 帧。回放仅重建观测状态，不向应用重新注入输入。报告按应用数据保护。--analyze 输出计时、慢帧原因、资源增长、缓存命中比例、诊断和可选基线对比。对照须保持负载和后端一致。
 
-Windows 下向 tools/test_native_inspector.py 传入客户端与示例路径。示例启用 ANGLE 并备好 DLL 后可追加 --gles。脚本检查授权、撤销、断开、截图、录制和离线视图。Python 仅用于外部测试。
+Windows 下向 tools/test_native_inspector.py 传入客户端与示例路径。示例启用 `skia-gpu` 后可追加 `--skia-gpu`。脚本检查授权、撤销、断开、截图、录制和离线视图。Python 仅用于外部测试。

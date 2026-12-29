@@ -6,7 +6,7 @@ version="0.1.0"
 edition="2024"
 publish=false
 [features]
-gpu-probe=["retained","dep:windows","skia-safe/d3d"]
+skia-bundle=["retained","ruvis/skia-bundle"]
 hybrid=["ruvis/skia-cpu"]
 retained=["full","ruvis/skia-renderer","dep:skia-safe"]
 full=["hybrid","ruvis/skia-glyphs"]
@@ -16,10 +16,4 @@ ruvis={path="../../crates/ruvis",features=["desktop"]}
 strip=true
 
 [target.'cfg(windows)'.dependencies]
-skia-safe={version="=0.157.0",optional=true}
-windows={version="0.62.2",features=["Win32_Graphics_Direct3D12","Win32_Graphics_Direct3D","Win32_Graphics_Dxgi","Win32_Graphics_Direct3D11","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_Security","Win32_System_Threading"],optional=true}
-
-[[bin]]
-name="gpu_surface"
-path="src/bin/gpu_surface.rs"
-required-features=["gpu-probe"]
+skia-safe={version="=0.157.0",optional=true,default-features=false,features=["binary-cache","jpeg","pdf"]}

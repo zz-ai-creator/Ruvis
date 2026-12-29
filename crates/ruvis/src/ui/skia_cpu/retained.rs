@@ -3,21 +3,26 @@
 //! any later retained command (including backdrop reads and shadow extents).
 use super::*;
 use backend::Frame;
+#[cfg(not(target_arch = "wasm32"))]
+mod bands;
+pub(in crate::ui) mod composite;
 mod underlay;
+impl Scene {
+    /// Node and operation that failed during the last Skia recording, if any.
+    pub fn paint_error(&self) -> Option<(Handle, &'static str)> {
+        self.paint_error
+    }
+}
 use std::rc::Rc;
 
 #[derive(Clone, PartialEq)]
 struct Clip([f32; 4], [f32; 4]);
 impl Clip {
     fn shape(&self) -> sk::RRect {
-        let [l, t, r, b] = self.0;
-        sk::RRect::new_rect_radii(
-            sk::Rect::new(l, t, r, b),
-            &self.1.map(|v| sk::Vector::new(v, v)),
-        )
+        paint::rounded_box(self.0, self.1)
     }
 }
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct TextKey {
     style: TextStyle,
     ty: Option<Rc<Shaping>>,
@@ -26,8 +31,9 @@ struct TextKey {
     layout: [f32; 4],
     offset: [f32; 2],
 }
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Key {
+    lcd: bool,
     bounds: Rect,
     clip: Rect,
     scale: f32,
@@ -44,39 +50,175 @@ struct Key {
     fit: ImageFit,
     position: [f32; 2],
 }
+#[derive(Clone)]
+enum Recording {
+    Solid,
+    Picture(sk::Picture),
+    Label(sk::TextBlob, usize),
+}
+#[derive(Clone)]
 struct Command {
+    source: usize,
     key: Key,
-    picture: Option<sk::Picture>,
+    recording: Recording,
     area: Rect,
     base: bool,
 }
-impl Command {
-    fn play(&self, c: &sk::Canvas, st: &mut Stats) {
-        if let Some(picture) = &self.picture {
-            c.draw_picture(picture, None, None);
-        } else if let Visual::Panel(ink, radius) = self.key.visual {
-            // Avoid a separate native recording arena for a single primitive.
-            let mark = c.save();
-            for clip in &self.key.clips {
-                c.clip_rrect(clip.shape(), None, true);
+/// Cache immutable Skia recordings, never device pixels. Bound both the
+/// memory held by recordings and their logical pixel footprint. A transform
+/// or opacity on the parent is applied at replay, outside the recording.
+#[derive(Default)]
+pub(in crate::ui) struct Gradients {
+    entries: std::collections::VecDeque<GradientEntry>,
+    bytes: usize,
+    footprint: usize,
+}
+struct GradientEntry {
+    viewport: Rect,
+    op: Command,
+    bytes: usize,
+    footprint: usize,
+}
+impl Gradients {
+    pub(in crate::ui) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(in crate::ui) fn trim(&mut self, budget: usize) {
+        while self.footprint > budget || self.entries.len() > 256 {
+            let Some(old) = self.entries.pop_front() else {
+                break;
+            };
+            self.footprint -= old.footprint;
+            self.bytes -= old.bytes;
+        }
+    }
+
+    fn record(
+        &mut self,
+        key: Key,
+        n: &Node,
+        fonts: &mut paint::Fonts,
+        viewport: Rect,
+        budget: usize,
+        stats: &mut Stats,
+    ) -> Option<Command> {
+        if key.gradient.is_none()
+            || !matches!(key.visual, Visual::Panel(..))
+            || key.blur != 0.
+            || !key.shadows.is_empty()
+        {
+            return key.record(n, fonts, viewport);
+        }
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|v| v.viewport == viewport && v.op.key == key)
+        {
+            let entry = self.entries.remove(i)?;
+            let op = entry.op.clone();
+            self.entries.push_back(entry);
+            stats.gradient_hits += 1;
+            return Some(op);
+        }
+        let op = key.record(n, fonts, viewport)?;
+        stats.gradient_builds += 1;
+        let [x, y, r, b] = op.key.bounds.edges();
+        let bytes = cost(std::slice::from_ref(&op))
+            + (std::mem::size_of::<GradientEntry>() - std::mem::size_of::<Command>());
+        let footprint = (r.abs_diff(x) as usize)
+            .saturating_mul(b.abs_diff(y) as usize)
+            .saturating_mul(4)
+            .max(bytes);
+        if footprint <= budget {
+            self.entries.push_back(GradientEntry {
+                viewport,
+                op: op.clone(),
+                bytes,
+                footprint,
+            });
+            self.bytes += bytes;
+            self.footprint += footprint;
+            self.trim(budget);
+        }
+        Some(op)
+    }
+}
+
+enum Body<'a> {
+    Panel(Rect, [f32; 4]),
+    Label(&'a sk::TextBlob, (i32, i32)),
+}
+struct Primitive<'a> {
+    clip: Rect,
+    clips: &'a [Clip],
+    color: sk::Color,
+    body: Body<'a>,
+}
+impl Primitive<'_> {
+    fn play(&self, c: &sk::Canvas) {
+        let mark = c.save();
+        for clip in self.clips {
+            c.clip_rrect(clip.shape(), None, true);
+        }
+        c.clip_rect(rect(self.clip), None, false);
+        let mut p = sk::Paint::default();
+        p.set_anti_alias(true).set_color(self.color);
+        match self.body {
+            Body::Panel(bounds, radii) => {
+                let shape = Clip(bounds.edges().map(|v| v as f32), radii).shape();
+                c.draw_rrect(shape, &p);
             }
-            c.clip_rect(rect(self.key.clip), None, false);
-            let r = rect(self.key.bounds);
-            let shape = Clip(
-                [r.left, r.top, r.right, r.bottom],
-                [radius * self.key.scale; 4],
-            )
-            .shape();
-            let mut p = sk::Paint::default();
-            p.set_anti_alias(true)
-                .set_color(color(ink, self.key.accent));
-            c.draw_rrect(shape, &p);
-            c.restore_to_count(mark);
+            Body::Label(blob, (x, y)) => {
+                c.draw_text_blob(blob, (x as f32, y as f32), &p);
+            }
+        }
+        c.restore_to_count(mark);
+    }
+}
+
+impl Command {
+    fn origin(&self) -> (i32, i32) {
+        let [x, y, _, _] = self.key.bounds.edges();
+        let [l, t, _] = self
+            .key
+            .text
+            .as_ref()
+            .unwrap()
+            .insets
+            .map(|v| (v * self.key.scale).round() as i32);
+        (x + l, y + t)
+    }
+    fn primitive(&self) -> Primitive<'_> {
+        let (ink, body) = match (&self.recording, &self.key.visual) {
+            (Recording::Solid, Visual::Panel(ink, _)) => (
+                *ink,
+                Body::Panel(self.key.bounds, self.key.resolved_radii()),
+            ),
+            (Recording::Label(blob, _), Visual::Text(_, _, _, ink)) => {
+                (*ink, Body::Label(blob, self.origin()))
+            }
+            _ => unreachable!("recording must match its visual"),
+        };
+        Primitive {
+            body,
+            clip: self.key.clip,
+            clips: &self.key.clips,
+            color: color(ink, self.key.accent),
+        }
+    }
+    fn play(&self, c: &sk::Canvas, st: &mut Stats) {
+        if let Recording::Picture(picture) = &self.recording {
+            c.draw_picture(picture, None, None);
+        } else {
+            self.primitive().play(c);
         }
         st.painted += 1;
         match self.key.visual {
             Visual::Text(..) => st.skia_draws[1] += 1,
             Visual::Panel(..) => st.skia_draws[0] += 1,
+            #[cfg(feature = "vulkan")]
+            Visual::Vector(_) if c.recording_context().is_some() => st.gpu_paths += 1,
             _ => {}
         }
         st.skia_shadows += self.key.shadows.len();
@@ -103,7 +245,7 @@ fn shader(g: GradientFill, r: sk::Rect, accent: u32) -> Option<sk::Shader> {
             &[color(g.from, accent), color(g.to, accent)][..],
             None,
             sk::TileMode::Clamp,
-            None,
+            Some(sk::gradient_shader::Flags::INTERPOLATE_COLORS_IN_PREMUL),
             None,
         ),
         GradientFill::Background(g) => sk::gradient_shader::linear(
@@ -111,27 +253,292 @@ fn shader(g: GradientFill, r: sk::Rect, accent: u32) -> Option<sk::Shader> {
             &g.stops.map(|(_, c)| color(c, accent))[..],
             Some(&g.stops.map(|(x, _)| x)[..]),
             sk::TileMode::Clamp,
-            None,
+            Some(sk::gradient_shader::Flags::INTERPOLATE_COLORS_IN_PREMUL),
             None,
         ),
     }
 }
+// Object-fit determines the image viewport independently of the ancestor
+// damage clip. Only the fitted box may clamp sampling at a source edge.
+#[cfg(feature = "svg")]
+fn draw_svg(
+    c: &sk::Canvas,
+    img: &Image,
+    r: sk::Rect,
+    fit: ImageFit,
+    pos: [f32; 2],
+    scale: f32,
+) -> Option<()> {
+    let Source::Vector(image) = img.0.as_ref() else {
+        return None;
+    };
+    let natural = image.size;
+    let mut tr = fit.mapping(r.width(), r.height(), natural, scale, pos);
+    if fit == ImageFit::Stretch {
+        if let Some(viewport) = &image.viewport {
+            tr = viewport.mapping(natural, [r.width(), r.height()]);
+        }
+    } else if matches!(
+        fit,
+        ImageFit::Contain | ImageFit::ScaleDown | ImageFit::Cover
+    ) {
+        // Snap both edges locally before applying ancestor transforms.
+        let edges = |offset: &mut f32, factor: &mut f32, size: f32, extent: f32| {
+            let span = *factor * size;
+            if (span - extent).abs() <= f32::EPSILON * extent {
+                return;
+            }
+            let a = (*offset / scale).round() * scale;
+            let b = ((*offset + span) / scale).round() * scale;
+            if b > a {
+                *offset = a;
+                *factor = (b - a) / size;
+            }
+        };
+        edges(&mut tr.tx, &mut tr.sx, natural[0], r.width());
+        edges(&mut tr.ty, &mut tr.sy, natural[1], r.height());
+    }
+    let restore = c.save();
+    c.clip_rect(r, None, false);
+    c.translate((r.left, r.top));
+    c.concat(&matrix(tr));
+    image.picture.playback(c);
+    c.restore_to_count(restore);
+    Some(())
+}
+
+fn draw_bitmap(
+    c: &sk::Canvas,
+    img: &sk::Image,
+    r: sk::Rect,
+    fit: ImageFit,
+    pos: [f32; 2],
+    scale: f32,
+    natural: Option<[f32; 2]>,
+) {
+    if r.is_empty() {
+        return;
+    }
+    let size = [img.width() as f32, img.height() as f32];
+    let dims = natural.unwrap_or(size);
+    let tr = fit.mapping(r.width(), r.height(), dims, scale, pos);
+    let edges = |a: f32, size: f32, extent: f32| {
+        if natural.is_none()
+            && matches!(fit, ImageFit::Contain | ImageFit::ScaleDown)
+            && size < extent - f32::EPSILON * extent
+        {
+            let l = (a / scale).round() * scale;
+            let h = ((a + size) / scale).round() * scale;
+            if h > l {
+                return (l, h);
+            }
+        }
+        (a, a + size)
+    };
+    let (x, z) = edges(tr.tx, tr.sx * dims[0], r.width());
+    let (y, b) = edges(tr.ty, tr.sy * dims[1], r.height());
+    let dst = sk::Rect::new(
+        r.left + x.max(0.),
+        r.top + y.max(0.),
+        r.left + z.min(r.width()),
+        r.top + b.min(r.height()),
+    );
+    if dst.is_empty() || z <= x || b <= y {
+        return;
+    }
+    let sx = size[0] / (z - x);
+    let sy = size[1] / (b - y);
+    let src = sk::Rect::new(
+        (-x * sx).max(0.),
+        (-y * sy).max(0.),
+        ((r.width() - x) * sx).min(size[0]),
+        ((r.height() - y) * sy).min(size[1]),
+    );
+    c.draw_image_rect_with_sampling_options(
+        img,
+        Some((&src, sk::canvas::SrcRectConstraint::Strict)),
+        dst,
+        sk::FilterMode::Linear,
+        &sk::Paint::default(),
+    );
+}
+fn inner_border(outer: &sk::RRect, [l, t, r, b]: [f32; 4]) -> Option<sk::RRect> {
+    let bounds = outer.rect();
+    let inner = sk::Rect::new(
+        bounds.left + l,
+        bounds.top + t,
+        bounds.right - r,
+        bounds.bottom - b,
+    );
+    if inner.is_empty() {
+        return None;
+    }
+    let sides = [(l, t), (r, t), (r, b), (l, b)];
+    let corners = std::array::from_fn(|i| {
+        let radius = outer.radii_ref()[i];
+        sk::Vector::new(
+            (radius.x - sides[i].0).max(0.),
+            (radius.y - sides[i].1).max(0.),
+        )
+    });
+    Some(sk::RRect::new_rect_radii(inner, &corners))
+}
+
+fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, accent: u32) {
+    if widths == [0.; 4] || paint::alpha(ink) == 0 {
+        return;
+    }
+    let mut p = sk::Paint::default();
+    p.set_color(color(ink, accent)).set_anti_alias(true);
+    let bounds = outer.rect();
+    let mark = c.save();
+    // Use the same device-space scissor for an entire border on full
+    // and partial frames. Keep fractional coverage at the outer edge.
+    let matrix = c.local_to_device_as_3x3();
+    let (device, _) = matrix.map_rect(bounds);
+    c.reset_matrix();
+    c.clip_rect(
+        sk::Rect::new(
+            device.left.floor(),
+            device.top.floor(),
+            device.right.ceil(),
+            device.bottom.ceil(),
+        ),
+        None,
+        false,
+    );
+    c.concat(&matrix);
+    if widths.iter().filter(|w| **w > 0.).count() == 1 {
+        // A single side cannot occupy either adjoining side's corner.
+        let [l, t, r, b] = widths;
+        let mut strip = *bounds;
+        if l > 0. {
+            strip.right = strip.left + l;
+        }
+        if t > 0. {
+            strip.bottom = strip.top + t;
+        }
+        if r > 0. {
+            strip.left = strip.right - r;
+        }
+        if b > 0. {
+            strip.top = strip.bottom - b;
+        }
+        c.clip_rrect(outer, None, true);
+        c.draw_rect(strip, &p);
+    } else if let Some(inner) = inner_border(&outer, widths) {
+        c.draw_drrect(outer, inner, &p);
+    } else {
+        c.draw_rrect(outer, &p);
+    }
+    c.restore_to_count(mark);
+}
+
+// Resolve the shared silhouette before comparing cached paint keys.
+// Drawing the same opaque outer edge twice would accumulate AA coverage.
+fn panel_decoration(n: &Node, accent: u32) -> Decoration {
+    let mut decoration = n.decoration.clone();
+    if let Visual::Panel(fill, _) = n.visual
+        && let Some(stroke) = decoration.border
+        && n.gradient.is_none()
+        && n.border_colors.is_none()
+        && n.border_pattern == OutlinePattern::Solid
+        && !n.separate_border_paint
+        && !n.native
+        && n.background_image.is_none()
+        && n.inset_shadows.is_empty()
+        && paint::alpha(fill) == 255
+        && color(fill, accent) == color(stroke, accent)
+    {
+        decoration.border = None;
+    }
+    decoration
+}
+
 impl Key {
+    fn resolved_radii(&self) -> [f32; 4] {
+        let radius = match self.visual {
+            Visual::Panel(_, v) => v,
+            _ => 0.,
+        };
+        if self.decoration.radii == [0.; 4] {
+            [radius; 4]
+        } else {
+            self.decoration.radii
+        }
+        .map(|v| v * self.scale)
+    }
+    fn single_run(
+        &self,
+        n: &Node,
+        fonts: &mut paint::Fonts,
+        ink: Ink,
+    ) -> Option<(sk::TextBlob, usize)> {
+        let buf = n.label_buffer(fonts, self.scale, n.label_width(self.scale));
+        if buf.lines.iter().any(|line| !line.underlines.is_empty()) {
+            return None;
+        }
+        let mut runs = label_runs(n, &buf, self.scale, self.scale, ink);
+        if runs.len() != 1 || runs[0].2 != ink {
+            return None;
+        }
+        let (id, size, _, ids, positions) = runs.pop()?;
+        let count = ids.len();
+        let blob = fonts.sk_runs.blob(
+            fonts.system.as_ref()?.faces.get(id)?,
+            size,
+            self.lcd && paint::alpha(ink) == 255,
+            ids,
+            positions,
+        )?;
+        Some((blob, count))
+    }
     fn record(self, n: &Node, fonts: &mut paint::Fonts, viewport: Rect) -> Option<Command> {
         if matches!(self.visual, Visual::Panel(..))
             && self.decoration.border.is_none()
-            && self.decoration.radii == [0.; 4]
             && self.gradient.is_none()
-            && self.shadow_clip.is_none()
+            // The scene also tracks curved-edge overflow as shadow_clip.
+            // Only actual shadows need a picture and a filtering layer.
             && self.shadows.is_empty()
             && self.blur == 0.
         {
             return Some(Command {
-                area: self.clip,
+                source: 0,
+                area: self
+                    .shadow_clip
+                    .map_or(self.clip, |r| self.clip.bounding_box(r)),
                 key: self,
-                picture: None,
+                recording: Recording::Solid,
                 base: false,
             });
+        }
+        // A plain run is already an immutable Skia drawing. Store the shared
+        // blob itself instead of allocating a picture arena for every label.
+        // Composite recording uses its own text layers and has no TextKey.
+        if self.text.is_some()
+            && let Visual::Text(_, _, _, ink) = self.visual
+            && let Some((blob, count)) = self.single_run(n, fonts, ink)
+        {
+            let mut op = Command {
+                source: 0,
+                area: self.clip,
+                key: self,
+                base: false,
+                recording: Recording::Label(blob.clone(), count),
+            };
+            let (x, y) = op.origin();
+            let b = blob.bounds();
+            if let Some(ink) = Rect::new(
+                (x as f32 + b.left).floor() as i32,
+                (y as f32 + b.top).floor() as i32,
+                (x as f32 + b.right).ceil() as i32,
+                (y as f32 + b.bottom).ceil() as i32,
+            )
+            .and_then(|r| op.area.intersection(r))
+            {
+                op.area = ink;
+            }
+            return Some(op);
         }
         let mut recorder = sk::PictureRecorder::new();
         let c = recorder.begin_recording(rect(viewport), true);
@@ -142,21 +549,18 @@ impl Key {
         for clip in &self.clips {
             c.clip_rrect(clip.shape(), None, true);
         }
-        let radius = match self.visual {
-            Visual::Panel(_, v) => v,
-            _ => 0.,
-        };
-        let radii = if self.decoration.radii == [0.; 4] {
-            [radius; 4]
-        } else {
-            self.decoration.radii
-        }
-        .map(|v| v * self.scale);
+        let radii = self.resolved_radii();
         let shape = Clip([r.left, r.top, r.right, r.bottom], radii).shape();
         if let Some(sc) = self.shadow_clip {
             area = area.bounding_box(sc);
             let mark = c.save();
             c.clip_rect(rect(sc), None, false);
+            // An outer shadow is only visible outside the border box.
+            // Opaque fills cover it themselves, without a second AA edge.
+            if !matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink)==255 && self.gradient.is_none())
+            {
+                c.clip_rrect(shape, sk::ClipOp::Difference, true);
+            }
             for sh in self.shadows.iter().rev() {
                 let x = sh.x * self.scale;
                 let y = sh.y * self.scale;
@@ -168,7 +572,7 @@ impl Key {
                         r.right + x + spread,
                         r.bottom + y + spread,
                     ],
-                    radii.map(|v| (v + spread).max(0.)),
+                    radii.map(|v| if v == 0. { 0. } else { (v + spread).max(0.) }),
                 )
                 .shape();
                 let mut p = sk::Paint::default();
@@ -189,50 +593,97 @@ impl Key {
         if self.blur > 0. {
             let mark = c.save();
             c.clip_rrect(shape, None, true);
-            let filter =
-                sk::image_filters::blur((self.blur, self.blur), sk::TileMode::Clamp, None, None)?;
+            let filter = gaussian_filter(self.blur, sk::TileMode::Clamp, None)?;
             c.save_layer(&sk::canvas::SaveLayerRec::default().backdrop(&filter));
             c.restore_to_count(mark);
         }
         match &self.visual {
             Visual::Panel(ink, _) => {
-                if !matches!(self.gradient, Some(GradientFill::Linear(_)))
-                    && paint::alpha(*ink) != 0
+                if let Some(edge) = self.decoration.border
+                    && self.gradient.is_none()
+                    && self.widths.iter().all(|&w| w > 0.)
+                    && paint::alpha(*ink) > 0
+                    && (1..255).contains(&paint::alpha(edge))
+                    && !shape.is_rect()
                 {
-                    brush.set_color(color(*ink, self.accent));
-                    c.draw_rrect(shape, &brush);
-                }
-                if let Some(g) = self.gradient {
-                    brush
-                        .set_color(sk::Color::WHITE)
-                        .set_shader(shader(g, r, self.accent)?);
-                    c.draw_rrect(shape, &brush);
-                }
-                if let Some(ink) = self.decoration.border {
-                    let [l, t, right, b] = self.widths;
-                    if self.widths != [0.; 4] {
-                        let inner = Clip(
-                            [r.left + l, r.top + t, r.right - right, r.bottom - b],
-                            std::array::from_fn(|i| {
-                                (radii[i] - [l.max(t), t.max(right), b.max(right), b.max(l)][i])
-                                    .max(0.)
-                            }),
-                        )
-                        .shape();
-                        let mut p = sk::Paint::default();
-                        p.set_color(color(ink, self.accent)).set_anti_alias(true);
-                        if r.width() > l + right && r.height() > t + b {
-                            c.draw_drrect(shape, inner, &p);
+                    // Only the group gets the outer AA clip. Blend the fill
+                    // and the rim together before applying that coverage.
+                    let saved = c.save();
+                    c.clip_rrect(shape, None, true);
+                    c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&r));
+                    c.clear(color(*ink, self.accent));
+                    if let Some(inner) = inner_border(&shape, self.widths) {
+                        c.clip_rrect(inner, sk::ClipOp::Difference, true);
+                    }
+                    brush.set_color(color(edge, self.accent));
+                    c.draw_paint(&brush);
+                    c.restore_to_count(saved);
+                } else {
+                    if !matches!(self.gradient, Some(GradientFill::Linear(_)))
+                        && paint::alpha(*ink) != 0
+                    {
+                        brush.set_color(color(*ink, self.accent));
+                        if self.widths.iter().any(|&v| v > 0.)
+                            && self.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
+                        {
+                            let saved = c.save();
+                            c.clip_rrect(shape, None, true);
+                            c.draw_rect(r, &brush);
+                            c.restore_to_count(saved);
                         } else {
-                            c.draw_rrect(shape, &p);
+                            c.draw_rrect(shape, &brush);
                         }
+                    }
+                    if let Some(g) = self.gradient {
+                        brush
+                            .set_color(sk::Color::WHITE)
+                            .set_shader(shader(g, r, self.accent)?);
+                        c.draw_rrect(shape, &brush);
+                    }
+                    if let Some(ink) = self.decoration.border {
+                        solid_border(c, shape, self.widths, ink, self.accent);
                     }
                 }
             }
             Visual::Text(_, _, _, ink) => {
+                // A text background belongs to its CSS box independently
+                // of the lines' ink bounds, wrapping, or an empty run.
+                if let Some(bg) = n.text_background {
+                    brush.set_color(color(bg, self.accent));
+                    c.draw_rrect(shape, &brush);
+                }
                 let [x, y, _, _] = self.bounds.edges();
-                let [l, t, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
-                if !draw_label(c, n, fonts, self.scale, [x + l, y + t], *ink, self.accent) {
+                // For uniform shrinking, shape and snap glyphs at the
+                // destination density. The recording itself stays local.
+                let m = n.world;
+                let factor = if n.transformed
+                    && m.sx == m.sy
+                    && m.sx > 0.
+                    && m.sx < 1.
+                    && m.kx == 0.
+                    && m.ky == 0.
+                    && !n.has_editor()
+                {
+                    c.translate((x as f32, y as f32));
+                    c.scale((1. / m.sx, 1. / m.sy));
+                    c.translate((-(x as f32), -(y as f32)));
+                    m.sx
+                } else {
+                    1.
+                };
+                let density = self.scale * factor;
+                let [l, t, _] = n.text_insets.map(|v| (v * density).round() as i32);
+                if !draw_label(
+                    c,
+                    n,
+                    fonts,
+                    density,
+                    self.scale,
+                    [x + l, y + t],
+                    *ink,
+                    self.accent,
+                    self.lcd,
+                ) {
                     return None;
                 }
             }
@@ -241,57 +692,31 @@ impl Key {
                     v.0.as_ref(),
                     primitives::Geometry::Mixed(_) | primitives::Geometry::Canvas(_)
                 ) {
-                    return None;
-                }
-                let view =
-                    tiny_skia::Transform::from_row(self.scale, 0., 0., self.scale, r.left, r.top);
-                for (shape, matrix) in v.instances() {
-                    brush.set_color(color(shape.ink, self.accent));
-                    c.draw_path(
-                        &device_path(&shape.path, shape.rule, view.pre_concat(matrix)),
-                        &brush,
+                    segments(c, v, r, self.accent)?;
+                } else {
+                    let view = crate::ui::graphics::Transform::from_row(
+                        self.scale, 0., 0., self.scale, r.left, r.top,
                     );
+                    draw_vector(c, v, view, self.accent);
                 }
             }
             Visual::Picture(src) => {
-                let pix = src.0.bitmap()?;
-                let size = [pix.width() as f32, pix.height() as f32];
-                let info = sk::ImageInfo::new(
-                    (pix.width() as i32, pix.height() as i32),
-                    sk::ColorType::RGBA8888,
-                    sk::AlphaType::Premul,
-                    None,
-                );
-                // The source is immutable and the SkData owner outlives any
-                // picture or GPU upload referencing these premultiplied bytes.
-                struct SharedBitmap(Image);
-                impl AsRef<[u8]> for SharedBitmap {
-                    fn as_ref(&self) -> &[u8] {
-                        self.0.0.bitmap().expect("validated bitmap").data()
-                    }
+                #[cfg(feature = "svg")]
+                if let Source::Vector(..) = src.0.as_ref() {
+                    c.clip_rrect(shape, None, true);
+                    draw_svg(c, src, r, self.fit, self.position, self.scale)?;
+                    let picture = recorder.finish_recording_as_picture(None)?;
+                    return Some(Command {
+                        source: 0,
+                        key: self,
+                        recording: Recording::Picture(picture),
+                        area,
+                        base: false,
+                    });
                 }
-                let img = sk::images::raster_from_data(
-                    &info,
-                    sk::Data::new_with_owner(SharedBitmap(src.clone())),
-                    info.min_row_bytes(),
-                )?;
-                let tr = self
-                    .fit
-                    .mapping(r.width(), r.height(), size, self.scale, self.position);
-                let dst = sk::Rect::from_xywh(
-                    r.left + tr.tx,
-                    r.top + tr.ty,
-                    tr.sx * size[0],
-                    tr.sy * size[1],
-                );
+                let img = shared_bitmap(src)?;
                 c.clip_rrect(shape, None, true);
-                c.draw_image_rect_with_sampling_options(
-                    img,
-                    None,
-                    dst,
-                    sk::FilterMode::Linear,
-                    &brush,
-                );
+                draw_bitmap(c, &img, r, self.fit, self.position, self.scale, None);
             }
             _ => return None,
         }
@@ -310,8 +735,9 @@ impl Key {
             }
         }
         Some(Command {
+            source: 0,
             key: self,
-            picture: Some(picture),
+            recording: Recording::Picture(picture),
             area,
             base: false,
         })
@@ -322,8 +748,14 @@ fn compile(
     commands: &[Draw],
     old: &[Command],
     viewport: Rect,
+    stats: &mut Stats,
 ) -> Option<Vec<Command>> {
+    // Shared table separators require a per-cell clip and deferred outlines.
+    if s.formatting.has_tables() {
+        return None;
+    }
     let mut list = Vec::with_capacity(commands.len());
+    let mut resources = 0;
     let mut clips: Vec<(usize, Clip)> = Vec::new();
     for (i, d) in commands.iter().enumerate() {
         while clips.last().is_some_and(|(end, _)| *end <= i) {
@@ -334,6 +766,7 @@ fn compile(
             || n.has_editor()
             || n.native
             || n.opacity != 1.
+            || n.clip_ratio.is_some()
             || n.clip_radius != 0.
             || n.radial_mask.is_some()
             || n.border_colors.is_some()
@@ -344,6 +777,8 @@ fn compile(
             || n.text_shadows.is_some()
             || n.selected_text.is_some()
             || n.background_image.is_some()
+            || !matches!(n.surface_base.as_deref(), None | Some(Visual::Empty))
+            || (n.surface_base.is_some() && n.surface_size.is_some())
             || n.image_background.is_some()
             || n.image_box.is_some()
             || !n.inset_shadows.is_empty()
@@ -396,36 +831,53 @@ fn compile(
                 return None;
             }
             let key = Key {
+                lcd: text.is_some() && label_lcd(n),
                 bounds: d.bounds,
                 clip: d.clip,
                 scale: s.scale,
-                accent: s.accent,
+                // A plain fixed-color panel has no theme dependency.
+                accent: if !decorated
+                    && matches!(n.visual, Visual::Panel(Ink::Rgb(_) | Ink::Rgba(_), _))
+                {
+                    0
+                } else {
+                    s.accent
+                },
                 visual: if matches!(n.visual, Visual::Empty) {
                     Visual::Panel(Ink::Rgba(0), 0.)
                 } else {
                     n.visual.clone()
                 },
-                decoration: n.decoration.clone(),
+                decoration: panel_decoration(n, s.accent),
                 widths: paint::widths(s.layout.layout(d.node.1).ok()?.border, s.scale),
                 shadows: n.shadows().to_vec(),
                 shadow_clip: n.shadow_clip,
-                gradient: n.gradient,
+                gradient: n.gradient.as_deref().copied(),
                 blur,
                 clips: clips.iter().map(|v| v.1.clone()).collect(),
                 text,
                 fit: n.fit,
                 position: n.image_position,
             };
-            let op = if let Some(hit) = old.get(list.len()).filter(|x| x.key == key) {
+            let mut op = if let Some(hit) = old.get(list.len()).filter(|x| x.key == key) {
                 Command {
+                    source: i,
                     key,
-                    picture: hit.picture.clone(),
+                    recording: hit.recording.clone(),
                     area: hit.area,
                     base: false,
                 }
             } else {
-                key.record(n, &mut s.fonts, viewport)?
+                let before = s.fonts.sk_runs.builds;
+                let op =
+                    s.gradients
+                        .record(key, n, &mut s.fonts, viewport, s.cache_limit * 4, stats)?;
+                if s.fonts.sk_runs.builds != before || matches!(op.key.visual, Visual::Picture(_)) {
+                    resources += 1;
+                }
+                op
             };
+            op.source = i;
             list.push(op);
         }
         if n.end > i + 1
@@ -434,6 +886,7 @@ fn compile(
             clips.push((n.end, Clip(mask.edges, mask.radii)));
         }
     }
+    stats.rasterized += resources;
     Some(list)
 }
 
@@ -446,14 +899,23 @@ pub(in crate::ui) struct Retained {
     plane: underlay::Underlay,
     cost: usize,
 }
+const REVERSE_SCAN_LIMIT: usize = 4096;
 fn partition(list: &mut [Command]) {
-    // Bound reverse intersection tests. Beyond this point use a single
-    // immutable plane, never reorder unproven dependencies.
-    let dense = list.len() > 4096;
+    // Bound reverse intersection tests. In a dense scene only backdrop
+    // filters require earlier paint to be available outside the damage clip.
+    // Keep the prefix through the last reader together. Everything on top
+    // replays in document order, including shadows with expanded bounds.
+    if list.len() > REVERSE_SCAN_LIMIT {
+        if let Some(last) = list.iter().rposition(|op| op.key.blur > 0.) {
+            for op in &mut list[..=last] {
+                op.base = true;
+            }
+        }
+        return;
+    }
     let mut reads = Vec::<Rect>::new();
     for op in list.iter_mut().rev() {
-        op.base = dense
-            || op.key.blur > 0.
+        op.base = op.key.blur > 0.
             || op.key.gradient.is_some()
             || !op.key.shadows.is_empty()
             || reads.iter().any(|r| r.intersection(op.area).is_some());
@@ -462,17 +924,70 @@ fn partition(list: &mut [Command]) {
         }
     }
 }
+fn differences(
+    list: &[Command],
+    old: &[Command],
+    viewport: Rect,
+    damage: &[Rect],
+) -> regions::Regions {
+    let mut changed = regions::Regions::empty(viewport);
+    let mut a = list.iter().filter(|x| !x.base);
+    let mut b = old.iter().filter(|x| !x.base);
+    loop {
+        let pair = (a.next(), b.next());
+        if matches!(pair, (None, None)) {
+            break;
+        }
+        if matches!(pair,(Some(x),Some(y)) if x.key==y.key) {
+            continue;
+        }
+        // The producer already invalidated both old and new path
+        // bounds or the changed texels. Do not expand an in-place
+        // edit to the whole backing store. A reflow, changed clip,
+        // or a transition to a different primitive stays conservative.
+        if let (Some(x), Some(y)) = pair
+            && x.area == y.area
+            && x.key.bounds == y.key.bounds
+            && x.key.clip == y.key.clip
+            && x.key.clips == y.key.clips
+            && x.key.scale == y.key.scale
+            && matches!(
+                (&x.key.visual, &y.key.visual),
+                (Visual::Picture(_), Visual::Empty | Visual::Picture(_))
+                    | (Visual::Vector(_), Visual::Vector(_))
+            )
+        {
+            for r in damage.iter().filter_map(|r| r.intersection(x.area)) {
+                changed.invalidate(r);
+            }
+        } else {
+            for op in [pair.0, pair.1].into_iter().flatten() {
+                changed.invalidate(op.area);
+            }
+        }
+    }
+    changed
+}
+
 fn cost(list: &[Command]) -> usize {
     list.iter()
         .map(|op| {
-            op.picture
-                .as_ref()
-                .map_or(0, |p| p.approximate_bytes_used())
-                + std::mem::size_of::<Command>()
-                + op.key
-                    .text
-                    .as_ref()
-                    .map_or(0, |k| k.runs.iter().map(|r| r.text.len()).sum::<usize>())
+            (match &op.recording {
+                Recording::Solid => 0,
+                Recording::Picture(p) => p.approximate_bytes_used(),
+                // Budget glyph storage even if the strike cache evicts this run.
+                Recording::Label(_, count) => {
+                    std::mem::size_of::<sk::Font>()
+                        + count * (std::mem::size_of::<sk::Point>() + std::mem::size_of::<u16>())
+                }
+            }) + std::mem::size_of::<Command>()
+                + op.key.clips.len() * std::mem::size_of::<Clip>()
+                + op.key.shadows.len() * std::mem::size_of::<Shadow>()
+                + op.key.text.as_ref().map_or(0, |k| {
+                    std::mem::size_of::<TextKey>()
+                        + k.runs.capacity() * std::mem::size_of::<TextRun>()
+                        + k.runs.iter().map(|r| r.text.len()).sum::<usize>()
+                })
                 + match &op.key.visual {
                     Visual::Text(t, ..) => t.len(),
                     Visual::Picture(_) => 0, // decoded bitmap is shared, accounted by the image owner
@@ -481,6 +996,15 @@ fn cost(list: &[Command]) -> usize {
         })
         .sum()
 }
+fn clip_damage(c: &sk::Canvas, parts: &[Rect]) {
+    let mut region = sk::Region::new();
+    for r in parts {
+        let [l, t, x, y] = r.edges();
+        region.op_rect(sk::IRect::new(l, t, x, y), sk::region::RegionOp::Union);
+    }
+    c.clip_region(&region, None);
+}
+
 fn flush(pixels: &mut [u32], stride: usize, parts: &[Rect]) {
     for r in parts {
         let [l, t, x, y] = r.edges();
@@ -493,6 +1017,18 @@ fn flush(pixels: &mut [u32], stride: usize, parts: &[Rect]) {
     }
 }
 impl Retained {
+    // A recording owns its SkData and therefore a reference to its image.
+    // Release both before the scene tries Arc::get_mut on a canvas bitmap.
+    // Empty is a tombstone: compile never records an Empty command.
+    pub(in crate::ui) fn release_bitmap(&mut self, image: &Image) {
+        for cmd in &mut self.list {
+            if matches!(&cmd.key.visual,Visual::Picture(old) if std::sync::Arc::ptr_eq(&old.0,&image.0))
+            {
+                cmd.recording = Recording::Solid;
+                cmd.key.visual = Visual::Empty;
+            }
+        }
+    }
     pub(in crate::ui) fn underlay_bytes(&self) -> usize {
         self.plane.bytes()
     }
@@ -501,6 +1037,132 @@ impl Retained {
     }
 }
 impl Retained {
+    // Only pure paint changes can use the old draw order. Stage every
+    // replacement before committing: a missing command, changed geometry
+    // or budget overflow requires compiling the entire display list.
+    fn patch_visuals(
+        &mut self,
+        s: &mut Scene,
+        commands: &[Draw],
+        viewport: Rect,
+        stats: &mut Stats,
+    ) -> Option<regions::Regions> {
+        let edits = &s.damage.visuals;
+        if edits.is_empty()
+            || !self.active
+            || self.list.is_empty()
+            || self.list.iter().any(|op| op.base)
+        {
+            return None;
+        }
+        let mut next_cost = self.cost;
+        let mut changed = regions::Regions::empty(viewport);
+        // The end of a leaf or small subtree provides a bounded lookup,
+        // independent of scene size. If stacking moved the draw farther
+        // away, use normal compilation rather than a scan per edit.
+        let mut sources = Vec::with_capacity(edits.len());
+        for &h in edits {
+            let end = s.nodes.get(&h.1)?.end;
+            let from = end.saturating_sub(32);
+            let index = commands.get(from..end)?.iter().rposition(|d| d.node == h)?;
+            sources.push(from + index);
+        }
+        sources.sort_unstable();
+        sources.dedup();
+        let retained = self.list.len().checked_sub(sources.len())?;
+        let mut replacements = Vec::new();
+        let mut solids = Vec::new();
+        let mut resources = 0;
+        for source in sources {
+            let h = commands[source].node;
+            let index = self
+                .list
+                .binary_search_by_key(&source, |op| op.source)
+                .ok()?;
+            let old = &self.list[index];
+            let d = &commands[source];
+            let n = &s.nodes[&h.1];
+            if s.draws_focus_ring(h)
+                || old.key.bounds != d.bounds
+                || old.key.clip != d.clip
+                || old.key.scale != s.scale
+                || old.key.gradient.is_some()
+                || !old.key.shadows.is_empty()
+                || old.key.blur > 0.
+            {
+                return None;
+            }
+            if matches!(old.recording, Recording::Solid)
+                && n.decoration.border.is_none()
+                && let (Visual::Panel(_, a), Visual::Panel(ink, b)) = (&old.key.visual, &n.visual)
+                && a == b
+            {
+                if old.key.visual != n.visual {
+                    changed.invalidate(old.area);
+                    solids.push((index, *ink));
+                }
+                continue;
+            }
+            let mut key = old.key.clone();
+            match (&key.visual, &n.visual) {
+                (Visual::Text(..), Visual::Text(..)) => {
+                    let t = key.text.as_ref()?;
+                    if t.runs != n.runs
+                        || t.ty != n.typography
+                        || t.style != n.text_style
+                        || t.insets != n.text_insets
+                        || t.layout != n.layout_bounds
+                        || t.offset != n.lcd_offset(s.scale)
+                    {
+                        return None;
+                    }
+                    key.lcd = label_lcd(n);
+                    key.accent = s.accent;
+                }
+                (Visual::Panel(_, a), Visual::Panel(ink, b)) if a == b => {
+                    key.decoration = panel_decoration(n, s.accent);
+                    key.accent = if n.decoration.border.is_some() || *ink == Ink::Accent {
+                        s.accent
+                    } else {
+                        0
+                    };
+                }
+                _ => return None,
+            }
+            key.visual = n.visual.clone();
+            if key == old.key {
+                continue;
+            }
+            let before = s.fonts.sk_runs.builds;
+            let mut op = key.record(n, &mut s.fonts, viewport)?;
+            op.source = source;
+            resources += usize::from(s.fonts.sk_runs.builds != before);
+            next_cost = next_cost
+                .checked_sub(cost(std::slice::from_ref(old)))?
+                .checked_add(cost(std::slice::from_ref(&op)))?;
+            changed.invalidate(old.area);
+            changed.invalidate(op.area);
+            replacements.push((index, op));
+        }
+        if next_cost > self.budget.saturating_sub(s.gradients.bytes()) {
+            return None;
+        }
+        self.cost = next_cost;
+        stats.rasterized += resources;
+        stats.retained_keys = retained;
+        for (index, ink) in solids {
+            let key = &mut self.list[index].key;
+            if let Visual::Panel(color, _) = &mut key.visual {
+                *color = ink;
+                key.accent = if ink == Ink::Accent { s.accent } else { 0 };
+            }
+        }
+        for (index, op) in replacements {
+            self.list[index] = op;
+        }
+        Some(changed)
+    }
+
     pub(in crate::ui) fn paint(
         &mut self,
         frame: Frame<'_>,
@@ -515,24 +1177,72 @@ impl Retained {
             self.list.clear();
             self.plane = Default::default();
         }
-        let mut list = compile(s, frame.commands, &self.list, viewport).ok_or(Error::Invalid)?;
-        if self.budget != 0 {
+        s.paint_error = None;
+        if let Some(slide) = s.damage.motion.take()
+            && self.active
+            && self.list.is_empty()
+            && frame.regions == [slide.viewport]
+            && s.try_slide(frame.commands, &slide, st, pixels)?
+        {
+            flush(pixels, stride, &st.regions);
+            return Ok(());
+        }
+        let patch = self.patch_visuals(s, frame.commands, viewport, st);
+        let patched = patch.is_some();
+        let compiled = if patched {
+            Some(std::mem::take(&mut self.list))
+        } else {
+            compile(s, frame.commands, &self.list, viewport, st)
+        };
+        let Some(mut list) = compiled else {
+            // Keep layer coordinates stable. The damage tracker already
+            // expands filter footprints, but backdrop reads may still need
+            // pixels outside the visible destination clip.
+            let full = !self.active
+                || self.size != size
+                || !self.list.is_empty()
+                || s.effects.values().any(|f| f.backdrop_blur > 0.);
+            let all = [viewport];
+            let parts = if full { &all[..] } else { frame.regions };
+            let mut result = Err(Error::Surface);
+            if !draw(pixels, stride, viewport, |c| {
+                clip_damage(c, parts);
+                result = composite::render(s, frame.commands, c, st);
+            }) {
+                return Err(Error::Surface);
+            }
+            result?;
+            st.damage = parts.iter().copied().reduce(Rect::bounding_box);
+            st.regions = parts.to_vec();
+            flush(pixels, stride, parts);
+            *self = Self {
+                active: true,
+                size,
+                ..Default::default()
+            };
+            return Ok(());
+        };
+        if !patched && self.budget != 0 {
             partition(&mut list);
         }
-        let required = cost(&list);
+        // Reserve room for independent gradient recordings first. Shared
+        // pictures in the list are charged conservatively in both owners.
+        let available = self.budget.saturating_sub(s.gradients.bytes());
+        let required = if patched { self.cost } else { cost(&list) };
         // A plain list can restore its dirty rects from the clear color.
         // Keep a sparse underlay only where foreground may need restoring.
-        let needs_plane = list.iter().any(|op| op.base);
-        let mut cache = self.budget != 0 && required <= self.budget;
-        let budget = self.budget.saturating_sub(required);
-        let mut reused = cache
-            && self.active
-            && !self.list.is_empty()
-            && list.iter().filter(|x| x.base).map(|x| &x.key).eq(self
-                .list
-                .iter()
-                .filter(|x| x.base)
-                .map(|x| &x.key));
+        let needs_plane = !patched && list.iter().any(|op| op.base);
+        let mut cache = available != 0 && required <= available;
+        let budget = available.saturating_sub(required);
+        let mut reused = patched
+            || cache
+                && self.active
+                && !self.list.is_empty()
+                && list.iter().filter(|x| x.base).map(|x| &x.key).eq(self
+                    .list
+                    .iter()
+                    .filter(|x| x.base)
+                    .map(|x| &x.key));
         if reused && needs_plane && !self.plane.extend(pixels, stride, viewport, &list, budget) {
             // Growing coverage exhausted the budget. Rebuild from the new
             // base and try again with only this frame's overlays.
@@ -555,59 +1265,74 @@ impl Retained {
                 cache = false;
             }
         } else {
-            st.retained_draws = list.iter().filter(|x| x.base).count();
-            let mut a = list.iter().filter(|x| !x.base);
-            let mut b = self.list.iter().filter(|x| !x.base);
-            loop {
-                let pair = (a.next(), b.next());
-                if matches!(pair, (None, None)) {
-                    break;
+            let mut changed = patch.unwrap_or_else(|| {
+                st.retained_draws = list.iter().filter(|x| x.base).count();
+                differences(&list, &self.list, viewport, frame.regions)
+            });
+            // A hard damage clip through a curve can change Skia's
+            // analytic edge coverage. Include the intersected corner,
+            // but keep updates inside a large panel local.
+            changed.include_shapes(list.iter().filter_map(|op| {
+                if op.base {
+                    return None;
                 }
-                if matches!(pair,(Some(x),Some(y)) if x.key==y.key) {
-                    continue;
-                }
-                for op in [pair.0, pair.1].into_iter().flatten() {
-                    if let Some(r) = op.area.intersection(viewport) {
-                        st.regions.push(r);
-                    }
-                }
-            }
-            if st.regions.len() > 192 {
-                st.regions = vec![viewport];
-            }
-            for r in &st.regions {
-                if needs_plane {
+                let radius = match op.key.visual {
+                    Visual::Panel(_, r) => r,
+                    _ => 0.,
+                };
+                let radius = op.key.decoration.radii.into_iter().fold(radius, f32::max);
+                (radius > 0.).then_some((
+                    op.key.bounds,
+                    op.key.clip,
+                    (radius * op.key.scale).ceil() as i32,
+                ))
+            }));
+            st.regions = changed.take();
+            if needs_plane {
+                for r in &st.regions {
                     self.plane.restore(pixels, stride, *r);
-                } else {
-                    let [l, t, x, y] = r.edges();
-                    for line in t..y {
-                        let row = line as usize * stride;
-                        pixels[row + l as usize..row + x as usize].fill(0x00ffffff);
-                    }
                 }
             }
         }
         if !st.regions.is_empty() {
-            let mut parts = std::mem::take(&mut st.regions);
-            parts.dedup();
-            if !draw(pixels, stride, viewport, |c| {
-                let mut region = sk::Region::new();
-                for r in &parts {
-                    let [l, t, x, y] = r.edges();
-                    region.op_rect(sk::IRect::new(l, t, x, y), sk::region::RegionOp::Union);
-                }
-                c.clip_region(&region, None);
-                for op in list.iter().filter(|v| !v.base) {
-                    if parts.iter().any(|r| r.intersection(op.area).is_some()) {
-                        op.play(c, st);
+            let parts = std::mem::take(&mut st.regions);
+            #[cfg(not(target_arch = "wasm32"))]
+            let parallel = patched
+                && s.damage.visuals.len() >= 512
+                && bands::submit(pixels, viewport, &list, &parts, st)?;
+            #[cfg(target_arch = "wasm32")]
+            let parallel = false;
+            if !parallel
+                && !draw(pixels, stride, viewport, |c| {
+                    clip_damage(c, &parts);
+                    if reused && !needs_plane {
+                        c.clear(sk::Color::WHITE);
                     }
-                }
-            }) {
+                    for op in list.iter().filter(|v| !v.base) {
+                        let intersections = parts
+                            .iter()
+                            .filter(|r| r.intersection(op.area).is_some())
+                            .count();
+                        if intersections > 0 {
+                            op.play(c, st);
+                            // Report entry/region intersections independently from
+                            // Skia submissions (one union clip, one playback).
+                            st.painted += intersections - 1;
+                        }
+                    }
+                })
+            {
                 return Err(Error::Surface);
             }
             st.damage = parts.iter().copied().reduce(|a, b| a.bounding_box(b));
             flush(pixels, stride, &parts);
             st.regions = parts;
+        }
+        if !patched
+            && !list.iter().any(|op| op.key.text.is_some())
+            && self.list.iter().any(|op| op.key.text.is_some())
+        {
+            s.fonts.sk_runs.clear();
         }
         self.active = true;
         self.size = size;
@@ -626,8 +1351,8 @@ impl Scene {
         if target.width() != self.width as i32 || target.height() != self.height as i32 {
             return Err(Error::Surface);
         }
-        #[cfg(feature = "texture-d3d11")]
-        if !self.textures.is_empty() {
+        self.run_frames();
+        if target.width() != self.width as i32 || target.height() != self.height as i32 {
             return Err(Error::Surface);
         }
         self.invalidate_layers();
@@ -635,18 +1360,23 @@ impl Scene {
             let viewport =
                 Rect::new(0, 0, s.width as i32, s.height as i32).ok_or(Error::Surface)?;
             let commands = std::mem::take(&mut s.list);
-            let list = compile(s, &commands, &[], viewport);
-            s.list = commands;
-            let list = list.ok_or(Error::Invalid)?;
+            s.paint_error = None;
+            let list = compile(s, &commands, &[], viewport, st);
             let c = target.canvas();
             let save = c.save();
             c.reset_matrix();
-            c.clear(sk::Color::WHITE);
-            for op in list {
-                op.play(c, st);
-            }
+            let result = if let Some(list) = list {
+                c.clear(sk::Color::WHITE);
+                for op in list {
+                    op.play(c, st);
+                }
+                Ok(())
+            } else {
+                composite::render(s, &commands, c, st)
+            };
+            s.list = commands;
             c.restore_to_count(save);
-            Ok(())
+            result
         });
         self.retained = Retained::default();
         self.invalidate_layers();

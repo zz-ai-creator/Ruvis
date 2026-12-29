@@ -15,24 +15,30 @@ fn paint_node(s: &mut Scene, v: Visual) -> Handle {
     )
     .unwrap()
 }
-fn encoded(format: image::ImageFormat) -> Vec<u8> {
-    let rgb = image::RgbImage::from_pixel(8, 4, image::Rgb([255, 0, 0]));
-    let mut stream = std::io::Cursor::new(Vec::new());
-    rgb.write_to(&mut stream, format).unwrap();
-    stream.into_inner()
-}
 #[test]
 fn decode_cache_worker_and_fit() {
-    let jpeg = encoded(image::ImageFormat::Jpeg);
-    let webp = encoded(image::ImageFormat::WebP);
+    use ruvis::ui::canvas::Encoding;
+    let image = Image::from_rgba8(8, 4, &[255, 0, 0, 255].repeat(32)).unwrap();
+    let jpeg = image
+        .encode_bitmap(Encoding::Jpeg {
+            quality: 90,
+            matte: [255; 3],
+        })
+        .unwrap();
+    let (key, format) = if cfg!(feature = "webp") {
+        ("webp", Encoding::WebP)
+    } else {
+        ("png", Encoding::Png)
+    };
+    let lossless = image.encode_bitmap(format).unwrap();
     let mut cache = ImageCache::new(128);
     let first = cache.load("jpeg", &jpeg).unwrap();
     assert!(first == cache.load("jpeg", &[]).unwrap());
-    cache.load("webp", &webp).unwrap();
+    cache.load(key, &lossless).unwrap();
     assert_eq!(cache.bytes(), 128);
     assert!(cache.load("jpeg", &[]).is_err());
     let (tx, rx) = std::sync::mpsc::channel();
-    Image::decode_async(webp, move |i| tx.send(i).unwrap())
+    Image::decode_async(lossless, move |i| tx.send(i).unwrap())
         .unwrap()
         .join()
         .unwrap();

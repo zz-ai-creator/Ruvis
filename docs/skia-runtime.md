@@ -1,5 +1,7 @@
 # Skia scene backend
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 The opt-in Windows desktop feature `skia-renderer` advertises capability `skia-renderer` revision 1. It includes the selective raster features `skia-cpu` and `skia-glyphs`. Default geometry builds remain independent of Skia. The normal scene feature enables only the default CPU Skia build. It does not select GL, GLES, ANGLE, Direct3D or wgpu. Only the optional hardware probe selects Skia's D3D feature. Build it in a separate Cargo invocation so feature unification cannot enlarge the raster demos.
 
 ## Responsibilities

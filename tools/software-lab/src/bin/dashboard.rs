@@ -98,10 +98,13 @@ fn main() {
     let mut s = Scene::new(1120, 800, 1.).unwrap();
     #[cfg(feature = "hybrid")]
     s.set_skia_renderer(true);
-    #[cfg(feature = "retained")]
-    s.set_direct_present(
-        std::env::args().nth(2).is_none() && std::env::var_os("LAB_OWNED").is_none(),
-    );
+    let frames = std::env::args()
+        .nth(2)
+        .and_then(|a| a.parse::<u32>().ok())
+        .unwrap_or(0);
+    if frames > 0 || std::env::var_os("LAB_OWNED").is_some() {
+        s.set_direct_present(false);
+    }
     if std::env::var_os("LAB_UNCACHED").is_some() {
         s.set_render_cache_budget(0);
     }
@@ -186,10 +189,6 @@ fn main() {
         eprintln!("update {}", data.seq);
     });
     let mut last = None;
-    let frames = std::env::args()
-        .nth(2)
-        .and_then(|a| a.parse::<u32>().ok())
-        .unwrap_or(0);
     let op = match mode.as_str() {
         "edit" => 0,
         "scroll" => 2,
@@ -232,6 +231,7 @@ fn main() {
             let _ = ack.send(k);
         }
         if k == frames && frames > 0 {
+            assert_eq!(scene.pixels().len(), (w * h) as usize);
             let raw: Vec<_> = scene
                 .pixels()
                 .iter()

@@ -123,15 +123,9 @@ impl Scene {
                         && n.border_colors.is_none() => {}
                 #[cfg(windows)]
                 Visual::Text(..) if !n.text_border() && n.selected_text.is_none() => {
-                    let [x, y, _, _] = d.bounds.edges();
-                    let [a, b, _] = n.text_insets.map(|v| (v * self.scale).round() as i32);
-                    // A cached fallback pixmap is clipped to the raster box.
-                    // LCD ink instead uses its own coverage, including overhangs.
-                    if let Some(layer) = &n.lcd_layer {
-                        if layer.intersects(clip, [x + a, y + b]) {
-                            return None;
-                        }
-                    } else if n.layer.is_none() || d.bounds.intersection(clip).is_some() {
+                    // Without a retained ink mask, visible overflow may
+                    // intersect the source tile even outside its layout box.
+                    if n.layer.is_none() || d.bounds.intersection(clip).is_some() {
                         return None;
                     }
                 }
@@ -146,7 +140,7 @@ impl Scene {
         commands: &[Draw],
         s: &Slide,
         stats: &mut Stats,
-        resources: &mut backend::Software,
+        pixels: &mut [u32],
     ) -> Result<bool, Error> {
         let Some(view) = self.nodes.get(&s.h.1).and_then(|n| n.draw) else {
             return Ok(false);
@@ -207,7 +201,7 @@ impl Scene {
         for k in 0..bottom - top {
             let y = if dy > 0 { top + k } else { bottom - 1 - k };
             let src = (y + dy) as usize * stride + l as usize;
-            self.pixels.copy_within(
+            pixels.copy_within(
                 src..src + (r - l) as usize,
                 y as usize * stride + l as usize,
             );
@@ -216,7 +210,7 @@ impl Scene {
             .into_iter()
             .flatten()
         {
-            self.paint(commands, strip, stats, resources)?;
+            skia_cpu::repaint_band(self, commands, strip, stats, pixels)?;
         }
         stats.regions.push(s.body);
         if let (Some(thumb), Some(old)) = (thumb, s.thumb)
@@ -224,7 +218,7 @@ impl Scene {
         {
             let [x, y, u, v] = thumb.bounding_box(old).edges();
             let bars = Rect::new(l + x, t + y, l + u, t + v).unwrap();
-            self.paint(commands, bars, stats, resources)?;
+            skia_cpu::repaint_band(self, commands, bars, stats, pixels)?;
             stats.regions.push(bars);
         }
         Ok(true)

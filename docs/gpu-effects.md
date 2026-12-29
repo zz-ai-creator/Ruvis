@@ -1,5 +1,7 @@
 # Native GPU effects and composition
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 [简体中文](gpu-effects.zh-CN.md) · [Software and hybrid paths](effects.md)
 
 Call `scene.set_gpu_effects(true)` on a GLES or WebGL2 Scene. The capability is `gpu-effects = 1`. Switching modes invalidates the frame. The default remains off. Software keeps its existing pixel algorithms. Deploy the matching WebGL host, shaders, WASM and ruvis-gles together.
@@ -48,12 +50,13 @@ On Windows x64 place the matching ANGLE DLLs beside the release executable. Supp
 
 The first 12 frames compare every RGB pixel with the local software renderer. Only the following 40 frames contribute to timing. Each frame changes child opacity. GPU submission excludes the explicit diagnostic `finish` call. The inclusive column measures elapsed host time through that call, not device timestamps or display latency. Browser command buffering and timer precision limit cross-platform comparisons. GPU snapshots involve device-local copies even with zero host pixel uploads and readbacks.
 
+Browser tools now build matched Skia modules on demand. Follow the [browser setup](web-settings.md) to activate Emscripten. Previous WebGL2 measurements describe the earlier implementation.
+
 ```powershell
 python -B tools/verify.py L3
 cargo build --locked -p ruvis --release --features desktop,gles --example effect_matrix
 & "$env:CARGO_TARGET_DIR/release/examples/effect_matrix.exe" $intelLuid > intel.log
 & "$env:CARGO_TARGET_DIR/release/examples/effect_matrix.exe" $nvidiaLuid > nvidia.log
-cargo build --locked -p ruvis --release --target wasm32-unknown-unknown --features webgl2 --example effect_matrix
 python -B tools/effect_matrix.py $chrome --native > web.log
 python -B tools/effect_matrix.py $chrome --transparent
 python -B tools/effect_report.py intel.log nvidia.log web.log

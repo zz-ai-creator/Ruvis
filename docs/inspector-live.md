@@ -8,7 +8,7 @@
 |---|---|---|
 | P0-1 | Explicit loopback listener per Scene with random credentials, dispatch via Wake | Opt-in, invalid credentials, reconnect |
 | P0-2 | Separate Python process and Tk window | Attach, refresh and close independently |
-| P0-3 | Raw Scene hit test and presentation outline on software or GLES | Physical coordinates, follow, clear and disconnect |
+| P0-3 | Raw Scene hit test and presentation outline on software or Skia Vulkan | Physical coordinates, follow, clear and disconnect |
 | P0-4 | Compare logical tree and physical draw records | Hidden, zero area, clipping and overflow candidates |
 | P0-5 | Bounded timeline of submitted frames | Stage times, FPS and idle polling |
 | P0-6 | Software, text, glyph, image and GPU counters | Unknown values remain distinct from zero |
@@ -26,7 +26,7 @@ cargo run --locked -p ruvis --features inspector-live --example live_inspector
 python tools/inspector.py
 ~~~
 
-Select a tree row to highlight its clipped rectangle. Follow pointer tracks the original window without intercepting clicks. Clear exits follow mode. The software presenter copies a full buffer while highlighting. GLES draws four edge strips before swap. Both paths add diagnostic work. Close the inspector before measuring production performance.
+Select a tree row to highlight its clipped rectangle. Follow pointer tracks the original window without intercepting clicks. Clear exits follow mode. The software presenter copies a full buffer while highlighting. The Vulkan path draws an overlay before presentation. Both paths add diagnostic work. Close the inspector before measuring production performance.
 
 For an application, enable **inspector-live**, call **Scene::start_inspector()** before handing the scene to the desktop host and deliver the credential privately. Only the example prints it. Neither default builds nor the offline inspector enable this endpoint. Even with the feature compiled, no socket opens until requested. One client per scene can attach after first presentation. Call **set_inspector_images(Some(&cache))** after starting and after cache changes. **stop_inspector()** revokes access. Schedule a redraw when it returns true. Disconnect clears highlights, discards live history and restores the previous timing setting. The credential remains valid until stop or scene destruction.
 
@@ -52,4 +52,4 @@ Direct clients connect to 127.0.0.1 on PORT and first send **{"version":1,"op":"
 
 ## Regression
 
-Run **python tools/verify.py L3**. On a visible Windows desktop run **python tools/test_live_inspector.py path/to/live_inspector.exe** after building the example. Repeat with features **inspector-live,gles**, ANGLE DLLs beside the executable and **--gles** after its path. The probe moves and restores the cursor, checks original-window pixels, verifies focus and capture, reconnects and closes only its child. Browser clients retain the [offline viewer](inspector.md).
+Run **python tools/verify.py L3**. On a visible Windows desktop run **python tools/test_live_inspector.py path/to/live_inspector.exe** after building the example. Repeat with features **inspector-live,skia-gpu** and **--skia-gpu** after its path. The probe moves and restores the cursor, checks original-window pixels, verifies focus and capture, reconnects and closes only its child. Browser clients retain the [offline viewer](inspector.md).

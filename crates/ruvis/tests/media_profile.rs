@@ -60,12 +60,34 @@ fn svg_text_and_bitmap_profile() {
 }
 
 #[test]
+fn static_decoding_obeys_format_features() {
+    // Independent lossless 4x4 VP8L and single-frame 1x1 GIF samples.
+    let webp = [
+        82, 73, 70, 70, 28, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 15, 0, 0, 0, 47, 3, 192, 0, 0,
+        7, 16, 253, 143, 254, 7, 34, 162, 255, 1, 0,
+    ];
+    let gif = [
+        71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 255, 0, 0, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1,
+        0, 0, 2, 2, 68, 1, 0, 59,
+    ];
+    assert_eq!(Image::decode(&webp).is_ok(), cfg!(feature = "webp"));
+    assert_eq!(Image::decode(&gif).is_ok(), cfg!(feature = "animation"));
+    assert!(Image::decode(&webp[..16]).is_err());
+    assert!(Image::decode(&gif[..12]).is_err());
+    assert!(Image::decode(&[0xff, 0xd8, 0xff, 0xd9]).is_err());
+}
+
+#[test]
 fn advertised_features_match_build() {
     for (name, enabled) in [
         ("image-svg", cfg!(feature = "svg")),
         ("image-png", cfg!(feature = "png")),
         ("image-jpeg", cfg!(feature = "jpeg")),
         ("image-webp", cfg!(feature = "webp")),
+        ("animation", cfg!(feature = "animation")),
+        ("apng", cfg!(feature = "apng")),
+        ("avif", cfg!(feature = "avif")),
+        ("media", cfg!(feature = "media")),
         ("system-clipboard", cfg!(feature = "clipboard")),
         ("clipboard-files", cfg!(feature = "clipboard-files")),
         ("clipboard-image", cfg!(feature = "clipboard-image")),

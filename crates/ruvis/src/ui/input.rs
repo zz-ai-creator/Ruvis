@@ -1861,13 +1861,31 @@ impl Scene {
     pub(super) fn focus_control(&mut self, h: Option<Handle>) {
         self.focus_control_from(h, false);
     }
+    // A pointer interaction on an ordinary styled control has no native
+    // overlay. Keep the handle so a concurrent style update can replace the
+    // existing drawing without invalidating the rest of the display list.
+    // Keyboard focus, editors and platform controls still own extra paint.
+    fn invalidate_pointer_visual(&mut self, h: Option<Handle>) {
+        if !self.input.keyboard
+            && let Some(h) = h
+            && let Some(n) = self.nodes.get(&h.1)
+            && !n.native
+            && !n.has_editor()
+            && matches!(n.visual, Visual::Panel(..) | Visual::Text(..))
+            && let Some(d) = n.draw
+        {
+            self.damage.invalidate_visual(h, d.clip);
+        } else {
+            self.invalidate_control(h);
+        }
+    }
     fn focus_control_from(&mut self, h: Option<Handle>, _explicit: bool) {
         if self.input.focus != h {
             #[cfg(feature = "text-input")]
             if !_explicit || !self.finish_focus_composition() {
                 self.edit(Edit::Cancel);
             }
-            self.invalidate_control(self.input.focus);
+            self.invalidate_pointer_visual(self.input.focus);
             self.input.space = None;
             if h.is_some() {
                 self.input.tab_origin = None;
@@ -1879,18 +1897,18 @@ impl Scene {
             if let Some(h) = h.filter(|h| self.editor(*h).is_some()) {
                 self.refresh_field(h);
             }
-            self.invalidate_control(h);
+            self.invalidate_pointer_visual(h);
         }
     }
     pub(super) fn capture_control(&mut self, h: Option<Handle>) {
         if self.input.capture != h {
-            self.invalidate_control(self.input.capture);
+            self.invalidate_pointer_visual(self.input.capture);
             self.input.capture = h;
             #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
             self.live_event(
                 |_| serde_json::json!({"kind":"capture","node":h.map(super::inspector::id)}),
             );
-            self.invalidate_control(h);
+            self.invalidate_pointer_visual(h);
         }
     }
     pub(super) fn forget(&mut self, h: Handle) {
@@ -2629,48 +2647,6 @@ impl Scene {
             _ => {}
         }
         None
-    }
-    pub(super) fn paint_focus(&mut self, area: Rect) {
-        let Some(h) = self.focused() else { return };
-        let Some(d) = self.nodes[&h.1].draw else {
-            return;
-        };
-        let Some(rect) = d.clip.intersection(area) else {
-            return;
-        };
-        let [l, t, r, b] = self.nodes[&h.1].local.unwrap().edges();
-        let [x, y, end, bottom] = rect.edges();
-        let stroke = (self.scale * 2.).round().max(1.) as i32;
-        if !self.nodes[&h.1].transformed {
-            // Ancestor clips are already intersected and rounded masks apply at group exit.
-            let color = self.accent;
-            for j in y..bottom {
-                let start = j as usize * self.width as usize;
-                let row = &mut self.pixels[start + x as usize..start + end as usize];
-                if j - t < stroke || b - j <= stroke {
-                    row.fill(color)
-                } else {
-                    let left = (l + stroke).clamp(x, end);
-                    let right = (r - stroke).clamp(x, end);
-                    row[..(left - x) as usize].fill(color);
-                    row[(right - x) as usize..].fill(color);
-                }
-            }
-            return;
-        }
-        for j in y..bottom {
-            for i in x..end {
-                if !self.contains_pixel(h, i, j) {
-                    continue;
-                }
-                let p = self.unmap_pixel(h, i, j);
-                let (u, v) = (p.x.floor() as i32, p.y.floor() as i32);
-                let dist = (u - l).min(r - u - 1).min(v - t).min(b - v - 1);
-                if dist < stroke {
-                    self.pixels[j as usize * self.width as usize + i as usize] = self.accent;
-                }
-            }
-        }
     }
 }
 

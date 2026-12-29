@@ -16,11 +16,14 @@ use std::{
 fn main() {
     let adapter = std::env::args().nth(1).map(|a| a.parse::<u64>().unwrap());
     let mut scene = Scene::new(480, 320, 1.).unwrap();
-    #[cfg(feature = "gles")]
+    #[cfg(feature = "skia-gpu")]
     {
-        scene.set_angle_adapter(adapter);
-        scene.prefer_angle(adapter.is_some());
-        scene.set_angle_readback(true);
+        scene.set_skia_gpu_adapter(adapter);
+        scene.prefer_skia_gpu(adapter.is_some());
+        scene.set_skia_gpu_readback(true);
+    }
+    if adapter.is_none() {
+        scene.set_direct_present(false);
     }
     let root = scene.root();
     let timer = Arc::new(AtomicUsize::default());
@@ -40,17 +43,19 @@ fn main() {
     let status = phase.clone();
     const COLOR: u32 = 0x356589;
     target.presented = Box::new(move |s, stats, wake| {
-        #[cfg(feature = "gles")]
+        #[cfg(feature = "skia-gpu")]
         assert_eq!(stats.gpu_renderer.is_some(), adapter.is_some());
-        #[cfg(not(feature = "gles"))]
+        #[cfg(not(feature = "skia-gpu"))]
         assert!(adapter.is_none());
         if count.fetch_add(1, SeqCst) == 0 {
-            #[cfg(feature = "gles")]
+            #[cfg(feature = "skia-gpu")]
             println!("Renderer {:?}", stats.gpu_renderer);
             let _ = stats;
             tx.send((true, wake.clone())).unwrap();
         }
         if status.load(SeqCst) > 0 {
+            let [width, height] = s.physical_size();
+            assert_eq!(s.pixels().len(), (width * height) as usize);
             assert!(s.pixels().iter().all(|p| p & 0xffffff == COLOR));
             if status.load(SeqCst) == 1 {
                 status.store(2, SeqCst);

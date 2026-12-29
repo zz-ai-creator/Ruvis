@@ -1,7 +1,7 @@
 //! Immutable geometry shared by the software renderer, input and GPU.
 use super::primitives::Geometry;
 use super::*;
-use tiny_skia::{self as sk, FillRule, Path, PathBuilder, PathSegment, Point};
+use crate::ui::graphics::{self as sk, FillRule, Path, PathBuilder, PathSegment, Point};
 
 /// A line, polyline, ellipse or general path in node-local logical coordinates.
 ///
@@ -27,7 +27,6 @@ impl PartialEq for Vector {
 
 pub(super) struct Shape {
     pub circle: Option<([f32; 2], f32)>,
-    pub raster: Option<primitives::analytic::Raster>,
     #[allow(dead_code)]
     pub id: u64,
     pub(super) path: Path,
@@ -56,7 +55,7 @@ impl Vector {
             None,
             Some((
                 ink,
-                sk::Stroke {
+                resources::Stroke {
                     width,
                     ..Default::default()
                 },
@@ -67,7 +66,7 @@ impl Vector {
     pub fn ellipse(
         bounds: [f32; 4],
         fill: Option<Ink>,
-        stroke: Option<(Ink, sk::Stroke)>,
+        stroke: Option<(Ink, resources::Stroke)>,
     ) -> Result<Self, Error> {
         let [x, y, w, h] = bounds;
         let oval = sk::Rect::from_xywh(x, y, w, h).ok_or(Error::Invalid)?;
@@ -91,14 +90,9 @@ impl Vector {
     pub fn path(
         path: Path,
         fill: Option<(Ink, FillRule)>,
-        stroke: Option<(Ink, sk::Stroke)>,
+        stroke: Option<(Ink, resources::Stroke)>,
     ) -> Result<Self, Error> {
-        if path.len() > 4096
-            || path
-                .points()
-                .iter()
-                .any(|p| !(p.x.abs() <= 1e6 && p.y.abs() <= 1e6))
-        {
+        if !valid_input(&path.native()) {
             return Err(Error::Invalid);
         }
         let mut shapes = Vec::new();
@@ -123,86 +117,55 @@ impl Vector {
             Geometry::Mixed(_) | Geometry::Packet(_) | Geometry::Canvas(_) => &[],
         }
     }
-    pub(super) fn paint(&self, layer: &mut Pixmap, scale: f32, accent: u32) {
-        if let Geometry::Mixed(parts) = self.0.as_ref() {
-            use primitives::Segment;
-            for part in parts {
-                match part {
-                    Segment::Paths(v, alpha, [x, y, w, h], local, scissor) => {
-                        // Keep the same raster origin as full-tile software isolation.
-                        let mut isolated = Pixmap::new(*w as u32, *h as u32).unwrap();
-                        if let Geometry::Packet(packet) = v.0.as_ref() {
-                            for (part, _) in &packet.0 {
-                                part.paint_at(&mut isolated, *local, accent);
-                            }
-                        }
-                        if let Some(area) = scissor {
-                            let [l, t, r, b] = area.edges();
-                            for (i, px) in isolated
-                                .data_mut()
-                                .as_chunks_mut::<4>()
-                                .0
-                                .iter_mut()
-                                .enumerate()
-                            {
-                                let col = *x + (i as i32 % w);
-                                let row = *y + (i as i32 / w);
-                                if col < l || col >= r || row < t || row >= b {
-                                    px.fill(0);
-                                }
-                            }
-                        }
-                        layer.draw_pixmap(
-                            *x,
-                            *y,
-                            isolated.as_ref(),
-                            &sk::PixmapPaint {
-                                opacity: *alpha,
-                                ..Default::default()
-                            },
-                            Matrix::identity(),
-                            None,
-                        );
-                    }
-                    Segment::Layer(r, x, y, alpha) => layer.draw_pixmap(
-                        *x,
-                        *y,
-                        r.pixels.as_ref(),
-                        &sk::PixmapPaint {
-                            opacity: *alpha,
-                            ..Default::default()
-                        },
-                        Matrix::identity(),
-                        None,
-                    ),
-                }
-            }
-            return;
-        }
-        if let Geometry::Canvas(program) = self.0.as_ref() {
-            program.paint(layer);
-            return;
-        }
-        self.paint_at(layer, Matrix::from_scale(scale, scale), accent)
-    }
     /// Test the painted shape at a local logical point, before scene clipping.
     pub fn contains(&self, [x, y]: [f32; 2]) -> bool {
         self.shapes().iter().any(|s| {
-            if paint::alpha(s.ink) == 0 {
-                return false;
-            }
-            let mut winding = 0i32;
-            for &[l, t, r, b] in &s.edges {
-                if (t > y) != (b > y) && x < l + (y - t) * (r - l) / (b - t) {
-                    winding += if b > t { 1 } else { -1 }
-                }
-            }
-            match s.rule {
-                FillRule::Winding => winding != 0,
-                FillRule::EvenOdd => winding % 2 != 0,
-            }
+            paint::alpha(s.ink) != 0
+                && filled(
+                    &skia_cpu::device_path(&s.path, s.rule, Matrix::identity()),
+                    [x, y],
+                )
         })
     }
+}
+
+fn valid_input(path: &skia_safe::Path) -> bool {
+    path.count_verbs() <= 4096
+        && path
+            .points()
+            .iter()
+            .all(|p| p.x.abs() <= 1e6 && p.y.abs() <= 1e6)
+}
+
+fn filled(path: &skia_safe::Path, [x, y]: [f32; 2]) -> bool {
+    // Preserve half-open outer bounds, including empty horizontal and
+    // vertical contours. Skia includes boundary points in its winding test.
+    let b = path.bounds();
+    (b.left..b.right).contains(&x)
+        && (b.top..b.bottom).contains(&y)
+        && path.is_line().is_none()
+        && path.contains((x, y))
+}
+
+pub(super) fn path_contains(path: &Path, rule: FillRule, point: [f32; 2]) -> bool {
+    let native = skia_cpu::device_path(path, rule, Matrix::identity());
+    if !valid_input(&native) {
+        return false;
+    }
+    // A linear contour has at most one edge per verb including implicit
+    // closure. Curves still have to pass the vector subdivision budget.
+    if native.segment_masks() != skia_safe::PathSegmentMask::LINE && bounded_edges(path).is_err() {
+        return false;
+    }
+    filled(&native, point)
+}
+
+fn bounded_edges(path: &Path) -> Result<Vec<[f32; 4]>, Error> {
+    let edges = flattened(path)?;
+    if edges.iter().filter(|e| e[1] != e[3]).count() > 4096 {
+        return Err(Error::Invalid);
+    }
+    Ok(edges)
 }
 
 impl Shape {
@@ -211,23 +174,20 @@ impl Shape {
         let b = self.path.bounds().transform(placement)?;
         let x = l as f32 + n.shift_phase();
         let y = t as f32;
-        // Analytic coverage extends half a device pixel past the contour.
-        // Include it before rounding damage and submission bounds outwards.
-        let fringe = if self
+        // Bound antialiasing in device space without tessellating a second
+        // copy of the path. Skia clips the actual ink to the node.
+        let fringe = if placement.kx == 0.
+            && placement.ky == 0.
+            && super::primitives::effects::axis_rect(&self.path).is_some()
+        {
+            0.
+        } else if self
             .device_boundary(placement.post_scale(scale, scale))
             .is_some()
         {
             0.5
-        } else if self
-            .path
-            .clone()
-            .transform(placement.post_scale(scale, scale))
-            .and_then(|path| super::primitives::strips::strips(&path, self.rule))
-            .is_some()
-        {
-            super::primitives::strips::FRINGE
         } else {
-            0.
+            1.
         };
         let bounds = Rect::new(
             (x + b.left() * scale - fringe).floor() as i32,
@@ -239,17 +199,13 @@ impl Shape {
     }
 
     fn new(path: Path, ink: Ink, rule: FillRule) -> Result<Self, Error> {
-        let mut edges = flattened(&path)?;
+        let mut edges = bounded_edges(&path)?;
         // Horizontal spans are needed for boundary distances but never cross a winding ray.
         let horizontal = edges.iter().copied().filter(|e| e[1] == e[3]).collect();
         edges.retain(|e| e[1] != e[3]);
-        if edges.len() > 4096 {
-            return Err(Error::Invalid);
-        }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Self {
             circle: None,
-            raster: None,
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             path,
             ink,
@@ -299,7 +255,7 @@ pub(super) fn flattened(path: &Path) -> Result<Vec<[f32; 4]>, Error> {
     let mut edges = Vec::new();
     let mut start = Point::from_xy(0., 0.);
     let mut prev = start;
-    for segment in path.segments() {
+    for segment in crate::ui::graphics::Path::segments(&path.native()) {
         use PathSegment::*;
         match segment {
             MoveTo(p) => {

@@ -25,7 +25,7 @@ Use stable keys. A resize changes geometry only. Apply content changes to the li
 
 ## Reproduction
 
-Run cargo test --locked --release -p ruvis --features gles --test patches --test scale -- --include-ignored --nocapture. The update_costs probe alternates order over 100 pairs per operation at 10k and 100k rows, timing submission through software render in a 160×100 viewport. Model mutation and pixel comparison are outside timing. Both sides submit a full snapshot on reversal. The scale probe times 256 seeks including render. Use tools/verify.py L3, tools/application_performance.py --runtime --rounds 3 --targets, tools/grid_benchmark.py and tools/gpu_start.py --startup-targets with the existing reference. Settings measures application regression independently of patch throughput.
+Run cargo test --locked --release -p ruvis --features ui --test patches --test scale -- --include-ignored --nocapture. The update_costs probe alternates order over 100 pairs per operation at 10k and 100k rows, timing submission through software render in a 160×100 viewport. Model mutation and pixel comparison are outside timing. Both sides submit a full snapshot on reversal. The scale probe times 256 seeks including render. Use the [platform checks](platforms.md) and [grid benchmark](grid.md) for independent desktop measurements. Settings measures application regression independently of patch throughput.
 
 ## Integration
 
@@ -38,6 +38,8 @@ Three-round median grid scroll intervals in ms measured 7.636→7.115 on softwar
 With Ruvue e16fc63 fixed, another 720 frame pairs matched across engines. At 100k, ready time measured 814.44→859.64 ms, working set 296.73→296.72 MiB and click 0.555→0.573 ms. The 10k ready measurement moved in the opposite direction at 92.34→83.05 ms.
 
 ## Windows x64 measurements
+
+> **Historical results.** The figures below refer to the original builds. Current checks use [desktop Skia CPU or Vulkan](skia-gpu.md) and [browser Skia CPU](web-settings.md).
 
 Settings over three rounds, frame P50 / P95 in ms. Desktop includes presentation. Web uses browser timings. Both versions failed Intel progressive startup during concurrent builds. Both passed unchanged gates in reverse order after compilation. Intel / NVIDIA progressive first frames measured 93.462→81.722 and 78.644→78.011 ms, with GPU readiness at 122.899→279.855 and 532.606→587.077 ms respectively. Software and WebGL2 P95 increased.
 

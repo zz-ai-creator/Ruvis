@@ -1,5 +1,7 @@
 # Runtime performance and resource efficiency
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 [中文](runtime-efficiency.zh-CN.md) · [Startup](application-performance.md) · [Device lifetime](device-lifetime.md)
 
 ## Architecture and implementation plan

@@ -48,8 +48,9 @@
 | drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | 各回调与旧接口共用槽位。最终源端探测与结束使用收到释放事件的窗口修饰键快照。取消保留最近源端采样。 |
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | 目标内坐标不夹取，桌面输入期间可查询客户区屏幕原点。 |
 | layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [图层效果](effects.zh-CN.md) |
-| gpu-effects | 1 | `Scene::set_gpu_effects` | [GPU 原生效果](gpu-effects.zh-CN.md) |
-| gpu-startup | 1 | `set_multiscale_blur`, `AngleRenderer::prewarm`, `trim_effects` | [启动与恢复](gpu-start.zh-CN.md) |
+| gpu-effects | 1 | `Scene::set_gpu_effects` | `Stats::gpu_effect_passes` 统计逻辑步骤，Ganesh 可以合并或拆分执行。 |
+| gpu-startup | 2 | `SkiaGpuRenderer::prewarm`、`trim_effects` 与 Windows 设备预备 | 检查 `gpu_open_time`、`gpu_display_reused`、`gpu_retries` 及 `provisional`。 |
+| skia-gpu | 1 | `Scene::prefer_skia_gpu`、`SkiaGpuRenderer` | [Vulkan 呈现和读回](skia-gpu.zh-CN.md) |
 | top-layer | 1 | `set_top_layer`, `top_layers` | [图层效果](effects.zh-CN.md) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [水平行内格式化与基线](inline.zh-CN.md) |
 | display-contents | 1 | `set_display_contents` | [透明布局包装盒](inline.zh-CN.md) |
@@ -83,6 +84,7 @@
 | windows | 1 | `desktop::run_windows`、`WindowSpec`、`Wake::command` | 需要 `window` |
 | composition | 1 | `ui` 支持分组透明度、双端点线性渐变、仿射变换和时钟过渡。 | `local_point`、`Stats::composition_bytes`，详见[合成规则](style-api.zh-CN.md)。 |
 | stacking | 1 | `ui` 提供 `Scene::set_z_index(handle, i32)`，默认值为零。 | 绘制顺序、命中与 Tab 顺序按显示列表更新。 |
+| frame-pixels | 1 | `request_frame_pixels()` 需要 `window`。 | CPU 窗口默认直接呈现。绘制前请求单次快照，或用 `set_direct_present(false)` 持续读取 CPU 像素。 |
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` 需要 `window`。 | 参见[同帧更新示例](../crates/ruvis/examples/frame.rs)。 |
 | native-style | 1 | `ui` 提供隐藏、裁剪、自动滚动、面板、文本、状态和外观。系统外观跟踪需要 `window`。 | [调用方式和限制](style-api.zh-CN.md) |
 | vector | 2 | [Visual::Vector](vectors.zh-CN.md) | 几何、绘制、变换与路径命中 |
@@ -93,6 +95,7 @@
 | region-export | 1 | [带空间索引的绘图与编辑器视口](drawing.zh-CN.md) | 透明世界区域、RGBA8 与 PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.zh-CN.md) | 可见槽位、合并范围、选区与表格语义 |
 | scene | 1 | `Scene::new` 接受物理宽高和缩放，初始白底、空根节点 | 句柄、挂载与销毁 |
+| scene-capacity | 1 | `Scene::with_capacity(width, height, scale, nodes)` 同时为布局树和节点表预留空间，节点数包含根节点，零表示使用默认容量 | 预留数超过 32,768 时返回 `Error::Invalid`。创建后可超出预留数继续追加节点 |
 | layout | 1 | 替换 Taffy `Style`，默认 Flex，逻辑像素 | `properties`、物理边界与裁剪区域 |
 | paint | 1 | Empty、Panel、Text、Picture，默认强调色 RGB 16655D | 属性、像素、帧失效区域 |
 | batch | 1 | `apply` 先检查句柄和视觉参数，再按顺序写入 | 布局与视觉写入、强调色变化，拒绝的批次不产生写入 |
@@ -130,12 +133,20 @@
 | `text-input` | 单行、密码、多行、选区、输入法及历史记录 | 静态文字仍可选择和复制，编辑控件 API 不参与编译 |
 | `large-editor` | `text-input`、行索引、断行缓存及 `set_editor_window` | 多行输入保留完整排版 |
 | `window` | 桌面软件渲染窗口及 `ui-core` | 仍可用 `ui-core` 离屏绘制 |
+| `skia-gpu` | `desktop` 和 `ruvis-skia` 原生驱动 | `desktop` 仍可使用软件窗口 |
+| `texture` | 独立的槽位所有权协议，调用方提供 `SyncBackend` | UI 特性仍可使用位图表面 |
 | `svg` | SVG 解析与光栅化 | SVG 解码返回 `Error::Image` |
 | `png` | PNG 解码、导出及截图 | 包括 `Scene::save` 在内的 PNG 操作返回 `Error::Image` |
 | `jpeg`、`webp` | 分别启用对应编解码器 | 已关闭的格式返回 `Error::Image` |
+| `animation` | `webp`、`ui-core`、Skia GIF 与动画 WebP 解码，以及 `Image::decode` 读取 GIF 首帧 | 不提供 `ui::media` 模块 |
+| `apng` | `animation`、`png` 和 APNG 解码 | `Animation::decode` 拒绝 PNG 输入 |
+| `avif` | `animation` 和静态 AVIF 解码 | `Animation::decode` 拒绝 AVIF 输入 |
+| `media` | `ui`、`apng` 和 `avif` | 按需选择各格式 |
 | `clipboard` | 窗口及系统剪贴板，编辑快捷键另需 `text-input` | 不提供 `desktop::SystemClipboard` |
 | `clipboard-files`、`clipboard-image` | 各自包含 `clipboard` 和相应传输格式 | 已关闭的传输格式返回错误 |
 | `accessibility` | 窗口及原生 AccessKit 适配器 | 保留 Scene 语义，但辅助技术无法通过原生适配器查询 |
+
+常规 `ui`、`desktop` 和 `skia-gpu` 内置 PNG、JPEG、SVG 和 WebP。`media` 增加 GIF、APNG、动画 WebP 和静态 AVIF。`window` 与 `vulkan` 可用于不含上述图像格式的精简窗口。
 
 使用本地源码时，可在应用清单中按需选择。
 
@@ -146,19 +157,19 @@ default-features = false
 features = ["window", "svg", "png", "clipboard-files", "accessibility"]
 ```
 
-通过 `ui::CAPABILITIES` 查询 `image-svg`、`image-png`、`image-jpeg`、`image-webp`、`system-clipboard`、`clipboard-files`、`clipboard-image` 和 `native-accessibility`。这些标识表示编译时支持，运行时打开系统剪贴板仍可能失败。
+通过 `ui::CAPABILITIES` 查询 `image-svg`、`image-png`、`image-jpeg`、`image-webp`、`animation`、`apng`、`avif`、`system-clipboard`、`clipboard-files`、`clipboard-image` 和 `native-accessibility`。`media` 表示启用了完整预设。这些标识表示编译时支持，运行时打开系统剪贴板仍可能失败。
 
-Cargo 会合并各依赖请求的特性。用 `cargo tree -e features -i ruvis` 核对。`gles` 会启用 `desktop`，而 `webgl2`、`complex-scripts`、`media` 和 `authoring` 会启用 `ui`。SVG 可能通过 resvg 间接引入 PNG，图片剪贴板也可能引入 image 库。关闭公开格式不保证移除所有间接依赖，体积应按相同构建配置比较最终可执行文件。
+Cargo 会合并各依赖请求的特性。用 `cargo tree -e features -i ruvis` 核对。`skia-gpu` 会启用 `desktop`，而 `complex-scripts`、`media` 和 `authoring` 会启用 `ui`。Skia 录制和回放 SVG，处理 PNG 与 JPEG。Windows 剪贴板通过 clipboard-win 和 Skia 交换图像，其他平台的图片剪贴板可能引入 image 库。关闭公开格式不保证移除所有间接依赖，体积应按相同构建配置比较最终可执行文件。
 
 运行 `python tools/feature_matrix.py` 分别验证各组合的依赖和行为。使用 `cargo run --locked -p ruvis --release --example frame --features window` 验证原生窗口，示例会自行关闭。再将特性换成 `desktop` 验证完整预设。
 
-文字仍属于 UI 核心。Parley 与 Swash 共享字体表读取库。
+`ui-core` 需要 Skia `textlayout` 和内嵌 ICU 数据。`complex-scripts` 只启用 `ui`，不增加独立的排版引擎。参见[文字排版](text.zh-CN.md)。
 
 ## 同级节点顺序
 
 通过 `Scene::child_order(parent)` 读取直接子节点的顺序。调用 `Scene::reorder_children(parent, &order)` 时传入所有直接子节点，每个句柄恰好出现一次。此操作保留句柄和节点生命周期。新增、移除或跨父节点移动需要单独处理。
 
-[场景所有权与帧生命周期](architecture.zh-CN.md) · [外部窗口与位图表面](surfaces.zh-CN.md) · [共享纹理与同步](textures.zh-CN.md)
+[场景所有权与帧生命周期](architecture.zh-CN.md) · [外部窗口与位图表面](surfaces.zh-CN.md) · [纹理槽位所有权与同步](textures.zh-CN.md)
 
 ## 手势监听器生命周期
 
@@ -170,8 +181,28 @@ Cargo 会合并各依赖请求的特性。用 `cargo tree -e features -i ruvis` 
 
 ## 软件文字与呈现
 
+桌面 Skia CPU 默认直接绘入窗口缓冲区。上一帧内容有效时可以只重绘损伤区域。尺寸改变、缓冲区失效或切换目标后，首帧完整重绘。直接呈现后 `Scene::pixels()` 为空，使用 `save()` 前需要请求截图。
+
+- 单次截图时，在绘制前调用 `request_frame_pixels()` 并请求重绘。在下一次成功呈现的回调中读取或保存像素。后续直接绘制会释放快照。GPU 截图会触发同步读回。下一个无需读回的 GPU 窗口帧会释放快照。
+- 需要持续检查 CPU 帧时，首帧前调用 `set_direct_present(false)`。传入 `true` 恢复直接呈现。离屏调用 `Scene::render()` 时按需分配自有画布。
+- 大型虚拟视图在布局后卸载至少一半节点时，Ruvis 收缩节点表和相关列表。显式预留的节点容量和 Taffy 槽位保持稳定，进程缩窗后仍可能保留部分内存。
+
 宽高均为明确长度的绝对定位普通叶标签，在字号和字重相同的情况下，可以直接重绘更新后的文字。使用 `Scene::set_paint_only_updates(false)` 可以对照完整布局。字形与位置仍由实际字体排版决定。
 
 Windows 下，`Scene::set_label_reuse_budget(bytes)` 限制额外的标签回收和着色字形数据。每场景默认 512 KiB，其中字形最多 128 KiB。设为零可禁用两项复用。`recycled_label_bytes()` 估计这部分载荷，已计入 `pixel_bytes()`，不含分配器开销、节点当前图层、原有蒙版缓存和字体数据。`trim_window_caches()` 会清除派生数据并保留预算配置。其他平台的回收字节数为零。
 
 桌面软件帧的 `Stats::copy_time` 包含损伤区准备与缓冲复制，`post_time` 计量系统呈现调用直到返回，两者之和为 `swap_time`。这些时间不含应用侧更新处理，也不代表显示器扫描出画时间。
+
+## 原生 Skia GPU 接入
+
+在 Windows、Linux 或 macOS 启用 `skia-gpu` 特性。打开桌面窗口前调用 `scene.prefer_skia_gpu(true)` 请求 Vulkan 1.1。每次呈现后检查 `Stats::gpu_renderer` 和 `gpu_fallback`。Windows 设备准备期间可能先呈现一帧软件画面。能力修订说明接口版本，实际运行仍需适用的驱动和窗口表面。
+
+单次诊断可调用 `Scene::render_skia_gpu()` 创建离屏上下文并读回。持续绘制时在创建线程上保留 `SkiaGpuRenderer::new(None)` 的结果。执行 `render(&mut scene, false)` 后，`scene.pixels()` 仍是上一次 CPU 可见的图像。传入 `true` 可同步读回，也可用 `request_readback()` 请求异步读回，再调用 `poll_readback()` 轮询结果。同一时间只能有一个未完成请求。离屏失败会返回错误。设备丢失后调用 `recreate` 并重绘。
+
+桌面默认关闭读回。调用 `set_skia_gpu_readback(true)` 可同步保留的图像供检查。`Stats::vk_present_time` 是宿主侧呈现耗时，已包含在 `swap_time` 内。开启渲染计时后，`device_ns` 可能给出较早帧的队列样本，也可能为空。两项都与显示器扫描出画时间分开记录。
+
+### 外部内容
+
+非预乘 RGBA8 输入使用[位图表面](surfaces.zh-CN.md)。在 Windows 上，外部渲染器可使用原生子窗口独立呈现。[`texture` 协议](textures.zh-CN.md)独立管理所有权，Ruvis 不提供共享纹理导入。
+
+[浏览器界面](web-settings.zh-CN.md)通过 Emscripten 使用 Skia CPU。示例构建脚本启用 `ui,skia-safe/textlayout,skia-webp` 并设置匹配的链接参数。

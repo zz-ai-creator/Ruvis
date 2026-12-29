@@ -7,12 +7,61 @@ fn tile(color: u32) -> Visual {
     Visual::Panel(Ink::Rgb(color), 0.)
 }
 #[test]
+fn scene_capacity_is_a_bounded_hint_including_the_root() {
+    assert!(CAPABILITIES.contains(&("scene", 1)));
+    assert!(CAPABILITIES.contains(&("scene-capacity", 1)));
+    for count in [32_769, usize::MAX] {
+        assert!(matches!(
+            Scene::with_capacity(8, 4, 2., count),
+            Err(Error::Invalid)
+        ));
+    }
+    assert!(matches!(
+        Scene::with_capacity(0, 4, 2., 16),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        Scene::with_capacity(8000, 8000, 1., 16),
+        Err(Error::Surface)
+    ));
+    fn frame(mut scene: Scene) -> Vec<u32> {
+        let root = scene.root();
+        assert_eq!(scene.child_order(root).unwrap().count(), 0);
+        for i in 0..4 {
+            scene
+                .append(
+                    root,
+                    Style {
+                        size: Size::length(1.),
+                        ..Default::default()
+                    },
+                    tile(0x123456 + i),
+                )
+                .unwrap();
+        }
+        scene.render().unwrap();
+        scene.pixels().to_vec()
+    }
+    let original = frame(Scene::new(8, 4, 2.).unwrap());
+    assert_eq!(original[0], 0x123456);
+    for count in [0, 1, 5, 64] {
+        assert_eq!(
+            frame(Scene::with_capacity(8, 4, 2., count).unwrap()),
+            original
+        );
+    }
+}
+#[test]
 fn versioned_scene_and_pixel_snapshot() {
     assert_eq!(CONTRACT_VERSION, 1);
     assert!(CAPABILITIES.contains(&("motion-tracks", 1)));
     assert!(CAPABILITIES.contains(&("motion-translate3d-zero", 1)));
     assert_eq!(
         CAPABILITIES.contains(&("frame-hook", 1)),
+        cfg!(feature = "window")
+    );
+    assert_eq!(
+        CAPABILITIES.contains(&("frame-pixels", 1)),
         cfg!(feature = "window")
     );
     assert_eq!(

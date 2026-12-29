@@ -1,4 +1,4 @@
-"""Correlate D3D11 creation and DxgKrnl power IRPs on Windows x64.
+"""Correlate Skia Vulkan creation and DxgKrnl power IRPs on Windows x64.
 
 Use a quiet system. The ETL is machine-wide and may contain sensitive data.
 Only the derived JSON contains relative timestamps and anonymous adapter slots.
@@ -15,7 +15,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
-import d3d_start
+import gpu_device
 
 PROVIDER = uuid.UUID("94885dce-032b-47ea-92f5-35668ec28561")
 
@@ -33,7 +33,7 @@ def child():
             raise c.WinError(status)
 
     try:
-        d3d_start.main(mark)
+        gpu_device.main(mark)
     finally:
         adv.EventUnregister(reg)
 
@@ -78,14 +78,14 @@ def timeline(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("app", type=Path, metavar="EFFECT_MATRIX")
     parser.add_argument("luid", type=int)
-    parser.add_argument("--angle", action="store_true", help="trace ANGLE eglInitialize instead of external D3D11 creation")
     parser.add_argument("--pairs", type=int, default=3)
     parser.add_argument("--idle", type=float, default=2)
     args = parser.parse_args()
     if args.pairs < 1 or args.idle < 0:
         parser.error("positive pairs and non-negative idle required")
+    app = args.app.resolve(strict=True)
     root = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     root = root / "gpu-power" / str(time.time_ns())
     root.mkdir(parents=True)
@@ -104,7 +104,7 @@ def main():
             if i % 2 == 0:
                 time.sleep(args.idle)
             proc = subprocess.run([sys.executable, "-B", Path(__file__).resolve(), "--child",
-                                   args.directory.resolve(), str(args.luid), *(["--angle"] if args.angle else [])], cwd=root,
+                                   app, str(args.luid)], cwd=root,
                                   capture_output=True, text=True, timeout=30)
             if proc.returncode:
                 raise RuntimeError(proc.stderr)
@@ -116,7 +116,7 @@ def main():
     for i, (row, events) in enumerate(zip(rows, timeline(root / "power.xml"), strict=True)):
         row["etw"] = events
         row["idle_s"] = args.idle if i % 2 == 0 else 0
-        print(row["us"]["egl_initialize" if args.angle else "create_device"], events["irp"])
+        print(row["us"]["init_us"], events["irp"])
     (root / "results.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
 

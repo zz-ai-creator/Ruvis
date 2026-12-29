@@ -85,12 +85,12 @@ fn underline_and_shadow_restore() {
     assert_eq!(s.pixels(), pixels);
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE"]
-fn shadow_atlas_angle() {
+#[ignore = "requires Skia GPU"]
+fn shadow_atlas_skia_gpu() {
     let (mut s, h) = label("Coverage");
-    let mut renderer = AngleRenderer::new(
+    let mut renderer = SkiaGpuRenderer::new(
         std::env::var("RUVIS_TEST_LUID")
             .ok()
             .map(|v| v.parse().unwrap()),

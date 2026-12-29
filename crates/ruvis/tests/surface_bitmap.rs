@@ -81,12 +81,12 @@ fn software() {
         s.render().unwrap();
     })
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn skia_gpu() {
     composite(|s| {
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_fallback.is_none());
         println!("{}", stats.gpu_renderer.unwrap());
     })
@@ -224,4 +224,320 @@ fn rotated_and_mirrored_coordinates() {
     .unwrap();
     s.render().unwrap();
     assert_eq!(s.surface_layout(h).unwrap().host_to_source([1., 1.]), None);
+}
+
+fn source() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for y in 0..32 {
+        for x in 0..64 {
+            bytes.extend(match (x < 24, y < 12) {
+                (true, true) => [255, 0, 0, 255],
+                (true, false) => [0, 255, 0, 255],
+                (false, true) => [255, 0, 0, 128],
+                _ => [255, 255, 0, 0],
+            });
+        }
+    }
+    bytes
+}
+
+fn bitmap_fixture(scale: f32, fit: ImageFit, translated: bool) -> (Scene, Handle, Handle) {
+    let mut s = Scene::new((scale * 100.) as u32, (scale * 80.) as u32, scale).unwrap();
+    s.append(s.root(), rect(100., 80.), Visual::Panel(Ink::Rgb(255), 0.))
+        .unwrap();
+    let parent = s.append(s.root(), rect(76., 72.), Visual::Empty).unwrap();
+    let h = s.append(parent, rect(80., 64.), Visual::Empty).unwrap();
+    s.set_surface_bitmap(h, Some(SurfaceBitmap::rgba8(64, 32, source()).unwrap()))
+        .unwrap();
+    s.set_image_fit(h, fit).unwrap();
+    s.set_image_position(h, [0.25, 0.75]).unwrap();
+    if translated {
+        s.set_transform(
+            h,
+            Affine {
+                translate: [8., 4.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    s.append(
+        s.root(),
+        rect(8., 8.),
+        Visual::Panel(Ink::Rgb(0xff00ff), 0.),
+    )
+    .unwrap();
+    (s, h, parent)
+}
+
+fn check_masked_color_matrix(render: impl FnOnce(&mut Scene)) {
+    let (mut s, _, parent) = bitmap_fixture(1., ImageFit::Stretch, false);
+    s.set_gpu_effects(true);
+    let swap = [
+        0., 1., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1., 0.,
+    ];
+    s.set_layer_style(
+        parent,
+        Some(LayerStyle {
+            filters: vec![Effect::ColorMatrix(swap)],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let full = [1.; 4];
+    let clear = [0.; 4];
+    s.set_precise_layers(
+        parent,
+        Some(PreciseLayers {
+            backgrounds: vec![],
+            mask: Some(PreciseFill {
+                field: Field::Linear {
+                    start: [0.; 2],
+                    end: [1., 0.],
+                },
+                repeat: false,
+                stops: vec![(0., full), (0.25, full), (0.25, clear), (1., clear)],
+            }),
+        }),
+    )
+    .unwrap();
+    render(&mut s);
+    assert_eq!(s.pixels()[1018], 0x00ff00);
+    assert_eq!(s.pixels()[1019], 0x0000ff);
+    assert_eq!(s.pixels()[4018], 0xff0000);
+}
+
+#[test]
+fn masked_color_matrix() {
+    check_masked_color_matrix(|s| {
+        s.render().unwrap();
+    });
+}
+
+#[cfg(all(
+    feature = "skia-gpu",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+mod vulkan {
+    use super::*;
+
+    fn adapter() -> Option<u64> {
+        std::env::var("RUVIS_TEST_LUID")
+            .ok()
+            .map(|id| id.parse().unwrap())
+    }
+
+    fn draw(renderer: &mut SkiaGpuRenderer, scene: &mut Scene) -> Stats {
+        let stats = renderer.render(scene, true).unwrap();
+        assert!(stats.gpu_renderer.is_some() && stats.gpu_fallback.is_none());
+        assert!(!stats.skia_fallback);
+        stats
+    }
+
+    #[test]
+    #[ignore = "Requires a Vulkan 1.1 hardware driver"]
+    fn bitmap_delivery_across_trim_and_context_recreation() {
+        let device = adapter();
+        let mut renderer = SkiaGpuRenderer::new(device).unwrap();
+        let mut scene = Scene::new(16, 8, 1.).unwrap();
+        let node = scene
+            .append(scene.root(), rect(16., 8.), Visual::Empty)
+            .unwrap();
+        let deliver = |scene: &mut Scene, color| {
+            scene.set_surface_bitmap(node, Some(frame(color))).unwrap();
+        };
+        deliver(&mut scene, [255, 0, 0, 128]);
+        let check = |renderer: &mut SkiaGpuRenderer, scene: &mut Scene, color| {
+            draw(renderer, scene);
+            assert!(
+                scene.pixels().iter().all(|&value| value == color),
+                "{:x}",
+                scene.pixels()[0]
+            );
+        };
+        check(&mut renderer, &mut scene, 0xff7f7f);
+        let background = |scene: &mut Scene, rgb| {
+            scene
+                .apply(vec![Change::Visual(
+                    scene.root(),
+                    Visual::Panel(Ink::Rgb(rgb), 0.),
+                )])
+                .unwrap();
+        };
+        background(&mut scene, 0);
+        check(&mut renderer, &mut scene, 0x800000);
+        renderer.trim_effects().unwrap();
+        background(&mut scene, 0x0000ff);
+        check(&mut renderer, &mut scene, 0x80007f);
+        deliver(&mut scene, [0, 255, 0, 128]);
+        check(&mut renderer, &mut scene, 0x00807f);
+        renderer.recreate(device).unwrap();
+        check(&mut renderer, &mut scene, 0x00807f);
+        deliver(&mut scene, [255, 0, 255, 0]);
+        check(&mut renderer, &mut scene, 0x0000ff);
+        scene.set_surface_bitmap(node, None).unwrap();
+        check(&mut renderer, &mut scene, 0x0000ff);
+    }
+
+    #[test]
+    #[ignore = "Requires a Vulkan 1.1 hardware driver"]
+    fn masked_color_matrix() {
+        let mut renderer = SkiaGpuRenderer::new(adapter()).unwrap();
+        check_masked_color_matrix(|scene| {
+            let stats = draw(&mut renderer, scene);
+            assert!(stats.gpu_effect_passes >= 3);
+            assert_eq!(stats.gpu_effect_fallback_pixels, 0);
+        });
+    }
+
+    #[test]
+    #[ignore = "Requires a Vulkan 1.1 hardware driver"]
+    fn bitmap_fit_matches_cpu() {
+        let mut renderer = SkiaGpuRenderer::new(adapter()).unwrap();
+        for scale in [1., 1.25, 2.] {
+            for fit in [
+                ImageFit::Stretch,
+                ImageFit::Contain,
+                ImageFit::Cover,
+                ImageFit::Natural,
+                ImageFit::ScaleDown,
+            ] {
+                for moved in [false, true] {
+                    let (mut cpu, _, _) = bitmap_fixture(scale, fit, moved);
+                    cpu.render().unwrap();
+                    let (mut gpu, _, _) = bitmap_fixture(scale, fit, moved);
+                    draw(&mut renderer, &mut gpu);
+                    let width = (scale * 100.) as usize;
+                    let pixel = |x: f32, y: f32| {
+                        gpu.pixels()[(y * scale) as usize * width + (x * scale) as usize]
+                    };
+                    assert_eq!(pixel(1., 1.), 0xff00ff);
+                    assert_eq!(pixel(90., 20.), 255);
+                    assert_eq!(gpu.pixels().len(), cpu.pixels().len());
+                    let diff = cpu
+                        .pixels()
+                        .iter()
+                        .zip(gpu.pixels())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    let peak = cpu
+                        .pixels()
+                        .iter()
+                        .zip(gpu.pixels())
+                        .flat_map(|(&a, &b)| {
+                            [0, 8, 16]
+                                .map(|shift| ((a >> shift) & 255).abs_diff((b >> shift) & 255))
+                        })
+                        .max()
+                        .unwrap_or_default();
+                    println!(
+                        "scale={scale} fit={fit:?} translated={moved} diff={diff} peak={peak}"
+                    );
+                    if diff > 0 {
+                        let width = (100. * scale) as usize;
+                        for (i, (a, b)) in cpu
+                            .pixels()
+                            .iter()
+                            .zip(gpu.pixels())
+                            .enumerate()
+                            .filter(|(_, (a, b))| a != b)
+                            .take(5)
+                        {
+                            println!("at {},{} cpu={a:06x} gpu={b:06x}", i % width, i / width);
+                        }
+                    }
+                    if scale != 1.25 || fit == ImageFit::Natural || fit == ImageFit::ScaleDown {
+                        assert_eq!(diff, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires a Vulkan 1.1 hardware driver"]
+    fn rotated_group() {
+        let mut renderer = SkiaGpuRenderer::new(adapter()).unwrap();
+        for scale in [1., 1.25, 2.] {
+            let (mut scene, h, parent) = bitmap_fixture(scale, ImageFit::Stretch, false);
+            scene
+                .set_transform(
+                    h,
+                    Affine {
+                        degrees: 23.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            scene.set_clip_radius(h, 12.).unwrap();
+            scene.set_clip_radius(parent, 10.).unwrap();
+            scene.set_opacity(parent, 0.75).unwrap();
+            scene
+                .append(
+                    scene.root(),
+                    rect(20., 32.),
+                    Visual::Panel(Ink::Rgb(0xff00ff), 0.),
+                )
+                .unwrap();
+            draw(&mut renderer, &mut scene);
+            let pixel = |x: f32, y: f32| {
+                scene.pixels()
+                    [(y * scale) as usize * (100. * scale) as usize + (x * scale) as usize]
+            };
+            assert_eq!(pixel(16., 18.), 0xff00ff);
+            assert_eq!(pixel(75., 1.), 0xff);
+            assert_eq!(pixel(90., 40.), 0xff);
+            assert!(matches!(pixel(24., 34.), 0x00bf40 | 0x00c03f));
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires a Vulkan 1.1 hardware driver"]
+    fn fractional_portrait() {
+        let mut s = Scene::new(1100, 900, 1.25).unwrap();
+        let h = s
+            .append(s.root(), rect(666.4, 608.), Visual::Empty)
+            .unwrap();
+        s.set_image_fit(h, ImageFit::Contain).unwrap();
+        let bytes: Vec<u8> = (0..540 * 960)
+            .flat_map(|i| [(i % 540) as u8, (i / 540) as u8, (i % 29 * 7) as u8, 255])
+            .collect();
+        s.set_surface_bitmap(h, Some(SurfaceBitmap::rgba8(540, 960, bytes).unwrap()))
+            .unwrap();
+        let mut renderer = SkiaGpuRenderer::new(adapter()).unwrap();
+        draw(&mut renderer, &mut s);
+        assert_eq!(s.pixels()[120], 0xffffff);
+        assert_ne!(s.pixels()[416], 0xffffff);
+    }
+
+    #[test]
+    #[ignore = "Requires a Vulkan 1.1 hardware driver"]
+    fn filtered_bitmap_survives_context_recreation() {
+        let device = adapter();
+        let mut renderer = SkiaGpuRenderer::new(device).unwrap();
+        let (mut scene, _, parent) = bitmap_fixture(1., ImageFit::Stretch, false);
+        scene.set_gpu_effects(true);
+        scene
+            .set_layer_style(
+                parent,
+                Some(LayerStyle {
+                    filters: vec![
+                        Effect::GaussianBlur(2.),
+                        Effect::ComponentTransfer([0.5, 1., 1., 1.], [0.; 4]),
+                    ],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let render = |renderer: &mut SkiaGpuRenderer, scene: &mut Scene| {
+            let stats = draw(renderer, scene);
+            assert!(stats.gpu_effect_passes >= 3);
+            assert_eq!(stats.gpu_effect_fallback_pixels, 0);
+        };
+        render(&mut renderer, &mut scene);
+        let expected = scene.pixels().to_vec();
+        renderer.recreate(device).unwrap();
+        render(&mut renderer, &mut scene);
+        assert_eq!(expected, scene.pixels());
+    }
 }

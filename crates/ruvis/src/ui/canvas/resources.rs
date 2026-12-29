@@ -14,9 +14,9 @@ pub enum CanvasFallback {
     UnsupportedOperation,
     /// The backing source is not a bitmap.
     UnsupportedImage,
-    /// One bitmap exceeds the packed image limit.
+    /// One bitmap exceeds the recording image limit.
     ImageLimit,
-    /// The encoded records exceed the program budget.
+    /// The recorded operations exceed the program budget.
     ProgramLimit,
     /// The recording exceeded its command or geometry budget.
     RecordingLimit,
@@ -27,14 +27,12 @@ pub enum CanvasFallback {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CanvasStats {
     /// Immediate solid operations dispatched directly to Skia.
-    #[cfg(all(windows, feature = "skia-renderer"))]
     pub skia_paths: u64,
-    /// Immediate path operations requiring the compatibility raster.
-    #[cfg(all(windows, feature = "skia-renderer"))]
+    /// Reserved for older diagnostics. Skia has no alternate path rasterizer.
     pub legacy_paths: u64,
     /// Current software fallback, if known. An immediate canvas has no fallback.
     pub fallback: Option<CanvasFallback>,
-    /// Padded size of the currently compiled GPU program.
+    /// Logical recording budget in bytes, including alignment and unique bitmap sources.
     pub program_bytes: usize,
     /// Raw image bytes omitted through identity reuse in this program.
     pub shared_image_bytes: usize,
@@ -56,9 +54,6 @@ pub(super) struct Resources {
     pub snapshot: OnceLock<Image>,
     pub region: RefCell<Option<([i32; 2], Pixmap)>>,
     pub stats: Cell<CanvasStats>,
-    pub layer: Option<Pixmap>,
-    pub mask: Option<sk::Mask>,
-    pub previous: Vec<u8>,
 }
 impl Resources {
     pub fn update(&self, f: impl FnOnce(&mut CanvasStats)) {
@@ -90,7 +85,7 @@ impl Canvas2D {
                 Err(reason) => stats.fallback = Some(*reason),
                 Ok(v) => {
                     if let primitives::Geometry::Canvas(p) = v.0.as_ref() {
-                        stats.program_bytes = p.bytes.len();
+                        stats.program_bytes = p.logical_bytes;
                         stats.shared_image_bytes = p.saved_image_bytes;
                     }
                 }
@@ -155,12 +150,7 @@ impl Canvas2D {
             });
             *region = Some((at, p));
         }
-        let pixels = region.as_ref().unwrap().1.pixels();
-        transfer(at, size, self.size(), |i, _| {
-            let p = pixels[i / 4].demultiply();
-            out[i..i + 4].copy_from_slice(&[p.red(), p.green(), p.blue(), p.alpha()]);
-        });
-        true
+        skia_cpu::read_rgba(&region.as_ref().unwrap().1, [0, 0], size, out).is_ok()
     }
 
     fn local_pixels(
@@ -173,6 +163,7 @@ impl Canvas2D {
             return None;
         }
         let mut tile = Canvas2D::new(w, h).ok()?;
+        let [cw, ch] = self.size();
         let mut draw = |v: &Vector, color: Option<Rgba>, alpha: f32| {
             let [shape] = v.shapes() else { return None };
             let [l, t, right, bottom] = primitives::effects::axis_rect(&shape.path)?;
@@ -189,7 +180,13 @@ impl Canvas2D {
             };
             tile.state.fill = Brush::Solid(rgba);
             tile.state.alpha = alpha;
-            tile.fill_rect([l - x as f32, t - y as f32, right - l, bottom - t]);
+            let l = l.max(0.);
+            let t = t.max(0.);
+            let right = right.min(cw as f32);
+            let bottom = bottom.min(ch as f32);
+            if right > l && bottom > t {
+                tile.fill_rect([l - x as f32, t - y as f32, right - l, bottom - t]);
+            }
             Some(())
         };
         for (v, m) in &r.packet.0 {
@@ -200,9 +197,10 @@ impl Canvas2D {
         }
         for op in &r.ops {
             let s = &op.state;
-            if op.image.is_some()
+            if op.glyphs.is_some()
+                || op.image.is_some()
                 || op.boundary.is_some()
-                || s.clip.is_some()
+                || !s.clip_paths.is_empty()
                 || s.shadow.is_some()
                 || !s.filters.is_empty()
                 || s.composite != BlendMode::SourceOver
@@ -218,69 +216,10 @@ impl Canvas2D {
     }
 }
 
-// Keep at most one 4K-class allocation of each kind per canvas.
-pub(super) const RETAIN_PIXELS: usize = 8 * 1024 * 1024;
-impl Resources {
-    pub fn layer(&mut self, mask: &sk::Mask) -> Option<Pixmap> {
-        self.empty_layer([mask.width(), mask.height()])
-    }
-    pub fn empty_layer(&mut self, [w, h]: [u32; 2]) -> Option<Pixmap> {
-        if let Some(mut old) = self
-            .layer
-            .take()
-            .filter(|p| p.width() == w && p.height() == h)
-        {
-            old.data_mut().fill(0);
-            self.update(|s| s.buffer_reuses += 1);
-            return Some(old);
-        }
-        let layer = Pixmap::new(w, h)?;
-        self.update(|s| s.buffer_bytes += layer.data().len() as u64);
-        Some(layer)
-    }
-    pub fn coverage(
-        &mut self,
-        size: [u32; 2],
-        path: Option<&Path>,
-        rule: FillRule,
-        pad: u32,
-    ) -> sk::Mask {
-        let [w, h] = size.map(|d| d + 2 * pad);
-        let mut mask = if let Some(mut m) = self
-            .mask
-            .take()
-            .filter(|m| m.width() == w && m.height() == h)
-        {
-            m.clear();
-            self.update(|s| s.buffer_reuses += 1);
-            m
-        } else {
-            self.update(|s| s.buffer_bytes += w as u64 * h as u64);
-            sk::Mask::new(w, h).unwrap()
-        };
-        if let Some(p) = path {
-            mask.fill_path(
-                p,
-                rule,
-                true,
-                Matrix::from_translate(pad as f32, pad as f32),
-            );
-        }
-        mask
-    }
-    pub fn recycle_mask(&mut self, mask: sk::Mask) {
-        if mask.data().len() <= RETAIN_PIXELS {
-            self.mask = Some(mask)
-        }
-    }
-}
 impl Canvas2D {
-    /// Drop cached software snapshots, local reads and scratch buffers.
+    /// Drop cached software snapshots and local reads.
     /// Existing scene images and pending commands remain valid.
     pub fn release_buffers(&mut self) {
         self.resources.invalidate();
-        self.resources.mask = None;
-        self.resources.layer = None;
-        self.resources.previous = Vec::new();
     }
 }

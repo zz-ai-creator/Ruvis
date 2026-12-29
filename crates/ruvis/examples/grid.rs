@@ -1,4 +1,7 @@
 //! A million rows, frozen headers, drag selection and resizable tracks.
+#[path = "grid/locales.rs"]
+mod locales;
+
 use ruvis::{
     desktop,
     ui::{taffy::prelude::*, *},
@@ -8,20 +11,32 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 fn main() {
     let arg = |key: &str| std::env::args().any(|v| v == key);
     let bench = arg("--bench");
-    let gpu = arg("--angle");
+    let gpu = arg("--skia-gpu");
     let (w, h) = if bench { (1920, 1080) } else { (960, 640) };
+    if let Err(error) = prepare_text_data() {
+        eprintln!(
+            "Cannot start Grid ({error:?}). Place the matching icudtl.dat beside the executable."
+        );
+        std::process::exit(1);
+    }
+    let requested = std::env::args().find_map(|v| v.strip_prefix("--lang=").map(str::to_owned));
+    let [title, records, column, row] =
+        locales::labels(requested.as_deref()).unwrap_or_else(|err| {
+            eprintln!("Cannot load Grid language pack: {err}");
+            std::process::exit(1);
+        });
     let mut s = Scene::new(w, h, 1.).unwrap();
     s.set_render_timing(bench);
     #[cfg(all(
-        feature = "gles",
+        feature = "skia-gpu",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
     if gpu {
-        s.prefer_angle(true);
+        s.prefer_skia_gpu(true);
         if let Some(id) =
             std::env::args().find_map(|v| v.strip_prefix("--luid=").map(str::to_owned))
         {
-            s.set_angle_adapter(Some(id.parse().unwrap()));
+            s.set_skia_gpu_adapter(Some(id.parse().unwrap()));
         }
     }
     let viewport = s
@@ -43,11 +58,11 @@ fn main() {
     grid.headers = [1, 1];
     let revision = Rc::new(Cell::new(0usize));
     let data = revision.clone();
-    s.virtual_grid(viewport, "Records", grid, move |[r, c]| {
+    s.virtual_grid(viewport, &records, grid, move |[r, c]| {
         if r == 0 {
-            format!("Column {c}")
+            column.replace("{n}", &c.to_string())
         } else if c == 0 {
-            format!("Row {r}")
+            row.replace("{n}", &r.to_string())
         } else {
             let n = data.get();
             let value = if n > 0 && (n >= 216 || (r == 136 && c == 10)) {
@@ -74,18 +89,18 @@ fn main() {
         .unwrap();
         if gpu {
             #[cfg(all(
-                feature = "gles",
+                feature = "skia-gpu",
                 any(windows, target_os = "linux", target_os = "macos")
             ))]
             {
-                let frame = s.render_angle().unwrap();
+                let frame = s.render_skia_gpu().unwrap();
                 println!("{:?}", frame.gpu_renderer);
             }
             #[cfg(not(all(
-                feature = "gles",
+                feature = "skia-gpu",
                 any(windows, target_os = "linux", target_os = "macos")
             )))]
-            panic!("Enable desktop GLES");
+            panic!("Enable desktop Skia GPU");
         } else {
             s.render().unwrap();
         }
@@ -93,7 +108,7 @@ fn main() {
         return;
     }
     if !bench {
-        desktop::run("Virtual grid", s, move |_, _, _| {}).unwrap();
+        desktop::run(&title, s, move |_, _, _| {}).unwrap();
         return;
     }
     let end = 336;
@@ -139,17 +154,21 @@ fn main() {
                 return;
             }
             assert_eq!(s.physical_size(), [w, h]);
-            #[cfg(feature = "gles")]
-            let renderer = stats.gpu_renderer.as_deref();
-            #[cfg(not(feature = "gles"))]
-            let renderer: Option<&str> = None;
-            assert_eq!(gpu, renderer.is_some(), "Unexpected renderer");
-            #[cfg(feature = "gles")]
-            assert!(stats.gpu_fallback.is_none());
+            #[cfg(feature = "skia-gpu")]
+            let renderer = {
+                assert_eq!(gpu, stats.gpu_renderer.is_some(), "Unexpected renderer");
+                assert!(stats.gpu_fallback.is_none());
+                stats.gpu_renderer.as_deref().unwrap_or("software")
+            };
+            #[cfg(not(feature = "skia-gpu"))]
+            let renderer = {
+                assert!(!gpu, "Unexpected renderer");
+                "software"
+            };
             if i == 0 {
                 println!(
                     "renderer={} viewport={w}x{h} mounted={}",
-                    renderer.unwrap_or("software"),
+                    renderer,
                     s.grid_cells(viewport).unwrap().count()
                 );
             }

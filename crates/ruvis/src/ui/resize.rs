@@ -125,10 +125,22 @@ impl Scene {
 
 // Two one-pixel diagonal strokes with a light bevel. Work in physical
 // pixel centers relative to the padding corner, before layer composition.
+#[cfg(test)]
 pub(super) fn paint_grip(layer: &mut Pixmap, scale: f32, border: taffy::Rect<f32>, web: bool) {
-    let w = layer.width() as usize;
-    let right = w.saturating_sub((border.right * scale).round() as usize);
-    let bottom = (layer.height() as usize).saturating_sub((border.bottom * scale).round() as usize);
+    let (w, h) = (layer.width() as f32, layer.height() as f32);
+    skia_cpu::on_pixmap(layer, |c| grip(c, w, h, scale, border, web));
+}
+pub(super) fn grip(
+    c: &skia_safe::Canvas,
+    w: f32,
+    h: f32,
+    scale: f32,
+    border: taffy::Rect<f32>,
+    web: bool,
+) {
+    use skia_safe as sk;
+    let right = (w - (border.right * scale).round()).max(0.);
+    let bottom = (h - (border.bottom * scale).round()).max(0.);
     // Construct butt-ended diagonals from independently snapped device dimensions.
     let (spacing, lengths, stroke, unit, reach) = if web {
         let spacing = (2. * scale).round();
@@ -144,34 +156,53 @@ pub(super) fn paint_grip(layer: &mut Pixmap, scale: f32, border: taffy::Rect<f32
     } else {
         (2., [3., 7.], 1., scale, (10. * scale).ceil() as usize)
     };
-    for y in 0..bottom.min(reach) {
-        for x in 0..right.min(reach) {
-            let sum = (x + y + 1) as f32 / unit;
-            let span = (x as f32 - y as f32) / unit;
-            let pixel = &mut layer.pixels_mut()[(bottom - 1 - y) * w + right - 1 - x];
-            for len in lengths {
-                let center = 2. * spacing + len;
-                for (offset, ink) in [(0., 0), (-stroke, 153)] {
-                    if (sum - center - offset).abs() > stroke * std::f32::consts::FRAC_1_SQRT_2
-                        || span > len + offset
-                        || span <= -(len + offset)
-                    {
-                        continue;
-                    }
-                    let mix = |v: u8, base: u8| base + ((v as u16 * 2 + 2) / 5) as u8;
-                    *pixel = tiny_skia::PremultipliedColorU8::from_rgba(
-                        mix(pixel.red(), ink),
-                        mix(pixel.green(), ink),
-                        mix(pixel.blue(), ink),
-                        mix(pixel.alpha(), 153),
-                    )
-                    .unwrap();
+    let mark = c.save();
+    c.clip_rect(
+        sk::Rect::from_xywh(
+            (right - reach as f32).max(0.),
+            (bottom - reach as f32).max(0.),
+            right.min(reach as f32),
+            bottom.min(reach as f32),
+        ),
+        None,
+        false,
+    );
+    for length in lengths {
+        for (offset, color) in [(0., 0x99000000), (-stroke, 0x99ffffff)] {
+            let mut pen = sk::Paint::default();
+            pen.set_color(sk::Color::from(color))
+                .set_stroke_width(stroke * unit);
+            let near = spacing * unit;
+            let far = (spacing + length + offset) * unit;
+            // Resolve the non-antialiased grip to a device region once.
+            // Raster and Ganesh disagree on samples exactly on the butt cap
+            // of a diagonal. Skia owns both stroking and scan conversion.
+            let line = sk::Path::line((right - near, bottom - far), (right - far, bottom - near));
+            let mut outline = sk::PathBuilder::new();
+            pen.set_style(sk::PaintStyle::Stroke);
+            if sk::path_utils::fill_path_with_paint(
+                &line,
+                &pen,
+                &mut outline,
+                None,
+                sk::Matrix::default(),
+            ) {
+                let clip = sk::Region::from_rect(sk::IRect::from_wh(
+                    right.ceil() as i32,
+                    bottom.ceil() as i32,
+                ));
+                let mut coverage = sk::Region::new();
+                if coverage.set_path(&outline.detach(), &clip) {
+                    pen.set_style(sk::PaintStyle::Fill);
+                    c.draw_region(&coverage, &pen);
                 }
+            } else {
+                c.draw_path(&line, &pen);
             }
         }
     }
+    c.restore_to_count(mark);
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,13 +236,13 @@ mod tests {
     fn web_grip_uses_physical_endpoints_and_respects_border() {
         for (scale, count) in [(1., 10), (1.25, 39), (1.5, 48), (1.75, 54), (2., 63)] {
             let mut layer = Pixmap::new(40, 40).unwrap();
-            layer.fill(tiny_skia::Color::WHITE);
+            layer.fill(crate::ui::graphics::Color::WHITE);
             paint_grip(&mut layer, scale, taffy::Rect::length(1. / scale), true);
             let ink = layer
                 .pixels()
-                .iter()
+                .into_iter()
                 .enumerate()
-                .filter(|(_, p)| p.red() != 255)
+                .filter(|(_, p)| p.r() != 255)
                 .collect::<Vec<_>>();
             assert_eq!(ink.len(), count, "{scale}");
             assert!(ink.iter().all(|(i, _)| i % 40 < 39 && i / 40 < 39));
@@ -326,19 +357,48 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "gles",
+        feature = "vulkan",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
     #[test]
-    #[ignore = "requires Windows ANGLE D3D11"]
-    fn resize_grip_matches_angle() {
+    #[ignore = "requires Windows Vulkan"]
+    fn resize_grip_matches_skia_gpu() {
         for k in [1, 2] {
             let (mut scene, h, _) = area(k);
             for mode in [ResizeMode::Both, ResizeMode::None] {
                 scene.set_resize(h, mode).unwrap();
                 scene.render().unwrap();
                 let reference = scene.pixels().to_vec();
-                scene.render_angle().unwrap();
+                scene.render_skia_gpu().unwrap();
+                if scene.pixels() != reference {
+                    let mut bounds = [200 * k, 120 * k, 0, 0];
+                    let mut peak = 0;
+                    let mut count = 0;
+                    for (i, (&actual, &expected)) in
+                        scene.pixels().iter().zip(&reference).enumerate()
+                    {
+                        if actual == expected {
+                            continue;
+                        }
+                        let x = i as u32 % (200 * k);
+                        let y = i as u32 / (200 * k);
+                        bounds = [
+                            bounds[0].min(x),
+                            bounds[1].min(y),
+                            bounds[2].max(x),
+                            bounds[3].max(y),
+                        ];
+                        count += 1;
+                        for shift in [0, 8, 16] {
+                            peak = peak.max(
+                                ((actual >> shift) & 255u32).abs_diff((expected >> shift) & 255u32),
+                            );
+                        }
+                    }
+                    eprintln!(
+                        "resize {k}x {mode:?} {count} changed, bounds {bounds:?}, peak channel delta {peak}"
+                    );
+                }
                 assert!(scene.pixels() == reference);
             }
         }

@@ -575,7 +575,7 @@ fn track_repainted(s: &Scene, track: Handle, stats: &ruvis::ui::Stats) -> bool {
 fn main() {
     let start = std::time::Instant::now();
     match std::env::args().nth(1).as_deref() {
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "skia-gpu"))]
         Some("--application") => return measure::application(start),
         Some("--measure") => return measure::window(start, false),
         Some("--empty") => return measure::window(start, true),
@@ -596,6 +596,7 @@ fn main() {
             scene.save("target/settings.png").unwrap();
             return;
         }
+        scene.set_direct_present(false);
     }
     let mut started = false;
     let mut done = false;

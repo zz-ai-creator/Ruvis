@@ -43,14 +43,15 @@ fn main() {
     let fade = panel(100., 50., 48., 48., 0x0000ff);
     let slide = panel(188., 58., 32., 32., 0x008000);
     let dialog = panel(294., 40., 72., 72., 0xcc0022);
-    #[cfg(feature = "gles")]
+    #[cfg(feature = "skia-gpu")]
     let adapter = std::env::args().nth(1).map(|s| s.parse::<u64>().unwrap());
-    #[cfg(feature = "gles")]
+    #[cfg(feature = "skia-gpu")]
     {
-        scene.prefer_angle(adapter.is_some());
-        scene.set_angle_adapter(adapter);
-        scene.set_angle_readback(true);
+        scene.prefer_skia_gpu(adapter.is_some());
+        scene.set_skia_gpu_adapter(adapter);
+        scene.set_skia_gpu_readback(true);
     }
+    scene.set_direct_present(false);
     let ids = Rc::new(Cell::new(None::<[ClockId; 4]>));
     let shared = ids.clone();
     let mut count = 0;
@@ -133,7 +134,7 @@ fn main() {
             }
         },
         |s, _stats, wake| {
-            #[cfg(feature = "gles")]
+            #[cfg(feature = "skia-gpu")]
             {
                 assert_eq!(
                     adapter.is_some(),

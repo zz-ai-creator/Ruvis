@@ -351,10 +351,10 @@ fn preserved_separator_between_controls() {
     s.render().unwrap();
     assert_eq!(s.layout_bounds(right).unwrap().unwrap()[0], x + 5.);
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE beside the executable"]
-fn angle_inline_runs() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn skia_gpu_inline_runs() {
     transparent_run_atlas();
     let mut s = Scene::new(400, 240, 1.).unwrap();
     let h = s
@@ -434,7 +434,7 @@ fn angle_inline_runs() {
                 .collect::<Vec<_>>(),
             vec![0., 36., 72.]
         );
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         let count = s.pixels().iter().zip(&cpu).filter(|(a, b)| a != b).count();
         println!("{:?} diff={count}", stats.gpu_renderer);
         assert!(stats.gpu_renderer.is_some());
@@ -559,7 +559,7 @@ fn wrapped_selection_ime_and_privacy() {
     }
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 fn transparent_run_atlas() {
     for scale in [1., 1.25, 2.] {
         let mut s = Scene::new(420, 200, scale).unwrap();
@@ -584,7 +584,7 @@ fn transparent_run_atlas() {
         s.render().unwrap();
         let cpu = s.pixels().to_vec();
         assert!(cpu.iter().any(|p| *p != cpu[0]));
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_renderer.is_some());
         let diff = s.pixels().iter().zip(&cpu).filter(|(a, b)| a != b).count();
         println!("{:?} {scale} diff={diff}", stats.gpu_renderer);

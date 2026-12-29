@@ -61,13 +61,13 @@ def more():
         f=Path('..')/('build-'+group+'.json')
         if not f.exists():continue
         r={x['kind']:x for x in json.loads(f.read_text()) if x['name']==n}
-        main=r.get('cold',r.get('shared'))
+        main=r.get('library',r.get('cold',r.get('shared')))
         assert main['sha']==hashlib.sha256(Path(n+'.exe').read_bytes()).hexdigest()
-        metrics.append([label,'共享依赖' if 'shared' in r else '空目标目录',str(main['sec']),str(r['warm']['sec']),str(r['app']['sec']),f"{main['bytes']/2**20:.2f}"])
+        metrics.append([label,'共享依赖' if 'shared' in r else '已有缓存重编' if 'library' in r else '空目标目录',str(main['sec']),str(r['warm']['sec']),str(r['app']['sec']),f"{main['bytes']/2**20:.2f}"])
     def grid(caption,head,rows,note):
         if not rows:return ''
         return '<h2>'+caption+'</h2><div style="overflow:auto"><table>'+''.join('<tr>'+''.join('<td>'+v+'</td>' for v in row)+'</tr>' for row in [head]+rows)+'</table></div><p>'+note+'</p>'
-    return grid('私有工作集 · MiB',['窗口','显示后','空闲','交互后','静置','最小化','恢复'],values,'两轮进程快照均值。交互后取真实指针批量更新并核对画面后的独立进程。其余列取窗口生命周期探针，后台消息不保证触发操作。最小化约半秒，与主动释放缓存的测试分开。')+grid('构建与体积',['窗口','首次构建条件','首次 s','无变更 s','仅应用 s','EXE MiB'],metrics,'每个栈先从空目录构建面板，再复用依赖编译列表。Rust Release 使用四个并发任务和匹配的 Skia 二进制缓存。部分构建期有并行开发任务，编译耗时仅供参考。')
+    return grid('私有工作集 · MiB',['窗口','显示后','空闲','交互后','静置','最小化','恢复'],values,'两轮进程快照均值。交互后取真实指针批量更新并核对画面后的独立进程。其余列取窗口生命周期探针，后台消息不保证触发操作。最小化约半秒，与主动释放缓存的测试分开。')+grid('构建与体积',['窗口','首次构建条件','首次 s','无变更 s','仅应用 s','EXE MiB'],metrics,'各项按表中构建条件区分。列表复用面板的依赖，已有缓存重编只计本轮重新编译的库及应用。部分构建期间有并行开发任务，编译时间仅供参考。')
 html="""<!DOCTYPE html><html lang=zh-CN><meta charset=utf-8><title>Ruvis × Slint · 绘制与交互</title>
 <style>body{margin:4vw auto;max-width:1450px;width:94%;color:#142841;font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}h1{letter-spacing:-1px} table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td{padding:10px 8px;border-bottom:1px solid #dde4eb;text-align:right}td:first-child,td:nth-child(2){text-align:left}tr:first-child{background:#183452;color:white}tr:nth-child(even){background:#f2f6fa}p{color:#49617b}select{padding:8px} input{width:36%;vertical-align:middle}#frame{position:relative;box-shadow:0 1px 15px #18425822}img{width:100%;display:block}#top{position:absolute;inset:0}#split{position:absolute;top:0;bottom:0;width:2px;background:#06877a}small{color:#007c73;letter-spacing:2px}</style>
 <small>RUVIS · SKIA CPU / WINDOWS</small><h1>界面交互与画面对照</h1><div style="overflow:auto"><table>"""

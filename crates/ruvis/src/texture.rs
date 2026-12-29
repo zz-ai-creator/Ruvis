@@ -31,11 +31,11 @@ pub enum Acquire {
 }
 /// Rendering thread operations for one generation. Methods must not panic.
 pub trait SyncBackend {
-    /// Try key 1 with zero wait.
+    /// Try to acquire consumer ownership without waiting.
     fn try_acquire(&mut self, f: Frame) -> Acquire;
     /// Copy to private storage and submit the ordered commands before returning success.
     fn copy_and_flush(&mut self, f: Frame) -> bool;
-    /// Return ownership to key 0. Called even after a failed copy.
+    /// Return ownership to the producer even after a failed copy.
     fn release(&mut self, f: Frame) -> bool;
 }
 /// Terminal outcome. Reuse still requires a successful producer acquire.

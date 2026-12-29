@@ -1,33 +1,12 @@
-import { connect } from "./webgl.js";
-let canvas = document.querySelector("canvas");
+import { loadExample } from "./runtime.js";
+const canvas = document.querySelector("canvas");
 const input = document.querySelector("textarea");
 const output = document.querySelector("output");
 const options = new URLSearchParams(location.search);
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
-let api,
-  gpu,
-  composing = false,
-  echo = null,
-  reason = "";
-function replaceCanvas() {
-  const next = canvas.cloneNode();
-  canvas.replaceWith(next);
-  canvas = next;
-}
-if (options.has("gpu")) {
-  try {
-    gpu = await connect(canvas, () => api.memory);
-  } catch (error) {
-    reason = String(error);
-    replaceCanvas();
-  }
-}
-const binary = await (
-  await fetch(gpu ? "webgl2.wasm" : "ui.wasm")
-).arrayBuffer();
-api = (await WebAssembly.instantiate(binary, { env: gpu?.env ?? {} })).instance
-  .exports;
+const api = await loadExample(canvas);
+let composing = false, echo = null;
 const font = new Uint8Array(
   await (await fetch("InterVariable.ttf")).arrayBuffer(),
 );
@@ -37,15 +16,15 @@ function transfer(bytes) {
 }
 function read(k) {
   const len = api.query(k);
-  return decoder.decode(
-    new Uint8Array(api.memory.buffer, api.reserve(len), len),
-  );
+  const ptr = api.reserve(len);
+  return decoder.decode(new Uint8Array(api.memory.buffer, ptr, len));
 }
 function software() {
   const { width: w, height: h } = canvas;
   const ctx = canvas.getContext("2d");
   const image = ctx.createImageData(w, h);
-  const pixels = new Uint32Array(api.memory.buffer, api.pixels(), w * h);
+  const ptr = api.pixels();
+  const pixels = new Uint32Array(api.memory.buffer, ptr, w * h);
   for (let i = 0; i < pixels.length; i++) {
     const p = pixels[i];
     image.data[4 * i] = (p >> 16) & 255;
@@ -55,30 +34,12 @@ function software() {
   }
   ctx.putImageData(image, 0, 0);
 }
-function fallback(error) {
-  if (!gpu) return;
-  reason = String(error);
-  gpu = null;
-  replaceCanvas();
-  bind();
-  send(11);
-}
 function send(k = 1, x = 0, y = 0, d = 0) {
-  let changed;
-  try {
-    changed = api.frame(performance.now(), k, x, y, d);
-    if (changed < 0) throw Error("Unsupported GPU frame");
-    if (changed && gpu) {
-      gpu.present();
-      gpu.check();
-    }
-  } catch (error) {
-    if (!gpu) throw error;
-    return fallback(error);
-  }
+  const changed = api.frame(performance.now(), k, x, y, d);
+  if (changed < 0) throw Error("Settings frame failed");
   if (!changed && !k) return;
-  if (changed && !gpu) software();
-  output.value = gpu ? "WebGL2 · " + gpu.renderer : "Software " + reason;
+  if (changed) software();
+  output.value = "Skia CPU";
   if (api.query(0)) {
     positionIME();
     if (k === 2 || k === 5) input.focus({ preventScroll: true });
@@ -114,10 +75,6 @@ function cancel() {
   echo = null;
 }
 function bind() {
-  canvas.addEventListener("webglcontextlost", (e) => {
-    e.preventDefault();
-    fallback("Context lost");
-  });
   for (const [event, k] of Object.entries({
     pointerdown: 2,
     pointerup: 3,
@@ -245,7 +202,7 @@ function start(family = "", extra = new Uint8Array()) {
   data.set(name, font.length);
   data.set(extra, font.length + name.length);
   transfer(data);
-  api.start(canvas.width, canvas.height, !!gpu, font.length, name.length);
+  api.start(canvas.width, canvas.height, font.length, name.length);
   send();
 }
 document.querySelector("#reload").onclick = async () => {
@@ -264,7 +221,6 @@ function resize() {
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
-    gpu?.resize();
     send(10, width, height);
   } else send();
 }
@@ -277,9 +233,6 @@ if (options.has("test"))
     send,
     read,
     resize,
-    get stats() {
-      return gpu?.stats;
-    },
   };
 requestAnimationFrame(function loop() {
   send(0);

@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let init = "let mut scene = Scene::new(size.0, size.1, 1.).unwrap();";
     let code = fs::read_to_string(&host)?;
     assert_eq!(code.matches(init).count(), 1);
-    let code=code.replacen(init,&format!(r#"{init} #[cfg(feature="full")] scene.set_skia_renderer(true); #[cfg(feature="retained")] scene.set_direct_present(std::env::var_os("LAB_COUNT").is_none() && std::env::var_os("LAB_OWNED").is_none()); if std::env::var_os("LAB_UNCACHED").is_some() {{scene.set_render_cache_budget(0);}}"#),1);
+    let code=code.replacen(init,&format!(r#"{init} #[cfg(feature="full")] scene.set_skia_renderer(true); if std::env::var_os("LAB_COUNT").is_some() || std::env::var_os("LAB_OWNED").is_some() {{scene.set_direct_present(false);}} if std::env::var_os("LAB_UNCACHED").is_some() {{scene.set_render_cache_budget(0);}}"#),1);
     let key = "move |s: &Scene, stats: &ui::Stats, w: &desktop::Wake| {";
     assert!(code.contains(key));
     fs::write(host,code.replace(key,"move |s: &Scene, stats: &ui::Stats, w: &desktop::Wake| { let screen=s;let _stats=stats; include!(concat!(env!(\"CARGO_MANIFEST_DIR\"),\"/src/probe.inc\"));"))?;

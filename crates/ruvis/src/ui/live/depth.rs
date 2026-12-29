@@ -22,7 +22,7 @@ impl Depth {
         self.work.clear();
         self.truncated = false;
     }
-    #[cfg(feature = "gles")]
+    #[cfg(feature = "vulkan")]
     pub(in crate::ui) fn isolation(&mut self, h: Handle, kind: &str, area: Rect) {
         if self.layers.len() < 128 {
             self.layers
@@ -216,7 +216,6 @@ impl Scene {
             && !self.nodes.values().any(|n| n.editor_password())
             && u64::from(self.width) * u64::from(self.height) <= 16_777_216
     }
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
     pub(in crate::ui) fn inspect_capture_pending(&self) -> bool {
         self.live
             .as_ref()
@@ -319,7 +318,7 @@ impl Scene {
         sample["effects"] = json!({"gradientHits":f.gradient_hits,"gradientBuilds":f.gradient_builds,"backdropHits":f.backdrop_hits});
         sample["lifecycle"] = json!(self.lifecycle_counts());
         sample["scratchBytes"] = json!(self.render_cache_bytes());
-        #[cfg(any(feature = "gles", feature = "webgl2"))]
+        #[cfg(feature = "vulkan")]
         if f.gpu_renderer.is_some() {
             sample["atlas"] = json!({"replacements":f.gpu_atlas_replacements,"resets":f.gpu_atlas_resets,"uploads":f.gpu_uploads,"geometryHits":f.gpu_geometry_hits});
         }

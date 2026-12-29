@@ -4,15 +4,15 @@
 
 在仓库根目录构建并启动本地服务。设置了 `CARGO_TARGET_DIR` 时，将服务路径替换为该目录下的 `settings`。
 
+先激活 Emscripten SDK 并确认 `emcc` 在 PATH 中。本轮核验使用 Rust 1.100.1 和 Emscripten 7.0.5。脚本会在构建目录生成链接适配器，匹配 Skia 预编译库的长跳转 ABI。部署时成对保留同一次构建的 `.mjs` 和 `.wasm`。
+
 ```sh
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-emscripten
 python tools/settings/build.py
 python -m http.server 8000 --bind 127.0.0.1 --directory target/settings
 ```
 
-打开[软件版](http://127.0.0.1:8000/)或 [WebGL2 版](http://127.0.0.1:8000/?gpu)。状态栏显示实际路径。浏览器可以使用软件 WebGL2。创建上下文失败、绘制不受支持或上下文丢失时会切换到软件绘制。
-
-WebGL2 复用 GLES 批次、图集更新和局部重绘。正常呈现无需逐帧读回或上传整张软件画布。两种模式共用 Rust 编辑器和浏览器输入宿主。
+打开[浏览器演示](http://127.0.0.1:8000/)。Rust 通过 Skia CPU 绘制，宿主在 Canvas 2D 上显示像素。Vulkan 仅用于桌面。
 
 ## 试用中文输入
 
@@ -24,6 +24,6 @@ WebGL2 复用 GLES 批次、图集更新和局部重绘。正常呈现无需逐�
 
 ## 自动化验证
 
-安装 Playwright 和 Pillow 后运行 `python tools/settings/test.py /path/to/chrome`，还可依次追加字体家族名和文件路径。测试记录整图差异，检查文字与 SVG 区域、输入、滚动和回退。组合事件和剪贴板事件由测试模拟，系统候选窗仍需单独验证。
+安装 Playwright 和 Pillow 后运行 `python tools/settings/test.py /path/to/chrome`，还可依次追加字体家族名和文件路径。测试采集浏览器帧，检查滚动、选区与编辑。组合事件和剪贴板事件由测试模拟，系统候选窗仍需单独验证。
 
 [平台后端与运行检查](platforms.zh-CN.md) · [文本编辑与输入法](editor.zh-CN.md)

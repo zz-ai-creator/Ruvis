@@ -6,7 +6,7 @@ Mount `Scene::text_field` or `Scene::text_area` on a panel. Read committed text 
 
 `Editor::display` substitutes the provisional string for the current selection. Preedit offsets are UTF-8 byte positions. Clearing a preedit, cancelling or leaving the field discards the provisional string. A nonempty commit replaces the selection as one undo step. The editor retains up to 100 undo states.
 
-The desktop host enables the system IME for the focused field and supplies the physical caret area after layout and horizontal scrolling. The OS owns candidate selection. The renderer underlines the provisional string. AccessKit receives committed text. Arrow keys operate in logical order by extended grapheme cluster. Shift extends the selection. Home, End, Backspace, Delete and pointer dragging are supported. Use Ctrl (Command on macOS) with A/C/X/V/Z/Y or Shift+Z for editing. Clipboard writes use arboard. Failed cuts leave selected text intact.
+The desktop host enables the system IME for the focused field and supplies the physical caret area after layout and horizontal scrolling. The OS owns candidate selection. The renderer underlines the provisional string. AccessKit receives committed text. Arrow keys operate in logical order by extended grapheme cluster. Shift extends the selection. Home, End, Backspace, Delete and pointer dragging are supported. Use Ctrl (Command on macOS) with A/C/X/V/Z/Y or Shift+Z for editing. Clipboard writes use `clipboard-win` on Windows and `arboard` elsewhere. Failed cuts leave selected text intact.
 
 ## Text and form controls
 

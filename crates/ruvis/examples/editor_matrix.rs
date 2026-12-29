@@ -2,10 +2,11 @@ use ruvis::ui::{taffy::prelude::*, *};
 thread_local! {
     static CONFIG: std::cell::Cell<(usize,bool)> = const { std::cell::Cell::new((12,false)) };
 }
-#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn editor_setup(rows: usize, window: bool) {
     CONFIG.set((rows, window));
+    STATE.set(Some(fixture()));
 }
 fn fixture() -> (Scene, Handle) {
     let (rows, window) = CONFIG.get();
@@ -59,7 +60,7 @@ fn step(s: &mut Scene, h: Handle, i: usize) {
     s.set_editor_selection(h, if i >= 120 { start } else { a }, a)
         .unwrap();
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 fn main() {
     use std::time::Instant;
     if let Ok(v) = std::env::var("RUVIS_MATRIX_ROWS") {
@@ -71,7 +72,7 @@ fn main() {
     let (mut s, h) = fixture();
     let mut gpu = std::env::args()
         .nth(1)
-        .map(|v| AngleRenderer::new(Some(v.parse().unwrap())).unwrap());
+        .map(|v| SkiaGpuRenderer::new(Some(v.parse().unwrap())).unwrap());
     let mut samples = vec![];
     let mut upload = 0;
     let mut read = 0;
@@ -136,26 +137,23 @@ fn main() {
         }
     }
 }
-#[cfg(not(all(windows, feature = "gles")))]
+#[cfg(not(all(windows, feature = "skia-gpu")))]
 fn main() {
     let (mut s, h) = fixture();
     step(&mut s, h, 1);
     s.render().unwrap();
 }
-#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
-thread_local! {static STATE:std::cell::RefCell<(Scene,Handle,WebGlRenderer)>=std::cell::RefCell::new({let(s,h)=fixture();(s,h,WebGlRenderer::new().unwrap())});}
-#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static STATE: std::cell::RefCell<Option<(Scene, Handle)>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
-pub extern "C" fn editor_frame(i: usize, gpu: bool) -> usize {
-    STATE.with_borrow_mut(|(s, h, g)| {
+pub extern "C" fn editor_frame(i: usize) -> usize {
+    STATE.with_borrow_mut(|state| {
+        let (s, h) = state.get_or_insert_with(fixture);
         step(s, *h, i);
-        if gpu {
-            let st = g.render(s).unwrap();
-            assert_eq!(st.gpu_readback_bytes, 0);
-            st.gpu_upload_bytes
-        } else {
-            s.render().unwrap();
-            s.pixels().as_ptr() as usize
-        }
+        s.render().unwrap();
+        s.pixels().as_ptr() as usize
     })
 }

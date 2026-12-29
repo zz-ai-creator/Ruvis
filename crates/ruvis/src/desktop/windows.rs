@@ -126,10 +126,10 @@ impl WindowSpec {
 mod events;
 pub use events::{CloseDecision, DesktopEvent, MonitorInfo, WindowState};
 struct Windows {
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "vulkan"))]
     startup: startup::Startup,
-    #[cfg(all(windows, feature = "gles"))]
-    spare: startup::Idle<ruvis_gles::DisplayLease>,
+    #[cfg(all(windows, feature = "vulkan"))]
+    spare: startup::Idle<ruvis_skia::DisplayLease>,
     events: events::Events,
     // Source, destination and the last destination-local physical point.
     transfer: Option<(usize, usize, [i32; 2], u64)>,
@@ -138,12 +138,12 @@ struct Windows {
 }
 impl Windows {
     /// A software controller can open its first GPU window long after launch.
-    /// Prefer a live display over a worker. ANGLE reserves the whole event thread,
+    /// Prefer a live display over a worker. Skia GPU reserves the whole event thread,
     /// so siblings that switch backend during preparation must also see pending.
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "vulkan"))]
     fn prepare_child(&mut self, scene: &Scene, proxy: &EventLoopProxy<Message>) {
         if !scene.software_start_allowed()
-            || !matches!(scene.startup_angle(), Some((_, _, true)))
+            || !matches!(scene.startup_skia_gpu(), Some((_, _, true)))
             || self.startup.pending()
         {
             return;
@@ -152,7 +152,7 @@ impl Windows {
             || self.clients.iter().flatten().any(|c| {
                 c.gpu.has_display()
                     || c.startup.lease.is_some()
-                    || c.scene.startup_angle().is_some()
+                    || c.scene.startup_skia_gpu().is_some()
             })
         {
             return;
@@ -309,7 +309,7 @@ impl Windows {
         }
         if let Some(mut c) = self.clients[i].take() {
             c.scene.cancel_drag();
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             if let Some(lease) = c.gpu.retain_display(&c.scene) {
                 self.spare.insert(lease);
             }
@@ -360,7 +360,7 @@ impl ApplicationHandler<Message> for Windows {
         }
     }
     fn suspended(&mut self, e: &ActiveEventLoop) {
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         {
             self.spare.0.clear();
         }
@@ -370,13 +370,13 @@ impl ApplicationHandler<Message> for Windows {
     }
     fn user_event(&mut self, e: &ActiveEventLoop, m: Message) {
         let (i, msg) = match m {
-            #[cfg(all(windows, feature = "gles"))]
-            Message::AngleReady(prepared) => {
+            #[cfg(all(windows, feature = "vulkan"))]
+            Message::SkiaGpuReady(prepared) => {
                 self.startup = Default::default();
                 let lease = prepared.map(|d| std::rc::Rc::new(d.attach()));
                 for c in self.clients.iter_mut().flatten() {
                     c.startup.ready(&c.scene, lease.clone());
-                    if c.scene.startup_angle().is_some()
+                    if c.scene.startup_skia_gpu().is_some()
                         && let Some(w) = &c.window
                     {
                         w.request_redraw();
@@ -406,20 +406,20 @@ impl ApplicationHandler<Message> for Windows {
             let mut spec = make();
             spec.owner = owned.then_some(i);
             spec.modal = modal;
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             self.prepare_child(&spec.scene, &proxy);
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             let startup = {
                 let mut startup = self.startup.clone();
                 if !startup.pending()
-                    && !spec.scene.angle_reset
-                    && let Some((adapter, _, _)) = spec.scene.startup_angle()
+                    && !spec.scene.skia_gpu_reset
+                    && let Some((adapter, _, _)) = spec.scene.startup_skia_gpu()
                 {
                     startup.lease = self
                         .clients
                         .iter()
                         .flatten()
-                        .filter(|c| !c.scene.angle_reset)
+                        .filter(|c| !c.scene.skia_gpu_reset)
                         .find_map(|c| c.gpu.share_display(adapter))
                         .map(std::rc::Rc::new);
                     startup.retained = startup.lease.as_ref().map(|_| adapter);
@@ -431,7 +431,7 @@ impl ApplicationHandler<Message> for Windows {
                 id,
                 spec,
                 proxy,
-                #[cfg(all(windows, feature = "gles"))]
+                #[cfg(all(windows, feature = "vulkan"))]
                 startup,
             )));
             self.resumed(e);
@@ -580,14 +580,14 @@ impl ApplicationHandler<Message> for Windows {
             self.forward_drag(i, position)
         }
         if let Some(c) = &mut self.clients[i] {
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             let key = if matches!(event, WindowEvent::RedrawRequested) {
                 self.spare.expire(Instant::now());
-                let key = c.scene.startup_angle().map(|v| v.0);
+                let key = c.scene.startup_skia_gpu().map(|v| v.0);
                 if c.gate.last.is_none() && c.startup.lease.is_none() {
                     c.startup.retained = key.filter(|id| self.spare.0.iter().any(|e| e.1 == *id));
                 }
-                if c.scene.angle_reset {
+                if c.scene.skia_gpu_reset {
                     if let Some(id) = key {
                         self.spare.remove(id);
                     }
@@ -614,7 +614,7 @@ impl ApplicationHandler<Message> for Windows {
                 return;
             }
             // A deferred or occluded redraw must not consume a live device.
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             if let Some(id) = key
                 && c.gpu.has_display()
             {
@@ -642,7 +642,7 @@ impl ApplicationHandler<Message> for Windows {
         }
     }
     fn memory_warning(&mut self, e: &ActiveEventLoop) {
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         {
             self.spare.0.clear();
         }
@@ -661,9 +661,9 @@ impl ApplicationHandler<Message> for Windows {
             exit_before_wait(e);
             return;
         }
-        #[cfg(not(all(windows, feature = "gles")))]
+        #[cfg(not(all(windows, feature = "vulkan")))]
         let mut deadline = None;
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         let mut deadline = self.spare.expire(Instant::now());
         for c in self.clients.iter_mut().flatten() {
             c.about_to_wait(e);
@@ -682,11 +682,11 @@ fn make_client(
     i: usize,
     mut s: WindowSpec,
     proxy: EventLoopProxy<Message>,
-    #[cfg(all(windows, feature = "gles"))] startup: startup::Startup,
+    #[cfg(all(windows, feature = "vulkan"))] startup: startup::Startup,
 ) -> Client {
     s.scene.warm_fonts();
     Host {
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         startup,
         fixed_scale: None,
         decorated: s.decorated,
@@ -708,7 +708,7 @@ fn make_client(
         title: s.title,
         scene: s.scene,
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         gpu: Default::default(),
@@ -746,12 +746,12 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
     {
         return Err("Expected windows in owner-first order".into());
     }
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "vulkan"))]
     let preparation = startup::Preparation::begin(specs.iter().map(|s| &s.scene));
     let events = EventLoop::<Message>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "vulkan"))]
     let startup = preparation
         .map(|p| p.attach(events.create_proxy()))
         .unwrap_or_default();
@@ -763,15 +763,15 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
                 i,
                 s,
                 events.create_proxy(),
-                #[cfg(all(windows, feature = "gles"))]
+                #[cfg(all(windows, feature = "vulkan"))]
                 startup.clone(),
             ))
         })
         .collect();
     let mut windows = Windows {
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         startup,
-        #[cfg(all(windows, feature = "gles"))]
+        #[cfg(all(windows, feature = "vulkan"))]
         spare: startup::Idle(Vec::new()),
         events: observer,
         transfer: None,

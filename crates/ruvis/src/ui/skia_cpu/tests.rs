@@ -1,0 +1,293 @@
+//! Exercise public and retained paths against the Skia backend.
+//! No software edge evaluator or synthetic glyph cache lives in these tests.
+use super::*;
+
+#[cfg(feature = "text-input")]
+#[test]
+fn field_batches_preserve_clip_color_phase_and_rectangle_order() {
+    let mut fonts = paint::Fonts::default();
+    let shape = fonts.shape("office AB", 16., 400);
+    let large = fonts.shape("W", 22., 700);
+    let row = &shape.lines[0];
+    let mut batches = FieldBatch::default();
+    let clip = [7, 0, 61, 28];
+    let black = text::Color::rgb(0, 0, 0);
+    let tint = text::Color::rgba(50, 10, 193, 134);
+    let emit = |push: &mut paint::FieldSink| {
+        push(None, [15, 4, 45, 22], tint);
+        for (i, g) in row.glyphs.iter().enumerate() {
+            push(
+                Some(g.physical((2.25, 18.))),
+                clip,
+                if i < 3 { black } else { tint },
+            );
+        }
+        push(None, [26, 4, 27, 22], black);
+        push(Some(row.glyphs[0].physical((38.75, 18.))), clip, black);
+        push(
+            Some(row.glyphs[0].physical((48.25, 18.))),
+            [52, 1, 67, 25],
+            black,
+        );
+        push(
+            Some(large.lines[0].glyphs[0].physical((44.5, 23.))),
+            [52, 1, 67, 25],
+            black,
+        );
+    };
+    emit(&mut |glyph, clip, color| batches.push(glyph, clip, color));
+    assert!(batches.ops.len() < row.glyphs.len() + 5);
+    let round = |w| sk::RRect::new_rect_xy(sk::Rect::from_wh(w, 28.), 4., 4.);
+    assert!(batches.inside(&fonts, round(80.)).unwrap());
+    assert!(!batches.inside(&fonts, round(40.)).unwrap());
+    for lcd in [false, true] {
+        let mut reference = vec![0xffffffff; 80 * 28];
+        let mut actual = reference.clone();
+        let bounds = Rect::new(0, 0, 80, 28).unwrap();
+        assert!(draw(&mut reference, 80, bounds, |canvas| {
+            emit(&mut |glyph, [l, t, r, b], color| {
+                let rect = sk::Rect::new(l as f32, t as f32, r as f32, b as f32);
+                let mut p = sk::Paint::default();
+                p.set_color(sk::Color::from_argb(
+                    color.a(),
+                    color.r(),
+                    color.g(),
+                    color.b(),
+                ));
+                if let Some(g) = glyph {
+                    let key = g.cache_key;
+                    let mut font = glyph_font(&fonts, key).unwrap();
+                    font.set_subpixel(true)
+                        .set_edging(edging(lcd && color.a() == 255));
+                    let point = sk::Point::new(g.x as f32 + key.phase as f32 * 0.25, g.y as f32);
+                    let mark = canvas.save();
+                    canvas.clip_rect(rect, None, false);
+                    canvas.draw_glyphs_at(&[key.glyph_id], &[point][..], (0., 0.), &font, &p);
+                    canvas.restore_to_count(mark);
+                } else {
+                    canvas.draw_rect(rect, &p);
+                }
+            })
+        }));
+        assert!(draw(&mut actual, 80, bounds, |canvas| {
+            batches.draw(&fonts, canvas, lcd).unwrap()
+        }));
+        assert_eq!(actual, reference, "lcd={lcd}");
+    }
+}
+
+#[test]
+fn image_and_canvas_share_straight_alpha_and_clipping() {
+    let bytes = [
+        255, 0, 0, 51, 255, 255, 255, 0, 0, 0, 255, 192, 255, 0, 0, 255,
+    ];
+    let mut ctx = Canvas2D::new(2, 2).unwrap();
+    ctx.put_image_data([0, 0], [2, 2], &bytes).unwrap();
+    let image = Image::from_rgba8(2, 2, &bytes).unwrap();
+    let pix = image.0.bitmap().unwrap();
+    assert_eq!(ctx.premultiplied_pixels(), pix.data());
+    assert_eq!(&pix.data()[..8], &[51, 0, 0, 51, 0, 0, 0, 0]);
+    assert_eq!(
+        ctx.get_image_data([-1, -1], [2, 2]).unwrap(),
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 51]
+    );
+    for x in [i32::MIN, i32::MAX] {
+        ctx.put_image_data([x, 0], [2, 2], &bytes).unwrap();
+        assert_eq!(ctx.get_image_data([x, 0], [2, 2]).unwrap(), [0; 16]);
+    }
+    assert_eq!(ctx.premultiplied_pixels(), pix.data());
+    ctx.put_image_data([-1, -1], [2, 2], &bytes).unwrap();
+    assert_eq!(&ctx.premultiplied_pixels()[..4], &[255, 0, 0, 255]);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn framebuffer_png_is_opaque_even_with_unused_high_byte() {
+    let bytes = encode_frame(&[0x00010203, 0xffc01004, 0x40ff8000], 3, 1).unwrap();
+    let image = Image::png(&bytes).unwrap();
+    let pix = image.0.bitmap().unwrap();
+    assert_eq!(
+        pix.data(),
+        &[1, 2, 3, 255, 192, 16, 4, 255, 255, 128, 0, 255]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn large_outline_glyphs_still_produce_coverage() {
+    let mut fonts = paint::Fonts::default();
+    for size in [13., 68., 136., 256.] {
+        let shape = fonts.styled(
+            "D",
+            size,
+            400,
+            &TextStyle {
+                families: std::vec!["Segoe UI".into()],
+                ..Default::default()
+            },
+            Some(512.),
+        );
+        let run = paint::aligned_runs(&shape, 1.).next().unwrap();
+        let key = run.glyphs[0].physical((0.25, run.line_y)).cache_key;
+        let (glyph, _) = atlas_glyph(&mut fonts, key, 0xffffffff, 512)
+            .unwrap()
+            .unwrap();
+        assert!(glyph.pixels().iter().any(|p| p.a() > 0 && p.a() < 255));
+        assert!(
+            glyph
+                .pixels()
+                .iter()
+                .all(|p| p.r() == p.a() && p.g() == p.a() && p.b() == p.a())
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+fn svg_sample(body: &str, logical: u32, size: u32) -> Pixmap {
+    let xml = std::format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {logical} {logical}">{body}</svg>"#
+    );
+    let scale = size as f32 / logical as f32;
+    let mut direct = Pixmap::new(size, size).unwrap();
+    let mut dom = sk::svg::Dom::from_str(&xml, sk::FontMgr::new()).unwrap();
+    dom.set_container_size((logical as f32, logical as f32));
+    assert!(on_pixmap(&mut direct, |canvas| {
+        canvas.scale((scale, scale));
+        dom.render(canvas);
+    }));
+    let mut cached = Pixmap::new(size, size).unwrap();
+    let image = Image::svg(xml.as_bytes()).unwrap();
+    primitives::images::draw_svg(&image, Transform::from_scale(scale, scale), &mut cached);
+    assert_eq!(cached.data(), direct.data(), "SVG {body} size {size}");
+    cached
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn winding_holes_and_group_transform_use_the_svg_dom() {
+    let hole = svg_sample(
+        r#"<path fill-rule="evenodd" d="M0 0H10V10H0ZM2 2H8V8H2Z"/>"#,
+        10,
+        6,
+    );
+    let filled = svg_sample(r#"<path d="M0 0H10V10H0ZM2 2H8V8H2Z"/>"#, 10, 6);
+    let ring = svg_sample(
+        r#"<g transform="translate(5 5)"><path fill-rule="evenodd" d="M5 0A5 5 0 1 1 -5 0a5 5 0 0 1 10 0 M3 0a3 3 0 1 1 -6 0a3 3 0 0 1 6 0"/></g>"#,
+        10,
+        6,
+    );
+    assert_eq!(hole.pixel(3, 3).unwrap().a(), 0);
+    assert_eq!(filled.pixel(3, 3).unwrap().a(), 255);
+    assert_eq!(ring.pixel(3, 3).unwrap().a(), 0);
+    assert!(ring.pixel(3, 0).unwrap().a() > 200);
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn fractional_edges_and_source_order_match_skia() {
+    for body in [
+        r#"<path d="M1 2H9L6 5L9 8H1Z"/>"#,
+        r#"<path d="M1 2V8H9L6 5L9 2Z"/>"#,
+        r#"<path d="M1 2H9L6 5L9 8H1"/>"#,
+        r#"<path d="M1 2H9L6 5L9 8H1Z" stroke="black"/>"#,
+        r#"<path d="M1 2H9L6 8Z"/>"#,
+        r#"<path d="M3 3H7V7H3Z"/>"#,
+    ] {
+        let p = svg_sample(body, 10, 6);
+        assert!(p.pixels().iter().any(|p| p.a() == 255));
+        assert!(p.pixels().iter().any(|p| p.a() > 0 && p.a() < 255));
+    }
+    let p = svg_sample(
+        r#"<path fill="red" d="M0 0H4V10H0Z"/><path fill="blue" d="M4 0H10V10H4Z"/>"#,
+        10,
+        6,
+    );
+    let edge = p.pixel(2, 2).unwrap();
+    assert!(edge.r() > 0 && edge.b() > edge.r());
+    let reversed = svg_sample(
+        r#"<path fill="blue" d="M4 0H10V10H4Z"/><path fill="red" d="M0 0H4V10H0Z"/>"#,
+        10,
+        6,
+    );
+    let behind = reversed.pixel(2, 2).unwrap();
+    assert!(behind.r() > edge.r() && behind.b() < edge.b());
+    svg_sample(r#"<path d="M6 2H14V10H6ZM2 12H18V18H2Z"/>"#, 20, 16);
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn arcs_and_mixed_contours_match_skia_at_multiple_densities() {
+    for side in [6, 20, 50] {
+        for body in [
+            r#"<path d="M10 5A5 5 0 1 1 0 5a5 5 0 0 1 10 0"/>"#,
+            r#"<path d="M10 5A5 5 0 1 0 0 5a5 5 0 0 0 10 0"/>"#,
+            r#"<path d="M4.5 6.5A3.5 3.5 0 1 1 10.45 9Z"/>"#,
+            r#"<path d="M6 5 A1 1 0 0 1 4 5 L5 3 Z"/>"#,
+            r#"<path stroke="red" d="M5 0a5 5 0 1 1 -5 5Z"/>"#,
+            r#"<g opacity=".5"><path d="M5 0a5 5 0 1 1 -5 5Z"/></g>"#,
+            r#"<path d="M5 0a5 5 0 1 1 -5 5Z"/><rect width="2" height="2"/>"#,
+        ] {
+            let picture = svg_sample(body, 10, side);
+            assert!(picture.pixels().iter().any(|p| p.a() > 0));
+        }
+    }
+    svg_sample(
+        r#"<path d="M2 4c0-1.1.9-2 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>"#,
+        12,
+        12,
+    );
+    svg_sample(r#"<path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/>"#, 20, 18);
+}
+
+#[test]
+fn owned_and_borrowed_surface_conversion_agree_across_chunks() {
+    let bytes = (0..(257 * 257))
+        .flat_map(|i| [i as u8, (i >> 8) as u8, 255, (i % 257) as u8])
+        .collect::<Vec<u8>>();
+    let mut owned = bytes.clone();
+    premultiply(&mut owned).unwrap();
+    let mut pix = Pixmap::new(257, 257).unwrap();
+    write_rgba(&mut pix, [0, 0], [257, 257], &bytes).unwrap();
+    assert_eq!(owned, pix.data());
+}
+
+#[test]
+fn bitmap_uses_original_storage_and_releases_owner() {
+    let source = Image::from_rgba8(2, 1, &[1, 2, 3, 255, 44, 55, 66, 255]).unwrap();
+    let weak = std::sync::Arc::downgrade(&source.0);
+    let address = source.0.bitmap().unwrap().data().as_ptr();
+    let image = shared_bitmap(&source).unwrap();
+    drop(source);
+    assert!(weak.upgrade().is_some());
+    {
+        let pix = image.peek_pixels().unwrap();
+        let bytes = pix.bytes().unwrap();
+        assert_eq!(bytes.as_ptr(), address);
+        assert_eq!(bytes, &[1, 2, 3, 255, 44, 55, 66, 255]);
+    }
+    drop(image);
+    assert!(weak.upgrade().is_none());
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn immutable_encoding_retains_the_original_canvas_frame() {
+    let mut ctx = Canvas2D::new(1, 1).unwrap();
+    ctx.put_image_data([0, 0], [1, 1], &[0, 0, 255, 120])
+        .unwrap();
+    let first = ctx.snapshot();
+    let held = shared_bitmap(&first).unwrap();
+    ctx.put_image_data([0, 0], [1, 1], &[255, 0, 0, 255])
+        .unwrap();
+    assert_eq!(
+        held.peek_pixels().unwrap().bytes().unwrap(),
+        &[0, 0, 120, 120]
+    );
+    let png = first.encode_bitmap(canvas::Encoding::Png).unwrap();
+    let image = Image::png(&png).unwrap();
+    assert_eq!(image.0.bitmap().unwrap().data(), &[0, 0, 120, 120]);
+    assert_eq!(
+        ctx.get_image_data([0, 0], [1, 1]).unwrap(),
+        [255, 0, 0, 255]
+    );
+}

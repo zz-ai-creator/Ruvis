@@ -492,11 +492,11 @@ fn hidden_resume_and_percent_resize() {
     assert_ne!(s.hit_test(9, 5), Some(h));
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires a hardware ANGLE adapter"]
-fn angle_motion_frames() {
-    let mut gpu = AngleRenderer::new(
+#[ignore = "Requires a hardware Skia GPU adapter"]
+fn skia_gpu_motion_frames() {
+    let mut gpu = SkiaGpuRenderer::new(
         std::env::var("RUVIS_TEST_LUID")
             .ok()
             .map(|v| v.parse().unwrap()),

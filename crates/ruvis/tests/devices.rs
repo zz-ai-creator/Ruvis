@@ -298,10 +298,10 @@ fn held_grid_drag_scrolls_both_axes_and_stops() {
     assert_eq!(s.deadline(), None);
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE and a matching hardware adapter"]
-fn selected_label_angle() {
+#[ignore = "requires Skia GPU and a matching hardware adapter"]
+fn selected_label_skia_gpu() {
     for scale in [1., 2.] {
         let mut s = Scene::new(400, 200, scale).unwrap();
         let h = node(
@@ -315,8 +315,8 @@ fn selected_label_angle() {
         s.render().unwrap();
         let cpu = s.pixels().to_vec();
         let id = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
-        s.set_angle_adapter(Some(id));
-        let frame = s.render_angle().unwrap();
+        s.set_skia_gpu_adapter(Some(id));
+        let frame = s.render_skia_gpu().unwrap();
         assert!(frame.gpu_fallback.is_none());
         let renderer = frame.gpu_renderer.unwrap();
         let diff = cpu

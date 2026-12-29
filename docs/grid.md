@@ -50,16 +50,16 @@ assert!(scene.grid_cell(viewport, [999_999, 99]).is_some());
 
 Up to one billion tracks per axis, 1 to 1,000,000 logical pixels each. A viewport accepts at most 16,384 visible row-column pairs before coalescing spans. Exceeding this returns `Error::Surface`. Fixed track lookup is constant time. Sparse size overrides and prefix queries take logarithmic time. Additional storage scales with overrides, merged regions and mounted cells. The text provider supplies one label per cell. Changing the grid dimensions or merge definitions requires remounting. Sorting, filtering and editing belong to the host.
 
-Each cell uses a solid background and a clipped label. Shared gaps reveal the viewport color, avoiding a stroke object per edge. Short labels (up to 256 UTF-8 bytes) retain their shaped buffer while bound at the same scale. GPU rendering also reuses the glyph atlas. No full-grid bitmap is allocated.
+Each cell uses a solid background and a clipped label. Shared gaps reveal the viewport color, avoiding a stroke object per edge. Short labels (up to 256 UTF-8 bytes) retain their shaped buffer while bound at the same scale. Skia manages glyph caching. No full-grid bitmap is allocated.
 
 ## Reproducible desktop measurement
 
 ```sh
 cargo run --locked --features desktop --example grid
-cargo build --locked --release --features gles --example grid
+cargo build --locked --release --features skia-gpu --example grid
 ```
 
-Deploy [ANGLE](platforms.md) beside the executable. Use `--snapshot=target/grid.png` for a scrolled selection or add `--angle --luid=<decimal>` for hardware readback. On Windows, pass current DXGI LUIDs and distinct renderer substrings to [the runner](../tools/grid_benchmark.py). Supply a new output directory.
+Check the [Skia Vulkan requirements](skia-gpu.md). Use `--snapshot=target/grid.png` for a scrolled selection or add `--skia-gpu --luid=<decimal>` for hardware readback. On Windows, pass current DXGI LUIDs and distinct renderer substrings to [the runner](../tools/grid_benchmark.py). Supply a new output directory.
 
 ```sh
 python tools/grid_benchmark.py target/release/examples/grid.exe target/grid-results --adapter <integrated-id> <integrated-name> --adapter <discrete-id> <discrete-name>

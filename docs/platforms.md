@@ -2,7 +2,16 @@
 
 [Documentation](README.md) · [简体中文](platforms.zh-CN.md)
 
-The default crate provides geometry without a window system. Enable `desktop` for a software window. The optional `gles` feature includes desktop support and loads ANGLE at runtime. A normal desktop application opts in with `Scene::prefer_angle(true)`. Check the actual renderer in the presented frame. The probe fails on fallback.
+The default crate provides geometry without a window system. Enable `desktop` for a software window. The optional `skia-gpu` feature includes desktop support. Request Skia Ganesh on Vulkan 1.1 with `scene.prefer_skia_gpu(true)`. Inspect `Stats::gpu_renderer` and `gpu_fallback` on the presented frame. See [Skia GPU deployment](skia-gpu.md).
+
+Desktop requirements in the table apply only when requesting Vulkan. CPU windows need no Vulkan driver.
+
+| Target | Runtime | Window requirements |
+| --- | --- | --- |
+| Windows | System `vulkan-1.dll` and a Vulkan driver | Win32 surface. Only Windows supports DXGI LUID selection. |
+| Linux | `libvulkan.so.1` and a driver manifest | Xlib, XCB or Wayland surface extension matching the active display |
+| macOS | `libvulkan.dylib` and a portability driver such as MoltenVK | Metal surface on an AppKit view on the main thread |
+| Browser | Skia CPU through Emscripten | Canvas 2D for pixel display |
 
 ## Windows MSVC runtime
 
@@ -17,47 +26,45 @@ dumpbin /dependents $exe
 & $exe --smoke
 ```
 
-Inspect each binary before rebuilding. The smoke test presents a window, repaints a switch and verifies resizing. A static executable can still load system DLLs. Check runtime-loaded libraries such as ANGLE independently, and test the complete package on a clean destination system.
+Inspect each binary before rebuilding. The smoke test presents a window, repaints a switch and verifies resizing. A static executable can still load system DLLs. Check the Vulkan loader and driver separately on a clean destination system.
 
 ## Native
 
-Run each command in a separate build directory when testing library isolation.
+Use separate build directories when checking feature isolation. Install a Vulkan 1.1 driver before the GPU probes. The loader check resolves entry points. Device creation and presentation run in the following two commands.
 
 ```sh
-cargo check -p ruvis --no-default-features
-cargo run -p ruvis --example platform_probe --features desktop
-cargo run -p ruvis --example platform_probe --features desktop -- --window
-cargo build -p ruvis --example platform_probe --features gles
-# Install the trusted EGL and GLES libraries beside the executable first.
-cargo run -p ruvis --example platform_probe --features gles
-cargo run -p ruvis --example platform_probe --features gles -- --window
+cargo check --locked -p ruvis --no-default-features
+cargo run --locked -p ruvis --example platform_probe --features desktop
+cargo run --locked -p ruvis --example platform_probe --features desktop -- --window
+cargo build --locked -p ruvis --example platform_probe --features skia-gpu
+python tools/platform/stage.py
+cargo run --locked -p ruvis --example platform_probe --features skia-gpu
+cargo run --locked -p ruvis --example platform_probe --features skia-gpu -- --window
 ```
 
-The same 160 × 96 scene renders three overlapping opaque rectangles. The first mode reads the retained canvas. The window mode requires a presentation callback, requests diagnostic readback for GLES and closes after checking every RGB pixel. Neither method captures the final desktop compositor.
+The [probe](../crates/ruvis/examples/platform_probe.rs) draws three overlapping opaque rectangles and checks all 15,360 RGB pixels. Offscreen mode reads the retained canvas. Window mode requires a presentation callback and enables diagnostic readback. Capture the client area separately to include the desktop compositor.
 
-| Target | Requested backend | Matching libraries | Scope |
-| --- | --- | --- | --- |
-| Windows | ANGLE D3D11 | libEGL.dll and libGLESv2.dll | HWND and offscreen |
-| Linux | ANGLE Vulkan | libEGL.so and libGLESv2.so | Experimental Xlib and offscreen. Wayland surfaces are unsupported. |
-| macOS | ANGLE Metal | libEGL.dylib and libGLESv2.dylib | Experimental layer-backed AppKit view and offscreen |
-
-Use one ANGLE build for the target CPU, with EGL platform extensions and GLES 3. Linux needs a Vulkan loader, an ICD and an X11-enabled build for windows. macOS needs Metal and a valid view layer on the main thread. Check indirect dependencies with ldd or otool, install any required runtime libraries, and sign nested libraries with the application on macOS. Retain upstream notices. DXGI adapter selection and D3D11 shared textures remain Windows-only. Native non-Windows text uses raster layers.
-
-The [workflow](../.github/workflows/platforms.yml) separates checking, linking and execution. Its staging tool looks for a matched pair in a test browser installation and prints hashes. Availability varies by distribution. This is a CI input, not a redistributable package or a source build of ANGLE. Missing libraries, unsupported surfaces, known software adapters and renderer mismatches fail the strict probe. The release gate requires API documentation and Release platforms on the same commit. Hosted Windows and Linux check and link GLES. Native software, hosted macOS GLES, Linux CPU Vulkan and both browser tests still run. Dispatch [Hardware rendering](../.github/workflows/hardware.yml) on a trusted ref for each dedicated self-hosted runner labelled ruvis-gpu and Windows, Linux or macOS. Use an interactive desktop with Python and Bash, plus the system Vulkan loader and vulkaninfo on x86-64 Linux. Keep both offscreen and window renderer logs. Release checks alone do not certify GPU hardware. Cross-checking Rust code alone does not verify linkage, signing or execution.
+Keep both GPU logs in execution order. Use `python tools/gpu_probe.py renderer.log` on their combined output to check matching renderers and both pixel checks. For an interactive grid run `cargo run --locked -p ruvis --features skia-gpu --example grid -- --skia-gpu`. On Windows run `cargo run --locked -p ruvis --features skia-gpu --example skia_gpu -- --verify` for the [interactive renderer check](../crates/ruvis/examples/skia_gpu.rs).
 
 ## Interpret the renderer log
 
-Linux CI stages the system Vulkan loader beside the executable under both `libvulkan.so.1` and `libvulkan.so`. Verify loader discovery before diagnosing the driver. The dedicated Lavapipe job builds a debug probe with `RUVIS_PROBE_LAVAPIPE=1` and verifies CPU Vulkan. Keep the normal probes strict. Microsoft Basic Render Driver, llvmpipe and SwiftShader cannot establish hardware acceleration. An Apple Paravirtual result covers the virtual Metal device only.
+The native window requires presentation on the selected graphics queue, swapchain support and a compatible RGBA8 or BGRA8 UNORM format. An offscreen pass alone leaves these requirements untested. Verify the driver manifest and loader discovery first. Distribute required notices and sign nested libraries on macOS.
+
+The [platform workflow](../.github/workflows/platforms.yml) builds and links the GPU probes on hosted Windows and Linux. It runs software desktop probes on all three systems, Vulkan through MoltenVK on macOS, a separate Linux CPU Vulkan diagnostic and two browser suites. The regular release gate requires both API documentation and Release platforms on the same commit.
+
+Only the CPU diagnostic sets `RUVIS_ALLOW_SOFTWARE_VULKAN=1`. Select the Lavapipe manifest with `VK_DRIVER_FILES` and verify its paired logs with `python tools/gpu_probe.py renderer.log --device lavapipe`. The override permits CPU devices alongside other available adapters. Keep software results and virtualized adapters separate from physical hardware.
+
+For hardware acceptance, dispatch [Hardware rendering](../.github/workflows/hardware.yml) on a trusted revision for a dedicated self-hosted runner labelled `ruvis-gpu` and Windows, Linux or macOS. Use an interactive desktop with Python, Bash and the platform Vulkan runtime. Linux also needs `vulkaninfo`. Keep both renderer logs, adapter and driver details. Historical ANGLE records cover the previous backend.
 
 ## Browser
 
 ```sh
-cargo build -p ruvis --example platform_probe --target wasm32-unknown-unknown
+cargo build --locked -p ruvis --example platform_probe --target wasm32-unknown-unknown
 python tools/platform/browser.py /path/to/chrome target/wasm32-unknown-unknown/debug/examples/platform_probe.wasm
 ```
 
-The runner embeds WebAssembly and the existing GLES fill shaders in a local page. Canvas 2D displays a reference raster computed by the WebAssembly fixture. WebGL2 draws commands exported from that same fixture and validates RGBA readback with the row order reversed. The browser owns the graphics implementation and may use software. Even a renderer string mentioning ANGLE does not qualify as a native ANGLE result.
+The dependency-free fixture checks three Canvas 2D fills and 15,360 opaque RGBA pixels. It covers geometry, fills and readback only.
 
-This probe covers geometry, opaque fills and readback. For retained scenes, editing, text, SVG, scrolling and context loss, run [Browser Settings](web-settings.md). Browser accessibility and system IME candidate placement need separate verification.
+For retained UI use [Browser Settings](web-settings.md) with `wasm32-unknown-emscripten`. The browser host displays Skia CPU pixels. Check text, input and scrolling separately from the geometry probe.
 
-[WebAssembly and browser input](web-settings.md) · [Windows GLES and ANGLE D3D11](gles.md) · [Unsupported and unverified capabilities](limitations.md)
+[WebAssembly and browser input](web-settings.md) · [Skia GPU deployment](skia-gpu.md) · [Unsupported and unverified capabilities](limitations.md)

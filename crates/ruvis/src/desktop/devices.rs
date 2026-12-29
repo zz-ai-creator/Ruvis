@@ -1,13 +1,17 @@
 use super::*;
 use crate::ui::{Cursor, Transfer};
-#[cfg(feature = "clipboard")]
+#[cfg(all(feature = "clipboard", windows))]
+mod win_clipboard;
+#[cfg(all(feature = "clipboard", not(windows)))]
 pub use system::SystemClipboard;
-#[cfg(feature = "clipboard")]
+#[cfg(all(feature = "clipboard", windows))]
+pub use win_clipboard::SystemClipboard;
+#[cfg(all(feature = "clipboard", not(windows)))]
 mod system {
     use super::*;
     use crate::ui::Clipboard;
     /// A persistent native clipboard. Keep alive for the lifetime of the window on Linux.
-    /// Windows supports length-prefixed private formats. Other platforms need a host adapter for these.
+    /// Private formats need a host adapter on this platform.
     pub struct SystemClipboard(arboard::Clipboard);
     impl SystemClipboard {
         /// Open the current desktop clipboard.
@@ -16,15 +20,6 @@ mod system {
                 .map(Self)
                 .map_err(|e| e.to_string())
         }
-    }
-    #[cfg(windows)]
-    fn custom_format(name: &str) -> Result<clipboard_win::formats::RawData, String> {
-        if name.trim().is_empty() || name.contains('\0') || name.encode_utf16().count() > 220 {
-            return Err("invalid private format".into());
-        }
-        clipboard_win::register_format(&std::format!("Ruvis.Transfer.1/{name}"))
-            .map(|n| clipboard_win::formats::RawData(n.get()))
-            .ok_or_else(|| "clipboard format unavailable".into())
     }
     impl Clipboard for SystemClipboard {
         fn write(&mut self, data: Transfer) -> Result<(), String> {
@@ -44,14 +39,6 @@ mod system {
                 Transfer::Files(..) => return Err("file clipboard support disabled".into()),
                 #[cfg(feature = "clipboard-files")]
                 Transfer::Files(paths) => self.0.set().file_list(&paths),
-                #[cfg(windows)]
-                Transfer::Custom(name, b) => {
-                    let mut bytes = (b.len() as u64).to_le_bytes().to_vec();
-                    bytes.extend_from_slice(&b);
-                    return clipboard_win::set_clipboard(custom_format(&name)?, bytes)
-                        .map_err(|e| e.to_string());
-                }
-                #[cfg(not(windows))]
                 Transfer::Custom(..) => return Err("unsupported native clipboard format".into()),
             }
             .map_err(|e| e.to_string())
@@ -69,19 +56,6 @@ mod system {
                 "application/x-file-list" => return Err("file clipboard support disabled".into()),
                 #[cfg(feature = "clipboard-files")]
                 "application/x-file-list" => self.0.get().file_list().map(Transfer::Files),
-                #[cfg(windows)]
-                _ => {
-                    let raw: Vec<u8> = clipboard_win::get_clipboard(custom_format(f)?)
-                        .map_err(|e| e.to_string())?;
-                    let Some((header, body)) = raw.split_at_checked(8) else {
-                        return Err("missing clipboard header".into());
-                    };
-                    let len = usize::try_from(u64::from_le_bytes(header.try_into().unwrap()))
-                        .map_err(|e| e.to_string())?;
-                    let bytes = body.get(..len).ok_or("truncated clipboard data")?;
-                    return Ok(Transfer::Custom(f.into(), bytes.into()));
-                }
-                #[cfg(not(windows))]
                 _ => return Err("unsupported native clipboard format".into()),
             }
             .map_err(|e| e.to_string())

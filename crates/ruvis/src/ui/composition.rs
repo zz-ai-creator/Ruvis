@@ -1,6 +1,25 @@
 use super::*;
+use crate::ui::graphics::{Point, Transform};
 use std::time::Duration;
-use tiny_skia::{Point, Transform};
+
+fn inside_rounded([l, t, r, b]: [f32; 4], radii: [f32; 4], x: f32, y: f32) -> bool {
+    // A consumed padding box is empty. Skia otherwise sorts inverted edges.
+    if l >= r || t >= b {
+        return false;
+    }
+    paint::rounded_box([l, t, r, b], radii).contains_point((x, y))
+}
+
+#[test]
+fn rounded_hits_handle_consumed_boxes_and_asymmetric_corners() {
+    let radii = [0., 10000., 10000., 0.];
+    let hit = |x, y| inside_rounded([0., 0., 24., 32.], radii, x, y);
+    assert!(hit(0.5, 0.5));
+    assert!(!hit(12.5, 0.5));
+    assert!(hit(23.5, 16.));
+    assert!(!inside_rounded([10., 0., 5., 20.], [0.; 4], 7., 10.));
+}
+
 /// A panel gradient. Endpoints are fractions of the local border box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinearGradient {
@@ -165,9 +184,9 @@ impl Scene {
         h: Handle,
         value: Option<GradientFill>,
     ) -> Result<(), Error> {
-        if self.nodes[&h.1].gradient != value {
+        if self.nodes[&h.1].gradient.as_deref() != value.as_ref() {
             self.invalidate_paint(h);
-            self.nodes.get_mut(&h.1).unwrap().gradient = value;
+            replace_optional(&mut self.nodes.get_mut(&h.1).unwrap().gradient, value);
         }
         Ok(())
     }
@@ -277,12 +296,7 @@ impl Scene {
         ];
         let outer = paint::normalize_corners([l, t, r, b], corners.map(|v| v * self.scale));
         let radii = std::array::from_fn(|i| (outer[i] - inset[i]).max(0.));
-        Some(paint::GroupMask {
-            inverse: n.inverse,
-            edges,
-            radii,
-            radial: None,
-        })
+        Some(paint::GroupMask { edges, radii })
     }
     pub(super) fn contains_pixel(&self, h: Handle, x: i32, y: i32) -> bool {
         if let Some(n) = self.nodes.get(&h.1)
@@ -336,36 +350,37 @@ impl Scene {
             if k != h.1
                 && n.clip_children
                 && let Some(mask) = self.child_mask(ancestor)
-                && paint::distance_edges(mask.edges, mask.radii, p.x + n.shift_phase(), p.y) > 0.
+                && !inside_rounded(mask.edges, mask.radii, p.x + n.shift_phase(), p.y)
             {
                 return false;
             }
+            let edges = n.local.unwrap().edges().map(|v| v as f32);
             if n.clip_radius > 0.
-                && paint::distance(n.local.unwrap(), [n.clip_radius * self.scale; 4], p.x, p.y) > 0.
+                && !inside_rounded(edges, [n.clip_radius * self.scale; 4], p.x, p.y)
             {
                 return false;
             }
-            let [l, t, r, b] = n.local.unwrap().edges().map(|v| v as f32);
+            let [l, t, r, b] = edges;
             if k == h.1
                 && n.continuous_panel()
                 && let Visual::Panel(_, radius) = n.visual
-                && paint::distance_edges(
+                && !inside_rounded(
                     n.panel_edges(self.scale),
                     [radius * self.scale; 4],
                     p.x,
                     p.y,
-                ) > 0.
+                )
             {
                 return false;
             }
             if k == h.1
                 && n.decoration.radii != [0.; 4]
-                && paint::distance_edges(
+                && !inside_rounded(
                     n.paint_edges(),
                     n.decoration.radii.map(|v| v * self.scale),
                     p.x + n.shift_phase(),
                     p.y,
-                ) > 0.
+                )
             {
                 return false;
             }

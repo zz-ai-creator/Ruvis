@@ -61,7 +61,7 @@ cargo run --locked -p ruvis --features desktop --example drawing -- --export=tar
 cargo test --locked -p ruvis --features ui --test drawing
 ```
 
-Drag a disc to move it or drag empty space to pan. Use + and - to zoom, 0 to reset. On Windows the ignored `drawing_angle` test requires ANGLE next to the executable and an explicit decimal `RUVIS_TEST_LUID`. It checks full RGB for composited tiles and interior points for direct transformed geometry at three display scales.
+Drag a disc to move it or drag empty space to pan. Use + and - to zoom, 0 to reset. On Windows the ignored `drawing_skia_gpu` test requires `skia-gpu` and an explicit decimal `RUVIS_TEST_LUID`. It checks full RGB for composited tiles and interior points for direct transformed geometry at three display scales.
 
 ## Retained paint operations
 
@@ -85,6 +85,6 @@ paint.state.fill = Brush::Gradient(ramp);
 drawing.set_paint(10, paint).unwrap();
 ```
 
-Use `PaintSource::Image` for a cropped image, `Brush::Pattern` for tiling, `Paint::pixels` for a clipped RGBA replacement and `PaintSource::Clear` to erase. Register fonts before inserting text. `PaintSource::Text(value, anchor, stroke)` selects fill when stroke is false. Selection uses the unhinted outline. Text must yield a nonempty indexable outline. Cached masks use CPU glyph rasterization and GPU sampling. Vector runs evaluate coverage in the fragment shader.
+Use `PaintSource::Image` for a cropped image, `Brush::Pattern` for tiling, `Paint::pixels` for a clipped RGBA replacement and `PaintSource::Clear` to erase. Register fonts before inserting text. `PaintSource::Text(value, anchor, stroke)` selects fill when stroke is false. Selection uses the unhinted outline. Text must yield a nonempty indexable outline. Skia draws glyphs and outlines on the selected surface.
 
-`sync_paths` compiles compatible operations in tile order using the same bounded paint program as Canvas2D. Nonlocal destination modes such as copy invalidate the entire viewport. Isolated groups and batches exceeding the recorder or shader limits may require software tiles. Inspect `PathFrame::bitmap_tiles`, `image_ops`, `glyph_runs` and renderer submission statistics together. See the [browser regression](canvas.md#drawing-and-canvas2d-regression).
+`sync_paths` compiles compatible operations in tile order using the same bounded paint program as Canvas2D. Nonlocal destination modes such as copy invalidate the entire viewport. Isolated groups and batches exceeding the recording limits may require software tiles. Inspect `PathFrame::bitmap_tiles`, `image_ops`, `glyph_runs` and renderer submission statistics together. See the [browser regression](canvas.md#drawing-and-canvas2d-regression).

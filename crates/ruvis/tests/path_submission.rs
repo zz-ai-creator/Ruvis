@@ -129,11 +129,11 @@ fn mixed_tiles_and_backend_changes_preserve_output() {
         assert_ne!(pixels, s.pixels());
     }
 }
-#[cfg(all(feature = "gles", windows))]
+#[cfg(all(feature = "skia-gpu", windows))]
 #[test]
-#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+#[ignore = "requires Skia GPU and RUVIS_TEST_LUID"]
 fn path_backend() {
-    let mut renderer = AngleRenderer::new(Some(
+    let mut renderer = SkiaGpuRenderer::new(Some(
         std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap(),
     ))
     .unwrap();
@@ -182,7 +182,9 @@ fn path_backend() {
 
         // A clipped group still needs a separate opacity pass.
         g.clips.push((
-            PathBuilder::from_rect(resvg::tiny_skia::Rect::from_xywh(4., 4., 12., 12.).unwrap()),
+            PathBuilder::from_rect(
+                ruvis::ui::resources::PathRect::from_xywh(4., 4., 12., 12.).unwrap(),
+            ),
             FillRule::Winding,
         ));
         d.set(0, g).unwrap();
@@ -195,11 +197,11 @@ fn path_backend() {
     }
 }
 
-#[cfg(all(feature = "gles", windows))]
+#[cfg(all(feature = "skia-gpu", windows))]
 #[test]
-#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+#[ignore = "requires Skia GPU and RUVIS_TEST_LUID"]
 fn canvas_direct_and_bitmap() {
-    let mut renderer = AngleRenderer::new(Some(
+    let mut renderer = SkiaGpuRenderer::new(Some(
         std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap(),
     ))
     .unwrap();
@@ -407,12 +409,12 @@ fn appended_program_keeps_the_unchanged_backing() {
         assert!(s.pixels() == reference.pixels());
     }
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+#[ignore = "requires Skia GPU and RUVIS_TEST_LUID"]
 fn partial_upload_mixed_and_recovery() {
     let luid = Some(std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap());
-    let mut driver = AngleRenderer::new(luid).unwrap();
+    let mut driver = SkiaGpuRenderer::new(luid).unwrap();
     let (mut s, h) = scene(1.);
     let mut c = Canvas2D::new(256, 128).unwrap();
     c.sync(&mut s, h).unwrap();
@@ -441,7 +443,9 @@ fn partial_upload_mixed_and_recovery() {
         let mut path = Graphic::new(square());
         path.opacity = 0.5;
         path.clips.push((
-            PathBuilder::from_rect(resvg::tiny_skia::Rect::from_xywh(4., 4., 12., 12.).unwrap()),
+            PathBuilder::from_rect(
+                ruvis::ui::resources::PathRect::from_xywh(4., 4., 12., 12.).unwrap(),
+            ),
             FillRule::Winding,
         ));
         path.transform = Matrix::from_translate(18. + i as f32, 18.);
@@ -495,7 +499,7 @@ fn aperture_and_zoom_preserve_isolated_raster_origins() {
             if i == 3 {
                 g.clips.push((
                     PathBuilder::from_rect(
-                        resvg::tiny_skia::Rect::from_xywh(4., 4., 12., 12.).unwrap(),
+                        ruvis::ui::resources::PathRect::from_xywh(4., 4., 12., 12.).unwrap(),
                     ),
                     FillRule::Winding,
                 ));
@@ -515,11 +519,11 @@ fn aperture_and_zoom_preserve_isolated_raster_origins() {
     }
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+#[ignore = "requires Skia GPU and RUVIS_TEST_LUID"]
 fn bounded_atlas_reuses_packed_geometry_and_tiles_large_layers() {
-    let mut gpu = AngleRenderer::new(Some(
+    let mut gpu = SkiaGpuRenderer::new(Some(
         std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap(),
     ))
     .unwrap();
@@ -592,12 +596,12 @@ fn canvas_bitmap_damage_includes_separate_edits_and_erasure() {
     assert!(s.pixels() == fresh.pixels());
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+#[ignore = "requires Skia GPU and RUVIS_TEST_LUID"]
 fn fractional_isolations_match_composited_tile() {
     let luid = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
-    let mut driver = AngleRenderer::new(Some(luid)).unwrap();
+    let mut driver = SkiaGpuRenderer::new(Some(luid)).unwrap();
     for zoom in [1.125, 1.25] {
         let (mut s, h) = scene(1.);
         let mut d = Drawing::new();

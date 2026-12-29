@@ -5,6 +5,7 @@ use ruvis::{
 };
 fn main() {
     let mut s = Scene::new(320, 160, 1.).unwrap();
+    s.set_direct_present(false);
     let button = s
         .append(
             s.root(),

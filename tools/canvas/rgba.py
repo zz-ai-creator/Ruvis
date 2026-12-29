@@ -1,4 +1,4 @@
-"""Five-way straight RGBA8 comparison, including transparent pixels."""
+"""Three-way straight RGBA8 comparison, including transparent pixels."""
 import base64
 import json
 import zlib
@@ -6,7 +6,7 @@ from functools import reduce
 
 from PIL import Image, ImageChops
 
-MODES = ("software", "gpu", "drawingSoftware", "drawingGpu")
+MODES = ("software", "drawingSoftware")
 
 
 def image(encoded, size):
@@ -54,9 +54,9 @@ def compare(browser, site, port, random_only=False):
         assert data["scale"] == page.evaluate("devicePixelRatio") == scale
         page.close()
         size = (data["W"], data["H"])
-        renderer = data["gpu"]["renderer"]
-        assert renderer == report.setdefault("renderer", renderer) == data["drawingGpu"]["renderer"]
-        assert "swiftshader" not in renderer.lower()
+        renderer = data["software"]["renderer"]
+        assert renderer == report.setdefault("renderer", renderer) == data["drawingSoftware"]["renderer"]
+        assert renderer == "Skia CPU"
         if random_group:
             assert data["web"].keys() == batches[prefix][suite].keys()
             assert size == tuple(int(x*scale) for x in SIZE)
@@ -78,8 +78,7 @@ def compare(browser, site, port, random_only=False):
                 row[mode] = dict(sample, **result)
                 actual.save(out / f"{key}-{mode}.png")
                 mask.save(out / f"{key}-{mode}-diff.png")
-            for a, b in (("software", "drawingSoftware"), ("gpu", "drawingGpu")):
-                row[b]["vsCanvas"] = diff(frames[a], frames[b])[0]["different"]
+            row["drawingSoftware"]["vsCanvas"] = diff(frames["software"], frames["drawingSoftware"])[0]["different"]
         summary = dict(size=size, scale=scale, cases=len(rows))
         for mode in MODES:
             summary[mode] = dict(
@@ -94,13 +93,8 @@ def compare(browser, site, port, random_only=False):
         (out / "report.json").write_text(json.dumps(report, indent=2))
         if random_group:
             assert len(rows) == 75
-            assert all(r["gpu"]["paths"] and r["drawingGpu"]["paths"]
-                       and not r["drawingGpu"]["bitmapTiles"] for r in rows)
         elif group != "base":
-            assert all(r["drawingGpu"]["tiles"] > 1 for r in rows)
             assert Image.open(out / f"{group}-transparent-chrome.png").getextrema() == ((0, 0),)*4
-        else:
-            assert all(r["drawingGpu"]["paths"] and not r["drawingGpu"]["bitmapTiles"] for r in rows)
     assert len(report["frames"]) == (600 if random_only else 861)
     report["totals"] = {}
     for mode in MODES:
@@ -110,7 +104,6 @@ def compare(browser, site, port, random_only=False):
             different=sum(row["different"] for row in rows),
             peak=[max(row["peak"][i] for row in rows) for i in range(4)],
             alpha=sum(row["alpha"] for row in rows),
-            gpuFrames=sum(bool(row["paths"]) for row in rows),
             vsCanvas=sum(row.get("vsCanvas", 0) for row in rows),
         )
     (out / "report.json").write_text(json.dumps(report, indent=2))

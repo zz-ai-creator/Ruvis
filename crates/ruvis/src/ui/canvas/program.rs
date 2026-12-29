@@ -27,7 +27,7 @@ impl Canvas2D {
             && r.ops.is_empty()
             && !primitives::effects::axis_rect(path)
                 .is_some_and(|b| b.iter().any(|v| v.fract() != 0.))
-            && s.clip.is_none()
+            && s.clip_paths.is_empty()
             && s.filters.is_empty()
             && s.shadow.is_none()
             && s.alpha == 1.
@@ -53,7 +53,6 @@ impl Canvas2D {
         let state = State {
             composite: BlendMode::DestinationOut,
             fill: Brush::Solid([0, 0, 0, 255]),
-            clip: self.state.clip.clone(),
             clip_paths: self.state.clip_paths.clone(),
             ..Default::default()
         };
@@ -71,26 +70,27 @@ impl Canvas2D {
         state.transform = m;
         self.push_op(path, FillRule::Winding, state, Some(image.clone()), None)
     }
-    pub(super) fn draw_strike(&mut self, path: &Path, strike: coverage::StrikeRun, color: [u8; 4]) {
-        let mut state = self.state.clone();
-        state.fill = Brush::Solid(color);
-        if self
+    pub(super) fn record_glyphs(&mut self, bounds: &Path, run: &skia_cpu::CanvasGlyphs) -> bool {
+        if !self
             .recording
             .as_ref()
             .is_some_and(|r| r.advanced && !r.raster)
-            && self.push_op(path, FillRule::Winding, state, None, None)
         {
-            self.recording
-                .as_mut()
-                .unwrap()
-                .ops
-                .last_mut()
-                .unwrap()
-                .strike = Some(Arc::new(strike));
-        } else {
-            self.materialize();
-            strike.paint(&mut self.pixels);
+            return false;
         }
+        // Ink, stroke and placement are captured in the run. Use its conservative
+        // box for damage only, never as the source shape for local readback.
+        if !self.push_op(bounds, FillRule::Winding, State::default(), None, None) {
+            return false;
+        }
+        self.recording
+            .as_mut()
+            .unwrap()
+            .ops
+            .last_mut()
+            .unwrap()
+            .glyphs = Some(run.clone());
+        true
     }
     fn push_op(
         &mut self,
@@ -113,7 +113,6 @@ impl Canvas2D {
                 unreachable!()
             };
             r.ops.push(Op {
-                strike: None,
                 boundary: None,
                 shape: v,
                 state: State {
@@ -121,16 +120,17 @@ impl Canvas2D {
                     ..Default::default()
                 },
                 image: None,
+                glyphs: None,
             });
         }
         self.resources.invalidate();
         r.compiled.take();
         r.ops.push(Op {
-            strike: None,
             boundary,
             shape,
             state,
             image,
+            glyphs: None,
         });
         true
     }

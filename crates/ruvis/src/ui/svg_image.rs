@@ -1,0 +1,314 @@
+//! Resolve the document viewport once and retain Skia commands, never a mutable DOM.
+use super::{Error, HashMap, SvgViewport};
+use skia_safe::{
+    self as sk,
+    svg::{Dom, Length, LengthUnit},
+};
+use std::vec::Vec;
+
+pub(super) struct VectorImage {
+    pub size: [f32; 2],
+    pub viewport: Option<SvgViewport>,
+    pub picture: sk::Picture,
+}
+
+struct Embedded {
+    #[cfg(feature = "png")]
+    pixels: std::cell::Cell<usize>,
+    #[cfg(feature = "png")]
+    encoded: std::cell::Cell<usize>,
+}
+
+impl sk::resources::ResourceProvider for Embedded {
+    fn load(&self, _: &str, _: &str) -> Option<sk::Data> {
+        None
+    }
+    #[cfg(feature = "png")]
+    fn load_image_asset(
+        &self,
+        path: &str,
+        name: &str,
+        _: &str,
+    ) -> Option<sk::resources::ImageAsset> {
+        if !path.is_empty() {
+            return None;
+        }
+        let payload = name.strip_prefix("data:image/png;base64,")?;
+        if payload.is_empty() || payload.contains(',') {
+            return None;
+        }
+        // Restrict Skia's base64 helper to this one in-memory resource type.
+        // Bound work before decoding and verify the actual codec before
+        // handing the bytes to Skia's generic image asset factory.
+        self.encoded
+            .set(self.encoded.get().checked_sub(payload.len())?);
+        let local = sk::resources::LocalResourceProvider::new(sk::FontMgr::empty());
+        let data = sk::resources::ResourceProvider::load(&local, path, name)?;
+        let codec =
+            sk::Codec::from_data_with_decoders(data.clone(), &[sk::codec::png_decoder::decoder()])?;
+        let size = codec.dimensions();
+        let area = usize::try_from(size.width)
+            .ok()?
+            .checked_mul(usize::try_from(size.height).ok()?)?;
+        self.pixels.set(self.pixels.get().checked_sub(area)?);
+        sk::resources::ImageAsset::from_data(data, None)
+    }
+    fn load_typeface(&self, _: &str, _: &str) -> Option<sk::Typeface> {
+        None
+    }
+    fn font_mgr(&self) -> sk::FontMgr {
+        sk::FontMgr::new()
+    }
+}
+
+const MAX_NODES: u32 = 1_000_000;
+
+// The DOM normalizes missing dimensions to 100%. The distinction matters
+// when only one side is specified. Check the expanded tree before recording
+// so repeated local references cannot evade the document budgets.
+fn dimensions(text: &str) -> Result<[bool; 2], Error> {
+    let xml = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: MAX_NODES + 1,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| Error::Image)?;
+    let root = xml.root_element();
+    let tag = root.tag_name();
+    if tag.name() != "svg" || !matches!(tag.namespace(), None | Some("http://www.w3.org/2000/svg"))
+    {
+        return Err(Error::Image);
+    }
+    let mut ids = HashMap::new();
+    for node in xml.descendants() {
+        if let Some(id) = node.attribute("id")
+            && ids.insert(id, node).is_some()
+        {
+            // Budget validation and Skia must resolve the same target.
+            return Err(Error::Image);
+        }
+    }
+    let mut stack = Vec::new();
+    stack.push((root, 0, false));
+    let mut left = MAX_NODES;
+    while let Some((node, depth, siblings)) = stack.pop() {
+        if depth > 1024 || left == 0 {
+            return Err(Error::Image);
+        }
+        left -= 1;
+        if siblings && let Some(next) = node.next_sibling_element() {
+            stack.push((next, depth, true));
+        }
+        if let Some(child) = node.first_element_child() {
+            stack.push((child, depth + 1, true));
+        }
+        if node.has_tag_name("use") {
+            // SVG 1.1 and SVG 2 spellings can coexist. Bound both targets,
+            // independent of the native parser's attribute precedence.
+            let href = node.attribute("href");
+            let legacy = node.attribute(("http://www.w3.org/1999/xlink", "href"));
+            for iri in href.into_iter().chain(legacy.filter(|l| Some(*l) != href)) {
+                if let Some(target) = iri.trim().strip_prefix('#').and_then(|id| ids.get(id)) {
+                    stack.push((*target, depth + 1, false));
+                }
+            }
+        }
+    }
+    Ok([root.has_attribute("width"), root.has_attribute("height")])
+}
+
+// Intrinsic CSS pixels use 96 dpi. Skia's intrinsic_size() evaluates
+// percentage lengths against an empty viewport, so resolve them explicitly.
+fn length(length: &Length, reference: f32, em: f32) -> f32 {
+    let n = length.value;
+    match length.unit {
+        LengthUnit::Number | LengthUnit::PX => n,
+        LengthUnit::Percentage => reference * (n / 100.),
+        LengthUnit::EMS => n * em,
+        LengthUnit::EXS => n * em / 2.,
+        LengthUnit::IN => n * 96.,
+        LengthUnit::CM => n * 96. / 2.54,
+        LengthUnit::MM => n * 96. / 25.4,
+        LengthUnit::PT => n * 96. / 72.,
+        LengthUnit::PC => n * 96. / 6.,
+        LengthUnit::Unknown => f32::NAN,
+    }
+}
+
+fn positive([w, h]: [f32; 2]) -> bool {
+    w.is_finite() && w > 0. && h.is_finite() && h > 0.
+}
+
+// Intrinsic content uses the geometry bounds, excluding stroke and filters.
+// Keep the full path until after transforms so rotated curves stay tight.
+fn content_size(root: &sk::svg::Svg, [w, h]: [f32; 2], em: f32) -> Option<[f32; 2]> {
+    use sk::svg::{Display, TypedNode as Node};
+    let mut nodes = Vec::new();
+    let mut extent = [0_f32; 2];
+    fn enqueue(
+        group: &sk::svg::Container,
+        transform: sk::Matrix,
+        em: f32,
+        nodes: &mut Vec<(sk::svg::Node, sk::Matrix, f32)>,
+    ) {
+        nodes.extend(
+            group
+                .children()
+                .iter()
+                .cloned()
+                .map(|node| (node, transform, em)),
+        );
+    }
+    enqueue(root, *root.transform(), em, &mut nodes);
+    while let Some((node, parent, em)) = nodes.pop() {
+        if node.display() == Some(&Display::None) {
+            continue;
+        }
+        let em = node
+            .font_size()
+            .and_then(|f| f.size())
+            .map_or(em, |v| length(v, em, em));
+        let x = |v: &Length| length(v, w, em);
+        let y = |v: &Length| length(v, h, em);
+        let (path, matrix) = match node.typed() {
+            Node::G(g) => {
+                enqueue(
+                    &g,
+                    sk::Matrix::concat(&parent, g.transform()),
+                    em,
+                    &mut nodes,
+                );
+                continue;
+            }
+            Node::Rect(r) => {
+                let rect = sk::Rect::from_xywh(x(r.x()), y(r.y()), x(r.width()), y(r.height()));
+                if !positive([rect.width(), rect.height()]) {
+                    continue;
+                }
+                let rx = r.rx().map(x);
+                let ry = r.ry().map(y);
+                let corners = sk::RRect::new_rect_xy(
+                    rect,
+                    rx.or(ry).unwrap_or_default().clamp(0., rect.width() * 0.5),
+                    ry.or(rx).unwrap_or_default().clamp(0., rect.height() * 0.5),
+                );
+                (sk::Path::rrect(corners, None), *r.transform())
+            }
+            Node::Circle(c) => {
+                let radius = length(c.r(), w.hypot(h) * core::f32::consts::FRAC_1_SQRT_2, em);
+                (
+                    sk::Path::circle((x(c.cx()), y(c.cy())), radius, None),
+                    *c.transform(),
+                )
+            }
+            Node::Ellipse(e) => {
+                let (cx, cy) = (x(e.cx()), y(e.cy()));
+                let rx = e.rx().or_else(|| e.ry()).map_or(0., x);
+                let ry = e.ry().or_else(|| e.rx()).map_or(0., y);
+                if !positive([rx, ry]) {
+                    continue;
+                }
+                let oval = sk::Rect::new(cx - rx, cy - ry, cx + rx, cy + ry);
+                (sk::Path::oval(oval, None), *e.transform())
+            }
+            Node::Line(l) => (
+                sk::Path::line((x(l.x1()), y(l.y1())), (x(l.x2()), y(l.y2()))),
+                *l.transform(),
+            ),
+            Node::Path(p) => (p.path().clone(), *p.transform()),
+            Node::Polygon(p) | Node::Polyline(p) => (
+                sk::Path::polygon(p.points(), false, None, None),
+                *p.transform(),
+            ),
+            // Skia resolves local references and nested viewport contexts.
+            Node::Use(_) | Node::Svg(_) | Node::Image(_) => return None,
+            _ => continue,
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let transform = sk::Matrix::concat(&parent, &matrix);
+        let bounds = path.try_make_transform(&transform)?.compute_tight_bounds();
+        extent[0] = extent[0].max(bounds.right);
+        extent[1] = extent[1].max(bounds.bottom);
+    }
+    Some(extent)
+}
+
+fn record(dom: &mut Dom, [w, h]: [f32; 2], measure: bool) -> Result<sk::Picture, Error> {
+    dom.set_container_size((w, h));
+    let mut recorder = sk::PictureRecorder::new();
+    // A command recording does not allocate a bitmap. Keep overflow available
+    // for object-fit and for measuring content beyond the initial viewport.
+    let limit = 32_000_000.;
+    let bounds = sk::Rect::new(-limit, -limit, limit, limit);
+    dom.render(recorder.begin_recording(bounds, measure));
+    recorder
+        .finish_recording_as_picture(None)
+        .ok_or(Error::Image)
+}
+
+pub(super) fn decode(data: &[u8]) -> Result<VectorImage, Error> {
+    // Bound parser input separately from the expanded reference graph.
+    if data.len() > 256 << 20 {
+        return Err(Error::Image);
+    }
+    let text = std::str::from_utf8(data).map_err(|_| Error::Image)?;
+    let specified = dimensions(text)?;
+    let provider = Embedded {
+        #[cfg(feature = "png")]
+        pixels: std::cell::Cell::new(32_000_000),
+        #[cfg(feature = "png")]
+        encoded: std::cell::Cell::new(192 << 20),
+    };
+    let mut dom = Dom::from_str(text, provider).map_err(|_| Error::Image)?;
+    let root = dom.root();
+    let viewport = SvgViewport::parse(&root);
+    let view = root
+        .view_box()
+        .map(|r| [r.width(), r.height()])
+        .filter(|&v| positive(v));
+    let [vw, vh] = view.unwrap_or([100., 100.]);
+    let em = root
+        .font_size()
+        .and_then(|f| f.size())
+        .map_or(12., |value| length(value, 12., 12.));
+    let width = root.width();
+    let height = root.height();
+    let mut size = [length(width, vw, em), length(height, vh, em)];
+    if view.is_some() {
+        match specified {
+            [true, false] => size[1] = vh * size[0] / vw,
+            [false, true] => size[0] = vw * size[1] / vh,
+            _ => {}
+        }
+    }
+    if !positive(size) {
+        return Err(Error::Image);
+    }
+    let relative = [width, height]
+        .iter()
+        .any(|v| v.unit == LengthUnit::Percentage);
+    if view.is_none() && relative {
+        // Without a viewBox, relative dimensions first use the 100px
+        // default viewport. Keep the origin so leading space is retained.
+        let content = if let Some(size) = content_size(&root, size, em) {
+            size
+        } else {
+            let bounds = record(&mut dom, [100., 100.], true)?.cull_rect();
+            [bounds.right, bounds.bottom]
+        };
+        if positive(content) {
+            size = content;
+        }
+    }
+    let picture = record(&mut dom, size, false)?;
+    Ok(VectorImage {
+        size,
+        viewport,
+        picture,
+    })
+}

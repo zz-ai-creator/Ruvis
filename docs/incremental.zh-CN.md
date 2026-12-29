@@ -25,7 +25,7 @@ S 个区段按索引定位为 O(log S)。基础索引平均常数时间查键时
 
 ## 复测
 
-运行 cargo test --locked --release -p ruvis --features gles --test patches --test scale -- --include-ignored --nocapture。update_costs 在万行和十万行上每种操作交替执行 100 对，计时覆盖提交至 160×100 软件绘制结束，排除应用模型修改及像素对照。反转时两路都提交完整快照。scale 测量 256 次定位及绘制。另运行 tools/verify.py L3、tools/application_performance.py --runtime --rounds 3 --targets、tools/grid_benchmark.py 和带原基线的 tools/gpu_start.py --startup-targets。Settings 用于检测应用回退，增量接口吞吐单独测量。
+运行 cargo test --locked --release -p ruvis --features ui --test patches --test scale -- --include-ignored --nocapture。update_costs 在万行和十万行上每种操作交替执行 100 对，计时覆盖提交至 160×100 软件绘制结束，排除应用模型修改及像素对照。反转时两路都提交完整快照。scale 测量 256 次定位及绘制。按[平台验证](platforms.zh-CN.md)和[网格基准](grid.zh-CN.md)单独测量桌面。Settings 用于检测应用回退，增量接口吞吐单独测量。
 
 ## 联合验收
 
@@ -38,6 +38,8 @@ RV-Explorer 固定 Ruvue a03e74e，Ruvis 38cc03b 到 70ec16e。仅投影 24 行�
 固定 Ruvue e16fc63 单独替换引擎，另 720 对帧一致。十万项首屏 814.44→859.64 ms，工作集 296.73→296.72 MiB，点击 0.555→0.573 ms。万项首屏 92.34→83.05 ms，不同规模变化方向相反。
 
 ## Windows x64 实测
+
+> **历史测量。** 下列数据仅适用于原构建。当前验证请查看[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)和[浏览器 Skia CPU](web-settings.zh-CN.md)。
 
 Settings 同配置三轮，表内为帧耗时 P50 / P95，单位 ms。桌面含呈现，Web 使用浏览器计时。首轮并发编译期间两版均未通过 Intel 渐进首屏门禁。结束编译后交换顺序复测，两版均通过原门禁。Intel / NVIDIA 渐进首帧分别为 93.462→81.722 和 78.644→78.011 ms，GPU 就绪分别为 122.899→279.855 和 532.606→587.077 ms。软件和 WebGL2 的 P95 均上升。
 

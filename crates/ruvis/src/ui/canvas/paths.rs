@@ -1,5 +1,6 @@
 use super::*;
-use core::f32::consts::{FRAC_PI_2, TAU};
+use core::f32::consts::TAU;
+use skia_safe as native;
 fn rect_path([x, y, w, h]: Box4) -> Option<Path> {
     Some(PathBuilder::from_rect(sk::Rect::from_xywh(
         x.min(x + w),
@@ -79,7 +80,35 @@ impl Canvas2D {
     pub fn arc(&mut self, center: P, r: f32, start: f32, end: f32, ccw: bool) -> Result<(), Error> {
         self.ellipse(center, [r, r], 0., start, end, ccw)
     }
-    /// Append a rotated ellipse arc, using at most a quarter turn per cubic.
+    // Skia generates rational conics. Convert in backing coordinates before
+    // the contour enters any public path, stroke, or edge-budget iterator.
+    fn append_curve(
+        &mut self,
+        path: native::Path,
+        transform: Matrix,
+        closed: bool,
+    ) -> Result<(), Error> {
+        let device = path
+            .try_make_transform(&skia_cpu::matrix(transform))
+            .ok_or(Error::Invalid)?;
+        let first = device.points().first().ok_or(Error::Invalid)?;
+        let last = device.points().last().ok_or(Error::Invalid)?;
+        let curve = skia_cpu::quadratic_path(&device, None).ok_or(Error::Invalid)?;
+        if closed || self.current.is_none() {
+            self.path.push_path(&curve);
+            self.start = Some([first.x, first.y]);
+        } else {
+            self.path.extend_path(&curve);
+        }
+        self.current = if closed {
+            self.start
+        } else {
+            Some([last.x, last.y])
+        };
+        self.circle = None;
+        Ok(())
+    }
+    /// Append a rotated ellipse arc in the current user space.
     pub fn ellipse(
         &mut self,
         [cx, cy]: P,
@@ -106,23 +135,34 @@ impl Canvas2D {
                 (sign * delta).rem_euclid(TAU)
             };
         let (s, c) = rotation.sin_cos();
-        let pt = |a: f32, k: f32| {
-            let (v, u) = a.sin_cos();
-            let x = rx * (u - k * v);
-            let y = ry * (v + k * u);
-            [cx + c * x - s * y, cy + s * x + c * y]
-        };
-        let empty = self.current.is_none();
-        let [x, y] = pt(start, 0.);
-        self.line_to(x, y);
-        let n = (d.abs() / FRAC_PI_2).ceil().max(1.) as usize;
-        let step = d / n as f32;
-        let k = 4. / 3. * (step / 4.).tan();
-        for i in 0..n {
-            let a = start + i as f32 * step;
-            let b = a + step;
-            self.bezier_curve_to(pt(a, k), pt(b, -k), pt(b, 0.))
+        let (v, u) = start.sin_cos();
+        let local = Matrix::from_row(c * rx, s * rx, -s * ry, c * ry, cx, cy)
+            .pre_concat(Matrix::from_row(u, v, -v, u, 0., 0.));
+        if d == 0. || (rx == 0. && ry == 0.) {
+            let [x, y] = map(local, [1., 0.]);
+            self.line_to(x, y);
+            return Ok(());
         }
+        let empty = self.current.is_none();
+        // Keep the initial angle in the transform. A single Skia arc
+        // reduces a 360 degree sweep to zero and add_oval closes the path.
+        let unit = native::Rect::new(-1., -1., 1., 1.);
+        let mut arc = native::PathBuilder::new();
+        if d.abs() > core::f32::consts::PI {
+            let half = sign * 180.;
+            arc.arc_to(unit, 0., half, true)
+                .arc_to(unit, half, d.to_degrees() - half, false);
+        } else {
+            arc.arc_to(unit, 0., d.to_degrees(), true);
+        }
+        // A sub-resolution sweep can reduce to one move. Keep the line
+        // from the preceding subpath even when Skia emits no curve.
+        if arc.count_points() == 1 {
+            let [x, y] = map(local, [1., 0.]);
+            self.line_to(x, y);
+            return Ok(());
+        }
+        self.append_curve(arc.detach(), self.state.transform.pre_concat(local), false)?;
         if empty && rx == ry && d.abs() == TAU {
             self.circle = primitives::Boundary::circle(self.state.transform, [cx, cy], rx);
         }
@@ -130,7 +170,7 @@ impl Canvas2D {
     }
     /// Tangent arc joining two segments.
     pub fn arc_to(&mut self, [x, y]: P, end: P, r: f32) -> Result<(), Error> {
-        if !r.is_finite() || r < 0. {
+        if r < 0. || ![x, y, end[0], end[1], r].into_iter().all(f32::is_finite) {
             return Err(Error::Invalid);
         }
         let Some(p) = self
@@ -141,28 +181,14 @@ impl Canvas2D {
             self.move_to(x, y);
             return Ok(());
         };
-        let unit = |p: P| {
-            let (a, b) = (p[0] - x, p[1] - y);
-            let n = a.hypot(b);
-            [a / n, b / n]
-        };
-        let [a, b] = unit(p);
-        let [c, d] = unit(end);
-        let cross = a * d - b * c;
-        if !cross.is_finite() || cross == 0. || r == 0. {
+        if r == 0. || p == [x, y] || end == [x, y] {
             self.line_to(x, y);
             return Ok(());
         }
-        let length = r * (1. + a * c + b * d) / cross.abs();
-        let sign = cross.signum();
-        let center = [x + a * length - b * r * sign, y + b * length + a * r * sign];
-        self.arc(
-            center,
-            r,
-            (-a * sign).atan2(b * sign),
-            (c * sign).atan2(-d * sign),
-            cross > 0.,
-        )
+        let mut arc = native::PathBuilder::new();
+        arc.move_to((p[0], p[1]))
+            .arc_to_tangent((x, y), (end[0], end[1]), r);
+        self.append_curve(arc.detach(), self.state.transform, false)
     }
     /// Rounded rectangle with circular radii clockwise from top left.
     pub fn round_rect(
@@ -170,7 +196,9 @@ impl Canvas2D {
         [mut x, mut y, mut w, mut h]: Box4,
         mut r: [f32; 4],
     ) -> Result<(), Error> {
-        if r.iter().any(|v| !v.is_finite() || *v < 0.) {
+        if r.iter().any(|v| !v.is_finite() || *v < 0.)
+            || ![x, y, x + w, y + h, w, h].into_iter().all(f32::is_finite)
+        {
             return Err(Error::Invalid);
         }
         if w < 0. {
@@ -185,28 +213,17 @@ impl Canvas2D {
             r.swap(0, 3);
             r.swap(1, 2)
         }
-        let [a, b, c, d] = r;
-        let f = 1_f32
-            .min(w / (a + b))
-            .min(w / (c + d))
-            .min(h / (a + d))
-            .min(h / (b + c));
-        let [a, b, c, d] = r.map(|v| v * f);
-        self.move_to(x + a, y);
-        for (i, (p, r)) in [
-            ([x + w - b, y + b], b),
-            ([x + w - c, y + h - c], c),
-            ([x + d, y + h - d], d),
-            ([x + a, y + a], a),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let end = i as f32 * FRAC_PI_2;
-            self.arc(p, r, end - FRAC_PI_2, end, false)?
+        if w == 0. || h == 0. {
+            self.rect([x, y, w, h]);
+            return Ok(());
         }
-        self.close_path();
-        Ok(())
+        let rounded = native::RRect::new_rect_radii(
+            native::Rect::from_xywh(x, y, w, h),
+            &r.map(|v| native::Vector::new(v, v)),
+        );
+        let mut path = native::PathBuilder::new();
+        path.add_rrect(rounded, native::PathDirection::CW, Some(0));
+        self.append_curve(path.detach(), self.state.transform, true)
     }
     fn outline(&self, path: Path) -> Option<Path> {
         let m = self.state.transform;
@@ -228,7 +245,7 @@ impl Canvas2D {
             return;
         };
         let boundary = if !stroke
-            && self.state.clip.is_none()
+            && self.state.clip_paths.is_empty()
             && self.state.filters.is_empty()
             && self.state.shadow.is_none()
             && self.state.alpha == 1.
@@ -247,127 +264,32 @@ impl Canvas2D {
         } else {
             &self.state.fill
         };
-        #[cfg(all(windows, feature = "skia-renderer"))]
-        if self.skia_renderer && self.recording.is_none() {
-            if let Brush::Solid(color) = *brush
-                && self.state.clip.is_none()
-                && self.state.composite == BlendMode::SourceOver
-                && self.state.filters.is_empty()
-                && self.state.shadow.is_none()
-                && self.state.alpha == 1.
-                && skia_cpu::solid_path(&mut self.pixels, &p, rule, color)
-            {
-                self.resources.invalidate();
-                self.resources.update(|s| s.skia_paths += 1);
-                return;
-            }
-            self.resources.update(|s| s.legacy_paths += 1);
-        }
-        if let Brush::Solid(color) = *brush
-            && self.state.composite == BlendMode::SourceOver
-            && self.state.clip.is_none()
-            && self.state.filters.is_empty()
-            && self.state.shadow.is_none()
-            && self.state.alpha.is_finite()
-            && let Some(bounds) = primitives::effects::axis_rect(&p)
-            && (self.state.alpha != 1. || color[3] != 255 || bounds.iter().any(|x| x.fract() != 0.))
-        {
-            if self.state.alpha == 1. && self.record_path(&p, rule, color, None) {
-                return;
-            }
-            self.materialize();
-            primitives::analytic::solid_rect(&mut self.pixels, bounds, color, self.state.alpha);
-            return;
-        }
-        if let Brush::Solid([r, g, b, a]) = *brush
-            && self.state.composite == BlendMode::SourceOver
-            && self.state.filters.is_empty()
-            && self.state.shadow.is_none()
+        if let Brush::Solid(rgb) = *brush
+            && self.state.clip_paths.is_empty()
             && self.state.alpha == 1.
+            && self.state.composite == BlendMode::SourceOver
+            && self.state.shadow.is_none()
+            && self.state.filters.is_empty()
+            && self.record_path(&p, rule, rgb, boundary)
         {
-            let raster = primitives::analytic::Raster::select(&p, boundary);
-            if self.state.clip.is_none() && self.record_path(&p, rule, [r, g, b, a], raster) {
-                return;
-            }
-            self.materialize();
-            if self.state.clip.is_none()
-                && raster
-                    .is_some_and(|raster| raster.draw(&mut self.pixels, &p, rule, [r, g, b, a]))
-            {
-                return;
-            }
-            let mut paint = sk::Paint::default();
-            paint.set_color_rgba8(r, g, b, a);
-            self.pixels.fill_path(
-                &p,
-                &paint,
-                rule,
-                Matrix::identity(),
-                self.state.clip.as_deref(),
-            );
             return;
         }
-        let pad = self.padding();
-        if let Brush::Gradient(g) = brush
-            && pad == 0
-            && g.dither
-            && g.stops.iter().all(|s| s.1[3] == 255)
-            && let Some(bounds) = primitives::effects::axis_rect(&p)
-            && bounds.iter().any(|x| x.fract() != 0.)
-            && let Some(mut layer) = self.resources.empty_layer(self.size())
-        {
-            if g.paint_rect(&mut layer, bounds, self.state.transform)
-                .is_some()
-            {
-                self.composite(layer, None)
-            }
-            return;
-        }
-        if let Brush::Solid(color) = *brush
-            && let Some(bounds) = primitives::effects::axis_rect(&p)
-            && bounds.iter().any(|x| x.fract() != 0.)
-        {
-            if self.state.composite == BlendMode::Multiply
-                && self.state.clip.is_none()
-                && self.state.filters.is_empty()
-                && self.state.shadow.is_none()
-                && self.state.alpha.is_finite()
-            {
-                self.materialize();
-                primitives::analytic::blend_rect(
-                    &mut self.pixels,
-                    bounds,
-                    color,
-                    self.state.alpha,
-                    self.state.composite,
-                );
-                return;
-            }
-            if let Some(mut layer) = self.resources.empty_layer(self.size().map(|d| d + 2 * pad)) {
-                primitives::analytic::solid_rect(
-                    &mut layer,
-                    bounds.map(|x| x + pad as f32),
-                    color,
-                    1.,
-                );
-                self.composite(layer, (color[3] == 255).then_some(bounds));
-            }
-            return;
-        }
-        let mask = self.resources.coverage(self.size(), Some(&p), rule, pad);
-        let m = Matrix::from_translate(pad as f32, pad as f32).pre_concat(self.state.transform);
-        let layer = self
-            .resources
-            .layer(&mask)
-            .and_then(|buf| brush.layer(buf, &mask, m, self.state.smoothing, pad));
-        self.resources.recycle_mask(mask);
-        if let Some(layer) = layer {
-            let rect = if matches!(brush, Brush::Solid([_, _, _, 255])) {
-                primitives::effects::axis_rect(&p)
-            } else {
-                None
-            };
-            self.composite(layer, rect)
+        self.materialize();
+        let brush = if stroke {
+            &self.state.stroke
+        } else {
+            &self.state.fill
+        };
+        if skia_cpu::canvas_path(
+            &mut self.pixels,
+            &self.state,
+            &p,
+            rule,
+            (brush, self.state.transform),
+            false,
+            boundary,
+        ) {
+            self.resources.update(|s| s.skia_paths += 1);
         }
     }
     /// Paint the current path.
@@ -420,7 +342,7 @@ impl Canvas2D {
         };
         let bounds = p.bounds();
         if self.state.transform.is_identity()
-            && self.state.clip.is_none()
+            && self.state.clip_paths.is_empty()
             && bounds.left() <= 0.
             && bounds.top() <= 0.
             && bounds.right() >= self.size()[0] as f32
@@ -433,29 +355,18 @@ impl Canvas2D {
             return;
         }
         self.materialize();
-        self.pixels.fill_path(
+        skia_cpu::canvas_path(
+            &mut self.pixels,
+            &self.state,
             &p,
-            &sk::Paint {
-                blend_mode: BlendMode::Clear,
-                ..Default::default()
-            },
             FillRule::Winding,
-            Matrix::identity(),
-            self.state.clip.as_deref(),
-        )
+            (&Brush::Solid([0; 4]), Matrix::identity()),
+            true,
+            None,
+        );
     }
     fn intersect(&mut self, p: Option<Path>, rule: FillRule) {
-        let p = p.map(|path| primitives::analytic::snap_clip(&path).unwrap_or(path));
-        if self.recording.as_ref().is_some_and(|r| r.advanced) && self.state.clip_paths.len() < 9 {
-            self.state.clip_paths.push((p.clone(), rule))
-        }
-        let mut mask = self.resources.coverage(self.size(), p.as_ref(), rule, 0);
-        if let Some(old) = &self.state.clip {
-            for (a, b) in mask.data_mut().iter_mut().zip(old.data()) {
-                *a = ((*a as u16 * *b as u16 + 127) / 255) as u8
-            }
-        }
-        self.state.clip = Some(Arc::new(mask))
+        self.state.clip_paths.push((p, rule));
     }
     /// Intersect the active clip with the current path.
     pub fn clip(&mut self, rule: FillRule) {
@@ -468,15 +379,12 @@ impl Canvas2D {
     /// Test a backing point against the current path using the vector hit tester.
     pub fn is_point_in_path(&self, p: P, rule: FillRule) -> bool {
         self.current_path()
-            .is_some_and(|path| contains(path, rule, p))
+            .is_some_and(|path| vector::path_contains(&path, rule, p))
     }
     /// Test the actual dashed stroke in backing coordinates.
     pub fn is_point_in_stroke(&self, p: P) -> bool {
         self.current_path()
             .and_then(|p| self.outline(p))
-            .is_some_and(|path| contains(path, FillRule::Winding, p))
+            .is_some_and(|path| vector::path_contains(&path, FillRule::Winding, p))
     }
-}
-fn contains(path: Path, rule: FillRule, p: P) -> bool {
-    Vector::path(path, Some((Ink::Rgb(0), rule)), None).is_ok_and(|v| v.contains(p))
 }

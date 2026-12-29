@@ -29,7 +29,13 @@ Verify the fix with a generic test, then repeat the original six-library integra
 1. Use `control` to attach semantics. Apply layout and visual changes together through `Scene::apply`. The host owns the model and interprets activation.
 2. Resolve layout during `render`. Text and images contribute intrinsic profiling. Scrolling and transforms affect the visible result.
 3. Read `layout_bounds` for fractional logical [x, y, width, height]. Use `bounds` for a physical rectangle with exclusive right and bottom edges. A missing rectangle is distinct from an invalid handle.
-4. Inspect `Stats::regions` for repaint rectangles. `pixels()` borrows the software buffer. Copy it before the next mutation if you need to compare frames.
+4. Inspect `Stats::regions` for repaint rectangles. `pixels()` borrows the owned buffer after an offscreen render or requested capture. Direct desktop frames leave it empty. Copy it before the next mutation if you need to compare frames.
+
+## Native GPU frames
+
+`skia-gpu` reuses scene layout and paint commands. `ruvis-skia` manages the Vulkan 1.1 instance, graphics queue, Ganesh context and window swapchain. Ganesh draws into a top-left premultiplied RGBA8 surface. Presentation draws that whole surface on the GPU into the acquired RGBA or BGRA window image and synchronizes with a semaphore owned by that image. Size or present-mode changes recreate the swapchain. Scene damage and incremental presentation are separate concerns. Vulkan currently reports `gpu_partial = false`.
+
+`Scene::pixels()` reflects the most recent CPU-visible image. Request readback explicitly to compare GPU output, then verify the window client area separately. The [browser host](web-settings.md) displays Skia CPU pixels on Canvas 2D. See [Skia GPU](skia-gpu.md).
 
 ## Example at fractional scale
 

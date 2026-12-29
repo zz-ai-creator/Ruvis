@@ -2,15 +2,15 @@ use crate::Rect;
 mod composition;
 mod polygon;
 pub use composition::*;
-use tiny_skia::Transform;
+mod graphics;
+use crate::ui::graphics::Transform;
 mod stacking;
 mod style;
 pub use style::*;
 mod regions;
 mod reuse;
+use crate::ui::graphics::Pixmap;
 use regions::Regions;
-#[cfg(feature = "svg")]
-use resvg::usvg;
 use std::{
     collections::HashMap,
     prelude::rust_2021::*,
@@ -20,12 +20,12 @@ use std::{
     },
 };
 use taffy::{AvailableSpace, NodeId, Size, TaffyTree};
-use tiny_skia::Pixmap;
+mod icu;
+pub use icu::{TextDataError, prepare_text_data, text_data_profile};
 mod contract;
-mod coverage;
 mod forms;
 #[cfg(feature = "svg")]
-mod svg_fill;
+mod svg_image;
 pub use forms::NativeIndicator;
 #[cfg(feature = "inspector")]
 mod inspector;
@@ -50,7 +50,7 @@ pub mod authoring;
 pub mod canvas;
 /// Indexed vector scenes, cameras and transparent region rendering.
 pub mod drawing;
-#[cfg(feature = "media")]
+#[cfg(feature = "animation")]
 pub mod media;
 pub use canvas::Canvas2D;
 mod primitives;
@@ -62,15 +62,11 @@ mod vector;
 pub use drawing::{BlendMode, Camera, Drawing, DrawingFrame, Effect, Graphic, Matrix};
 pub use vector::Vector;
 pub(crate) mod surface;
-#[cfg(all(feature = "texture-d3d11", windows))]
-mod texture_surface;
 #[cfg(feature = "text-input")]
 pub use resize::ResizeMode;
 pub use surface::{
     Surface, SurfaceBitmap, SurfaceDiagnostics, SurfaceLayout, SurfaceMapping, SurfaceTarget,
 };
-#[cfg(all(feature = "texture-d3d11", windows))]
-pub use texture_surface::*;
 mod preview;
 pub use preview::*;
 mod callbacks;
@@ -125,36 +121,20 @@ mod backend;
 mod flow;
 mod inline;
 pub use inline::*;
-#[cfg(any(
-    all(feature = "webgl2", target_arch = "wasm32"),
-    all(
-        feature = "gles",
-        any(windows, target_os = "macos", target_os = "linux")
-    )
+#[cfg(all(
+    feature = "vulkan",
+    any(windows, target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod gpu;
-#[cfg(any(
-    all(feature = "webgl2", target_arch = "wasm32"),
-    all(
-        feature = "gles",
-        any(windows, target_os = "macos", target_os = "linux")
-    )
-))]
-pub use gpu::GpuBudget;
-#[cfg(all(target_arch = "wasm32", feature = "webgl2"))]
-pub use gpu::WebGlRenderer;
 #[cfg(all(
-    feature = "gles",
+    feature = "vulkan",
     any(windows, target_os = "linux", target_os = "macos")
 ))]
-pub use gpu::{AngleRenderer, Readback};
-#[cfg(all(windows, feature = "gles"))]
-pub use ruvis_gles::{DisplayLease, PreparedDisplay};
-#[cfg(windows)]
-mod lcd;
+pub use gpu::{GpuBudget, Readback, SkiaGpuRenderer};
+#[cfg(all(windows, feature = "vulkan"))]
+pub use ruvis_skia::{DisplayLease, PreparedDisplay};
 mod paint;
 mod runs;
-#[cfg(feature = "skia-cpu")]
 mod skia_cpu;
 mod text;
 pub use input::{
@@ -191,7 +171,7 @@ impl PartialEq for Image {
 enum Source {
     Bitmap(Pixmap),
     #[cfg(feature = "svg")]
-    Vector(Box<usvg::Tree>, Option<SvgViewport>, Option<Box<str>>),
+    Vector(svg_image::VectorImage),
 }
 impl Source {
     fn bitmap(&self) -> Option<&Pixmap> {
@@ -217,9 +197,7 @@ impl Image {
         if u64::from(width) * u64::from(height) > 32_000_000 {
             return Err(Error::Surface);
         }
-        Pixmap::decode_png(data)
-            .map(|p| Self(Arc::new(Source::Bitmap(p))))
-            .map_err(|_| Error::Image)
+        Self::decode_skia(data, skia_safe::codec::png_decoder::decoder())
     }
     /// This build lacks the required image format.
     #[cfg(not(feature = "png"))]
@@ -229,23 +207,8 @@ impl Image {
     /// Parse an SVG with external resource resolution disabled.
     #[cfg(feature = "svg")]
     pub fn svg(data: &[u8]) -> Result<Self, Error> {
-        let mut opts = usvg::Options::default();
-        opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        let xml = usvg::roxmltree::Document::parse_with_options(
-            std::str::from_utf8(data).map_err(|_| Error::Image)?,
-            usvg::roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|_| Error::Image)?;
-        let tree = usvg::Tree::from_xmltree(&xml, &opts).map_err(|_| Error::Image)?;
-        let viewport = SvgViewport::parse(xml.root_element());
-        Ok(Self(Arc::new(Source::Vector(
-            Box::new(tree),
-            viewport,
-            svg_fill::retain(&xml),
-        ))))
+        let image = svg_image::decode(data)?;
+        Ok(Self(Arc::new(Source::Vector(image))))
     }
     /// This build lacks the required image format.
     #[cfg(not(feature = "svg"))]
@@ -303,6 +266,8 @@ pub enum Error {
     Stale,
     /// Invalid size, scale, visual or root operation.
     Invalid,
+    /// Missing or invalid data required by the text backend.
+    TextData(TextDataError),
     /// Unsupported or corrupt image.
     Image,
     /// The requested physical surface is too large.
@@ -322,28 +287,25 @@ pub struct Draw {
 #[cfg_attr(feature = "inspector-live", derive(Clone))]
 #[derive(Default, Debug)]
 pub struct Stats {
-    /// Frame entered the compatibility rasterizer (unsupported composition).
-    #[cfg(feature = "skia-renderer")]
+    /// Always false. Unsupported submissions return an error without switching renderers.
     pub skia_fallback: bool,
     /// Number of static commands not repainted due to reusable background.
-    #[cfg(feature = "skia-renderer")]
     pub retained_draws: usize,
+    /// Display-list entries reused without rebuilding their paint keys.
+    pub retained_keys: usize,
     /// Number of backdrop filters actually executed.
-    #[cfg(feature = "skia-renderer")]
     pub skia_blurs: usize,
     /// Panels and labels rasterized by the optional Skia CPU paths.
-    #[cfg(feature = "skia-cpu")]
     pub skia_draws: [usize; 2],
     /// Box shadows rasterized with Skia.
-    #[cfg(feature = "skia-cpu")]
     pub skia_shadows: usize,
     /// Queue to draw entry, excluding frame work.
     pub queue_time: Option<std::time::Duration>,
-    /// Host time inside EGL swap or partial post, included in swap_time.
-    pub egl_time: std::time::Duration,
+    /// Host time submitting the window image to Vulkan, included in swap_time.
+    pub vk_present_time: std::time::Duration,
     /// Latest available previous device sample in nanoseconds, when enabled.
     pub device_ns: Option<u32>,
-    /// Time waiting for font discovery or cloning its result, within frame work.
+    /// Frame time acquiring the warmed Skia font manager and creating the local collection.
     pub font_wait: std::time::Duration,
     /// Desktop time inside the successful present or swap call.
     pub swap_time: std::time::Duration,
@@ -351,7 +313,7 @@ pub struct Stats {
     pub copy_time: std::time::Duration,
     /// Software presentation call, including any host wait, included in swap_time.
     pub post_time: std::time::Duration,
-    /// Software presentation while a Windows ANGLE device is being prepared.
+    /// Software presentation while a Windows Skia GPU device is being prepared.
     pub provisional: bool,
     /// Time spent opening desktop GPU contexts in this submitted frame, including retries.
     pub gpu_open_time: std::time::Duration,
@@ -401,53 +363,54 @@ pub struct Stats {
     pub text_layout_time: std::time::Duration,
     /// Software label and editor content work, nested in paint time.
     pub text_paint_time: std::time::Duration,
-    /// Active hardware renderer string for a successful GLES presentation.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    /// Active hardware renderer string for a successful Skia GPU presentation.
+    #[cfg(feature = "vulkan")]
     pub gpu_renderer: Option<String>,
     /// Instanced draw calls issued by the GPU backend.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_batches: usize,
     /// Allocated RGBA8 glyph and image atlas payload.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_atlas_bytes: usize,
     /// Atlas entries replaced without resetting storage.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_atlas_replacements: usize,
     /// Existing atlas textures reset or grown during this frame.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_atlas_resets: usize,
     /// Previously packed geometry reused after atlas eviction.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_geometry_hits: usize,
 
-    /// Whether the window uses a preserved EGL color buffer and partial posts.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    /// Whether the window uses incremental presentation.
+    #[cfg(feature = "vulkan")]
     pub gpu_partial: bool,
     /// Number of atlas uploads in this frame.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_uploads: usize,
-    /// Number of direct path instances, including repeated damage passes.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    /// Vector display records played on GPU, including repeated damage passes.
+    #[cfg(feature = "vulkan")]
     pub gpu_paths: usize,
     /// Bytes uploaded into the atlas, including geometry and sprites.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_upload_bytes: usize,
     /// Subset of atlas upload bytes used by packed Canvas2D programs.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_canvas_upload_bytes: usize,
     /// Bytes uploaded for CPU-rasterized scene layers.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_layer_bytes: usize,
     /// Atlas uploads covering a subregion of an existing entry.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_partial_uploads: usize,
     /// Layer upload bytes avoided by reusing mirrored pixels.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_saved_bytes: usize,
     /// Offscreen isolation groups visited during presentation.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_isolations: usize,
-    /// Native scene effect passes submitted without CPU pixel replay.
+    /// Logical GPU effect steps submitted without CPU pixel replay. Ganesh
+    /// may fuse or split filters, masks and layer resolves in its driver.
     pub gpu_effect_passes: usize,
     /// Intermediate texture hits on this frame.
     pub gpu_effect_hits: usize,
@@ -458,19 +421,19 @@ pub struct Stats {
     /// Client pixels resolved on the CPU for fallback effect tiles.
     pub gpu_effect_fallback_pixels: usize,
     /// Storage bytes for the atlas, CPU mirrors and cached program data.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_resident_bytes: usize,
     /// Diagnostic framebuffer transfer bytes, independent of atlas uploads.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_readback_bytes: usize,
     /// Reason for software fallback, if requested hardware presentation failed.
-    #[cfg(any(feature = "gles", feature = "webgl2"))]
+    #[cfg(feature = "vulkan")]
     pub gpu_fallback: Option<String>,
     /// Peak bytes of simultaneous opacity snapshots.
     pub composition_bytes: usize,
-    /// Reused opaque gradient layers across damaged regions.
+    /// Reused gradient recordings across damaged regions.
     pub gradient_hits: usize,
-    /// Newly generated gradient layers.
+    /// Newly generated gradient recordings.
     pub gradient_builds: usize,
     /// Backdrop buffers reused without growing their allocation.
     pub backdrop_hits: usize,
@@ -485,9 +448,9 @@ pub struct Stats {
     pub queued_latency: Option<std::time::Duration>,
     /// Number of intrinsic measurement callbacks, including multiple passes.
     pub measurements: usize,
-    /// Raster cache misses.
+    /// Raster resource rebuilds, including new Skia glyph runs and image recordings.
     pub rasterized: usize,
-    /// Entries intersecting damage.
+    /// Entry/region intersections, including submissions batched into a single clip.
     pub painted: usize,
     /// Repaint bounds, absent on an idle frame.
     pub damage: Option<Rect>,
@@ -526,9 +489,9 @@ struct Node {
     image_position: [f32; 2],
     clip_ratio: Option<f32>,
     clip_children: bool,
-    radial_mask: Option<RadialMask>,
+    radial_mask: Option<Box<RadialMask>>,
     clip_radius: f32,
-    gradient: Option<GradientFill>,
+    gradient: Option<Box<GradientFill>>,
     positioned_paint: bool,
     #[cfg(windows)]
     gray_foreground: bool,
@@ -558,7 +521,7 @@ struct Node {
     prefix: Option<Box<(PrefixSource, [f32; 2])>>,
     inline_flow: Option<Box<flow::Flow>>,
     flow: Option<Box<flow::Flow>>,
-    shadows: Vec<Shadow>,
+    shadows: Box<[Shadow]>,
     shadow_clip: Option<Rect>,
     disabled: bool,
     accessibility_hidden: bool,
@@ -568,7 +531,7 @@ struct Node {
     indicator: Option<Ink>,
     progress: Option<Box<forms::Progress>>,
     focus_ring: bool,
-    inset_shadows: Vec<Shadow>,
+    inset_shadows: Box<[Shadow]>,
     background_image: Option<Box<(Image, ImageFit, [f32; 2])>>,
     border_pattern: OutlinePattern,
     outline_pattern: OutlinePattern,
@@ -591,16 +554,21 @@ struct Node {
     text_basis: f32,
     picture_style: Option<(bool, Option<f32>)>,
     surface_base: Option<Box<Visual>>,
-    #[cfg(all(feature = "texture-d3d11", windows))]
-    texture_size: Option<[f32; 2]>,
     surface_size: Option<[f32; 2]>,
-    layer: Option<Pixmap>,
-    #[cfg(windows)]
-    lcd_layer: Option<Box<lcd::Layer>>,
+    layer: Option<Box<Pixmap>>,
     draw: Option<Draw>,
     layout_bounds: [f32; 4],
     measures: usize,
 }
+// Keep rarely used paint payloads off plain nodes. Animation updates
+// reuse the previous allocation until the property is cleared.
+fn replace_optional<T>(slot: &mut Option<Box<T>>, next: Option<T>) {
+    match (slot.as_deref_mut(), next) {
+        (Some(dst), Some(value)) => *dst = value,
+        (_, value) => *slot = value.map(Box::new),
+    }
+}
+
 impl Node {
     // A fixed, resolved content width and unchanged line metrics form a
     // layout boundary for a leaf. Always invalidate Taffy's intrinsic cache
@@ -782,22 +750,6 @@ impl Node {
         }
         Rect::new(x.saturating_sub(1), y.saturating_sub(1), u, v)
     }
-    fn clear_disk_surface(&self) -> bool {
-        !(self.transformed
-            || self.opacity != 1.
-            || self.native
-            || self.shift_phase() != 0.
-            || self.decoration.border.is_some()
-            || self.border_colors.is_some()
-            || self.gradient.is_some()
-            || self.background_image.is_some()
-            || !self.shadows().is_empty()
-            || self.outer_outline.is_some()
-            || self.clip_radius != 0.
-            || self.radial_mask.is_some()
-            || !(matches!(self.visual, Visual::Empty)
-                || matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink)==0)))
-    }
     fn arc_bounds(&self) -> Option<Rect> {
         if let Some(rect) = self.vector_fringe() {
             return Some(rect);
@@ -897,16 +849,9 @@ impl Node {
         if let Some(b) = &mut self.grid_box {
             *b.label.get_mut() = None;
         }
-        #[cfg(windows)]
-        {
-            self.lcd_layer = None;
-        }
     }
     fn layer_bytes(&self) -> usize {
-        let size = self.layer.as_ref().map_or(0, |p| p.data().len());
-        #[cfg(windows)]
-        let size = size + self.lcd_layer.as_deref().map_or(0, lcd::Layer::bytes);
-        size
+        self.layer.as_ref().map_or(0, |p| p.data().len())
     }
     fn new(visual: Visual) -> Self {
         Self {
@@ -955,7 +900,7 @@ impl Node {
             prefix: None,
             inline_flow: None,
             flow: None,
-            shadows: Vec::new(),
+            shadows: Box::default(),
             shadow_clip: None,
             disabled: false,
             accessibility_hidden: false,
@@ -965,7 +910,7 @@ impl Node {
             indicator: None,
             progress: None,
             focus_ring: true,
-            inset_shadows: Vec::new(),
+            inset_shadows: Box::default(),
             background_image: None,
             border_pattern: OutlinePattern::Solid,
             outline_pattern: OutlinePattern::Solid,
@@ -987,26 +932,67 @@ impl Node {
             text_basis: 0.,
             picture_style: None,
             surface_base: None,
-            #[cfg(all(feature = "texture-d3d11", windows))]
-            texture_size: None,
             surface_size: None,
             layer: None,
-            #[cfg(windows)]
-            lcd_layer: None,
             draw: None,
             layout_bounds: [0.; 4],
             measures: 0,
         }
     }
 }
+#[test]
+fn node_storage_reserves_slots_and_reuses_paint_payloads() {
+    let mut scene = Scene::with_capacity(32, 16, 1., 65).unwrap();
+    let reserved = scene.nodes.capacity();
+    assert!(reserved >= 65);
+    let root = scene.root();
+    for _ in 1..65 {
+        scene.append(root, Style::default(), Visual::Empty).unwrap();
+    }
+    assert_eq!(scene.nodes.capacity(), reserved);
+    assert_eq!(scene.layout.total_node_count(), 65);
+    let mut gradient = LinearGradient {
+        start: [0., 0.],
+        end: [1., 0.],
+        from: Ink::Accent,
+        to: Ink::Rgb(0),
+    };
+    let mut mask = RadialMask {
+        center: [0.5, 0.5],
+        offset: [0.; 2],
+        radii: [1., 4.],
+        alpha: [1., 0.],
+    };
+    let slots = |s: &Scene| {
+        let node = &s.nodes[&root.1];
+        (
+            node.gradient.as_deref().map(std::ptr::from_ref),
+            node.radial_mask.as_deref().map(std::ptr::from_ref),
+        )
+    };
+    assert_eq!(slots(&scene), (None, None));
+    scene.set_gradient(root, Some(gradient)).unwrap();
+    scene.set_radial_mask(root, Some(mask)).unwrap();
+    let initial = slots(&scene);
+    assert!(matches!(initial, (Some(_), Some(_))));
+    gradient.end[1] = 1.;
+    mask.radii[1] = 5.;
+    scene.set_gradient(root, Some(gradient)).unwrap();
+    scene.set_radial_mask(root, Some(mask)).unwrap();
+    assert_eq!(slots(&scene), initial);
+    let node = &scene.nodes[&root.1];
+    assert!(node.gradient.as_deref() == Some(&GradientFill::Linear(gradient)));
+    assert_eq!(node.radial_mask.as_deref(), Some(&mask));
+    scene.set_gradient(root, None).unwrap();
+    scene.set_radial_mask(root, None).unwrap();
+    assert_eq!(slots(&scene), (None, None));
+}
+
 /// Retained UI state and its CPU backing store. Own on the UI thread.
 pub struct Scene {
-    #[cfg(any(
-        all(feature = "webgl2", target_arch = "wasm32"),
-        all(
-            feature = "gles",
-            any(windows, target_os = "macos", target_os = "linux")
-        )
+    #[cfg(all(
+        feature = "vulkan",
+        any(windows, target_os = "macos", target_os = "linux")
     ))]
     gpu_budget: gpu::GpuBudget,
     formatting: inline::Formatting,
@@ -1036,8 +1022,6 @@ pub struct Scene {
     hint_closed: Option<Box<dyn FnMut(Handle)>>,
     hint_escape: bool,
     clear_on_dismiss: Option<(Handle, bool)>,
-    #[cfg(all(feature = "texture-d3d11", windows))]
-    pub(crate) textures: HashMap<Handle, TextureSurface>,
     pub(crate) surfaces: HashMap<Handle, Surface>,
     grids: HashMap<Handle, grid::Grid>,
     devices: devices::Devices,
@@ -1051,6 +1035,8 @@ pub struct Scene {
     centered_rows: std::cell::RefCell<HashMap<NodeId, f32>>,
     shrink_rows: std::cell::RefCell<flex::Rows>,
     nodes: HashMap<NodeId, Node>,
+    reserved_nodes: usize,
+    mounted_peak: usize,
     #[cfg(all(windows, feature = "text-input"))]
     overlay_start: Option<(usize, Rect)>,
     #[cfg(windows)]
@@ -1081,42 +1067,42 @@ pub struct Scene {
     damage: Regions,
     accent: u32,
     pixels: Vec<u32>,
-    #[cfg(feature = "skia-cpu")]
-    skia_renderer: bool,
-    #[cfg(all(windows, feature = "skia-renderer"))]
+    paint_error: Option<(Handle, &'static str)>,
     retained: skia_cpu::retained::Retained,
-    #[cfg(all(windows, feature = "skia-renderer"))]
-    pub(crate) direct_present: bool,
-    software: backend::Software,
+    gradients: skia_cpu::retained::Gradients,
+    direct_present: bool,
+    #[cfg(feature = "window")]
+    pub(crate) capture_next: bool,
+    cache_limit: usize,
     #[cfg(all(
-        feature = "gles",
+        feature = "vulkan",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
-    angle: bool,
-    #[cfg(all(windows, feature = "gles"))]
-    angle_prewarm: bool,
-    #[cfg(all(windows, feature = "gles"))]
-    angle_delay: u32,
-    #[cfg(all(windows, feature = "gles"))]
-    angle_retention: std::time::Duration,
-    #[cfg(all(windows, feature = "gles"))]
-    pub(crate) angle_reset: bool,
-    #[cfg(all(windows, feature = "gles"))]
+    skia_gpu: bool,
+    #[cfg(all(windows, feature = "vulkan"))]
+    skia_gpu_prewarm: bool,
+    #[cfg(all(windows, feature = "vulkan"))]
+    skia_gpu_delay: u32,
+    #[cfg(all(windows, feature = "vulkan"))]
+    skia_gpu_retention: std::time::Duration,
+    #[cfg(all(windows, feature = "vulkan"))]
+    pub(crate) skia_gpu_reset: bool,
+    #[cfg(all(windows, feature = "vulkan"))]
     progressive: bool,
-    #[cfg(all(windows, feature = "gles"))]
+    #[cfg(all(windows, feature = "vulkan"))]
     immediate: bool,
     #[cfg(all(
-        feature = "gles",
+        feature = "vulkan",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
-    angle_adapter: Option<u64>,
+    skia_gpu_adapter: Option<u64>,
     #[cfg(all(
-        feature = "gles",
+        feature = "vulkan",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
     readback: bool,
     #[cfg(all(
-        feature = "gles",
+        feature = "vulkan",
         any(windows, target_os = "macos", target_os = "linux")
     ))]
     offscreen_frame: u64,
@@ -1127,23 +1113,38 @@ type LayoutFrame = ([f64; 2], [f32; 2]);
 impl Scene {
     /// Create an empty, opaque white viewport. Pass physical dimensions.
     pub fn new(width: u32, height: u32, scale: f32) -> Result<Self, Error> {
+        Self::with_capacity(width, height, scale, 0)
+    }
+
+    /// Create a viewport like [`Scene::new`], reserving both layout and scene
+    /// storage for `nodes` nodes including the root. Zero uses the default
+    /// capacities. Hints above 32,768 return [`Error::Invalid`] to bound the
+    /// initial allocation. Appending more nodes than reserved is allowed.
+    pub fn with_capacity(width: u32, height: u32, scale: f32, nodes: usize) -> Result<Self, Error> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let mut layout = TaffyTree::new();
+        Self::validate_viewport(width, height, scale)?;
+        if nodes > 32_768 {
+            return Err(Error::Invalid);
+        }
+        prepare_text_data()?;
+        let mut layout = if nodes == 0 {
+            TaffyTree::new()
+        } else {
+            TaffyTree::with_capacity(nodes)
+        };
         layout.disable_rounding();
         let root = layout.new_leaf(Style::default()).unwrap();
+        let reserved_nodes = nodes;
+        let mut nodes = HashMap::with_capacity(nodes.max(1));
+        nodes.insert(root, Node::new(Visual::Empty));
         let mut scene = Self {
-            #[cfg(any(
-                all(feature = "webgl2", target_arch = "wasm32"),
-                all(
-                    feature = "gles",
-                    any(windows, target_os = "macos", target_os = "linux")
-                )
+            #[cfg(all(
+                feature = "vulkan",
+                any(windows, target_os = "macos", target_os = "linux")
             ))]
             gpu_budget: Default::default(),
             formatting: Default::default(),
             wrapped: Default::default(),
-            #[cfg(all(feature = "texture-d3d11", windows))]
-            textures: Default::default(),
             surfaces: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
@@ -1181,7 +1182,9 @@ impl Scene {
             layout,
             centered_rows: Default::default(),
             shrink_rows: Default::default(),
-            nodes: HashMap::from([(root, Node::new(Visual::Empty))]),
+            nodes,
+            reserved_nodes,
+            mounted_peak: 0,
             #[cfg(all(windows, feature = "text-input"))]
             overlay_start: None,
             #[cfg(windows)]
@@ -1212,42 +1215,42 @@ impl Scene {
             damage: Regions::default(),
             accent: 0x16655d,
             pixels: vec![],
-            #[cfg(feature = "skia-cpu")]
-            skia_renderer: false,
-            #[cfg(all(windows, feature = "skia-renderer"))]
+            paint_error: None,
             retained: Default::default(),
-            #[cfg(all(windows, feature = "skia-renderer"))]
-            direct_present: false,
-            software: Default::default(),
+            gradients: Default::default(),
+            direct_present: true,
+            #[cfg(feature = "window")]
+            capture_next: false,
+            cache_limit: 4 * 1024 * 1024,
             #[cfg(all(
-                feature = "gles",
+                feature = "vulkan",
                 any(windows, target_os = "macos", target_os = "linux")
             ))]
-            angle: false,
-            #[cfg(all(windows, feature = "gles"))]
-            angle_prewarm: true,
-            #[cfg(all(windows, feature = "gles"))]
-            angle_delay: 0,
-            #[cfg(all(windows, feature = "gles"))]
-            angle_retention: std::time::Duration::ZERO,
-            #[cfg(all(windows, feature = "gles"))]
-            angle_reset: false,
-            #[cfg(all(windows, feature = "gles"))]
+            skia_gpu: false,
+            #[cfg(all(windows, feature = "vulkan"))]
+            skia_gpu_prewarm: true,
+            #[cfg(all(windows, feature = "vulkan"))]
+            skia_gpu_delay: 0,
+            #[cfg(all(windows, feature = "vulkan"))]
+            skia_gpu_retention: std::time::Duration::ZERO,
+            #[cfg(all(windows, feature = "vulkan"))]
+            skia_gpu_reset: false,
+            #[cfg(all(windows, feature = "vulkan"))]
             progressive: false,
-            #[cfg(all(windows, feature = "gles"))]
+            #[cfg(all(windows, feature = "vulkan"))]
             immediate: false,
             #[cfg(all(
-                feature = "gles",
+                feature = "vulkan",
                 any(windows, target_os = "macos", target_os = "linux")
             ))]
-            angle_adapter: None,
+            skia_gpu_adapter: None,
             #[cfg(all(
-                feature = "gles",
+                feature = "vulkan",
                 any(windows, target_os = "macos", target_os = "linux")
             ))]
             readback: false,
             #[cfg(all(
-                feature = "gles",
+                feature = "vulkan",
                 any(windows, target_os = "macos", target_os = "linux")
             ))]
             offscreen_frame: 0,
@@ -1266,14 +1269,18 @@ impl Scene {
         }
         Ok(())
     }
-    /// Reconfigure the viewport. Hidden or minimized windows should skip zero sizes.
-    pub fn resize(&mut self, w: u32, h: u32, scale: f32) -> Result<(), Error> {
+    fn validate_viewport(w: u32, h: u32, scale: f32) -> Result<(), Error> {
         if !(0.1..=16.).contains(&scale) || w == 0 || h == 0 {
             return Err(Error::Invalid);
         }
         if u64::from(w) * u64::from(h) > 32_000_000 {
             return Err(Error::Surface);
         }
+        Ok(())
+    }
+    /// Reconfigure the viewport. Hidden or minimized windows should skip zero sizes.
+    pub fn resize(&mut self, w: u32, h: u32, scale: f32) -> Result<(), Error> {
+        Self::validate_viewport(w, h, scale)?;
         if (w, h, scale) == (self.width, self.height, self.scale) {
             return Ok(());
         }
@@ -1293,12 +1300,12 @@ impl Scene {
         self.width = w;
         self.height = h;
         self.scale = scale;
-        #[cfg(all(windows, feature = "skia-renderer"))]
-        if !self.direct_present || cfg!(feature = "gles") || !self.pixels.is_empty() {
+        if self.direct_present {
+            // A snapshot belongs to the old viewport. Never grow it for a window resize.
+            self.pixels = Vec::new();
+        } else {
             self.resize_backing();
         }
-        #[cfg(not(all(windows, feature = "skia-renderer")))]
-        self.resize_backing();
         self.damage
             .reset(Rect::new(0, 0, w as i32, h as i32).unwrap());
         self.dirty = true;
@@ -1485,8 +1492,6 @@ impl Scene {
         } else {
             self.motions.retire_silent(h);
         }
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        self.textures.remove(&h);
         self.surfaces.remove(&h);
         self.grids.remove(&h);
         if self.grid_drag.is_some_and(|v| v.owner() == h) {
@@ -1558,27 +1563,6 @@ impl Scene {
                 Change::Accent(_) => {}
             }
         }
-        // Recycle only labels requested elsewhere in this validated batch.
-        // Bound the scan and avoid retaining constantly changing counters.
-        #[cfg(windows)]
-        if (2..=128).contains(&changes.len()) && self.fonts.lcd.budget != Some(0) {
-            for op in &changes {
-                if let Change::Visual(h, v) = op {
-                    let n = self.nodes.get_mut(&h.1).unwrap();
-                    if n.lcd_layer.is_some()
-                        && n.visual != *v
-                        && n.plain_label()
-                        && changes.iter().any(
-                            |other| matches!(other,Change::Visual(_,wanted) if *wanted==n.visual),
-                        )
-                        && let Some(layer) = n.lcd_layer.take()
-                    {
-                        self.fonts.lcd.retire(&n.visual, self.scale, *layer);
-                    }
-                }
-            }
-        }
-        let sparse = changes.len() == 1 || changes.len().saturating_mul(8) <= self.nodes.len();
         for op in changes {
             match op {
                 Change::Layout(h, mut style) => {
@@ -1635,8 +1619,7 @@ impl Scene {
                                 && style.size.width.into_option().is_some()
                                 && style.size.height.into_option().is_some()
                         };
-                    let stable = sparse
-                        && !independent
+                    let stable = !independent
                         && self.paint_only_updates
                         && !fixed_row
                         && !self.dirty
@@ -1650,7 +1633,19 @@ impl Scene {
                         );
                     let same_metrics = matches!((&n.visual,&v),(Visual::Text(a,s,w,_),Visual::Text(b,t,q,_)) if a==b&&s==t&&w==q);
                     if let Some(old) = n.draw {
-                        self.damage.invalidate(old.clip)
+                        if self.paint_only_updates
+                            && !self.dirty
+                            && (matches!((&n.visual, &v), (Visual::Panel(_, a), Visual::Panel(_, b)) if a == b)
+                                || stable
+                                || independent
+                                // The recording still verifies runs, shaping, insets,
+                                // style and layout. Ink alone cannot move a glyph.
+                                || (same_metrics && !n.has_editor()))
+                        {
+                            self.damage.invalidate_visual(h, old.clip);
+                        } else {
+                            self.damage.invalidate(old.clip);
+                        }
                     }
                     if !same_metrics
                         && (matches!(n.visual, Visual::Text(..) | Visual::Picture(_))
@@ -1704,7 +1699,7 @@ impl Scene {
                         self.record(Event::Accent(rgb));
                         self.accent = rgb;
                         for n in self.nodes.values_mut().filter(|n| {
-                            n.gradient.is_some_and(|g| match g {
+                            n.gradient.as_deref().is_some_and(|g| match g {
                                 GradientFill::Linear(g) => {
                                     g.from == Ink::Accent || g.to == Ink::Accent
                                 }
@@ -2094,7 +2089,7 @@ impl Scene {
     pub fn pixel_bytes(&self) -> usize {
         self.recycled_label_bytes()
             + self.pixels.capacity() * 4
-            + self.software.bytes()
+            + self.retained.underlay_bytes()
             + self.nodes.values().map(Node::layer_bytes).sum::<usize>()
     }
     /// Mounted views in navigation order, including empty structural grid
@@ -2144,7 +2139,9 @@ impl Scene {
     pub fn display_list(&self) -> &[Draw] {
         &self.list
     }
-    /// Last software-rendered pixels or explicitly requested GPU readback in row-major 0x00RRGGBB order.
+    /// The last owned frame or GPU readback in row-major 0x00RRGGBB order.
+    /// Empty before rendering and after direct CPU presentation. Use [`Scene::render`]
+    /// offscreen or [`Scene::set_direct_present`] with `false` for continuous CPU readback.
     pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
@@ -2154,17 +2151,8 @@ impl Scene {
         if self.pixels.is_empty() {
             return Err(Error::Surface);
         }
-        let mut map = Pixmap::new(self.width, self.height).ok_or(Error::Surface)?;
-        for (p, rgb) in map
-            .data_mut()
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(&self.pixels)
-        {
-            p.copy_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8, 255]);
-        }
-        map.save_png(path).map_err(|_| Error::Image)
+        let png = skia_cpu::encode_frame(&self.pixels, self.width, self.height)?;
+        std::fs::write(path, png).map_err(|_| Error::Image)
     }
     /// This build lacks the required image format.
     #[cfg(not(feature = "png"))]
@@ -2711,10 +2699,6 @@ impl Scene {
             && node.surface_base.is_none()
             && !self.surfaces.contains_key(&h)
             && !self.scrolls.contains_key(&h);
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        {
-            clipped &= !self.textures.contains_key(&h);
-        }
         // The previous walk retired every descendant. Recheck the current
         // layout because an ancestor resize can bring protruding children
         // into view without any local mutation. Include negative overflow
@@ -2886,11 +2870,11 @@ impl Scene {
     }
     /// Flush layout and paint once. Clean frames perform neither pass.
     pub fn render(&mut self) -> Result<Stats, Error> {
-        #[cfg(all(feature = "texture-d3d11", windows))]
-        if !self.textures.is_empty() {
-            return Err(Error::Surface);
-        }
-        #[cfg(all(windows, feature = "skia-renderer"))]
+        self.run_frames();
+        self.render_owned()
+    }
+
+    pub(crate) fn render_owned(&mut self) -> Result<Stats, Error> {
         if self.pixels.is_empty() {
             self.resize_backing();
             self.retained = Default::default();
@@ -2961,6 +2945,25 @@ impl Scene {
             size
         }
     }
+    // Virtual views retire their old cells during layout, not during resize.
+    // Track the peak across small consecutive resizes. HashMap::capacity alone
+    // can underestimate storage after many removals. Keep the caller's reserve
+    // and never renumber Taffy slots or external handles.
+    fn trim_retired_nodes(&mut self) {
+        let live = self.nodes.len();
+        self.mounted_peak = self.mounted_peak.max(live);
+        if self.mounted_peak < 512 || live > self.mounted_peak / 2 {
+            return;
+        }
+        self.mounted_peak = live;
+        self.nodes.shrink_to(self.reserved_nodes);
+        self.input.controls.shrink_to_fit();
+        self.list.shrink_to(self.list.len() + self.list.len() / 4);
+        self.navigation
+            .shrink_to(self.navigation.len() + self.navigation.len() / 4);
+        self.semantic_overflow.shrink_to_fit();
+    }
+
     fn resolve_layout(&mut self, stats: &mut Stats) -> Result<(), Error> {
         if self.dirty {
             let size = Size {
@@ -3268,22 +3271,24 @@ impl Scene {
             }
             self.layout_scale = self.scale;
             self.dirty = false;
+            self.trim_retired_nodes();
         }
         Ok(())
     }
+    // Entry points drain the current callback batch before choosing the target.
+    // Retrying a frame or switching backends must not drain the next batch.
     fn render_to(
         &mut self,
         submit: impl FnOnce(&mut Self, &[Rect], &mut Stats) -> Result<(), Error>,
     ) -> Result<Stats, Error> {
         #[cfg(all(
-            feature = "gles",
+            feature = "vulkan",
             any(windows, target_os = "macos", target_os = "linux")
         ))]
         if std::mem::take(&mut self.offscreen_frame) != 0 {
             self.redraw_all();
         }
         let mut stats = Stats::default();
-        self.run_frames();
         let start = self.render_timing.then(std::time::Instant::now);
         if self.render_timing {
             self.culled = 0;
@@ -3341,6 +3346,9 @@ impl Scene {
         }
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);
+            if layout_changed || self.dirty || !self.paint_only_updates {
+                self.damage.visuals.clear();
+            }
             let parts = self.damage.take();
             let start = self.render_timing.then(std::time::Instant::now);
             if let Err(e) = submit(self, &parts, &mut stats) {
@@ -3350,6 +3358,7 @@ impl Scene {
             if let Some(t) = start {
                 stats.paint_time = t.elapsed();
             }
+            self.damage.visuals.clear();
             self.damage.motion = None;
             if stats.regions.is_empty() {
                 stats.regions = parts;
@@ -3393,5 +3402,33 @@ impl Scene {
             let _ = h;
             false
         }
+    }
+}
+
+impl Node {
+    pub(super) fn lcd_offset(&self, scale: f32) -> [f32; 2] {
+        // Resolve the inline start on the same 1/64 logical grid as intrinsic widths.
+        let start = self.layout_bounds[0] + self.text_insets[0];
+        // The layer already follows its snapped box. Only the logical fraction
+        // within that box belongs to the glyph phase, independent of device DPI.
+        let box_start = (self.layout_bounds[0] + 0.5).floor();
+        let x = ((start * 64.).floor() / 64. - box_start) * scale
+            - (self.text_insets[0] * scale).round();
+        // Retain the vertical device-pixel phase until the combined baseline
+        // is snapped. A cached layer must follow both axes when moved.
+        let top = (self.layout_bounds[1] + 0.5).floor() * scale;
+        let inset = self.text_insets[1] * scale;
+        // A pixel-snapped overlay can have a different raster origin than
+        // the window grid. Keep the glyph at its logical device coordinate.
+        let mut offset = [x, top - top.round() + inset - inset.round()];
+        if !self.transformed
+            && let Some(local) = self.local
+        {
+            let [left, y, _, _] = local.edges();
+            offset[0] +=
+                (box_start * scale).round() + Self::shift_pixels(self.paint_shift) - left as f32;
+            offset[1] += top.round() - y as f32;
+        }
+        offset
     }
 }

@@ -6,6 +6,12 @@
 
 `desktop::run_with_frame` 在窗口尺寸同步之后、布局和绘制之前执行 `before_render: impl FnMut(&mut Scene) + 'static`。回调可以读取输入和外观并更新当前帧。此时几何来自上次布局。回调本身不请求下一帧。成功提交后才调用 `on_present`。运行 `cargo run --features desktop --example frame` 验证鼠标与键盘之间的焦点指示切换。
 
+## 请求 Skia GPU 呈现
+
+启用 `skia-gpu` 特性，进入事件循环前调用 `scene.prefer_skia_gpu(true)`。默认仍用软件渲染。呈现回调中检查 `gpu_renderer`、`gpu_fallback` 和 `provisional`。调用 `set_skia_gpu_readback(true)` 可更新 CPU 可见图像用于诊断，也可能延长呈现时间。`vk_present_time` 包含获取窗口图像、提交 GPU 工作及呈现调用的宿主侧耗时，已计入 `swap_time`。参见 [Vulkan 环境要求](skia-gpu.zh-CN.md)。
+
+Windows 可在开窗时并行准备设备。`set_skia_gpu_prewarm(false)` 会关闭这项准备。`set_skia_gpu_start_delay(n)` 将启动推迟到成功呈现 `n` 帧软件画面后，不主动安排重绘。`set_skia_gpu_retention(duration)` 可在窗口之间保留设备，最长 30 秒，默认零。调用 `request_skia_gpu_reset()` 后还需安排重绘。
+
 ## 多窗口
 
 窗口列表在启动时确定，父窗口索引必须在子窗口之前。每个窗口有独立的唤醒目标，关闭拥有者会关闭子窗口。Windows 使用系统拥有者关系，其他平台使用宿主管理生命周期与模态输入。透明标志向系统请求透明窗口，当前软件表面仅提供 RGB，不能保证逐像素桌面透明。拖动必须在有效按压期间发起。AccessKit 提供嵌套语义、值、禁用、展开和选择状态，支持聚焦与激活操作。读屏软件的逐字符编辑操作仍需额外接入。
@@ -26,8 +32,8 @@
 
 桌面宿主在窗口最小化或系统报告遮挡时暂停呈现和动画刷新。应用定时器仍会运行。恢复时动画按已过时间采样，跳过中间帧。其他窗口独立调度。
 
-连续最小化 30 秒后，宿主释放软件呈现表面。5 分钟后再清理可重建的窗口缓存，包括文字掩码和临时图层。平台发出内存警告时，最小化窗口可以提前执行这两步。单纯遮挡不启动回收计时。还原会取消待执行的回收，场景像素、编辑状态、在用资源和 GPU 上下文保留。软件呈现首次成功覆盖整个客户区后才恢复局部更新。
+连续最小化 30 秒后，宿主释放软件呈现表面。5 分钟后再清理可重建的窗口缓存，包括文字掩码和临时图层。平台发出内存警告时，最小化窗口可以提前执行这两步。单纯遮挡不启动回收计时。还原会取消待执行的回收，编辑状态和在用资源保留。清理缓存时可能释放 Vulkan 渲染器，还原时会全量重绘。软件呈现首次成功覆盖整个客户区后才恢复局部更新。
 
-在交互式 Windows 桌面运行 `cargo run -p ruvis --features desktop --example restore`。[双窗口检查](../crates/ruvis/examples/restore.rs)覆盖定时器、暂停重绘、后台内容变化、还原和调整尺寸。验证 ANGLE 时启用 `desktop,gles`，在 `--` 后传入十进制适配器 LUID。该检查开启回读以验证像素。
+在交互式 Windows 桌面运行 `cargo run -p ruvis --features desktop --example restore`。[双窗口检查](../crates/ruvis/examples/restore.rs)覆盖定时器、暂停重绘、后台内容变化、还原和调整尺寸。验证 Vulkan 时启用 `skia-gpu`，在 `--` 后传入十进制 DXGI 适配器 LUID。省略 LUID 时示例使用软件渲染。该检查开启回读以验证像素。
 
 [平台后端与运行检查](platforms.zh-CN.md) · [指针、键盘与焦点](input.zh-CN.md) · [损伤、缓存与呈现](rendering.zh-CN.md)

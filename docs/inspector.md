@@ -6,7 +6,7 @@
 
 1. Gate the inspector behind an optional feature using ui-core and a JSON encoder. No additional node storage, workers or frame hooks are installed by default.
 2. Collect a read-only report on the UI thread from one completed scene, its matching Stats and an optional ImageCache. Pending layout or paint returns None. Walk the mounted tree including overlays and hidden nodes without materializing virtual data.
-3. Separate logical boxes from physical draw order, clip and damage. Use the engine pointer test for live picking. Rectangles in the offline view approximate geometry.
+3. Separate logical boxes from physical draw order, clip and damage. Use the engine pointer test for live picking. Rectan`skia-gpu` in the offline view approximate geometry.
 4. Join bounded trace records, current focus and capture, frame timings, backend notices and resource counters. Omit labels, text, pixels, clipboard contents, paths and free-form fallback errors.
 5. Exercise the independent offline viewer, input order, redaction, stale handles, hidden nodes, scale factors and feature isolation.
 
@@ -41,7 +41,7 @@ if let Some(hit) = scene.inspect_pick(40, 30) {
 
 - `size` is physical, `scale` is pixels per logical unit. Nodes are breadth-first with layout parents. IDs encode scene and generational slot as strings, local to this process. Retired handles return Stale.
 - `nodes[].box` is nullable. Its logical border size and padding-relative content x/y/width/height are separate from snapped deviceContent width/height. Edges are left, top, right, bottom. scrollY reports offset and maximum. Visibility does not imply pixels were painted. Role descriptions are for display.
-- `draw` is ordered. Bounds, clips, damage and regions use physical client edges with exclusive right and bottom. For live picking use inspect_pick. A miss or pending frame returns None. Offline rectangles omit exact masks and occlusion.
+- `draw` is ordered. Bounds, clips, damage and regions use physical client edges with exclusive right and bottom. For live picking use inspect_pick. A miss or pending frame returns None. Offline rectan`skia-gpu` omit exact masks and occlusion.
 - `events` reads the existing ring without draining it. Deduplicate overlapping reports by seq within one trace session. Resetting capacity also resets sequence. trace(0) clears and disables tracing. capture is primary capture. pointerCaptures pairs explicit pointer IDs with target IDs. Host propagation and raw key content are outside this trace.
 - `frame` durations are nanoseconds. Collection and text timings overlap enclosing stages. Native timing is unavailable in the browser. Desktop presentNs includes work through submission, excluding display scanout. Inspect renderer and fallback flags before claiming hardware use.
 - `resources` uses resource_usage. pixelBytes includes scratch buffers. textEntries counts entries. imageBytes is null without a supplied cache. These are partial counters, not process totals. notices flag a missing trace prefix, provisional presentation, GPU fallback, effect fallback and readback.
@@ -49,4 +49,4 @@ if let Some(hit) = scene.inspect_pick(40, 30) {
 
 ## Regression
 
-Run `cargo test --locked -p ruvis --features inspector --test inspector`. Add gles to exercise synthetic GPU diagnostics. After running the example, install Python Playwright and run `python tools/test_inspector.py <chrome-executable>`. Test actual device performance and scanout separately.
+Run `cargo test --locked -p ruvis --features inspector --test inspector`. Add `skia-gpu` to exercise synthetic GPU diagnostics. After running the example, install Python Playwright and run `python tools/test_inspector.py <chrome-executable>`. Test actual device performance and scanout separately.

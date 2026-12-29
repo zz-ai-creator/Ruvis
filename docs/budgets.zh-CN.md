@@ -4,7 +4,7 @@
 
 ## 架构与实施计划
 
-宿主管理持久记录、I/O、顺序和调度。Scene 持有几何、稳定键、挂载视图及派生缓存。软件、GLES 和 WebGL2 使用同一棵树。新接口需要 UI 支持，能力标记为 lazy-rows、row-transactions 和 resource-budgets，版本均为 1。
+宿主管理持久记录、I/O、顺序和调度。Scene 持有几何、稳定键、挂载视图及派生缓存。Skia CPU 与 Vulkan 使用同一棵树。新接口需要 UI 支持，`lazy-rows` 和 `row-transactions` 为修订 1，`resource-budgets` 为修订 2。
 
 | 阶段 | 接口与验收 |
 |---|---|
@@ -27,11 +27,13 @@
 
 ## 复现
 
-运行 cargo test --locked --release -p ruvis --features gles --test budgets --test checkpoints --test patches --test scale -- --include-ignored --nocapture --test-threads=1。跨版本对照以相同 checkpoints.rs 分别编译。应用和硬件沿用增量更新文档中的命令。空行测量只反映原生开销，不含宿主对象创建及目录枚举。
+运行 cargo test --locked --release -p ruvis --features ui --test budgets --test checkpoints --test patches --test scale -- --include-ignored --nocapture --test-threads=1。跨版本对照以相同 checkpoints.rs 分别编译。[Vulkan](skia-gpu.zh-CN.md) 另行验证。空行测量只反映原生开销，不含宿主对象创建及目录枚举。
 
 ## 压实探针对照
 
-在 P10 的 27f0dff 和 P11 的 58cead8 各放置相同 tests/checkpoints.rs，使用独立的构建目录，运行 cargo test --locked --release -p ruvis --features gles --test checkpoints --no-run。将两份程序交给 python tools/checkpoint_compare.py BASE CANDIDATE target/pairs.json。脚本拒绝相同程序，记录 SHA256 和六轮交换顺序的原始数据。每次更新都执行软件绘制调用，最后检查五个锚点，统计索引载荷峰值、单次更新耗时和总耗时。每轮四次压实，因此 P99 单独看会遗漏压实开销。
+> **历史测量。** 下列数据仅适用于原构建。当前验证请查看[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)和[浏览器 Skia CPU](web-settings.zh-CN.md)。
+
+在 P10 的 27f0dff 和 P11 的 58cead8 各放置相同 tests/checkpoints.rs，使用独立的 Release 构建目录，将两份程序交给 `python tools/checkpoint_compare.py BASE CANDIDATE target/pairs.json`。脚本拒绝相同程序，记录 SHA256 和六轮交换顺序的原始数据。每次更新都执行软件绘制调用，最后检查五个锚点，统计索引载荷峰值、单次更新耗时和总耗时。每轮四次压实，因此 P99 单独看会遗漏压实开销。
 
 早期候选每次重建前缀都通过已压实索引查找每个区段的高度。百万项并发负载下更新中位数曾达 25.95 µs。最终版本把不变的高度保存在原有区段枚举中，分裂或重定基准后才重新求值。大批离散排序仍可增加区段数，定期压实不能保证每帧硬时限。
 

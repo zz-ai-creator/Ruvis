@@ -1,7 +1,8 @@
 use super::*;
-/// Layout runs, visual cursors and inline positions for custom renderers.
-pub use ::parley;
-use parley::{Cursor, Layout, StyleProperty as Prop};
+use crate::ui::text::breaks::{Boundary, skia_byte, source_byte, with_boundaries};
+/// Which side of a wrapped line or a bidirectional boundary owns a caret.
+pub use skia_safe::textlayout::Affinity;
+use skia_safe::{self as sk, textlayout as tl};
 use std::ops::Range;
 
 /// Formatting for inserted text or a selection.
@@ -50,7 +51,7 @@ impl Default for Paragraph {
             spans: Vec::new(),
             cache: None,
             style: super::super::ParagraphStyle {
-                overflow_wrap: parley::OverflowWrap::Anywhere,
+                overflow_wrap: crate::ui::OverflowWrap::Anywhere,
                 ..Default::default()
             },
         }
@@ -60,7 +61,7 @@ struct Paragraph {
     text: String,
     spans: Vec<Span>,
     style: super::super::ParagraphStyle,
-    cache: Option<(f32, Layout<u32>)>,
+    cache: Option<(f32, Layout)>,
 }
 impl Paragraph {
     fn slice(&self, r: Range<usize>) -> Self {
@@ -115,8 +116,7 @@ struct Revision {
 pub struct Document {
     blocks: std::cell::OnceCell<Vec<usize>>,
     rows: Vec<Paragraph>,
-    fonts: parley::FontContext,
-    context: parley::LayoutContext<u32>,
+    fonts: DocumentFonts,
     window: Range<usize>,
     history: usize,
     undo: Vec<Revision>,
@@ -136,8 +136,7 @@ impl Document {
         Self {
             blocks: Default::default(),
             rows,
-            fonts: parley::FontContext::new(),
-            context: parley::LayoutContext::new(),
+            fonts: DocumentFonts(crate::ui::text::FontContext::new()),
             window: 0..0,
             history: 0,
             undo: vec![],
@@ -307,7 +306,7 @@ impl Document {
         Ok(())
     }
     /// Register fonts before layout. Any cached shapes are discarded.
-    pub fn fonts(&mut self) -> &mut parley::FontContext {
+    pub fn fonts(&mut self) -> &mut DocumentFonts {
         self.evict();
         &mut self.fonts
     }
@@ -490,61 +489,14 @@ impl Document {
             if p.cache.as_ref().is_some_and(|c| c.0 == width) {
                 continue;
             }
-            let mut b = self
-                .context
-                .ranged_builder(&mut self.fonts, &p.text, 1., false);
-            b.push_default(Prop::FontSize(16.));
-            let style = p.style;
-            b.push_default(Prop::WordSpacing(style.word_spacing));
-            b.push_default(Prop::LineBreak(style.line_break));
-            b.push_default(Prop::WordBreak(style.word_break));
-            b.push_default(Prop::OverflowWrap(style.overflow_wrap));
-            for (i, s) in p.spans.iter().enumerate() {
-                let f = &s.format;
-                let r = s.start..p.spans.get(i + 1).map_or(p.text.len(), |s| s.start);
-                b.push(Prop::FontSize(f.size), r.clone());
-                b.push(
-                    Prop::FontWeight(parley::FontWeight::new(f.weight as f32)),
-                    r.clone(),
-                );
-                b.push(Prop::Brush(f.color), r.clone());
-                if !f.features.is_empty() {
-                    b.push(
-                        Prop::FontFeatures(parley::FontFeatures::Source(
-                            f.features.as_str().into(),
-                        )),
-                        r.clone(),
-                    )
-                }
-                if !f.axes.is_empty() {
-                    b.push(
-                        Prop::FontVariations(parley::FontVariations::Source(
-                            f.axes.as_str().into(),
-                        )),
-                        r,
-                    )
-                }
-                if let Some((id, [width, height])) = s.object {
-                    b.push_inline_box(parley::InlineBox {
-                        id,
-                        index: s.start,
-                        width,
-                        height,
-                        baseline: None,
-                        vertical_align: parley::VerticalAlign::BASELINE,
-                    })
-                }
-            }
-            let mut l = b.build(&p.text);
-            l.break_all_lines(Some(width));
-            p.cache = Some((width, l));
+            p.cache = Some((width, Layout::shape(p, width, &self.fonts)?));
             changed(first + index);
             rebuilt += 1;
         }
         Ok(rebuilt)
     }
     /// Inspect shaped glyphs, line geometry and inline object positions.
-    pub fn shaped(&self, row: usize) -> Option<&Layout<u32>> {
+    pub fn shaped(&self, row: usize) -> Option<&Layout> {
         Some(&self.rows.get(row)?.cache.as_ref()?.1)
     }
     /// Move in visual order within a paragraph, preserving directional affinity.
@@ -558,58 +510,529 @@ impl Document {
     }
 }
 
+/// Font registrations scoped to a document.
+pub struct DocumentFonts(crate::ui::text::FontContext);
+
+impl DocumentFonts {
+    /// Register a family for this document before laying out the next viewport.
+    pub fn register(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        self.0.register(family, bytes)
+    }
+}
+
+/// A style range in the paragraph's original UTF-8 source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextBrush {
+    /// Source byte range, including any embedded object.
+    pub range: Range<usize>,
+    /// RGBA brush identifier.
+    pub brush: u32,
+}
+
+/// An embedded object in paragraph-local logical coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionedInlineBox {
+    /// Host object identifier.
+    pub id: u64,
+    /// UTF-8 byte offset of the object replacement character.
+    pub index: usize,
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Allocated width.
+    pub width: f32,
+    /// Allocated height.
+    pub height: f32,
+}
+
+/// Glyph placement captured from the same Skia paragraph that supplies hit testing.
+pub struct PositionedGlyph {
+    /// Font-specific glyph identifier.
+    pub id: u16,
+    /// UTF-8 start of the shaping cluster.
+    pub index: usize,
+    /// Baseline origin relative to the paragraph.
+    pub origin: [f32; 2],
+}
+
+/// One visual glyph run with the resolved fallback and variation instance.
+pub struct GlyphRun {
+    /// Zero-based visual line.
+    pub line: usize,
+    /// Font used by Skia for this run.
+    pub font: sk::Font,
+    /// Positioned glyphs in paint order.
+    pub glyphs: Vec<PositionedGlyph>,
+}
+
+/// Cached layout of one visible paragraph. Document-facing offsets are UTF-8 bytes.
+pub struct Layout {
+    paragraph: tl::Paragraph,
+    styles: Vec<TextBrush>,
+    objects: Vec<PositionedInlineBox>,
+    runs: Vec<GlyphRun>,
+    // Grapheme boundaries in UTF-8 bytes and SkParagraph UTF-16 code units.
+    boundaries: Vec<Boundary>,
+    visual: std::cell::OnceCell<VisualOrder>,
+}
+
+struct VisualOrder {
+    clusters: Vec<VisualCluster>,
+    // Map a logical grapheme to its location without scanning the paragraph per step.
+    positions: Vec<usize>,
+}
+
+struct VisualCluster {
+    logical: usize,
+    line: usize,
+    left: f32,
+    rtl: bool,
+}
+
+impl VisualCluster {
+    fn edge(&self, layout: &Layout, right: bool) -> Cursor {
+        let end = self.rtl != right;
+        Cursor {
+            index: layout.boundaries[self.logical + usize::from(end)].byte,
+            affinity: if end {
+                Affinity::Upstream
+            } else {
+                Affinity::Downstream
+            },
+        }
+    }
+}
+
+fn settings(input: &str) -> impl Iterator<Item = (&str, &str)> {
+    input.split(',').filter_map(|entry| {
+        let entry = entry.trim();
+        let (tag, value) = match entry.as_bytes().first()? {
+            b'\'' | b'"' => {
+                let quote = entry.as_bytes()[0] as char;
+                entry[1..].split_once(quote)?
+            }
+            _ => entry.split_once(char::is_whitespace).unwrap_or((entry, "")),
+        };
+        (tag.len() == 4 && tag.bytes().all(|b| (32..=126).contains(&b)))
+            .then_some((tag, value.trim()))
+    })
+}
+
+impl Format {
+    fn skia(&self, families: &[String], style: crate::ui::ParagraphStyle) -> tl::TextStyle {
+        use sk::font_arguments::{VariationPosition, variation_position::Coordinate};
+        use sk::font_style::{Slant, Weight, Width};
+        let mut text = tl::TextStyle::new();
+        text.set_font_families(families)
+            .set_font_size(self.size)
+            .set_font_style(sk::FontStyle::new(
+                Weight::from(i32::from(self.weight)),
+                Width::NORMAL,
+                Slant::Upright,
+            ))
+            .set_subpixel(true)
+            .set_word_spacing(style.word_spacing)
+            .set_locale(match style.line_break {
+                crate::ui::LineBreak::Loose => "und-u-lb-loose",
+                crate::ui::LineBreak::Strict => "und-u-lb-strict",
+                _ => "und-u-lb-normal",
+            })
+            .set_color(sk::Color::from(self.color.rotate_right(8)));
+        for (tag, arg) in settings(&self.features) {
+            let value = match arg {
+                "" | "on" => 1,
+                "off" => 0,
+                n => match n.parse::<i32>() {
+                    Ok(v) if v >= 0 => v,
+                    _ => continue,
+                },
+            };
+            text.add_font_feature(tag, value);
+        }
+        let axes: Vec<_> = settings(&self.axes)
+            .filter_map(|(tag, arg)| {
+                let value = arg.parse::<f32>().ok()?;
+                let axis = u32::from_be_bytes(tag.as_bytes().try_into().ok()?).into();
+                value.is_finite().then_some(Coordinate { axis, value })
+            })
+            .collect();
+        if !axes.is_empty() {
+            let args = sk::FontArguments::new()
+                .set_variation_design_position(VariationPosition { coordinates: &axes });
+            text.set_font_arguments(&args);
+        }
+        text
+    }
+}
+
+// SkParagraph handles the runs. Only the paragraph base direction is
+// needed here, before inserting any discretionary break hints.
+fn base_direction(text: &str) -> tl::TextDirection {
+    if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl {
+        tl::TextDirection::RTL
+    } else {
+        tl::TextDirection::LTR
+    }
+}
+
+impl Layout {
+    fn shape(row: &Paragraph, width: f32, fonts: &DocumentFonts) -> Result<Self, Error> {
+        crate::ui::prepare_text_data()?;
+        let families = fonts.0.families(&[]);
+        let mut style = tl::ParagraphStyle::new();
+        style
+            .turn_hinting_off()
+            .set_apply_rounding_hack(false)
+            .set_text_align(tl::TextAlign::Start)
+            .set_text_direction(base_direction(&row.text))
+            .set_text_style(&Format::default().skia(&families, row.style));
+        let (text, boundaries) = with_boundaries(&row.text, row.style);
+        // Inserting a combining mark with a new style can leave a span boundary
+        // inside a grapheme. Preserve that scalar offset during shaping.
+        let byte_at = |offset| skia_byte(&boundaries, offset);
+        let mut builder = tl::ParagraphBuilder::new(&style, fonts.0.collection());
+        let mut styles = Vec::with_capacity(row.spans.len());
+        for (i, span) in row.spans.iter().enumerate() {
+            let end = row.spans.get(i + 1).map_or(row.text.len(), |s| s.start);
+            let range = span.start..end;
+            builder.push_style(&span.format.skia(&families, row.style));
+            if let Some((_, [w, h])) = span.object {
+                // SkParagraph inserts U+FFFC itself. Adding it twice would shift every later index.
+                builder.add_placeholder(&tl::PlaceholderStyle::new(
+                    w,
+                    h,
+                    tl::PlaceholderAlignment::Baseline,
+                    tl::TextBaseline::Alphabetic,
+                    h,
+                ));
+            } else {
+                builder.add_text(&text[byte_at(range.start)..byte_at(range.end)]);
+            }
+            builder.pop();
+            styles.push(TextBrush {
+                range,
+                brush: span.format.color,
+            });
+        }
+        let mut paragraph = crate::ui::text::breaks::layout(
+            &mut builder,
+            width,
+            row.style.overflow_wrap == crate::ui::OverflowWrap::Normal,
+        );
+        let mut objects = Vec::new();
+        for span in &row.spans {
+            if let Some((id, [width, height])) = span.object {
+                let bounds = paragraph
+                    .get_glyph_cluster_at(byte_at(span.start))
+                    .ok_or(Error::Invalid)?
+                    .bounds;
+                objects.push(PositionedInlineBox {
+                    id,
+                    index: span.start,
+                    x: bounds.left,
+                    y: bounds.top,
+                    width,
+                    height,
+                });
+            }
+        }
+        let mut runs = Vec::new();
+        // Own the visitor data before handing anything to user code. Skia lends it
+        // only for this callback, and Fragment callbacks may unwind.
+        paragraph.visit(|line, info| {
+            if let Some(info) = info {
+                let origin = info.origin();
+                let glyphs = info
+                    .glyphs()
+                    .iter()
+                    .zip(info.positions())
+                    .zip(info.utf8_starts())
+                    .map(|((&id, p), &index)| PositionedGlyph {
+                        id,
+                        index: source_byte(&boundaries, index as usize),
+                        origin: [origin.x + p.x, origin.y + p.y],
+                    })
+                    .collect();
+                runs.push(GlyphRun {
+                    line,
+                    font: info.font().clone(),
+                    glyphs,
+                });
+            }
+        });
+        Ok(Self {
+            paragraph,
+            styles,
+            objects,
+            runs,
+            boundaries,
+            visual: Default::default(),
+        })
+    }
+
+    /// The Skia paragraph, for native painting or querying additional metrics.
+    /// Skia's range and coordinate APIs use their native offset units.
+    pub fn paragraph(&self) -> &tl::Paragraph {
+        &self.paragraph
+    }
+    /// Visual lines in paragraph coordinates.
+    pub fn lines(&self) -> impl Iterator<Item = tl::LineMetrics<'_>> {
+        self.paragraph.get_line_metrics().into_iter()
+    }
+    /// Width of the longest laid-out line.
+    pub fn width(&self) -> f32 {
+        self.paragraph.longest_line()
+    }
+    /// Total height of all lines.
+    pub fn height(&self) -> f32 {
+        self.paragraph.height()
+    }
+    /// Source style ranges and brushes.
+    pub fn styles(&self) -> &[TextBrush] {
+        &self.styles
+    }
+    /// Glyphs including fallback-font runs and their positions.
+    pub fn glyph_runs(&self) -> &[GlyphRun] {
+        &self.runs
+    }
+    /// Positions of embedded objects in source order.
+    pub fn inline_boxes(&self) -> impl Iterator<Item = &PositionedInlineBox> {
+        self.objects.iter()
+    }
+    /// Visual selection rectangles for a grapheme-aligned UTF-8 byte range.
+    pub fn selection(&self, range: Range<usize>) -> Option<Vec<tl::TextBox>> {
+        if range.start > range.end {
+            return None;
+        }
+        let units = |byte| {
+            self.boundaries
+                .binary_search_by_key(&byte, |b| b.byte)
+                .ok()
+                .map(|i| self.boundaries[i].units)
+        };
+        Some(self.paragraph.get_rects_for_range(
+            units(range.start)?..units(range.end)?,
+            tl::RectHeightStyle::Tight,
+            tl::RectWidthStyle::Tight,
+        ))
+    }
+
+    fn visual(&self) -> &VisualOrder {
+        self.visual.get_or_init(|| {
+            let mut clusters = Vec::new();
+            let mut positions = vec![usize::MAX; self.boundaries.len() - 1];
+            for (logical, pair) in self.boundaries.windows(2).enumerate() {
+                let byte = pair[0].skia_byte;
+                if let Some(cluster) = self.paragraph.get_glyph_cluster_at(byte) {
+                    clusters.push(VisualCluster {
+                        logical,
+                        line: self.paragraph.get_line_number_at(byte).unwrap_or_default(),
+                        left: cluster.bounds.left,
+                        rtl: cluster.position == tl::TextDirection::RTL,
+                    });
+                }
+            }
+            clusters.sort_by(|a, b| {
+                a.line
+                    .cmp(&b.line)
+                    .then_with(|| a.left.total_cmp(&b.left))
+                    .then_with(|| a.rtl.cmp(&b.rtl))
+                    .then_with(|| {
+                        if a.rtl {
+                            b.logical.cmp(&a.logical)
+                        } else {
+                            a.logical.cmp(&b.logical)
+                        }
+                    })
+            });
+            for (i, cluster) in clusters.iter().enumerate() {
+                positions[cluster.logical] = i;
+            }
+            VisualOrder {
+                clusters,
+                positions,
+            }
+        })
+    }
+}
+
+/// A visual caret with a UTF-8 byte position and directional affinity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    index: usize,
+    affinity: Affinity,
+}
+
+impl Cursor {
+    /// Snap a byte index to the start of its grapheme, clamping at paragraph end.
+    pub fn from_byte_index(layout: &Layout, byte: usize, affinity: Affinity) -> Self {
+        let i = layout.boundaries.partition_point(|b| b.byte <= byte) - 1;
+        Self::at(layout, i, affinity)
+    }
+
+    fn at(layout: &Layout, i: usize, affinity: Affinity) -> Self {
+        let affinity = if i + 1 == layout.boundaries.len() {
+            Affinity::Upstream
+        } else if i == 0 {
+            Affinity::Downstream
+        } else {
+            affinity
+        };
+        Self {
+            index: layout.boundaries[i].byte,
+            affinity,
+        }
+    }
+
+    /// Hit test a point in paragraph-local logical coordinates.
+    pub fn from_point(layout: &Layout, x: f32, y: f32) -> Self {
+        let hit = layout.paragraph.get_glyph_position_at_coordinate((x, y));
+        let offset = hit.position.max(0) as usize;
+        let i = layout.boundaries.partition_point(|b| b.units <= offset) - 1;
+        // A hit on an inserted line-break hint belongs to the boundary ahead of it.
+        let b = layout.boundaries[i];
+        let hinted = layout.boundaries.get(i + 1).is_some_and(|next| {
+            next.units == offset + 1 && next.skia_byte - next.byte > b.skia_byte - b.byte
+        });
+        Self::at(layout, i + usize::from(hinted), hit.affinity)
+    }
+
+    /// Paragraph-local UTF-8 byte offset.
+    pub fn index(self) -> usize {
+        self.index
+    }
+
+    /// Which visual side of a boundary owns this cursor.
+    pub fn affinity(self) -> Affinity {
+        self.affinity
+    }
+
+    /// Step one grapheme to the right in visual order.
+    pub fn next_visual(self, layout: &Layout) -> Self {
+        self.moved(layout, true)
+    }
+
+    /// Step one grapheme to the left in visual order.
+    pub fn previous_visual(self, layout: &Layout) -> Self {
+        self.moved(layout, false)
+    }
+
+    fn moved(self, layout: &Layout, right: bool) -> Self {
+        let Ok(i) = layout
+            .boundaries
+            .binary_search_by_key(&self.index, |b| b.byte)
+        else {
+            return self;
+        };
+        let logical = i.saturating_sub(usize::from(self.affinity == Affinity::Upstream));
+        let visual = layout.visual();
+        let Some(&at) = visual.positions.get(logical) else {
+            return self;
+        };
+        let Some(cluster) = visual.clusters.get(at) else {
+            return self;
+        };
+        let edge = cluster.edge(layout, right);
+        if edge.index != self.index {
+            return edge;
+        }
+        let next = at.wrapping_add_signed(if right { 1 } else { -1 });
+        let Some(adjacent) = visual.clusters.get(next) else {
+            return self;
+        };
+        // A soft break has two caret sites at the same logical offset.
+        adjacent.edge(
+            layout,
+            if adjacent.line == cluster.line {
+                right
+            } else {
+                !right
+            },
+        )
+    }
+}
+
 /// One painted part in visual order, positioned relative to the paragraph.
 pub enum Fragment {
     /// A monochrome vector outline and its foreground.
     Glyph(crate::ui::resources::Path, crate::ui::Ink),
     /// A caller-owned object and its allocated rectangle.
-    Object(parley::PositionedInlineBox),
+    Object(PositionedInlineBox),
 }
 impl Document {
     /// Stream outlines and inline placements directly to a canvas or retained drawing.
     /// Color bitmap glyphs without outlines require a host glyph renderer.
     pub fn fragments(&self, row: usize, mut emit: impl FnMut(Fragment)) -> Result<(), Error> {
         let layout = self.shaped(row).ok_or(Error::Invalid)?;
-        let mut ctx = swash::scale::ScaleContext::new();
-        for line in layout.lines() {
-            for item in line.items() {
-                match item {
-                    parley::PositionedLayoutItem::InlineBox(b) => emit(Fragment::Object(b)),
-                    parley::PositionedLayoutItem::GlyphRun(g) => {
-                        let r = g.run();
-                        let f = r.font();
-                        let face = swash::FontRef::from_index(f.data.data(), f.index as usize)
-                            .ok_or(Error::Invalid)?;
-                        let coords: Vec<_> =
-                            r.normalized_coords().iter().map(|c| c.to_bits()).collect();
-                        let mut scaler = ctx
-                            .builder(face)
-                            .size(r.font_size())
-                            .normalized_coords(&coords)
-                            .build();
-                        for glyph in g.positioned_glyphs() {
-                            if let Some(outline) = scaler
-                                .scale_outline(u16::try_from(glyph.id).map_err(|_| Error::Invalid)?)
-                            {
-                                let mut b = crate::ui::resources::PathBuilder::new();
-                                crate::ui::text::append_outline(
-                                    &mut b,
-                                    &outline,
-                                    [glyph.x, glyph.y],
-                                    -1.,
-                                );
-                                if let Some(path) = b.finish() {
-                                    emit(Fragment::Glyph(
-                                        path,
-                                        crate::ui::Ink::Rgba(g.style().brush),
-                                    ))
-                                }
-                            }
-                        }
+        let mut boxes: Vec<_> = layout
+            .inline_boxes()
+            .copied()
+            .map(|b| {
+                (
+                    layout
+                        .paragraph
+                        .get_line_number_at(skia_byte(&layout.boundaries, b.index))
+                        .unwrap_or_default(),
+                    b,
+                )
+            })
+            .collect();
+        boxes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.x.total_cmp(&b.1.x)));
+        let mut boxes = boxes.into_iter().peekable();
+        for run in &layout.runs {
+            for glyph in &run.glyphs {
+                let [x, y] = glyph.origin;
+                while boxes
+                    .peek()
+                    .is_some_and(|(line, b)| *line < run.line || (*line == run.line && b.x <= x))
+                {
+                    if let Some((_, b)) = boxes.next() {
+                        emit(Fragment::Object(b));
                     }
+                }
+                if let Some(path) = crate::ui::skia_cpu::glyph_path(&run.font, glyph.id, x, y) {
+                    let style = layout
+                        .styles
+                        .partition_point(|s| s.range.end <= glyph.index);
+                    let brush = layout.styles.get(style).ok_or(Error::Invalid)?.brush;
+                    emit(Fragment::Glyph(path, crate::ui::Ink::Rgba(brush)));
                 }
             }
         }
+        for (_, b) in boxes {
+            emit(Fragment::Object(b));
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direction_matches_first_paragraph_without_resolving_all_runs() {
+        for text in [
+            "",
+            "123…",
+            "123 אב",
+            "١٢٣ العربية",
+            "x אב",
+            "\u{2067}אב\u{2069}abc",
+            "\u{2066}abc\u{2069}אב",
+            "\u{2068}אב\u{2069}",
+            "123\u{2029}אב",
+        ] {
+            let rtl = unicode_bidi::BidiInfo::new(text, None)
+                .paragraphs
+                .first()
+                .is_some_and(|p| p.level.is_rtl());
+            assert_eq!(
+                base_direction(text) == tl::TextDirection::RTL,
+                rtl,
+                "{text:?}"
+            );
+        }
     }
 }

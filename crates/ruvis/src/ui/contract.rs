@@ -5,8 +5,9 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// Available capabilities and their individual schema revisions.
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
-    #[cfg(all(windows, feature = "skia-renderer"))]
-    ("skia-renderer", 2),
+    ("scene-capacity", 1),
+    #[cfg(feature = "skia-renderer")]
+    ("skia-renderer", 3),
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
     ("inspector-live", 1),
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
@@ -17,6 +18,12 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("inspector", 1),
     #[cfg(feature = "authoring")]
     ("authoring", 1),
+    #[cfg(feature = "animation")]
+    ("animation", 1),
+    #[cfg(feature = "apng")]
+    ("apng", 1),
+    #[cfg(feature = "avif")]
+    ("avif", 1),
     #[cfg(feature = "media")]
     ("media", 1),
     ("scroll-motion", 1),
@@ -96,8 +103,6 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("text-baselines", 1),
     ("block-flow", 1),
     ("float-text", 1),
-    #[cfg(windows)]
-    ("directwrite-masks", 1),
     ("flex-balance", 1),
     ("keyed-list", 1),
     ("list-navigation", 1),
@@ -129,7 +134,13 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("visibility", 1),
     ("inline-context", 1),
     ("gpu-effects", 1),
-    ("gpu-startup", 1),
+    ("gpu-startup", 2),
+    #[cfg(all(
+        feature = "vulkan",
+        any(windows, target_os = "linux", target_os = "macos")
+    ))]
+    ("skia-gpu", 1),
+    ("skia-paragraph", 1),
     ("layer-effects", 1),
     ("top-layer", 1),
     ("display-contents", 1),
@@ -166,6 +177,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("composition", 1),
     #[cfg(feature = "window")]
     ("frame-hook", 1),
+    #[cfg(feature = "window")]
+    ("frame-pixels", 1),
     ("layout", 1),
     ("paint", 1),
     ("batch", 1),
@@ -347,9 +360,15 @@ impl Scene {
         }
         self.trace.capacity != 0
     }
+    // A paint-only change (e.g. selection within a focused grid) can leave
+    // layout, hover and capture unchanged but still require a window redraw.
+    pub(crate) fn redraw_pending(&self) -> bool {
+        self.dirty || self.damage.pending().is_some()
+    }
+
     /// Read visible state after render. Returns None while geometry or paint is pending.
     pub fn snapshot(&self) -> Option<Snapshot> {
-        if self.dirty || self.damage.pending().is_some() {
+        if self.redraw_pending() {
             return None;
         }
         Some(Snapshot {

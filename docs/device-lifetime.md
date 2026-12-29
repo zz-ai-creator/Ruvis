@@ -1,5 +1,7 @@
 # Window startup and GPU device lifetime
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 [中文](device-lifetime.zh-CN.md) · [Runtime efficiency](runtime-efficiency.md)
 
 ## Architecture and implementation plan

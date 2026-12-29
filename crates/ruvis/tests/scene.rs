@@ -229,9 +229,8 @@ fn resource_clip_and_replace() {
     assert_eq!(s.pixels()[2021], 0xff0000);
     assert_eq!(s.pixels()[2022], 0xffffff);
     assert_eq!(s.pixels()[3011], 0xffffff);
-    let mut pix = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
-    pix.fill(resvg::tiny_skia::Color::BLACK);
-    let png = Image::png(&pix.encode_png().unwrap()).unwrap();
+    let pix = Image::from_rgba8(1, 1, &[0, 0, 0, 255]).unwrap();
+    let png = Image::png(&pix.encode_bitmap(ruvis::ui::canvas::Encoding::Png).unwrap()).unwrap();
     s.apply(vec![Change::Visual(child, Visual::Picture(png))])
         .unwrap();
     assert_eq!(s.render().unwrap().rasterized, 1);

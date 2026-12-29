@@ -15,6 +15,7 @@ impl Node {
             && self.border_colors.is_none()
     }
 
+    #[cfg(windows)]
     pub(super) fn text_border(&self) -> bool {
         matches!(self.visual, Visual::Text(..))
             && (self.text_background.is_some()
@@ -42,7 +43,220 @@ pub enum TabSize {
     /// Logical pixels.
     Length(f32),
 }
-pub use parley::style::{LineBreak, OverflowWrap, WordBreak};
+
+/// Rules for break opportunities within a word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WordBreak {
+    /// Follow the language's word boundaries.
+    #[default]
+    Normal,
+    /// Allow breaks inside words.
+    BreakAll,
+    /// Keep adjacent CJK characters together.
+    KeepAll,
+}
+
+/// Strictness of soft line breaking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineBreak {
+    /// Relax punctuation restrictions.
+    Loose,
+    /// Use ordinary language-specific restrictions.
+    Normal,
+    /// Use the strongest punctuation restrictions.
+    #[default]
+    Strict,
+    /// Allow a soft break between graphemes, even under [WordBreak::KeepAll].
+    Anywhere,
+}
+
+/// Emergency wrapping when a word cannot fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverflowWrap {
+    /// Use only regular break opportunities.
+    #[default]
+    Normal,
+    /// Allow additional breaks, including when measuring minimum content.
+    Anywhere,
+    /// Allow additional breaks without changing minimum content width.
+    BreakWord,
+}
+
+/// Canonical language, optional script and optional region passed to the text engine.
+/// The largest stored tag has three letters, a four-letter script and a numeric region.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Language {
+    tag: [u8; Self::MAX_LEN],
+    len: u8,
+}
+
+/// A malformed language tag supplied for shaping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseLanguageError {
+    /// Missing or malformed primary language.
+    InvalidLanguage,
+    /// Malformed or misplaced script.
+    InvalidScript,
+    /// Malformed or misplaced region.
+    InvalidRegion,
+    /// Invalid variant or incomplete extension.
+    InvalidSubtag,
+}
+
+impl std::fmt::Display for ParseLanguageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidLanguage => "invalid primary language subtag",
+            Self::InvalidScript => "invalid script subtag",
+            Self::InvalidRegion => "invalid region subtag",
+            Self::InvalidSubtag => "invalid language subtag sequence",
+        })
+    }
+}
+impl std::error::Error for ParseLanguageError {}
+
+impl Language {
+    /// Maximum byte count of the canonical tag.
+    pub const MAX_LEN: usize = 12;
+    /// Undetermined language.
+    pub const UND: Self = Self {
+        tag: *b"und\0\0\0\0\0\0\0\0\0",
+        len: 3,
+    };
+
+    /// Validate the tag. Variants, extensions and private-use subtags do not
+    /// affect the language used for shaping.
+    pub fn parse(tag: &str) -> Result<Self, ParseLanguageError> {
+        use ParseLanguageError::*;
+        let (language, suffix) = Self::parse_prefix(tag)?;
+        let mut extension = false;
+        let mut private = false;
+        let mut needs_value = false;
+        for part in suffix.split(['-', '_']).filter(|s| !s.is_empty()) {
+            if part.len() > 8 || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(InvalidSubtag);
+            }
+            if !private && part.len() == 1 {
+                if needs_value {
+                    return Err(InvalidSubtag);
+                }
+                private = part.eq_ignore_ascii_case("x");
+                extension = true;
+                needs_value = true;
+            } else if extension {
+                needs_value = false;
+            } else if part.len() < 5 && !(part.len() == 4 && part.as_bytes()[0].is_ascii_digit()) {
+                return Err(match part.len() {
+                    4 if part.bytes().all(|b| b.is_ascii_alphabetic()) => InvalidScript,
+                    2 if part.bytes().all(|b| b.is_ascii_alphabetic()) => InvalidRegion,
+                    3 if part.bytes().all(|b| b.is_ascii_digit()) => InvalidRegion,
+                    _ => InvalidSubtag,
+                });
+            }
+        }
+        if needs_value {
+            return Err(InvalidSubtag);
+        }
+        Ok(language)
+    }
+
+    /// Read the language, script and region, leaving any suffix unvalidated.
+    /// Accept either hyphens or underscores between subtags.
+    pub fn parse_prefix(tag: &str) -> Result<(Self, &str), ParseLanguageError> {
+        use ParseLanguageError::*;
+        fn split(tag: &str) -> (&str, &str) {
+            let (head, tail) = tag.split_once(['-', '_']).unwrap_or((tag, ""));
+            (head, tail.trim_start_matches(['-', '_']))
+        }
+        let (primary, mut rest) = split(tag.trim_start_matches(['-', '_']));
+        if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|c| c.is_ascii_alphabetic()) {
+            return Err(InvalidLanguage);
+        }
+        let mut bytes = [0; Self::MAX_LEN];
+        let mut len = primary.len();
+        bytes[..len].copy_from_slice(primary.as_bytes());
+        bytes[..len].make_ascii_lowercase();
+
+        let (script, tail) = split(rest);
+        if script.len() == 4 {
+            if script.bytes().all(|c| c.is_ascii_alphabetic()) {
+                bytes[len] = b'-';
+                bytes[len + 1..len + 5].copy_from_slice(script.as_bytes());
+                bytes[len + 1].make_ascii_uppercase();
+                bytes[len + 2..len + 5].make_ascii_lowercase();
+                len += 5;
+                rest = tail;
+            } else if !script.as_bytes()[0].is_ascii_digit()
+                || !script.bytes().all(|c| c.is_ascii_alphanumeric())
+            {
+                return Err(InvalidScript);
+            }
+        }
+        let (region, tail) = split(rest);
+        if matches!(region.len(), 2 | 3) {
+            let valid = if region.len() == 2 {
+                region.bytes().all(|c| c.is_ascii_alphabetic())
+            } else {
+                region.bytes().all(|c| c.is_ascii_digit())
+            };
+            if !valid {
+                return Err(InvalidRegion);
+            }
+            bytes[len] = b'-';
+            let from = len + 1;
+            len = from + region.len();
+            bytes[from..len].copy_from_slice(region.as_bytes());
+            bytes[from..len].make_ascii_uppercase();
+            rest = tail;
+        }
+        Ok((
+            Self {
+                tag: bytes,
+                len: len as u8,
+            },
+            rest,
+        ))
+    }
+
+    /// Canonical tag for Skia locale and font fallback.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.tag[..usize::from(self.len)]).expect("validated ASCII tag")
+    }
+    /// Lowercase primary language.
+    pub fn language(&self) -> &str {
+        self.as_str().split('-').next().unwrap()
+    }
+    /// Title-case script, if supplied.
+    pub fn script(&self) -> Option<&str> {
+        self.as_str()
+            .split('-')
+            .nth(1)
+            .filter(|part| part.len() == 4)
+    }
+    /// Uppercase or numeric region, if supplied.
+    pub fn region(&self) -> Option<&str> {
+        let (_, rest) = self.as_str().split_once('-')?;
+        rest.rsplit('-').next().filter(|part| part.len() < 4)
+    }
+}
+
+impl std::str::FromStr for Language {
+    type Err = ParseLanguageError;
+    fn from_str(tag: &str) -> Result<Self, Self::Err> {
+        Self::parse(tag)
+    }
+}
+impl std::fmt::Display for Language {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+impl std::fmt::Debug for Language {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Language").field(&self.as_str()).finish()
+    }
+}
+
 /// Paragraph spacing and line break controls. TextStyle::wrap enables soft breaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ParagraphStyle {
@@ -89,7 +303,7 @@ impl Scene {
         if values.iter().any(|v| {
             v.language
                 .as_ref()
-                .is_some_and(|tag| parley::style::Language::parse(tag).is_err())
+                .is_some_and(|tag| Language::parse(tag).is_err())
                 || v.paragraph.is_some_and(|p| !p.word_spacing.is_finite())
         }) {
             return Err(Error::Invalid);
@@ -108,7 +322,7 @@ impl Scene {
     /// Supply a language tag for shaping and fallback. None restores automatic selection.
     pub fn set_text_language(&mut self, h: Handle, tag: Option<&str>) -> Result<(), Error> {
         let language = tag
-            .map(parley::style::Language::parse)
+            .map(Language::parse)
             .transpose()
             .map_err(|_| Error::Invalid)?;
         self.update_shaping(h, |s| s.language = language)
@@ -147,7 +361,7 @@ pub enum UnderlineStyle {
 pub(super) struct Shaping {
     pub direction: Option<taffy::Direction>,
     pub paragraph: Option<ParagraphStyle>,
-    pub language: Option<parley::style::Language>,
+    pub language: Option<Language>,
     pub breaks: Vec<RunParagraph>,
     pub per_run: Vec<Typography>,
     pub spans: Vec<RunStyle>,
@@ -177,25 +391,6 @@ pub struct RadialMask {
     pub alpha: [f32; 2],
 }
 
-#[cfg(test)]
-#[test]
-fn radial_coordinates_preserve_stops_and_off_center_placement() {
-    let mask = RadialMask {
-        center: [0.25, 0.5],
-        offset: [1., -2.],
-        radii: [2., 6.],
-        alpha: [1., 0.],
-    };
-    for scale in [1., 1.25, 1.5, 2.] {
-        let bounds = [12., 10., 12. + 40. * scale, 10. + 30. * scale];
-        let m = mask.resolve(bounds, scale);
-        for (r, a) in [(0., 1.), (2., 1.), (3., 0.75), (6., 0.), (8., 0.)] {
-            let x = 12. + (11. + r) * scale;
-            assert!((m.coverage(bounds, x, 10. + 13. * scale) - a).abs() < 1e-5);
-        }
-    }
-}
-
 impl RadialMask {
     fn valid(self) -> bool {
         self.center
@@ -207,36 +402,6 @@ impl RadialMask {
             && self.radii[1] > self.radii[0]
             && self.alpha.into_iter().all(|a| (0. ..=1.).contains(&a))
     }
-    pub(super) fn resolve(self, [x, y, r, b]: [f32; 4], scale: f32) -> Self {
-        Self {
-            center: [
-                x + (r - x) * self.center[0] + scale * self.offset[0],
-                y + (b - y) * self.center[1] + scale * self.offset[1],
-            ],
-            radii: self.radii.map(|v| v * scale),
-            offset: [0.; 2],
-            ..self
-        }
-    }
-    pub(super) fn coverage(self, [l, t, r, b]: [f32; 4], x: f32, y: f32) -> f32 {
-        // Interpolate normalized texture coordinates from the far vertex
-        // of the mask quad. Keep the gradient in unit-circle space through
-        // the length operation, with no intermediate device-pixel rounding.
-        let [inner, outer] = self.radii;
-        let coord = |p: f32, c: f32, lo: f32, hi: f32| {
-            if hi <= lo {
-                return (p - c) / outer;
-            }
-            let end = (hi - c) / outer;
-            let start = (lo - c) / outer;
-            end - (hi - p) * ((end - start) / (hi - lo))
-        };
-        let dx = coord(x, self.center[0], l, r);
-        let dy = coord(y, self.center[1], t, b);
-        let d = (dx * dx + dy * dy).sqrt();
-        let t = ((d - inner / outer) / ((outer - inner) / outer)).clamp(0., 1.);
-        self.alpha[0] + (self.alpha[1] - self.alpha[0]) * t
-    }
 }
 
 impl Scene {
@@ -247,10 +412,10 @@ impl Scene {
         if mask.is_some_and(|m| !m.valid()) {
             return Err(Error::Invalid);
         }
-        if self.nodes[&h.1].radial_mask != mask {
+        if self.nodes[&h.1].radial_mask.as_deref() != mask.as_ref() {
             self.invalidate_overflow(h);
             self.invalidate_style(h);
-            self.nodes.get_mut(&h.1).unwrap().radial_mask = mask;
+            replace_optional(&mut self.nodes.get_mut(&h.1).unwrap().radial_mask, mask);
         }
         Ok(())
     }
@@ -522,8 +687,8 @@ impl Scene {
             return Err(Error::Invalid);
         }
         let n = self.nodes.get_mut(&h.1).unwrap();
-        if n.inset_shadows != layers {
-            n.inset_shadows = layers.to_vec();
+        if n.inset_shadows.as_ref() != layers {
+            n.inset_shadows = layers.into();
             self.invalidate_paint(h);
         }
         Ok(())
@@ -806,9 +971,9 @@ impl Scene {
         if shadows.iter().any(|s| !s.valid()) {
             return Err(Error::Invalid);
         }
-        if self.nodes[&h.1].shadows != shadows {
+        if self.nodes[&h.1].shadows.as_ref() != shadows {
             self.invalidate_style(h);
-            self.nodes.get_mut(&h.1).unwrap().shadows = shadows.to_vec();
+            self.nodes.get_mut(&h.1).unwrap().shadows = shadows.into();
         }
         Ok(())
     }
@@ -953,4 +1118,60 @@ pub(super) struct OuterOutline {
     pub width: f32,
     pub edges: [f32; 4],
     pub radii: [f32; 4],
+}
+
+#[cfg(test)]
+mod paragraph_contract {
+    use super::*;
+
+    #[test]
+    fn defaults_keep_existing_line_break_behavior() {
+        let style = ParagraphStyle::default();
+        assert_eq!(style.word_break, WordBreak::Normal);
+        assert_eq!(style.line_break, LineBreak::Strict);
+        assert_eq!(style.overflow_wrap, OverflowWrap::Normal);
+    }
+
+    #[test]
+    fn locale_for_shaping_is_canonical_and_bounded() {
+        let language = Language::parse("ZH_hAnt_tw-u-nu-hanidec-x-A").unwrap();
+        assert_eq!(language.as_str(), "zh-Hant-TW");
+        assert_eq!(language.language(), "zh");
+        assert_eq!(language.script(), Some("Hant"));
+        assert_eq!(language.region(), Some("TW"));
+        assert_eq!(Language::parse("und").unwrap(), Language::UND);
+        assert_eq!(
+            Language::parse("und-Latn-419").unwrap().as_str().len(),
+            Language::MAX_LEN
+        );
+        assert_eq!(Language::parse("es_419").unwrap().region(), Some("419"));
+        assert_eq!(Language::parse("en_Latn").unwrap().region(), None);
+        let (prefix, variant) = Language::parse_prefix("de-CH-1901").unwrap();
+        assert_eq!(prefix.script(), None);
+        assert_eq!(prefix.as_str(), "de-CH");
+        assert_eq!(variant, "1901");
+        assert_eq!(Language::parse("de-CH-1901").unwrap(), prefix);
+    }
+
+    #[test]
+    fn reject_invalid_shaping_locales_and_incomplete_extensions() {
+        for tag in [
+            "",
+            "a",
+            "中",
+            "en-L4tn",
+            "en-US-GB",
+            "zh-cmn",
+            "en-12",
+            "en-u",
+            "en-x",
+            "en-u-x-fr",
+            "en-Latn-419-Latn",
+            "en-u-ca-!",
+            "en-u-123456789",
+            "zh-Hans-CN-\0",
+        ] {
+            assert!(Language::parse(tag).is_err(), "{tag:?}");
+        }
+    }
 }

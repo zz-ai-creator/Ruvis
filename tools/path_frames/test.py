@@ -27,28 +27,26 @@ results = {}
 with sync_playwright() as pw:
     browser = pw.chromium.launch(
         executable_path=sys.argv[1], headless=True,
-        args=["--enable-gpu", "--use-angle=d3d11"] if sys.platform == "win32" else ["--enable-gpu"],
+        args=["--disable-gpu"],
     )
     for mode in ("drawing", "canvas"):
-        for backend in ("software", "gpu"):
-            page = browser.new_page(viewport={"width": 720, "height": 460})
-            page.on("pageerror", lambda e: print(e, flush=True))
-            page.goto(f"http://127.0.0.1:{server.server_port}/?test&{mode}&{backend}")
-            page.wait_for_function("!!window.run", timeout=15000)
-            result = page.evaluate("run()")
-            results[mode + "-" + backend] = result
-            print(mode, backend, result, flush=True)
-            if backend == "gpu":
-                assert result["calls"] > 0
-            for i in (210, 238, 302):
-                page.evaluate("i => sample(i)", i)
-                img = Image.open(io.BytesIO(page.locator("canvas").screenshot())).convert("RGB")
-                img.save(site / f"{mode}-{backend}-{i}.png")
-                assert img.getpixel((16 + i * 7 % 604, 40)) == (218, 62, 35)
-                diff = ImageChops.difference(reference.setdefault(i, img), img)
-                print(i, diff.getbbox(), diff.getextrema(), flush=True)
-                assert diff.getbbox() is None
-            page.close()
+        page = browser.new_page(viewport={"width": 720, "height": 460})
+        page.on("pageerror", lambda e: print(e, flush=True))
+        page.goto(f"http://127.0.0.1:{server.server_port}/?test&{mode}")
+        page.wait_for_function("!!window.run", timeout=15000)
+        result = page.evaluate("run()")
+        results[mode + "-software"] = result
+        print(mode, result, flush=True)
+        assert result["renderer"] == "Skia CPU"
+        for i in (210, 238, 302):
+            page.evaluate("i => sample(i)", i)
+            img = Image.open(io.BytesIO(page.locator("canvas").screenshot())).convert("RGB")
+            img.save(site / f"{mode}-software-{i}.png")
+            assert img.getpixel((16 + i * 7 % 604, 40)) == (218, 62, 35)
+            diff = ImageChops.difference(reference.setdefault(i, img), img)
+            print(i, diff.getbbox(), diff.getextrema(), flush=True)
+            assert diff.getbbox() is None
+        page.close()
     browser.close()
 server.shutdown()
 if len(sys.argv) > 2:

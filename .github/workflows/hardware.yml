@@ -14,34 +14,24 @@ on:
 permissions:
   contents: read
 jobs:
-  angle:
+  skia-gpu:
     runs-on: [self-hosted, "${{ inputs.platform }}", ruvis-gpu]
     timeout-minutes: 35
     env:
-      RUVIS_PROBE_LAVAPIPE: '0'
+      RUVIS_ALLOW_SOFTWARE_VULKAN: '0'
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --locked -p ruvis --features gles --example platform_probe
-      - uses: browser-actions/setup-chrome@v2
-        id: chrome
-        with:
-          chrome-version: '131.0.6778.204'
+      - run: cargo build --locked -p ruvis --features skia-gpu --example platform_probe
       - if: runner.os == 'Windows'
         run: Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion
       - if: runner.os == 'macOS'
         run: system_profiler SPDisplaysDataType
       - if: runner.os == 'Linux'
-        run: |
-          vulkaninfo --summary
-          loader=$(ldconfig -p | awk '/libvulkan.so.1 .*x86-64/ {print $NF; exit}')
-          test -f "$loader"
-          for name in libvulkan.so.1 libvulkan.so; do
-            ln -sf "$loader" "target/debug/examples/$name"
-          done
-      - run: python tools/platform/stage.py "${{ steps.chrome.outputs.chrome-path }}" target/debug/examples
+        run: vulkaninfo --summary
+      - run: python tools/platform/stage.py
       - shell: bash
         run: |
           set -eo pipefail
@@ -49,18 +39,18 @@ jobs:
           target/debug/examples/platform_probe 2>&1 | tee renderer.log || failed=1
           target/debug/examples/platform_probe --window 2>&1 | tee -a renderer.log || failed=1
           exit "$failed"
+      - run: python tools/gpu_probe.py renderer.log
       - if: runner.os == 'Windows' && inputs.adapter_luid != ''
-        name: Measure program cache and steady state
+        name: Measure Vulkan device reuse and steady state
         shell: pwsh
         env:
           ADAPTER: ${{ inputs.adapter_luid }}
-          CHROME: ${{ steps.chrome.outputs.chrome-path }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           if ($env:ADAPTER -notmatch '^[0-9]+$') { throw 'Expected decimal DXGI LUID' }
-          cargo build --locked --release -p ruvis --features desktop,gles --example effect_matrix --example settings
+          cargo build --locked --release -p ruvis --features desktop,skia-gpu --example effect_matrix --example settings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tools/platform/stage.py "$env:CHROME" target/release/examples
+          python -B tools/gpu_device.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tools/gpu_start.py target/release/examples/effect_matrix.exe "$env:ADAPTER"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -80,6 +70,7 @@ jobs:
             target/application-perf/*/*.log
             target/application-perf/*/*.json
             target/window-start/*/results.json
+            target/window-start/*/no-vulkan/*.log
             target/window-start/*/*/*/*.log
             target/gpu-start/*/results.json
             target/gpu-start/*/*/*.log

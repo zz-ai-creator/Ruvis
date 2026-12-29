@@ -47,13 +47,13 @@ Opaque uniform panels fill the constant interior of each scanline while retainin
 
 ## Desktop workload
 
-The Windows desktop probe reuses the software fixture without a preliminary offscreen render. It runs in a visible native window. Build with Rust and run the optional matrix driver with Python 3.10 or newer. Install the matched [ANGLE libraries](gles.md) beside the release executable. Replace the sample variables with current decimal DXGI LUIDs and distinct renderer substrings. Omit both GPU arguments for software only.
+The Windows desktop probe reuses the software fixture without a preliminary offscreen render. It runs in a visible native window. Build with Rust and run the optional matrix driver with Python 3.10 or newer. Check the [Vulkan requirements](skia-gpu.md). Replace the sample variables with current decimal DXGI LUIDs and distinct renderer substrings. Omit both GPU arguments for software only.
 
 ```powershell
-cargo build --locked --release -p ruvis --features gles --example baseline
+cargo build --locked --release -p ruvis --features skia-gpu --example baseline
 $exe = "target/release/examples/baseline.exe"
 & $exe --window software
-& $exe --window angle $integratedLuid Intel
+& $exe --window skia_gpu $integratedLuid Intel
 python tools/desktop_baseline.py $exe target/desktop-results --gpu $integratedLuid Intel --gpu $discreteLuid NVIDIA
 ```
 
@@ -61,7 +61,7 @@ Use a new output directory. Run on an idle desktop and keep the client unobscure
 
 - `run_with_frame_at_scale` fixes content scale at 1. Both logical and physical dimensions must equal 800 × 600. Ordinary windows still follow monitor DPI. IME caret coordinates and accessibility bounds use physical client pixels.
 - Each run requires 369 acknowledgements. The first frame precedes 166 scroll steps, one queued focus input, 100 single-character commits, 100 full label changes and one recovery edit after a 100 ms UI-thread sleep. Each operation waits for the previous presentation. Scroll and edit operations use the scene API in the frame hook. This measures synthetic updates through a real presentation path.
-- Every frame checks the backend, including renderer identity, D3D11 and fallback status. GPU readback is off. Missing libraries, mismatched devices, fallback, unfinished runs and extra presentations invalidate the matrix.
+- Every frame checks the backend, including renderer identity, Vulkan and fallback status. GPU readback is off. Unavailable drivers, mismatched devices, fallback, unfinished runs and extra presentations invalidate the matrix.
 - `callback_us` spans dispatch to callback entry, including accessibility and IME synchronization. The first timer starts before scene construction. `interval_us` measures consecutive callback entries and includes the block on recovery. `present_us` covers desktop draw entry through present or swap return, including resizing, frame-hook work, rendering and any synchronous waiting. `queued_us` covers the focus event from Wake::input enqueue to present return. These CPU wall times cannot establish GPU execution time, displayed FPS or input-to-photon latency.
 
 ## Measuring Windows processes

@@ -1,4 +1,4 @@
-//! Browser Settings host. Build with ui or webgl2 for wasm32-unknown-unknown.
+//! Browser Settings host. Build with tools/settings/build.py for wasm32-unknown-emscripten.
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use ruvis::ui::{Change, Handle, Image, Ink, Role, Scene, Visual, taffy::prelude::*};
@@ -570,8 +570,6 @@ mod browser {
     struct App {
         scene: Scene,
         model: Settings,
-        #[cfg(feature = "webgl2")]
-        gpu: Option<ruvis::ui::WebGlRenderer>,
     }
     thread_local! {
         static APP:std::cell::RefCell<Option<App>>=const{std::cell::RefCell::new(None)};
@@ -588,7 +586,7 @@ mod browser {
         BUFFER.take()
     }
     #[unsafe(no_mangle)]
-    pub extern "C" fn start(w: u32, h: u32, gpu: bool, base: usize, name: usize) {
+    pub extern "C" fn start(w: u32, h: u32, base: usize, name: usize) {
         let mut bytes = take();
         let extra = if name > 0 {
             let data = bytes.split_off(base + name);
@@ -597,24 +595,12 @@ mod browser {
             None
         };
         let (scene, model) = settings(w, h, bytes, extra);
-        APP.set(Some(App {
-            scene,
-            model,
-            #[cfg(feature = "webgl2")]
-            gpu: gpu.then(|| ruvis::ui::WebGlRenderer::new().unwrap()),
-        }));
-        let _ = gpu;
+        APP.set(Some(App { scene, model }));
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn frame(ms: f64, k: i32, x: i32, y: i32, d: f64) -> i32 {
         APP.with_borrow_mut(|a| {
             let app = a.as_mut().unwrap();
-            #[cfg(feature = "webgl2")]
-            if k == 11
-                && let Some(g) = app.gpu.take()
-            {
-                g.detach(&mut app.scene);
-            }
             let s = &mut app.scene;
             let now = Duration::from_secs_f64(ms / 1000.);
             s.set_clock_time(Some(now));
@@ -649,10 +635,6 @@ mod browser {
                 && let Some(h) = s.dispatch_at(ev, now)
             {
                 app.model.activate(s, h);
-            }
-            #[cfg(feature = "webgl2")]
-            if let Some(g) = &mut app.gpu {
-                return g.render(s).map_or(-1, |st| i32::from(st.damage.is_some()));
             }
             i32::from(s.render().unwrap().damage.is_some())
         })

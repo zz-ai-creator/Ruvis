@@ -50,6 +50,22 @@ fn curve() -> Vector {
     .unwrap()
 }
 #[test]
+fn winding_follows_the_curve_between_flattened_vertices() {
+    let mut p = PathBuilder::new();
+    p.move_to(0., 0.);
+    p.quad_to(1., 0.03, 2., 0.);
+    let path = p.finish().unwrap();
+    for rule in [FillRule::Winding, FillRule::EvenOdd] {
+        let fill = |ink| Vector::path(path.clone(), Some((ink, rule)), None).unwrap();
+        let visible = fill(Ink::Accent);
+        assert!(visible.contains([1., 0.01]));
+        assert!(!visible.contains([1., 0.02]));
+        assert!(!visible.contains([f32::NAN, 0.01]));
+        assert!(!fill(Ink::Rgba(0)).contains([1., 0.01]));
+    }
+}
+
+#[test]
 fn retained_paths() {
     assert!(Vector::line([0., 0.], [2., 4.], 0., Ink::Accent).is_err());
     assert!(Vector::polyline(&[[0., 0.]], 1., Ink::Accent).is_err());
@@ -145,17 +161,17 @@ fn parent_clips_and_activates_only_on_ink() {
     assert_eq!(s.dispatch(Input::Up(1, 1)), None);
 }
 #[cfg(all(
-    feature = "gles",
+    feature = "skia-gpu",
     any(windows, target_os = "linux", target_os = "macos")
 ))]
 #[test]
-#[ignore = "Requires a hardware ANGLE adapter"]
+#[ignore = "Requires a hardware Skia GPU adapter"]
 fn vector_hardware() {
     for k in [1, 2] {
         let w = 96 * k;
         let mut s = Scene::new(w, w, k as f32).unwrap();
         if let Ok(id) = std::env::var("RUVIS_TEST_LUID") {
-            s.set_angle_adapter(Some(id.parse().unwrap()));
+            s.set_skia_gpu_adapter(Some(id.parse().unwrap()));
         }
         let shared = ring(FillRule::EvenOdd);
         let a = view(&mut s, shared.clone());
@@ -164,7 +180,7 @@ fn vector_hardware() {
         s.set_opacity(b, 0.5).unwrap();
         s.render().unwrap();
         let reference = s.pixels().to_vec();
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert_eq!(stats.gpu_uploads, 1);
         assert_eq!(stats.rasterized, 0);
         assert_eq!(s.pixels(), reference);
@@ -230,7 +246,7 @@ fn vector_hardware() {
             }
             s.render().unwrap();
             let reference = s.pixels().to_vec();
-            let stats = s.render_angle().unwrap();
+            let stats = s.render_skia_gpu().unwrap();
             assert!(
                 stats.gpu_renderer.is_some()
                     && stats.gpu_fallback.is_none()

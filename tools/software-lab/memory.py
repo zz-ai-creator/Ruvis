@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import os, sys, subprocess as sp, time, ctypes as C, json, statistics
 from ctypes import wintypes as W
 import psutil
@@ -66,6 +67,7 @@ def measure(name,tag='base',uncached=False):
     text=log.read_text(errors="replace")
     result['updates']=max([int(i.split()[1]) for i in text.splitlines() if i.startswith('update ')]+[0]) if name not in ('fluent','rulist') else None
     result['cache_bytes']=next((int(l.split()[-1]) for l in text.splitlines() if l.startswith('R 0 ')),None)
+    result['sha']=hashlib.sha256(exe.read_bytes()).hexdigest()
     Path(label+'.json').write_text(json.dumps(result,indent=2))
     print(label,result['size'],result['updates'],result['idle'],result['rest']['private_ws'],flush=True)
 if __name__=='__main__':

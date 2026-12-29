@@ -1,11 +1,168 @@
 use super::*;
-use std::collections::VecDeque;
-use tiny_skia::Transform;
+pub use crate::ui::graphics::Rect as PathRect;
+use crate::ui::graphics::Transform;
 /// Reusable path construction and gradient primitives.
-pub use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient as PathGradient, Paint, Path,
-    PathBuilder, Point, Shader, SpreadMode, Stroke,
+pub use crate::ui::graphics::{
+    Color, FillRule, LineCap, LineJoin, Path, PathBuilder, Point, SpreadMode,
 };
+use skia_safe as gs;
+use std::collections::VecDeque;
+
+/// Stroke style shared by vectors, Canvas2D and path hit testing.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stroke {
+    /// Thickness in local units.
+    pub width: f32,
+    /// Maximum miter length in multiples of the stroke radius.
+    pub miter_limit: f32,
+    /// Shape at the ends of each open contour.
+    pub line_cap: LineCap,
+    /// Shape joining adjacent segments.
+    pub line_join: LineJoin,
+    /// Alternating painted and clear intervals.
+    pub dash: Option<StrokeDash>,
+}
+impl Default for Stroke {
+    fn default() -> Self {
+        Self {
+            width: 1.,
+            miter_limit: 4.,
+            line_cap: LineCap::Butt,
+            line_join: LineJoin::Miter,
+            dash: None,
+        }
+    }
+}
+
+/// Immutable dash intervals, shared across canvas saves and recordings.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StrokeDash {
+    pub(super) intervals: Arc<[f32]>,
+    pub(super) phase: f32,
+}
+impl StrokeDash {
+    /// Create an even, non-empty on/off sequence with a finite positive period.
+    pub fn new(intervals: Vec<f32>, phase: f32) -> Option<Self> {
+        if intervals.len() < 2
+            || intervals.len() > i32::MAX as usize
+            || intervals.len() & 1 != 0
+            || !phase.is_finite()
+            || intervals.iter().any(|v| !v.is_finite() || *v < 0.)
+        {
+            return None;
+        }
+        let period = intervals.iter().sum::<f32>();
+        if !period.is_finite() || period <= 0. {
+            return None;
+        }
+        Some(Self {
+            intervals: intervals.into(),
+            phase,
+        })
+    }
+}
+
+/// A color stop in the unit interval.
+#[derive(Clone, Copy, Debug)]
+pub struct GradientStop(f32, Color);
+impl GradientStop {
+    /// Create a stop clamped to the unit interval.
+    pub fn new(position: f32, color: Color) -> Self {
+        Self(position.clamp(0., 1.), color)
+    }
+}
+fn rgba(c: Color) -> gs::Color4f {
+    gs::Color4f::new(c.red(), c.green(), c.blue(), c.alpha())
+}
+/// An immutable Skia shader or a solid fill.
+#[derive(Clone, Debug)]
+pub enum Shader {
+    /// Uniform color.
+    SolidColor(Color),
+    /// A shader in local path coordinates.
+    Gradient(gs::Shader),
+}
+/// Constructs linear gradients in path coordinates.
+pub struct PathGradient;
+impl PathGradient {
+    #[allow(clippy::new_ret_no_self)]
+    /// Return a shader for a non-empty sequence of stops.
+    pub fn new(
+        a: Point,
+        b: Point,
+        stops: Vec<GradientStop>,
+        spread: SpreadMode,
+        transform: Transform,
+    ) -> Option<Shader> {
+        let mut colors = Vec::with_capacity(stops.len());
+        let mut at = Vec::with_capacity(stops.len());
+        let mut last = 0f32;
+        for GradientStop(x, c) in stops {
+            colors.push(gs::Color4f::from(rgba(c).to_color()));
+            last = last.max(x);
+            at.push(last);
+        }
+        let mode = match spread {
+            SpreadMode::Pad => gs::TileMode::Clamp,
+            SpreadMode::Reflect => gs::TileMode::Mirror,
+            SpreadMode::Repeat => gs::TileMode::Repeat,
+        };
+        if colors.is_empty() {
+            return None;
+        }
+        let stops = gs::gradient::Colors::new(&colors, Some(&at), mode, None);
+        let gradient = gs::gradient::Gradient::new(stops, gs::gradient::Interpolation::default());
+        gs::gradient::shaders::linear_gradient(
+            ((a.x, a.y), (b.x, b.y)),
+            &gradient,
+            Some(&skia_cpu::matrix(transform)),
+        )
+        .map(Shader::Gradient)
+    }
+}
+#[derive(Clone, Debug)]
+/// Brush and compositing settings for a physical pixel surface.
+pub struct Paint {
+    /// Solid ink or gradient.
+    pub shader: Shader,
+    /// Smooth geometry edges.
+    pub anti_alias: bool,
+    /// Combine the source with existing pixels.
+    pub blend_mode: BlendMode,
+}
+impl Default for Paint {
+    fn default() -> Self {
+        Self {
+            shader: Shader::SolidColor(Color::BLACK),
+            anti_alias: true,
+            blend_mode: BlendMode::SourceOver,
+        }
+    }
+}
+impl Paint {
+    /// Select a solid color.
+    pub fn set_color(&mut self, c: Color) {
+        self.shader = Shader::SolidColor(c);
+    }
+    /// Select a solid color from unpremultiplied RGBA bytes.
+    pub fn set_color_rgba8(&mut self, r: u8, g: u8, b: u8, a: u8) {
+        self.set_color(Color::from_rgba8(r, g, b, a));
+    }
+    fn native(&self) -> gs::Paint {
+        let mut p = gs::Paint::default();
+        match &self.shader {
+            Shader::SolidColor(c) => {
+                p.set_color4f(rgba(*c), None);
+            }
+            Shader::Gradient(sh) => {
+                p.set_shader(sh.clone());
+            }
+        }
+        p.set_anti_alias(self.anti_alias)
+            .set_blend_mode(skia_cpu::blend(self.blend_mode));
+        p
+    }
+}
 /// Image mapping inside a retained box.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub enum ImageFit {
@@ -52,14 +209,17 @@ impl Canvas {
         Pixmap::new(w, h).map(Self).ok_or(Error::Surface)
     }
     /// Fill a closed path with a solid or gradient shader.
-    pub fn fill(&mut self, path: &Path, paint: &Paint<'_>, rule: FillRule) {
-        self.0
-            .fill_path(path, paint, rule, Transform::identity(), None)
+    pub fn fill(&mut self, path: &Path, paint: &Paint, rule: FillRule) {
+        let geometry = skia_cpu::device_path(path, rule, Transform::identity());
+        skia_cpu::on_pixmap(&mut self.0, |c| {
+            c.draw_path(&geometry, &paint.native());
+        });
     }
     /// Stroke a path including quadratic and cubic segments.
-    pub fn stroke(&mut self, path: &Path, paint: &Paint<'_>, stroke: &Stroke) {
-        self.0
-            .stroke_path(path, paint, stroke, Transform::identity(), None)
+    pub fn stroke(&mut self, path: &Path, paint: &Paint, stroke: &Stroke) {
+        if let Some(path) = primitives::stroke_path(path.clone(), stroke, 1.) {
+            self.fill(&path, paint, FillRule::Winding);
+        }
     }
     /// Freeze pixels for any number of picture nodes.
     pub fn finish(self) -> Image {
@@ -75,9 +235,7 @@ impl Image {
             return Err(Error::Invalid);
         }
         let mut pix = Pixmap::new(w, h).ok_or(Error::Surface)?;
-        for (dst, src) in pix.pixels_mut().iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *dst = tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3]).premultiply();
-        }
+        skia_cpu::write_rgba(&mut pix, [0, 0], [w, h], bytes)?;
         Ok(Self(Arc::new(Source::Bitmap(pix))))
     }
     /// Intrinsic dimensions in logical pixels before layout.
@@ -85,10 +243,11 @@ impl Image {
         match self.0.as_ref() {
             Source::Bitmap(p) => [p.width() as f32, p.height() as f32],
             #[cfg(feature = "svg")]
-            Source::Vector(t, _, _) => [t.size().width(), t.size().height()],
+            Source::Vector(image) => image.size,
         }
     }
-    /// Decode a PNG, JPEG, static WebP or UTF-8 SVG.
+    /// Decode a PNG, JPEG, static WebP or UTF-8 SVG when enabled.
+    /// The animation feature also accepts the first display frame of a GIF.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.starts_with(b"\x89PNG") {
             return Self::png(bytes);
@@ -100,33 +259,66 @@ impl Image {
         if xml.starts_with(b"<") {
             return Self::svg(xml);
         }
-        #[cfg(not(any(feature = "jpeg", feature = "webp")))]
-        return Err(Error::Image);
-        #[cfg(any(feature = "jpeg", feature = "webp"))]
-        Self::decode_extra(bytes)
-    }
-    #[cfg(any(feature = "jpeg", feature = "webp"))]
-    fn decode_extra(bytes: &[u8]) -> Result<Self, Error> {
-        let format = match image::guess_format(bytes) {
-            #[cfg(feature = "jpeg")]
-            Ok(image::ImageFormat::Jpeg) => image::ImageFormat::Jpeg,
-            #[cfg(feature = "webp")]
-            Ok(image::ImageFormat::WebP) => image::ImageFormat::WebP,
-            #[cfg(feature = "media")]
-            Ok(image::ImageFormat::Gif) => image::ImageFormat::Gif,
-            _ => return Err(Error::Image),
-        };
-        let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
-        let (w, h) = reader.into_dimensions().map_err(|_| Error::Image)?;
-        let mut canvas = Canvas::new(w, h)?;
-        let rgba = image::load_from_memory_with_format(bytes, format)
-            .map_err(|_| Error::Image)?
-            .into_rgba8();
-        for (dst, c) in canvas.0.pixels_mut().iter_mut().zip(rgba.pixels()) {
-            let [r, g, b, a] = c.0;
-            *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply()
+        // Restrict each entry point even if a dependency enables extra Skia codecs.
+        #[cfg(feature = "jpeg")]
+        if bytes.starts_with(b"\xff\xd8\xff") {
+            return Self::decode_skia(bytes, gs::codec::jpeg_decoder::decoder());
         }
-        Ok(canvas.finish())
+        #[cfg(feature = "webp")]
+        if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            return Self::decode_skia(bytes, gs::codec::webp_decoder::decoder());
+        }
+        #[cfg(feature = "animation")]
+        if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            return Self::decode_skia(bytes, gs::codec::gif_decoder::decoder());
+        }
+        Err(Error::Image)
+    }
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "webp"))]
+    pub(super) fn decode_skia(
+        bytes: &[u8],
+        decoder: gs::codec::codecs::Decoder,
+    ) -> Result<Self, Error> {
+        // The seekable stream borrows the original encoded buffer until the
+        // synchronous decode finishes, including the Vec moved to decode_async.
+        let mut stream = std::io::Cursor::new(bytes);
+        let mut codec =
+            gs::Codec::from_stream(&mut stream, &[decoder], None).map_err(|_| Error::Image)?;
+        Self::decode_frame(&mut codec, 0, None)
+    }
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "webp"))]
+    pub(super) fn decode_frame(
+        codec: &mut gs::Codec<'_>,
+        frame_index: usize,
+        prior: Option<(usize, &Image)>,
+    ) -> Result<Self, Error> {
+        let size = codec.dimensions();
+        if size.width <= 0
+            || size.height <= 0
+            || i64::from(size.width) * i64::from(size.height) > 32_000_000
+        {
+            return Err(Error::Surface);
+        }
+        let mut out = match prior {
+            Some((_, frame)) => frame.0.bitmap().ok_or(Error::Image)?.clone(),
+            None => Pixmap::new(size.width as u32, size.height as u32).ok_or(Error::Surface)?,
+        };
+        let info = gs::ImageInfo::new(size, gs::ColorType::RGBA8888, gs::AlphaType::Premul, None);
+        let options = gs::codec::Options {
+            frame_index,
+            prior_frame: prior.map(|(index, _)| index),
+            ..Default::default()
+        };
+        if codec.get_pixels_with_options(
+            &info,
+            out.data_mut(),
+            info.min_row_bytes(),
+            Some(&options),
+        ) != gs::codec::Result::Success
+        {
+            return Err(Error::Image);
+        }
+        Ok(Self(Arc::new(Source::Bitmap(out))))
     }
     /// Decode away from the UI thread. The callback runs on the worker.
     pub fn decode_async(
@@ -285,39 +477,33 @@ pub(super) struct SvgViewport {
 
 #[cfg(feature = "svg")]
 impl SvgViewport {
-    pub(super) fn parse(root: usvg::roxmltree::Node<'_, '_>) -> Option<Self> {
-        use svgtypes::Align::*;
-        let view = root
-            .attribute("viewBox")?
-            .parse::<svgtypes::ViewBox>()
-            .ok()?;
-        let aspect = root
-            .attribute("preserveAspectRatio")
-            .and_then(|a| a.parse::<svgtypes::AspectRatio>().ok())
-            .unwrap_or_default();
+    pub(super) fn parse(root: &gs::svg::Svg) -> Option<Self> {
+        use gs::svg::preserve_aspect_ratio::{Align, Scale};
+        let view = root.view_box()?;
+        let aspect = root.preserve_aspect_ratio();
         let alignment = match aspect.align {
-            None => return Option::None,
-            XMinYMin => [0., 0.],
-            XMinYMid => [0., 0.5],
-            XMinYMax => [0., 1.],
-            XMidYMin => [0.5, 0.],
-            XMidYMid => [0.5, 0.5],
-            XMidYMax => [0.5, 1.],
-            XMaxYMin => [1., 0.],
-            XMaxYMid => [1., 0.5],
-            XMaxYMax => [1., 1.],
+            Align::None => return None,
+            Align::XMinYMin => [0., 0.],
+            Align::XMinYMid => [0., 0.5],
+            Align::XMinYMax => [0., 1.],
+            Align::XMidYMin => [0.5, 0.],
+            Align::XMidYMid => [0.5, 0.5],
+            Align::XMidYMax => [0.5, 1.],
+            Align::XMaxYMin => [1., 0.],
+            Align::XMaxYMid => [1., 0.5],
+            Align::XMaxYMax => [1., 1.],
         };
-        let dimensions = [view.w as f32, view.h as f32];
+        let dimensions = [view.width(), view.height()];
         dimensions
             .iter()
             .all(|n| n.is_finite() && *n > 0.)
             .then_some(Self {
                 dimensions,
                 alignment,
-                slice: aspect.slice,
+                slice: aspect.scale == Scale::Slice,
             })
     }
-    // usvg has already applied the intrinsic viewBox transform. Map that
+    // Skia has already applied the intrinsic viewBox transform. Map that
     // viewport to the concrete object size without applying the origin twice.
     pub(super) fn mapping(&self, natural: [f32; 2], target: [f32; 2]) -> Transform {
         let scale = |[w, h]: [f32; 2]| {

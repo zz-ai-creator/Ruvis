@@ -1,4 +1,4 @@
-//! One exclusive ANGLE reservation per desktop event loop. A software
+//! One exclusive Skia GPU reservation per desktop event loop. A software
 //! sibling can present while the GPU worker owns the display.
 use super::*;
 use crate::ui::DisplayLease;
@@ -45,15 +45,15 @@ fn plan(requests: impl Iterator<Item = (Option<u64>, bool, bool)>) -> Option<(Op
 }
 impl Preparation {
     pub(super) fn begin<'a>(scenes: impl IntoIterator<Item = &'a Scene>) -> Option<Self> {
-        let (adapter, effects) = plan(scenes.into_iter().filter_map(Scene::startup_angle))?;
+        let (adapter, effects) = plan(scenes.into_iter().filter_map(Scene::startup_skia_gpu))?;
         Self::start(adapter, effects)
     }
 
     pub(super) fn start(adapter: Option<u64>, effects: bool) -> Option<Self> {
         let (notify, receiver) = std::sync::mpsc::channel::<EventLoopProxy<Message>>();
-        ruvis_gles::prepare_window_display(adapter, effects, move |display| {
+        ruvis_skia::prepare_window_display(adapter, effects, move |display| {
             if let Ok(proxy) = receiver.recv() {
-                let _ = proxy.send_event(Message::AngleReady(display));
+                let _ = proxy.send_event(Message::SkiaGpuReady(display));
             }
         })
         .ok()?;
@@ -74,9 +74,9 @@ impl Startup {
     // foreground open still gets one software frame in progressive mode.
     pub(super) fn handoff(&self, scene: &Scene) -> bool {
         !self.pending()
-            && !scene.angle_reset
+            && !scene.skia_gpu_reset
             && scene.software_start_allowed()
-            && matches!(scene.startup_angle(), Some((key, _, true)) if Some(key) != self.retained)
+            && matches!(scene.startup_skia_gpu(), Some((key, _, true)) if Some(key) != self.retained)
     }
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some()
@@ -85,14 +85,14 @@ impl Startup {
     pub(super) fn ready(&mut self, scene: &Scene, lease: Option<Rc<DisplayLease>>) {
         if let Some(adapter) = self.pending.take()
             && scene
-                .startup_angle()
+                .startup_skia_gpu()
                 .is_some_and(|(id, _, _)| id == adapter)
         {
             self.lease = lease;
         }
     }
     pub(super) fn waiting(&self, scene: &Scene) -> bool {
-        self.pending.is_some() && scene.startup_angle().is_some()
+        self.pending.is_some() && scene.startup_skia_gpu().is_some()
     }
 }
 
@@ -131,24 +131,24 @@ mod tests {
     #[test]
     fn delay_counts_only_committed_frames() {
         let mut s = Scene::new(2, 2, 1.).unwrap();
-        s.prefer_angle(true);
-        s.set_angle_start_delay(2);
-        assert_eq!(s.startup_angle(), None);
-        assert!(s.defer_angle());
-        s.presented_angle_delay();
-        assert_eq!(s.startup_angle(), None);
-        s.presented_angle_delay();
-        assert_eq!(s.startup_angle(), Some((None, false, true)));
+        s.prefer_skia_gpu(true);
+        s.set_skia_gpu_start_delay(2);
+        assert_eq!(s.startup_skia_gpu(), None);
+        assert!(s.defer_skia_gpu());
+        s.presented_skia_gpu_delay();
+        assert_eq!(s.startup_skia_gpu(), None);
+        s.presented_skia_gpu_delay();
+        assert_eq!(s.startup_skia_gpu(), Some((None, false, true)));
     }
     #[test]
     fn no_worker_for_software_disabled_or_deferred_startup() {
         let mut scene = Scene::new(2, 2, 1.).unwrap();
         assert!(Preparation::begin([&scene]).is_none());
-        scene.prefer_angle(true);
-        scene.set_angle_prewarm(false);
+        scene.prefer_skia_gpu(true);
+        scene.set_skia_gpu_prewarm(false);
         assert!(Preparation::begin([&scene]).is_none());
-        scene.set_angle_prewarm(true);
-        scene.set_angle_start_delay(1);
+        scene.set_skia_gpu_prewarm(true);
+        scene.set_skia_gpu_start_delay(1);
         assert!(Preparation::begin([&scene]).is_none());
     }
 
@@ -169,19 +169,19 @@ mod tests {
     fn progressive_only_defers_cold_eligible_windows() {
         let mut s = Scene::new(2, 2, 1.).unwrap();
         let mut startup = Startup::default();
-        s.prefer_angle(true);
+        s.prefer_skia_gpu(true);
         assert!(!startup.handoff(&s));
         s.set_progressive_start(true);
         assert!(startup.handoff(&s));
         startup.retained = Some(None);
         assert!(!startup.handoff(&s));
-        s.set_angle_adapter(Some(7));
+        s.set_skia_gpu_adapter(Some(7));
         assert!(startup.handoff(&s));
         startup.retained = None;
-        s.set_angle_prewarm(false);
+        s.set_skia_gpu_prewarm(false);
         assert!(!startup.handoff(&s));
-        s.set_angle_prewarm(true);
-        s.request_angle_reset();
+        s.set_skia_gpu_prewarm(true);
+        s.request_skia_gpu_reset();
         assert!(!startup.handoff(&s));
     }
 
@@ -194,17 +194,17 @@ mod tests {
             lease: None,
         };
         assert!(!startup.waiting(&s));
-        s.prefer_angle(true);
-        assert_eq!(s.startup_angle(), Some((None, false, true)));
+        s.prefer_skia_gpu(true);
+        assert_eq!(s.startup_skia_gpu(), Some((None, false, true)));
         assert!(startup.waiting(&s));
         assert!(!s.software_start_allowed());
         s.set_progressive_start(true);
         assert!(s.software_start_allowed());
-        s.set_angle_adapter(Some(17));
+        s.set_skia_gpu_adapter(Some(17));
         assert!(startup.waiting(&s));
         startup.ready(&s, None);
         assert!(!startup.waiting(&s));
-        s.set_angle_prewarm(false);
-        assert_eq!(s.startup_angle(), Some((Some(17), false, false)));
+        s.set_skia_gpu_prewarm(false);
+        assert_eq!(s.startup_skia_gpu(), Some((Some(17), false, false)));
     }
 }

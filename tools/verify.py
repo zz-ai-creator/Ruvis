@@ -10,20 +10,21 @@ import time
 import sys
 
 import feature_matrix as matrix
+from browser_build import SDK_FEATURES, TARGET as BROWSER_TARGET
 
 ROOT = matrix.ROOT
 GROUPS = {
     "layout": ("flow grid rows scroll intersection resize", "block_controls block_flow grid intersection layout_boxes scene style effects2"),
     "input": ("input route preview devices drag_effects popup callbacks forms selection edit", "application devices edit forms password scene"),
-    "text": ("text runs lcd edit selection", "edit password text_effects text_runs block_controls"),
-    "drawing": ("drawing canvas authoring coverage paint layers primitives vector composition", "authoring canvas canvas_pipeline canvas_resources composition drawing graphics paint_resources path_submission pictures vector effects2"),
-    "backend": ("backend gpu surface texture_surface environment", "media media_profile surface_bitmap surfaces texture texture_d3d11 composition effects2"),
+    "text": ("text runs edit selection style authoring canvas skia_cpu", "edit password style text_effects text_runs block_controls authoring skia_replay"),
+    "drawing": ("drawing canvas authoring paint layers primitives vector composition skia_cpu svg_image", "authoring canvas canvas_pipeline canvas_resources composition drawing graphics paint_resources path_submission pictures vector effects2 svg"),
+    "backend": ("backend gpu surface environment skia_cpu media", "media media_profile surface_bitmap surfaces texture composition effects2"),
 }
 PROFILES = {
     "layout": {"ui-core", "desktop"},
     "input": {p for p in matrix.PROFILES if p.startswith("clipboard")} | {"window", "accessibility", "desktop"},
     "text": {"text-input", "large-editor", "ui-core", "accessibility", "desktop"},
-    "drawing": {"ui-core", "svg", "png", "jpeg", "webp", "desktop"},
+    "drawing": {"ui-core", "ui", "svg", "png", "jpeg", "webp", "desktop"},
     "backend": set(matrix.PROFILES),
 }
 
@@ -36,10 +37,9 @@ def impact(paths):
             found = {g for g, (src, _) in GROUPS.items() if name in src.split()}
         elif path.startswith("crates/ruvis/tests/"):
             found = {g for g, (_, tests) in GROUPS.items() if Path(path).stem in tests.split()}
-        elif path.startswith(("crates/ruvis-gles/", "crates/ruvis/src/desktop/", "crates/ruvis-surface-win/")):
+        elif path.startswith(("crates/ruvis-skia/", "crates/ruvis/src/desktop/", "crates/ruvis-surface-win/",
+                              "crates/ruvis/src/texture.rs", "crates/ruvis/src/texture/")):
             found = {"backend", "input", "drawing"}
-        elif path.startswith("crates/ruvis-dwrite/"):
-            found = {"text", "backend"}
         else:
             return set()
         if not found:
@@ -65,13 +65,13 @@ def plan(level, groups):
         jobs.update({
             "workspace": "test --locked --workspace --all-features",
             "ui": "test --locked -p ruvis --features ui --tests",
-            "desktop": "test --locked -p ruvis --features desktop,gles --tests",
+            "desktop": "test --locked -p ruvis --features desktop,skia-gpu --tests",
             "editor-ui": "test --locked -p ruvis --features ui,large-editor --test edit",
-            "editor-desktop": "test --locked -p ruvis --features desktop,gles,large-editor --test edit",
-            "editor-access": "test --locked -p ruvis --features desktop,gles,large-editor --lib windowed_editor_offscreen_anchor_round_trip",
+            "editor-desktop": "test --locked -p ruvis --features desktop,skia-gpu,large-editor --test edit",
+            "editor-access": "test --locked -p ruvis --features desktop,skia-gpu,large-editor --lib windowed_editor_offscreen_anchor_round_trip",
             "settings": "test --locked -p ruvis --features desktop --example settings",
             "lint": "clippy --locked -p ruvis --all-features --tests -- -D warnings",
-            "desktop-lint": "clippy --locked -p ruvis --features desktop,gles --lib -- -D warnings",
+            "desktop-lint": "clippy --locked -p ruvis --features desktop,skia-gpu --lib -- -D warnings",
             "docs": "test --locked -p ruvis --doc",
         })
     if "desktop" in profiles:
@@ -82,7 +82,8 @@ def plan(level, groups):
     if level == 4:
         jobs["window"] = "run --locked -p ruvis --features desktop --example settings -- --smoke"
         jobs["native-doc"] = "doc --locked -p ruvis --all-features --no-deps"
-        jobs["web-doc"] = "doc --locked -p ruvis --features webgl2 --target wasm32-unknown-unknown --no-deps"
+        jobs["web-doc"] = (f"doc --locked -p ruvis --features {','.join(SDK_FEATURES)} "
+                           f"--target {BROWSER_TARGET} --no-deps")
     return jobs
 
 
@@ -130,7 +131,8 @@ def main():
     out.mkdir(parents=True)
     print(out, flush=True)
     env = {k: os.getenv(k) for k in ("RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_BUILD_TARGET",
-           "CARGO_ENCODED_RUSTFLAGS", "RUVIS_PROBE_LAVAPIPE", "ImageVersion")}
+           "CARGO_ENCODED_RUSTFLAGS", "RUVIS_ALLOW_SOFTWARE_VULKAN", "RUVIS_DISABLE_VULKAN",
+           "RUVIS_SKIA_GPU_TRACE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "ImageVersion")}
     env.update(system=platform.platform(), rust=subprocess.check_output(["rustc","-vV"],text=True),
                cargo=subprocess.check_output(["cargo","-V"],text=True))
     key = fingerprint(jobs, git("-c","core.quotePath=false","ls-files","--cached","--others","--exclude-standard").splitlines(), env)

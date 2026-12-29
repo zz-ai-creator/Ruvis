@@ -1,4 +1,4 @@
-"""Windows visible-desktop regression. Run separately for software and --gles."""
+"""Windows visible-desktop regression. Run separately for software and --skia-gpu."""
 import ctypes as c
 import json
 import os
@@ -9,6 +9,7 @@ import time
 # Set the pointer-sized DPI context before any toolkit initializes user32.
 c.windll.user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
 from inspector import Client, App
+from gpu_probe import require_hardware
 from inspector_depth import Replica, analyze, capture, compare, query
 
 user = c.windll.user32
@@ -60,8 +61,9 @@ def test(app, key):
         snap = wait(lambda: ask("snapshot"))
         gpu = snap["frame"]["gpu"]
         print("backend", gpu, "scale", snap["scale"], "issues", snap["diagnostics"])
-        if "--gles" in sys.argv:
+        if "--skia-gpu" in sys.argv:
             assert gpu and gpu["renderer"] and not gpu["fallback"] and not gpu["readback"]
+            require_hardware(gpu["renderer"])
         assert "Change color" not in json.dumps(snap)
         assert {"hidden", "zeroSize", "overflowCandidate"} <= {d["code"] for d in snap["diagnostics"]}
         button = next(n["id"] for n in snap["nodes"] if n["role"] == "Button")

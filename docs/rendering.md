@@ -28,4 +28,4 @@ Call `wake.set_update_interval(Duration::from_secs_f64(1.0 / 60.0))` to pace bac
 
 For comparisons, distinguish software submission before a window is mapped from the first submission after it is shown. Track rendering separately from queue delay and sample CPU under a common update rate. Use matched source assets and confirm rendered states before collecting timings. See [regressions](../crates/ruvis/tests/performance.rs).
 
-[Profiling and benchmarks](profiling.md) · [Windows GLES and ANGLE D3D11](gles.md)
+[Profiling and benchmarks](profiling.md) · [Skia Vulkan](skia-gpu.md)

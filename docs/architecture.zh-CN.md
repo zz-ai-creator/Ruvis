@@ -29,7 +29,13 @@ Ruvis 以 Chrome 为视觉参考，长期目标是在等价的原生绘制操作
 1. 用 `control` 注册语义，通过 `Scene::apply` 一起更新布局和视觉属性。宿主持有数据模型并处理激活结果。
 2. `render` 计算布局。文字和图像提供固有尺寸，滚动与变换会影响最终可见结果。
 3. `layout_bounds` 返回逻辑坐标 [x, y, 宽, 高]，保留小数。`bounds` 返回物理矩形，右边界和下边界不计入。应区分当前没有矩形和句柄失效两种情况。
-4. `Stats::regions` 给出重绘区域。`pixels()` 借用软件帧缓冲区。比较前后帧时，在下一次修改前复制需要保留的像素。
+4. `Stats::regions` 给出重绘区域。离屏绘制或按需截图后，`pixels()` 借用自有帧缓冲区。桌面直接呈现后返回空切片。比较前后帧时，在下一次修改前复制需要保留的像素。
+
+## 原生 GPU 帧
+
+`skia-gpu` 复用场景的布局和绘制命令。`ruvis-skia` 负责 Vulkan 1.1 实例、图形队列、Ganesh 上下文和窗口交换链。Ganesh 绘制到左上原点的预乘 RGBA8 表面。呈现时在 GPU 上完整绘制到取得的 RGBA 或 BGRA 窗口图像，使用该图像自己的信号量同步。窗口尺寸或呈现模式变化后重建交换链。局部损伤与增量呈现分开判断，当前 Vulkan 路径报告 `gpu_partial = false`。
+
+`Scene::pixels()` 只反映最近一次 CPU 可见的图像。要对照 GPU 输出，需显式读回，再另行核实窗口客户区。[浏览器宿主](web-settings.zh-CN.md)通过 Canvas 2D 显示 Skia CPU 像素。详见 [Skia GPU](skia-gpu.zh-CN.md)。
 
 ## 分数缩放示例
 

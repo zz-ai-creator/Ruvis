@@ -18,60 +18,81 @@ impl Encoding {
     pub(in crate::ui) fn encode(self, p: &Pixmap) -> Result<Vec<u8>, Error> {
         #[cfg(not(any(feature = "png", feature = "webp", feature = "jpeg")))]
         let _ = p;
-        match self {
-            #[cfg(feature = "png")]
-            Self::Png => p.encode_png().map_err(|_| Error::Image),
-            #[cfg(not(feature = "png"))]
-            Self::Png => Err(Error::Image),
-            #[cfg(not(feature = "webp"))]
-            Self::WebP => Err(Error::Image),
-            #[cfg(not(feature = "jpeg"))]
-            Self::Jpeg { .. } => Err(Error::Image),
-            #[cfg(feature = "webp")]
-            Self::WebP => {
-                use image::{ExtendedColorType, ImageEncoder};
-                let mut out = Vec::new();
-                let (w, h) = (p.width(), p.height());
-                let bytes: Vec<_> = p
-                    .pixels()
-                    .iter()
-                    .flat_map(|v| {
-                        let c = v.demultiply();
-                        [c.red(), c.green(), c.blue(), c.alpha()]
-                    })
-                    .collect();
-                image::codecs::webp::WebPEncoder::new_lossless(&mut out)
-                    .write_image(&bytes, w, h, ExtendedColorType::Rgba8)
-                    .map_err(|_| Error::Image)?;
-                Ok(out)
-            }
+        #[cfg(not(any(feature = "png", feature = "webp", feature = "jpeg")))]
+        return Err(Error::Image);
+        #[cfg(any(feature = "png", feature = "webp", feature = "jpeg"))]
+        {
+            use skia_safe as sk;
             #[cfg(feature = "jpeg")]
-            Self::Jpeg { quality, matte } => {
-                if !(1..=100).contains(&quality) {
-                    return Err(Error::Invalid);
-                }
-                use image::{ExtendedColorType, ImageEncoder};
-                let mut out = Vec::new();
-                let (w, h) = (p.width(), p.height());
-                let bytes: Vec<_> = p
-                    .data()
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|v| {
-                        core::array::from_fn::<_, 3, _>(|i| {
-                            v[i].saturating_add(
-                                ((matte[i] as u16 * (255 - v[3]) as u16 + 127) / 255) as u8,
-                            )
-                        })
-                    })
-                    .collect();
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
-                    .write_image(&bytes, w, h, ExtendedColorType::Rgb8)
-                    .map_err(|_| Error::Image)?;
-                Ok(out)
+            if let Self::Jpeg { quality, .. } = self
+                && !(1..=100).contains(&quality)
+            {
+                return Err(Error::Invalid);
             }
+            #[cfg(not(feature = "png"))]
+            if matches!(self, Self::Png) {
+                return Err(Error::Image);
+            }
+            #[cfg(not(feature = "jpeg"))]
+            if matches!(self, Self::Jpeg { .. }) {
+                return Err(Error::Image);
+            }
+            #[cfg(not(feature = "webp"))]
+            if matches!(self, Self::WebP) {
+                return Err(Error::Image);
+            }
+            // SkPixmap borrows mutable storage. Never write the matte into a live canvas.
+            let mut copy = p.clone();
+            #[cfg(feature = "jpeg")]
+            if let Self::Jpeg {
+                matte: [r, g, b], ..
+            } = self
+                && !skia_cpu::on_pixmap(&mut copy, |canvas| {
+                    canvas.draw_color(sk::Color::from_rgb(r, g, b), sk::BlendMode::DstOver);
+                })
+            {
+                return Err(Error::Surface);
+            }
+            let info = sk::ImageInfo::new(
+                (p.width() as i32, p.height() as i32),
+                sk::ColorType::RGBA8888,
+                sk::AlphaType::Premul,
+                None,
+            );
+            let pix = sk::Pixmap::new(&info, copy.data_mut(), info.min_row_bytes())
+                .ok_or(Error::Surface)?;
+            self.encode_pixels(&pix)
         }
+    }
+    #[cfg(any(feature = "png", feature = "webp", feature = "jpeg"))]
+    fn encode_pixels(self, pix: &skia_safe::Pixmap) -> Result<Vec<u8>, Error> {
+        use skia_safe as sk;
+        let mut out = Vec::new();
+        let ok = match self {
+            #[cfg(feature = "png")]
+            Self::Png => sk::png_encoder::encode(pix, &mut out, &Default::default()),
+            #[cfg(feature = "jpeg")]
+            Self::Jpeg { quality, .. } => sk::jpeg_encoder::encode(
+                pix,
+                &mut out,
+                &sk::jpeg_encoder::Options {
+                    quality: quality.into(),
+                    ..Default::default()
+                },
+            ),
+            #[cfg(feature = "webp")]
+            Self::WebP => sk::webp_encoder::encode(
+                pix,
+                &mut out,
+                &sk::webp_encoder::Options {
+                    compression: sk::webp_encoder::Compression::Lossless,
+                    ..Default::default()
+                },
+            ),
+            #[cfg(not(all(feature = "webp", feature = "png", feature = "jpeg")))]
+            _ => false,
+        };
+        ok.then_some(out).ok_or(Error::Image)
     }
 }
 impl Canvas2D {
@@ -90,6 +111,12 @@ impl Image {
         let Some(p) = self.0.bitmap() else {
             return Err(Error::Invalid);
         };
+        #[cfg(any(feature = "png", feature = "webp"))]
+        if matches!(format, Encoding::Png | Encoding::WebP) {
+            let image = skia_cpu::shared_bitmap(self).ok_or(Error::Surface)?;
+            let pixels = image.peek_pixels().ok_or(Error::Surface)?;
+            return format.encode_pixels(&pixels);
+        }
         format.encode(p)
     }
 }

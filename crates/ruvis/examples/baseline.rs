@@ -177,17 +177,17 @@ fn panels(verify: bool) {
     }
 }
 
-#[cfg(all(feature = "gles", windows))]
+#[cfg(all(feature = "skia-gpu", windows))]
 #[path = "baseline/desktop.rs"]
 mod desktop;
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--window") => {
-            #[cfg(all(feature = "gles", windows))]
+            #[cfg(all(feature = "skia-gpu", windows))]
             return desktop::run();
-            #[cfg(not(all(feature = "gles", windows)))]
-            panic!("--window requires Windows and --features gles");
+            #[cfg(not(all(feature = "skia-gpu", windows)))]
+            panic!("--window requires Windows and --features skia-gpu");
         }
         Some("--panels") => return panels(false),
         Some("--verify") => return panels(true),

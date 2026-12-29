@@ -1,6 +1,6 @@
 # 行内布局与高级文字排版
 
-宿主提供计算样式和逻辑节点。Scene 保存身份、焦点和编辑历史。布局期间只临时改变 Taffy 的盒树与约束，收集前恢复逻辑父子关系。测量和绘制共享 Parley 排版结果，宿主不拆字形、不用空格模拟间距。
+宿主提供计算样式和逻辑节点。Scene 保存身份、焦点和编辑历史。布局期间只临时改变 Taffy 的盒树与约束，收集前恢复逻辑父子关系。测量和绘制共享 Skia Paragraph 排版结果，宿主不拆字形、不用空格模拟间距。
 
 ## 实施顺序与验收
 
@@ -23,7 +23,7 @@
 
 通过 `set_display_contents` 切换普通包装容器。先自内向外展平，完成计算后按逆序恢复所有权关系，收集时跳过包装盒。不要用于根、编辑器或虚拟列表宿主。通过 `set_size_containment` 为容器指定 `Inline` 或 `Both`。先求空容器在父约束下的尺寸，再恢复孩子并锁定隔离轴。同一深度的盒共用一次求解，外层隔离先于内层，嵌套行内排版则先求内层。
 
-先调用 `set_text_runs`，再调用 `set_run_styles`。属性数量应等于片段数，空数组清除。替换片段时重新下发属性。设置 `ParagraphStyle` 后由 Parley 处理词距、断词和紧急换行，换行仍需打开 `wrap`。`clear_paragraph_style` 恢复原有紧急换行策略。编辑器共享节点级字距、字体特性、可变轴和词距，`set_editor_colors` 设置光标、选区底色和选中文字颜色。样式变化不写入撤销栈。
+先调用 `set_text_runs`，再调用 `set_run_styles`。属性数量应等于片段数，空数组清除。替换片段时重新下发属性。设置 `ParagraphStyle` 后由 Skia Paragraph 处理词距、断词和紧急换行，换行仍需打开 `wrap`。`clear_paragraph_style` 恢复原有紧急换行策略。编辑器共享节点级字距、字体特性、可变轴和词距，`set_editor_colors` 设置光标、选区底色和选中文字颜色。样式变化不写入撤销栈。
 
 ## 边界与复测
 
@@ -35,4 +35,4 @@
 
 - 在 Windows 上使用 16px Times New Roman。父内容宽 96，三个 32 高的空盒宽 48、60、40，行顶为 0、36、72。参照 Ruvue 的 `tools/css-compat/atomic.py`。首盒缩至 36 后前两盒同排。
 - `tools/css-compat/container_boxes.py` 中宽 320 的边框盒减去两侧各 8 内边距和 2 边框，内容宽 300。绝对定位容器包围 180 × 48 的子项时，行内尺寸隔离使父盒从 180 × 48 变为 0 × 48，子项不消失。
-- 编译 `cargo test --locked -p ruvis --features desktop,gles --test inline --no-run` 后，将测试程序和可信 ANGLE 动态库放入同一隔离目录。使用 `--ignored --nocapture angle_inline_runs`，检查实际 GPU、行顶及样式设置前后和清除后三帧与软件输出的完整像素对照。
+- Windows 下按 [Vulkan 要求](skia-gpu.zh-CN.md)准备驱动，运行 `cargo test --locked -p ruvis --features skia-gpu --test inline skia_gpu_inline_runs -- --ignored --nocapture --test-threads=1`。检查实际 GPU、行顶及样式设置前后和清除后三帧的像素。

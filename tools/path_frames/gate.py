@@ -10,13 +10,13 @@ def check(before, after, ratio):
     if len(before) != len(after) or len(before) < 3 or not math.isfinite(ratio) or ratio < 1:
         raise ValueError("Use at least three paired runs and a finite ratio >= 1")
     errors = []
-    for mode in ("drawing-software", "drawing-gpu", "canvas-software", "canvas-gpu"):
+    for mode in ("drawing-software", "canvas-software"):
         runs = [sample[mode] for sample in before + after]
         if len({r["renderer"] for r in runs}) != 1:
             raise ValueError("Renderer mismatch for " + mode)
-        for field in ("p95", "wasmBytes", "atlasBytesUploaded"):
+        for field in ("p95", "wasmBytes"):
             values = [r[field] for r in runs]
-            if not all(math.isfinite(v) and (v >= 0 if field == "atlasBytesUploaded" else v > 0)
+            if not all(math.isfinite(v) and v > 0
                        for v in values):
                 raise ValueError("Invalid result for " + mode)
             old, new = median(values[:len(before)]), median(values[len(before):])

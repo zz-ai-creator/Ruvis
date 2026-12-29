@@ -1,5 +1,7 @@
 # 窗口启动与 GPU 设备生命周期
 
+> **历史记录。** 下文的构建命令、接口和测量只适用于原测试版本。当前请查阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)和[外部表面](surfaces.zh-CN.md)。
+
 [English](device-lifetime.md) · [运行时性能](runtime-efficiency.zh-CN.md)
 
 ## 架构与实施计划

@@ -1,5 +1,5 @@
 use super::*;
-use tiny_skia::{Point, Transform};
+use crate::ui::graphics::{Point, Transform};
 
 /// Client-relative logical rectangles in [x, y, width, height] order.
 /// A present rectangle with a zero dimension represents edge contact.

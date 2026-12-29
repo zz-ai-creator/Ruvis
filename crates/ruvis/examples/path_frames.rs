@@ -103,11 +103,11 @@ fn main() {
     };
     let mut chart = Chart::new(immediate);
     let adapter = args.next();
-    #[cfg(feature = "gles")]
+    #[cfg(feature = "skia-gpu")]
     let mut gpu = adapter
         .as_ref()
-        .map(|s| AngleRenderer::new(Some(s.parse().unwrap())).unwrap());
-    #[cfg(not(feature = "gles"))]
+        .map(|s| SkiaGpuRenderer::new(Some(s.parse().unwrap())).unwrap());
+    #[cfg(not(feature = "skia-gpu"))]
     assert!(adapter.is_none());
     let mut times = Vec::new();
     #[allow(unused_mut)]
@@ -115,7 +115,7 @@ fn main() {
     for i in 0..210 {
         let t = Instant::now();
         chart.update(i);
-        #[cfg(feature = "gles")]
+        #[cfg(feature = "skia-gpu")]
         if let Some(g) = gpu.as_mut() {
             let stats = g.render(&mut chart.scene, false).unwrap();
             assert!(stats.gpu_paths > 0 && stats.gpu_fallback.is_none());
@@ -136,7 +136,7 @@ fn main() {
         } else {
             chart.scene.render().unwrap();
         }
-        #[cfg(not(feature = "gles"))]
+        #[cfg(not(feature = "skia-gpu"))]
         chart.scene.render().unwrap();
         if i >= 30 {
             times.push(t.elapsed().as_secs_f64() * 1000.)
@@ -155,7 +155,7 @@ fn main() {
         totals[4]
     );
     assert_eq!([totals[2], totals[3]], [0, 0]);
-    #[cfg(feature = "gles")]
+    #[cfg(feature = "skia-gpu")]
     if let Some(g) = gpu.as_mut() {
         let mut reference = Chart::new(!immediate);
         for i in [209, 210, 238, 302] {
@@ -181,32 +181,18 @@ fn main() {}
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::*;
-    #[cfg(feature = "webgl2")]
-    thread_local! {static GPU:std::cell::RefCell<Option<WebGlRenderer>>=const{std::cell::RefCell::new(None)};}
     thread_local! {static STATE:std::cell::RefCell<Option<Chart>>=const{std::cell::RefCell::new(None)};}
     #[unsafe(no_mangle)]
     pub extern "C" fn start(canvas: bool) {
         STATE.set(Some(Chart::new(canvas)));
-        #[cfg(feature = "webgl2")]
-        GPU.set(Some(WebGlRenderer::new().unwrap()));
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn frame(i: u32) -> usize {
         STATE.with_borrow_mut(|s| {
             let chart = s.as_mut().unwrap();
             chart.update(i);
-            #[cfg(feature = "webgl2")]
-            {
-                let stats = GPU
-                    .with_borrow_mut(|gpu| gpu.as_mut().unwrap().render(&mut chart.scene).unwrap());
-                assert_eq!(stats.gpu_layer_bytes, 0);
-                stats.gpu_paths
-            }
-            #[cfg(not(feature = "webgl2"))]
-            {
-                chart.scene.render().unwrap();
-                chart.scene.pixels().as_ptr() as usize
-            }
+            chart.scene.render().unwrap();
+            chart.scene.pixels().as_ptr() as usize
         })
     }
 }

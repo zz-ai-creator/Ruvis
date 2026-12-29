@@ -1,5 +1,7 @@
 # GPU 设备生命周期与呈现稳定性
 
+> **历史记录。** 下文的构建命令、接口和测量只适用于原测试版本。当前请查阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)和[外部表面](surfaces.zh-CN.md)。
+
 Windows 桌面宿主管理设备策略，GLES 驱动管理 EGL 句柄、程序缓存和 GL 状态。默认使用软件渲染。浏览器自行管理 WebGL2 上下文，不能从渲染器名称推断 Windows 适配器编号。
 
 ## 架构与实施计划

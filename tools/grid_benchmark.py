@@ -10,6 +10,8 @@ from pathlib import Path
 import statistics
 import subprocess
 
+from gpu_probe import require_hardware
+
 
 def summarize(rows):
     def samples(field):
@@ -38,7 +40,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     targets = [("software", "software", [])]
     for luid, renderer in args.adapter:
-        targets.append((str(int(luid)), renderer, ["--angle", "--luid=" + str(int(luid))]))
+        targets.append((str(int(luid)), renderer, ["--skia-gpu", "--luid=" + str(int(luid))]))
     if len({key for key, _, _ in targets}) != len(targets):
         parser.error("Duplicate adapter")
     totals = collections.defaultdict(list)
@@ -52,6 +54,8 @@ def main():
             if proc.returncode:
                 raise RuntimeError(proc.stderr.decode(errors="replace"))
             header, *data = proc.stdout.decode().splitlines()
+            if key != "software":
+                require_hardware(header)
             if expected.lower() not in header.lower() or not header.endswith("viewport=1920x1080 mounted=544"):
                 raise ValueError(header)
             rows = list(csv.DictReader(data))

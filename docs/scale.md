@@ -22,15 +22,17 @@ Applications own data, ordering and durable state. Scene owns navigation indices
 Copy the same crates/ruvis/tests/scale.rs into both isolated source snapshots. Build with separate output directories and pass the two test binaries to the comparison tool. Ten alternating trials report index creation and P50/P90/P99 seek plus software rendering in ns. Windows peak working set includes the input array and test process. Empty rows exclude glyphs and application bindings.
 
 ```sh
-cargo test --locked --release -p ruvis --features gles --test scale --no-run
+cargo test --locked --release -p ruvis --features ui --test scale --no-run
 python -B tools/scale_compare.py <baseline> <candidate> target/scale.json
 python -B tools/verify.py L3
-cargo build --locked --release -p ruvis --features gles --example settings
+cargo build --locked --release -p ruvis --features skia-gpu --example settings
 python -B tools/settings/build.py --release
 python -B tools/application_performance.py <settings-exe> <intel-luid> <nvidia-luid> --chrome <chrome> --runtime --targets --rounds 3
 ```
 
 ## Windows x64 comparison
+
+> **Historical results.** The figures below refer to the original builds. Current checks use [desktop Skia CPU or Vulkan](skia-gpu.md) and [browser Skia CPU](web-settings.md).
 
 Release builds of 632a367 and 2103bfc. Index construction uses consecutive integer keys. P90 and P99 increased at one million rows, so the results do not show a uniform frame speedup.
 

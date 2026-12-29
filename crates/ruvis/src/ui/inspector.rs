@@ -103,12 +103,12 @@ impl Scene {
         let present = frame.present_time.map(|d| d.as_nanos());
         #[cfg(not(feature = "window"))]
         let present = Value::Null;
-        #[cfg(any(feature = "gles", feature = "webgl2"))]
+        #[cfg(feature = "vulkan")]
         let gpu = json!({"renderer":frame.gpu_renderer,"fallback":frame.gpu_fallback.is_some(),
             "residentBytes":usage.gpu,"atlasBytes":frame.gpu_atlas_bytes,"uploads":frame.gpu_upload_bytes,
             "readback":frame.gpu_readback_bytes,"batches":frame.gpu_batches,
             "fallbackPixels":frame.gpu_effect_fallback_pixels,"effects":frame.gpu_effect_passes});
-        #[cfg(not(any(feature = "gles", feature = "webgl2")))]
+        #[cfg(not(feature = "vulkan"))]
         let gpu = Value::Null;
         let mut notices = Vec::new();
         if self.records().next().is_some_and(|r| r.sequence > 1) {
@@ -117,7 +117,7 @@ impl Scene {
         if frame.provisional {
             notices.push("presentation.provisional");
         }
-        #[cfg(any(feature = "gles", feature = "webgl2"))]
+        #[cfg(feature = "vulkan")]
         {
             if frame.gpu_fallback.is_some() {
                 notices.push("gpu.fallback");

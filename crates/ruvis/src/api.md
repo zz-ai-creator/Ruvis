@@ -16,15 +16,22 @@ dispatch input to it and apply changes to individual nodes.
 | `accessibility` | `desktop` | Native AccessKit bridge |
 | `ui` | `ui::Scene` | Layout, text editing, input, accessibility and software rasterization with `std` |
 | `authoring` | `ui` | Document, graphics and export tools |
-| `media` | `ui` | Animated image formats and AVIF |
+| `animation` | `ui::media::Animation` | GIF and animated WebP via Skia. Includes `webp` and `ui-core`. |
+| `apng`, `avif` | `ui::media::Animation` | Add APNG or still AVIF. Each includes `animation`. |
+| `media` | `ui::media::Animation` | Complete preset with `ui`, `apng` and `avif` |
 | `desktop` | `desktop` | Native windows, event dispatch and presentation |
-| `gles` | `ui` and `desktop` | Optional native GLES rendering with ANGLE |
-| `webgl2` | `ui` | Browser rendering through a WebGL2 host on WebAssembly |
-| `texture` | `texture` | Shared frame ownership and synchronization |
-| `texture-d3d11` | `ui` | Windows shared textures on the ANGLE D3D11 device |
+| `skia-gpu` | `ui::SkiaGpuRenderer` and `desktop` | Optional Skia Ganesh rendering on Vulkan 1.1 |
+| `texture` | `texture` | Standalone slot ownership protocol with a caller-provided `SyncBackend`. No texture import. |
+
+Desktop windows use software by default. With `skia-gpu` enabled, call
+`scene.prefer_skia_gpu(true)` before opening the window. Check the presented
+frame’s `gpu_renderer` and `gpu_fallback`. For offscreen work, keep a
+`SkiaGpuRenderer` on the creating thread. Its `render` method updates
+`Scene::pixels()` only when readback is requested. See the
+[Skia GPU guide](https://github.com/zz-ai-creator/Ruvis/blob/main/docs/skia-gpu.md).
 
 The documentation on docs.rs shows Windows APIs by default. For browser builds,
-enable `webgl2` without `desktop`. The browser selects the graphics driver.
+enable `ui` with the Emscripten target. Only Skia CPU is supported in browsers.
 See the [platform guide](https://github.com/zz-ai-creator/Ruvis/blob/main/docs/platforms.md)
 for runtime requirements.
 
@@ -48,6 +55,7 @@ The application decides what changes to apply before the next render.
 ```rust
 # #[cfg(feature = "ui")]
 # fn example() {
+# #[cfg(windows)] include!(concat!(env!("CARGO_MANIFEST_DIR"),"/build_support/doctest.rs"));
 use ruvis::ui::{taffy::prelude::*, Change, Ink, Input, Role, Scene, Visual};
 
 let mut scene = Scene::new(160, 64, 1.0).unwrap();

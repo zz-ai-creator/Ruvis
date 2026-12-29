@@ -1,5 +1,5 @@
-#![cfg(feature = "media")]
-use ruvis::ui::media::Animation;
+#![cfg(feature = "animation")]
+use ruvis::ui::{Canvas2D, Image, media::Animation};
 use std::time::Duration;
 // Two 4x4 solid frames (red then blue, 100 and 200 ms) and a red still.
 const GIF: &[u8] = &[
@@ -44,9 +44,26 @@ const AVIF: &[u8] = &[
     75, 178, 185, 172, 100, 64, 98, 22, 54, 188, 21, 34, 111,
 ];
 
+const SKIA_ANIMATIONS: &[&[u8]] = &[GIF, WEBP];
+
+#[test]
+fn optional_decoders_match_the_selected_formats() {
+    for (data, enabled) in [
+        (PNG, cfg!(feature = "apng")),
+        (AVIF, cfg!(feature = "avif")),
+    ] {
+        match Animation::decode(data, 128) {
+            Ok(_) => assert!(enabled),
+            Err(ruvis::ui::Error::Image) => assert!(!enabled),
+            Err(_) => panic!("unexpected decoder error"),
+        }
+    }
+}
+
 #[test]
 fn playback_and_budget() {
-    for data in [GIF, PNG, WEBP] {
+    let apng = cfg!(feature = "apng").then_some(PNG);
+    for data in apng.into_iter().chain(SKIA_ANIMATIONS.iter().copied()) {
         let a = Animation::decode(data, 1 << 20).unwrap();
         assert_eq!(a.count(), 2);
         assert_eq!(
@@ -54,8 +71,123 @@ fn playback_and_budget() {
             [0, 0, 1, 1, 0]
         );
         assert!(Animation::decode(data, 127).is_err());
+        for (ms, pixel) in [
+            (0, [255, 0, 0, 255]),
+            (100, [0, 0, 255, 255]),
+            (300, [255, 0, 0, 255]),
+        ] {
+            assert_eq!(
+                pixels(a.sample(Duration::from_millis(ms)).1),
+                pixel.repeat(16)
+            );
+        }
     }
 }
+
+fn pixels(image: &Image) -> Vec<u8> {
+    let mut canvas = Canvas2D::new(4, 4).unwrap();
+    canvas.draw_image_at(image, [0., 0.]).unwrap();
+    canvas.get_image_data([0, 0], [4, 4]).unwrap()
+}
+
+#[cfg(feature = "apng")]
+#[test]
+fn apng_budget_only_counts_retained_rgba() {
+    let animation = Animation::decode(PNG, 128).unwrap();
+    assert_eq!(animation.count(), 2);
+    assert_eq!(
+        pixels(animation.sample(Duration::from_millis(100)).1),
+        [0, 0, 255, 255].repeat(16)
+    );
+    for cap in [0, 63, 64, 127] {
+        assert!(matches!(
+            Animation::decode(PNG, cap),
+            Err(ruvis::ui::Error::Surface)
+        ));
+    }
+    let still = Canvas2D::new(4, 4).unwrap().png().unwrap();
+    assert!(Image::png(&still).is_ok());
+    assert!(matches!(
+        Animation::decode(&still, 128),
+        Err(ruvis::ui::Error::Image)
+    ));
+}
+
+#[test]
+fn skia_animation_first_frame_and_exact_budget() {
+    for &data in SKIA_ANIMATIONS {
+        let animation = Animation::decode(data, 128).unwrap();
+        assert_eq!(animation.count(), 2);
+        let still = Image::decode(data).unwrap();
+        assert_eq!(pixels(&still), pixels(animation.sample(Duration::ZERO).1));
+        assert!(Animation::decode(&data[..24], 1 << 20).is_err());
+    }
+}
+
+#[test]
+fn zero_duration_gif_frame_lasts_one_millisecond() {
+    let mut bytes = GIF.to_vec();
+    let control = bytes.windows(3).position(|s| s == [33, 249, 4]).unwrap();
+    bytes[control + 4] = 0;
+    let a = Animation::decode(&bytes, 128).unwrap();
+    assert_eq!(a.sample(Duration::from_micros(999)).0, 0);
+    assert_eq!(a.sample(Duration::from_millis(1)).0, 1);
+    assert_eq!(a.sample(Duration::from_millis(201)).0, 0);
+}
+
+#[test]
+fn gif_frame_limit_is_independent_of_decoded_byte_budget() {
+    let mut controls = GIF
+        .windows(3)
+        .enumerate()
+        .filter(|(_, tag)| *tag == [33, 249, 4]);
+    let first = controls.next().unwrap().0;
+    let second = controls.next().unwrap().0;
+    let mut data = GIF[..first].to_vec();
+    for _ in 0..4097 {
+        data.extend_from_slice(&GIF[first..second]);
+    }
+    data.push(0x3b);
+    assert!(matches!(
+        Animation::decode(&data, 1 << 20),
+        Err(ruvis::ui::Error::Surface)
+    ));
+}
+
+#[test]
+fn partial_webp_honors_frame_offset_and_disposal() {
+    // Extend the canvas and shift the second 4x4 frame two pixels right.
+    let mut data = WEBP.to_vec();
+    data[20] |= 0x10; // alpha
+    data[24] = 5; // canvas width minus one
+    let mut chunks = data
+        .windows(4)
+        .enumerate()
+        .filter(|(_, tag)| *tag == b"ANMF");
+    let first = chunks.next().unwrap().0 + 8;
+    let second = chunks.next().unwrap().0 + 8;
+    data[second] = 1; // x / 2
+    for (flags, left) in [(2, [255, 0, 0, 255]), (3, [0, 0, 0, 0])] {
+        data[first + 15] = flags;
+        let a = Animation::decode(&data, 6 * 4 * 4 * 2).unwrap();
+        assert_eq!(a.count(), 2);
+        let mut c = Canvas2D::new(6, 4).unwrap();
+        c.draw_image_at(a.sample(Duration::from_millis(100)).1, [0., 0.])
+            .unwrap();
+        let row = c.get_image_data([0, 0], [6, 1]).unwrap();
+        assert_eq!(row[..8], left.repeat(2));
+        assert_eq!(row[8..], [0, 0, 255, 255].repeat(4));
+        c.reset();
+        c.draw_image_at(a.sample(Duration::ZERO).1, [0., 0.])
+            .unwrap();
+        assert_eq!(
+            c.get_image_data([0, 0], [4, 1]).unwrap(),
+            [255, 0, 0, 255].repeat(4)
+        );
+    }
+}
+
+#[cfg(feature = "avif")]
 #[test]
 fn avif_still() {
     let a = Animation::decode(AVIF, 1024).unwrap();
@@ -63,4 +195,17 @@ fn avif_still() {
     assert_eq!(a.sample(Duration::MAX).1.intrinsic_size(), [4., 4.]);
     assert!(Animation::decode(AVIF, 63).is_err());
     assert!(Animation::decode(&AVIF[..32], 1024).is_err());
+}
+
+#[cfg(feature = "avif")]
+#[test]
+fn avif_checks_spatial_extents_before_decoding_pixels() {
+    let mut oversized = AVIF.to_vec();
+    let size = oversized.windows(4).position(|s| s == b"ispe").unwrap() + 8;
+    oversized[size..size + 4].copy_from_slice(&8000u32.to_be_bytes());
+    oversized[size + 4..size + 8].copy_from_slice(&4001u32.to_be_bytes());
+    assert!(matches!(
+        Animation::decode(&oversized, usize::MAX),
+        Err(ruvis::ui::Error::Surface)
+    ));
 }

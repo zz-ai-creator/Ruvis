@@ -43,13 +43,13 @@ All six images are 880 × 566 software renders. [Reproduce the gallery](docs/sho
 | Area | What you can build |
 | --- | --- |
 | [Layout](docs/layout.md) and [styling](docs/style-api.md) | Flexbox, grid, block and float layouts, constraints, rounded borders, gradients, shadows and clipping |
-| [Motion](docs/motion.md) and [compositing](docs/application.md) | Keyframes, springs, transitions, alpha masks, blur, color matrices and blending. Scene layer filters require software rendering. |
+| [Motion](docs/motion.md) and [compositing](docs/application.md) | Keyframes, springs, transitions, alpha masks, blur, color matrices and blending. |
 | [Lists](docs/lists.md) and [grids](docs/grid.md) | Inertial scrolling, snapping, nested scrolling, recycled cells, variable tracks and frozen rows |
 | [Text](docs/text.md) and [editing](docs/editor.md) · [Text engine and document editing](docs/text-engine.md) | Unicode shaping, fallback fonts, selection, undo, redo, single-line and multiline editing, IME composition |
 | [Authoring](docs/authoring.md) · optional | Styled paragraphs, bidirectional navigation, font axes, visible-paragraph layout, path operations, pen strokes and image pyramids |
 | [Images](docs/images.md) and [output](docs/authoring.md) | PNG, JPEG, SVG and WebP. Optional GIF, APNG, animated WebP and still AVIF. ICC conversion, vector SVG paths, raster page export and a print callback. |
 | [Input](docs/devices.md) and [accessibility](docs/accessibility.md) | Keyboard, mouse, touch, pen, gestures, drag and drop, clipboard, focus, semantic roles and AccessKit |
-| [Windows](docs/desktop.md) and [surfaces](docs/surfaces.md) | Multiple windows, dialogs, overlays, DPI changes and bitmap frames. Windows also supports child windows and [shared D3D11 textures](docs/textures.md). |
+| [Windows](docs/desktop.md) and [surfaces](docs/surfaces.md) | Multiple windows, dialogs, overlays, DPI changes and bitmap frames. Windows also supports child windows. The [texture protocol](docs/textures.md) only tracks ownership. |
 
 ## Three ways to draw
 
@@ -59,20 +59,28 @@ All six images are 880 × 566 software renders. [Reproduce the gallery](docs/sho
 | [Drawing](docs/drawing.md) | Object IDs, spatial index, camera and tile cache | Diagrams, selection tools and zoomable editors |
 | [Canvas2D](docs/canvas.md) | Current drawing state, paths and backing pixels | Charts, custom controls and freehand drawing |
 
-A scene can host a Drawing viewport and a Canvas2D surface. They share [drawing primitives](docs/path-submission.md). Depending on the operation, the renderer submits geometry directly, composites a rasterized layer or uses software. [GPU diagnostics](docs/gpu-pipeline.md) explain how to tell them apart.
+A scene can host a Drawing viewport and a Canvas2D surface. They share [drawing primitives](docs/path-submission.md). Depending on the operation, the renderer submits geometry directly, composites a rasterized layer or uses software. See [Skia GPU diagnostics](docs/skia-gpu.md) to identify the active path.
 
 ## Platform support
 
 | Target | Software | Optional GPU backend |
 | --- | --- | --- |
-| Windows | Desktop | ANGLE D3D11 |
-| Linux | Desktop | Experimental ANGLE Vulkan on X11 |
-| macOS | Desktop | Experimental ANGLE Metal |
-| Browser | WebAssembly + Canvas 2D | WebGL2 through the browser |
+| Windows | Desktop | Skia Ganesh on Vulkan 1.1 |
+| Linux | Desktop | Skia Ganesh on Vulkan 1.1 with X11 or Wayland surface support |
+| macOS | Desktop | Skia Ganesh on Vulkan 1.1 through a portability driver such as MoltenVK |
+| Browser | WebAssembly with Skia CPU, displayed on Canvas 2D | None |
 
-Desktop ANGLE libraries ship separately. The browser chooses its WebGL2 implementation. See [platform checks](docs/platforms.md), [deployment](docs/gles.md) and [limitations](docs/limitations.md).
+Desktop windows use software by default. Enable `skia-gpu` and call `scene.prefer_skia_gpu(true)` to request Vulkan. Check `Stats::gpu_renderer` and `Stats::gpu_fallback` on the presented frame. See [platform checks](docs/platforms.md), [deployment](docs/skia-gpu.md) and [limitations](docs/limitations.md).
+
+Try the [interactive grid](crates/ruvis/examples/grid.rs) with a Vulkan driver installed.
+
+```sh
+cargo run --locked -p ruvis --features skia-gpu --example grid -- --skia-gpu
+```
 
 ## Performance
+
+The following measurements cover software rendering. Historical ANGLE results in linked reports describe the earlier desktop backend. Measure Vulkan separately.
 
 Windows x64, Core i7-11800H, release build, software rendering. These are the medians of five runs for each percentile. Offscreen times include updates and rendering, excluding window presentation.
 
@@ -101,6 +109,8 @@ Try **General** for text editing or **Notifications** for scrolling. Changes sta
 
 ## Choose a feature
 
+On Windows, ship the generated `icudtl.dat` beside every UI executable. The default profile targets Simplified Chinese, Traditional Chinese and English. See [text deployment](docs/text.md) for build profiles and relocation.
+
 This table describes the repository. The [published crate](https://crates.io/crates/ruvis) may expose fewer features.
 
 | Cargo feature | Enables |
@@ -110,14 +120,18 @@ This table describes the repository. The [published crate](https://crates.io/cra
 | `text-input` / `large-editor` | [Text fields and large documents](docs/editor-runtime.md). `ui` and `desktop` include fields. Viewport layout requires an explicit opt-in. |
 | `inspector` / `inspector-live` | Optional [offline reports](docs/inspector.md) / [live diagnostics and automation](docs/inspector-depth.md) · [Native Inspector and framework providers](docs/inspector-native.md). The listener and screenshots require separate opt-ins. |
 | `svg` / `png` / `jpeg` / `webp` | Select individual image formats |
+| `animation` | GIF and animated WebP via Skia, including `ui-core` and `webp` |
+| `apng` / `avif` | Add APNG or still AVIF independently. Each enables `animation`. |
 | `clipboard` / `clipboard-files` / `clipboard-image` | Native text / file lists / images |
 | `accessibility` | Native AccessKit bridge |
-| `ui` | Scene, Taffy, Parley, Drawing, Canvas2D and offscreen software rendering |
+| `ui` | Scene, Taffy, Skia Paragraph, Drawing, Canvas2D and offscreen software rendering |
 | `desktop` | Native windows, input, clipboard and accessibility |
-| `skia-renderer` | Experimental [Skia scene backend](docs/skia-runtime.md) on Windows. Retained CPU rendering and explicit external surfaces. Enable it per scene with `set_skia_renderer(true)`. [Current validation](docs/skia-validation.zh-CN.md) |
-| `gles` / `webgl2` | Optional desktop ANGLE / browser WebGL2 rendering |
-| `authoring` / `media` | Document, graphics and export tools / animated formats and AVIF |
-| `texture` / `texture-d3d11` | Shared frame protocol / Windows D3D11 import |
+| `skia-renderer` | `ui-core` enables [Skia drawing](docs/skia-migration.zh-CN.md) and [text layout](docs/text.md). `complex-scripts` is an alias for `ui`. |
+| `skia-gpu` | `desktop` with optional Skia Ganesh on Vulkan 1.1 |
+| `authoring` / `media` | Document, graphics and export tools / `ui` with all [animation and still AVIF decoders](docs/images.md) |
+| `texture` | Slot ownership and synchronization protocol only. No shared texture import. |
+
+The `ui`, `desktop` and `skia-gpu` presets include PNG, JPEG, SVG and WebP. The `media` preset adds GIF, APNG, animated WebP and still AVIF. Use `window` or `vulkan` for a small window configuration without these public codecs.
 
 ## Documentation and license
 

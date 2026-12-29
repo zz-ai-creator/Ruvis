@@ -765,13 +765,15 @@ fn radial_subtree(mut draw: impl FnMut(&mut Scene)) {
             .append(root, at(4., 4., 32., 32.), panel(0xff0000))
             .unwrap();
         s.control(h, "Tile", Role::Button).unwrap();
-        let mut png = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
-        png.data_mut().copy_from_slice(&[255, 255, 255, 255]);
+        let png = Image::from_rgba8(1, 1, &[255; 4])
+            .unwrap()
+            .encode_bitmap(canvas::Encoding::Png)
+            .unwrap();
         let child = s
             .append(
                 h,
                 at(0., 0., 32., 32.),
-                Visual::Picture(Image::decode(&png.encode_png().unwrap()).unwrap()),
+                Visual::Picture(Image::decode(&png).unwrap()),
             )
             .unwrap();
         s.set_image_fit(child, ImageFit::Stretch).unwrap();
@@ -834,12 +836,12 @@ fn radial_mask_subtree() {
     });
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn radial_mask_angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn radial_mask_skia_gpu() {
     radial_subtree(|s| {
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_fallback.is_none());
         println!("{}", stats.gpu_renderer.unwrap());
     });
@@ -950,12 +952,12 @@ fn child_clip_software() {
     });
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn child_clip_angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn child_clip_skia_gpu() {
     check_child_clip(|s| {
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_fallback.is_none());
         println!("{}", stats.gpu_renderer.unwrap());
     });
@@ -997,12 +999,12 @@ fn motion_gradient_over_panel() {
         s.render().unwrap();
     });
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn motion_gradient_angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn motion_gradient_skia_gpu() {
     check_motion_gradient(|s| {
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_fallback.is_none());
         println!("{}", stats.gpu_renderer.unwrap());
     });
@@ -1103,11 +1105,11 @@ fn fraction_shift_software() {
         s.render().unwrap();
     });
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn fraction_shift_angle() {
-    check_fraction_shift(angle_frames());
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn fraction_shift_skia_gpu() {
+    check_fraction_shift(skia_gpu_frames());
 }
 
 fn check_inset_shadow(mut draw: impl FnMut(&mut Scene)) {
@@ -1209,12 +1211,12 @@ fn inset_shadow_software() {
         s.render().unwrap();
     });
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn inset_shadow_angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn inset_shadow_skia_gpu() {
     check_inset_shadow(|s| {
-        let stats = s.render_angle().unwrap();
+        let stats = s.render_skia_gpu().unwrap();
         assert!(stats.gpu_fallback.is_none());
         println!("{}", stats.gpu_renderer.unwrap());
     });
@@ -1273,12 +1275,12 @@ fn oversized_corners_software() {
         s.render().unwrap();
     });
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn oversized_corners_angle() {
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn oversized_corners_skia_gpu() {
     check_oversized_corners(|s| {
-        assert!(s.render_angle().unwrap().gpu_fallback.is_none());
+        assert!(s.render_skia_gpu().unwrap().gpu_fallback.is_none());
     });
 }
 
@@ -1372,9 +1374,9 @@ fn transparent_multiline_lcd_uses_live_backdrop() {
     }
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
 fn transparent_editor_lcd_is_software_only() {
     let mut s = Scene::new(160, 60, 1.).unwrap();
     let h = s
@@ -1391,7 +1393,7 @@ fn transparent_editor_lcd_is_software_only() {
     s.render().unwrap();
     let before = s.pixels().to_vec();
     assert!(before.iter().any(|p| p & 255 != (p >> 8) & 255));
-    assert!(s.render_angle().unwrap().gpu_fallback.is_none());
+    assert!(s.render_skia_gpu().unwrap().gpu_fallback.is_none());
     assert!(s.pixels().iter().all(|p| p & 255 == (p >> 8) & 255));
     assert!(s.pixels().contains(&0x242424));
     s.apply(vec![Change::Visual(s.root(), panel(0xffffff))])
@@ -1492,11 +1494,11 @@ fn outer_outline_software() {
         s.render().unwrap();
     });
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn outer_outline_angle() {
-    check_outer_outline(angle_frames());
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn outer_outline_skia_gpu() {
+    check_outer_outline(skia_gpu_frames());
 }
 
 #[test]
@@ -1667,19 +1669,19 @@ fn label_box_software() {
         s.render().unwrap();
     });
 }
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "Requires ANGLE libraries beside the executable"]
-fn label_box_angle() {
-    check_label_box(angle_frames());
+#[ignore = "Requires a Vulkan 1.1 hardware driver"]
+fn label_box_skia_gpu() {
+    check_label_box(skia_gpu_frames());
 }
 
-#[cfg(all(windows, feature = "gles"))]
-fn angle_frames() -> impl FnMut(&mut Scene) {
+#[cfg(all(windows, feature = "skia-gpu"))]
+fn skia_gpu_frames() -> impl FnMut(&mut Scene) {
     let adapter = std::env::var("RUVIS_TEST_LUID")
         .ok()
         .map(|v| v.parse().unwrap());
-    let mut renderer = AngleRenderer::new(adapter).unwrap();
+    let mut renderer = SkiaGpuRenderer::new(adapter).unwrap();
     move |scene| {
         let stats = renderer.render(scene, true).unwrap();
         assert!(stats.gpu_fallback.is_none());

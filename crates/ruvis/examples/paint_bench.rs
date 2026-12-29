@@ -15,10 +15,10 @@ fn main() {
     let mut capture = std::env::var_os("RUVIS_BENCH_CAPTURE")
         .map(|path| std::io::BufWriter::new(std::fs::File::create(path).unwrap()));
     let adapter = std::env::args().nth(1);
-    #[cfg(feature = "gles")]
-    let mut gpu = adapter.map(|a| AngleRenderer::new(Some(a.parse().unwrap())).unwrap());
-    #[cfg(not(feature = "gles"))]
-    assert!(adapter.is_none(), "enable gles for a hardware run");
+    #[cfg(feature = "skia-gpu")]
+    let mut gpu = adapter.map(|a| SkiaGpuRenderer::new(Some(a.parse().unwrap())).unwrap());
+    #[cfg(not(feature = "skia-gpu"))]
+    assert!(adapter.is_none(), "enable skia-gpu for a hardware run");
     for name in ["scene", "drawing", "canvas", "program"] {
         let mut scene = Scene::new(128, 128, 1.).unwrap();
         let h = scene
@@ -100,7 +100,7 @@ fn main() {
                     );
                 }
             }
-            #[cfg(feature = "gles")]
+            #[cfg(feature = "skia-gpu")]
             if let Some(driver) = gpu.as_mut() {
                 let stats = driver.render(&mut scene, capture.is_some()).unwrap();
                 assert!(stats.gpu_fallback.is_none());
@@ -119,7 +119,7 @@ fn main() {
             } else {
                 scene.render().unwrap();
             }
-            #[cfg(not(feature = "gles"))]
+            #[cfg(not(feature = "skia-gpu"))]
             scene.render().unwrap();
             if frame >= 30 {
                 if let Some(out) = capture.as_mut() {
@@ -135,7 +135,7 @@ fn main() {
             continue;
         }
         times.sort_unstable();
-        #[cfg(feature = "gles")]
+        #[cfg(feature = "skia-gpu")]
         if let Some(driver) = gpu.as_mut() {
             driver.render(&mut scene, true).unwrap();
         }

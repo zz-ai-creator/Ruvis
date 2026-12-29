@@ -6,10 +6,10 @@ edition="2024"
 publish=false
 
 [features]
-paragraph=["skia-safe/textlayout","skia-safe/embed-icudtl"]
+paragraph=["skia-safe/textlayout"]
 webp-probe=["skia-safe/ganesh","skia-safe/svg","skia-safe/vulkan","skia-safe/webp","paragraph"]
 [dependencies]
 ruvis={path="../../../crates/ruvis",features=["desktop","skia-renderer"]}
-skia-safe="=0.157.0"
+skia-safe={version="=0.157.0",default-features=false,features=["binary-cache","jpeg","pdf"]}
 [profile.release]
 strip=true

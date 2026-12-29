@@ -1,5 +1,7 @@
 # 保留模式矢量绘图
 
+> Skia 在 CPU 或桌面 Vulkan 表面绘制矢量记录。参见 [GPU 配置](skia-gpu.zh-CN.md)和[已知差异](skia-migration.zh-CN.md)。
+
 [文档导航](README.zh-CN.md) · [English](vectors.md) · [交互示例](../crates/ruvis/examples/vectors.rs) · [带空间索引的绘图与编辑器视口](drawing.zh-CN.md)
 
 使用 Rust 1.96 或更新版本并启用 `ui`。需要独立更新、变换或响应输入的几何图形可使用 `Visual::Vector`。多次绘制后只需要一张静态图时可继续使用 `Canvas`。宿主可在 `CAPABILITIES` 中查询 `("vector", 2)`。对 `Visual` 做穷举匹配的代码需要处理新变体。
@@ -12,21 +14,21 @@
 
 ## 架构与实施顺序
 
-软件端和 GPU 端对符合条件的圆、旋转矩形和单段二次曲线填充共用 Canvas2D 的解析覆盖率算法。GPU 按图形和设备变换缓存解析数据。下文的软件和 GPU 通用路径适用于其他几何。
+几何处理和命中检测共用路径。密度或变换发生变化时，在实际目标上核对边缘。
 
 1. **几何处理**。校验输入，把描边展开为闭合轮廓，依次保留填充和描边。克隆共享不可变数据。每条输入路径最多 4096 条指令，坐标绝对值不超过 100 万。每层最多 4096 条非水平边。曲线自适应细分的控制点偏差阈值为 1/32 逻辑像素，递归深度上限为 16。非法或超限输入返回 `Error::Invalid`。
 2. **场景与输入**。通过 `Change::Visual` 替换矢量几何，保留句柄、焦点和布局。按节点范围记录损伤。用 `Scene::control` 注册可交互角色和名称。命中检测将像素中心逆变换到局部空间，检查祖先裁剪和轮廓环绕数。孔洞和全透明画笔不拦截指针。`Vector::contains` 只判断局部几何。
-3. **软件渲染**。tiny-skia 将路径和描边轮廓栅格化到节点缓存。绘制内容、尺寸和密度保持不变时复用缓存。变换放大时，在图层预算内最高按四倍密度绘制。
-4. **GPU 渲染**。GLES 和 WebGL2 共用实例着色器。每条有向边的四个浮点数按小端序写入四个 RGBA8 纹素，按几何标识复用图集。较长的边列表每 16 条边记录纵向区间，跳过无关交点。片元着色器逆变换 4 × 4 采样点，直接计算环绕数和覆盖率。上传内容为几何数据。成本取决于裁剪后的面积和参与计算的边数。复杂图表宜按区域分组，避免为每条线分配全窗口节点。
-5. **合成与验证**。普通节点沿用场景透明度和裁剪。直接 GPU 变换支持不透明度为 1 且无蒙版、阴影、外描边和圆角裁剪的普通矢量节点。其他变换组合遵循宿主回退策略。`render_angle` 遇到不支持的场景会返回错误。软件与 GPU 的抗锯齿算法不同，曲线边缘可能有像素差异。
+3. **CPU 渲染**。桌面软件窗口与浏览器画布使用 Skia 光栅化保留的几何数据。
+4. **GPU 渲染**。Skia Ganesh 在 Vulkan 上回放记录。复杂图表按有界区域分组可缩小重绘范围。
+5. **合成与验证**。场景裁剪与透明度适用于矢量节点。对照参考图检查内部和抗锯齿边缘。离屏 `render_skia_gpu()` 失败时返回错误。
 
 ## 运行与验收
 
 ```sh
 cargo run --locked --features desktop --example vectors
-cargo run --locked --features gles --example vectors -- --angle
+cargo run --locked --features skia-gpu --example vectors -- --skia-gpu
 cargo test --locked --features ui --test vector
-cargo test --locked --features gles --test vector -- --ignored --nocapture
+cargo test --locked --features skia-gpu --test vector -- --ignored --nocapture --test-threads=1
 ```
 
-点击绿色标记切换折线与曲线。传入 `--snapshot=target/plot.png` 可离屏保存一帧。ANGLE 测试需要将[平台运行库](platforms.zh-CN.md)放在测试可执行文件旁。Windows 可用 `RUVIS_TEST_LUID` 指定十进制 DXGI 适配器 LUID。测试核对共享几何上传次数、CPU 栅格化计数、孔洞、旋转及跨行图集，精确比较实色内部并报告曲线整帧差异。同步读回仅用于验收。
+点击绿色标记切换折线与曲线。传入 `--snapshot=target/plot.png` 可离屏保存一帧。Windows 忽略项可用 `RUVIS_TEST_LUID` 指定十进制 DXGI 适配器 LUID。核对实际渲染器，将整帧差异检查与计时分开。

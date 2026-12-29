@@ -43,13 +43,13 @@
 | 领域 | 支持内容 |
 | --- | --- |
 | [布局](docs/layout.zh-CN.md)与[样式](docs/style-api.zh-CN.md) | Flexbox、Grid、块布局、浮动、尺寸约束、圆角边框、渐变、阴影、裁剪 |
-| [动画](docs/motion.zh-CN.md)与[合成](docs/application.zh-CN.md) | 关键帧、弹簧、过渡、透明度遮罩、模糊、颜色矩阵与混合模式。Scene 图层滤镜需要软件渲染。 |
+| [动画](docs/motion.zh-CN.md)与[合成](docs/application.zh-CN.md) | 关键帧、弹簧、过渡、透明度遮罩、模糊、颜色矩阵与混合模式。 |
 | [列表](docs/lists.zh-CN.md)与[表格](docs/grid.zh-CN.md) | 惯性滚动、吸附、嵌套滚动、单元格复用、可变行高列宽、冻结行列 |
 | [文字](docs/text.zh-CN.md)与[编辑](docs/editor.zh-CN.md) · [文字引擎与大规模文档编辑](docs/text-engine.zh-CN.md) | Unicode 排版、字体回退、选区、撤销与重做、单行及多行编辑、输入法预编辑 |
 | [专业创作](docs/authoring.zh-CN.md) · 可选 | 富文本段落、双向光标导航、可变字体、可见段落排版、路径运算、压感笔迹、图像金字塔 |
 | [图像](docs/images.zh-CN.md)与[输出](docs/authoring.zh-CN.md) | PNG、JPEG、SVG、WebP。可选 GIF、APNG、动画 WebP、静态 AVIF、ICC 转换、矢量 SVG 路径、光栅页面导出和打印回调。 |
 | [输入](docs/devices.zh-CN.md)与[无障碍](docs/accessibility.zh-CN.md) | 键盘、鼠标、触摸、数位笔、手势、拖放、剪贴板、焦点、语义角色与 AccessKit |
-| [窗口](docs/desktop.zh-CN.md)与[外部渲染](docs/surfaces.zh-CN.md) | 多窗口、对话框、弹层、DPI 变化和位图帧。Windows 另支持原生子窗口和[共享 D3D11 纹理](docs/textures.zh-CN.md)。 |
+| [窗口](docs/desktop.zh-CN.md)与[外部渲染](docs/surfaces.zh-CN.md) | 多窗口、对话框、弹层、DPI 变化和位图帧。Windows 另支持原生子窗口。[纹理协议](docs/textures.zh-CN.md)只管理所有权。 |
 
 ## 三种绘制模式
 
@@ -59,20 +59,28 @@
 | [Drawing](docs/drawing.zh-CN.md) | 对象标识、空间索引、相机与瓦片缓存 | 关系图、选择工具、可缩放编辑器 |
 | [Canvas2D](docs/canvas.zh-CN.md) | 当前绘图状态、路径与画布像素 | 图表、自定义控件、自由绘画 |
 
-一个场景可以同时挂载 Drawing 视口和 Canvas2D 画布。三者复用[基础绘制能力](docs/path-submission.zh-CN.md)。具体操作可能直接提交几何数据、合成已光栅化的图层，或使用软件渲染。可通过 [GPU 诊断](docs/gpu-pipeline.zh-CN.md)区分实际路径。
+一个场景可以同时挂载 Drawing 视口和 Canvas2D 画布。三者复用[基础绘制能力](docs/path-submission.zh-CN.md)。具体操作可能直接提交几何数据、合成已光栅化的图层，或使用软件渲染。可通过 [Skia GPU 诊断](docs/skia-gpu.zh-CN.md)区分实际路径。
 
 ## 平台支持
 
 | 平台 | 软件渲染 | 可选 GPU 后端 |
 | --- | --- | --- |
-| Windows | 桌面 | ANGLE D3D11 |
-| Linux | 桌面 | ANGLE Vulkan，X11，实验性 |
-| macOS | 桌面 | ANGLE Metal，实验性 |
-| 浏览器 | WebAssembly + Canvas 2D | 浏览器提供的 WebGL2 |
+| Windows | 桌面 | Skia Ganesh 使用 Vulkan 1.1 |
+| Linux | 桌面 | Skia Ganesh 使用 Vulkan 1.1，窗口需支持 X11 或 Wayland 表面 |
+| macOS | 桌面 | Skia Ganesh 使用 Vulkan 1.1，需 MoltenVK 等可移植驱动 |
+| 浏览器 | WebAssembly 使用 Skia CPU，在 Canvas 2D 上显示 | 无 |
 
-桌面 ANGLE 库需单独分发。浏览器自行选择 WebGL2 的底层实现。详见[平台验证](docs/platforms.zh-CN.md)、[部署指南](docs/gles.zh-CN.md)与[能力限制](docs/limitations.zh-CN.md)。
+桌面窗口默认使用软件渲染。启用 `skia-gpu` 特性并调用 `scene.prefer_skia_gpu(true)` 即可请求 Vulkan。通过呈现帧的 `Stats::gpu_renderer` 和 `Stats::gpu_fallback` 核对实际路径。详见[平台验证](docs/platforms.zh-CN.md)、[部署指南](docs/skia-gpu.zh-CN.md)与[能力限制](docs/limitations.zh-CN.md)。
+
+安装 Vulkan 驱动后可运行[交互表格示例](crates/ruvis/examples/grid.rs)。
+
+```sh
+cargo run --locked -p ruvis --features skia-gpu --example grid -- --skia-gpu
+```
 
 ## 性能实测
+
+以下数据来自软件渲染。关联报告中的历史 ANGLE 数据对应旧版桌面后端。Vulkan 性能需单独测量。
 
 Windows x64，Core i7-11800H，Release 构建，软件渲染。每项分别取五轮 P50 和 P95 的中位数。离屏耗时包含数据更新与渲染，不含窗口呈现。
 
@@ -101,6 +109,8 @@ cargo run --locked -p ruvis --features desktop --example settings
 
 ## 选择 Cargo 特性
 
+Windows 程序请将生成的 `icudtl.dat` 与 EXE 一起发行。默认配置面向简体中文、繁体中文和英文，详见[语言选择与发行](docs/icu.zh-CN.md)。
+
 下表描述仓库源码。[已发布的 crate](https://crates.io/crates/ruvis) 可能尚未包含全部特性。
 
 | Cargo 特性 | 启用内容 |
@@ -110,14 +120,18 @@ cargo run --locked -p ruvis --features desktop --example settings
 | `text-input` / `large-editor` | [普通输入与大文档](docs/editor-runtime.zh-CN.md)。`ui` 和 `desktop` 含普通输入，窗口化排版单独启用 |
 | `inspector` / `inspector-live` | 可选[离线报告](docs/inspector.zh-CN.md) / [实时诊断与自动化](docs/inspector-depth.zh-CN.md) · [原生 Inspector 与框架调试扩展](docs/inspector-native.zh-CN.md)。监听和截图均需单独启用。 |
 | `svg` / `png` / `jpeg` / `webp` | 独立选择图像格式 |
+| `animation` | 通过 Skia 解码 GIF 和动画 WebP，包含 `ui-core` 和 `webp` |
+| `apng` / `avif` | 分别增加 APNG 或静态 AVIF 解码，两者均启用 `animation` |
 | `clipboard` / `clipboard-files` / `clipboard-image` | 系统文本 / 文件列表 / 图片剪贴板 |
 | `accessibility` | 系统无障碍桥接 |
-| `ui` | Scene、Taffy、Parley、Drawing、Canvas2D 与离屏软件渲染 |
+| `ui` | Scene、Taffy、Skia Paragraph、Drawing、Canvas2D 与离屏软件渲染 |
 | `desktop` | 原生窗口、输入、剪贴板与无障碍 |
-| `skia-renderer` | Windows 实验性 [Skia 场景后端](docs/skia-runtime.zh-CN.md)，支持 CPU 局部重绘和宿主提供的绘制表面。按实例调用 `set_skia_renderer(true)` 选择后端，参见[验收记录](docs/skia-validation.zh-CN.md) |
-| `gles` / `webgl2` | 桌面 ANGLE / 浏览器 WebGL2 |
-| `authoring` / `media` | 文档、图形和导出工具 / 动画图像与 AVIF |
-| `texture` / `texture-d3d11` | 共享帧协议 / Windows D3D11 纹理导入 |
+| `skia-renderer` | `ui-core` 启用 [Skia 绘制](docs/skia-migration.zh-CN.md)及[文字排版](docs/text.zh-CN.md)。`complex-scripts` 是 `ui` 的别名。|
+| `skia-gpu` | 在 `desktop` 上启用可选的 Skia Ganesh Vulkan 1.1 后端 |
+| `authoring` / `media` | 文档、图形和导出工具 / `ui` 和全部[动画图像与静态 AVIF 解码器](docs/images.zh-CN.md) |
+| `texture` | 仅提供槽位所有权与同步协议，不提供共享纹理导入。 |
+
+常规 `ui`、`desktop` 和 `skia-gpu` 内置 PNG、JPEG、SVG 和 WebP。`media` 增加 GIF、APNG、动画 WebP 和静态 AVIF。`window` 与 `vulkan` 可用于不含上述图像格式的精简窗口。
 
 ## 文档与许可
 

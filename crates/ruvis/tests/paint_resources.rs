@@ -94,12 +94,12 @@ fn mixed_repaint_matches_fresh_view() {
     }
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE D3D11 and RUVIS_TEST_LUID"]
+#[ignore = "requires Vulkan and RUVIS_TEST_LUID"]
 fn alternating_programs_use_exact_gpu_residency() {
     let id = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
-    let mut gpu = AngleRenderer::new(Some(id)).unwrap();
+    let mut gpu = SkiaGpuRenderer::new(Some(id)).unwrap();
     let mut scene = Scene::new(64, 64, 1.).unwrap();
     let h = scene
         .append(

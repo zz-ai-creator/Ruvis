@@ -1,5 +1,7 @@
 # GPU startup and rendering stability
 
+> **Historical record.** The commands, APIs and measurements below apply only to the measured revisions. Current guides cover [desktop Skia CPU and Vulkan](skia-gpu.md), [browser Skia CPU](web-settings.md) and [external surfaces](surfaces.md).
+
 [简体中文](gpu-start.zh-CN.md) · [Effect composition](gpu-effects.md)
 
 Probe `gpu-startup = 1`. Software remains the default. Native effects require `Scene::set_gpu_effects(true)`. Update the driver, shaders, WebGL host and WASM together. Custom hosts must supply the new snapshot retention, replay and budget imports.
@@ -21,10 +23,11 @@ Use a private ignored target directory, matching ANGLE DLLs beside the Windows e
 
 The tool saves raw stdout, diagnostics and JSON under `$CARGO_TARGET_DIR/gpu-start/<run>`. The default gate checks adapter identity, binary reuse counts, scratch limits, first-frame restoration, RGB equality, zero host pixel transfers on timed frames and paired desktop speed. Pass `--baseline <previous-results.json>` to compare steady-state desktop finish and browser submission medians against the matching baseline P90. Use only the same system, driver, browser and power settings. Pass `--startup-targets` to fail if an empty-cache first effect takes at least 200 ms or the next process takes at least 30 ms to initialize. These are separate metrics. A new Ruvis cache does not flush OS or driver caches.
 
+Browser tools now build matched Skia modules on demand. Follow the [browser setup](web-settings.md) to activate Emscripten. Previous WebGL2 measurements describe the earlier implementation.
+
 ```powershell
 python -B tools/verify.py L3
 cargo build --locked --release -p ruvis --features desktop,gles --example effect_matrix
-cargo build --locked --release -p ruvis --features webgl2 --target wasm32-unknown-unknown --example effect_matrix
 python -B tools/gpu_start.py "$env:CARGO_TARGET_DIR/release/examples/effect_matrix.exe" $intelLuid $nvidiaLuid --chrome $chrome
 ```
 

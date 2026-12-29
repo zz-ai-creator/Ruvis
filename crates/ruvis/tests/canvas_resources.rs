@@ -159,9 +159,9 @@ fn nonlocal_replay_and_clip_scratch_do_not_leak() {
     assert_eq!(c.stats().full_replays, 2);
 }
 
-#[cfg(all(windows, feature = "gles"))]
+#[cfg(all(windows, feature = "skia-gpu"))]
 #[test]
-#[ignore = "requires ANGLE and RUVIS_TEST_LUID"]
+#[ignore = "requires Skia GPU and RUVIS_TEST_LUID"]
 fn repeated_source_gpu() {
     let (mut s, h) = host();
     let mut c = Canvas2D::accelerated(96, 64).unwrap();
@@ -182,7 +182,7 @@ fn repeated_source_gpu() {
     assert_eq!(c.sync(&mut s, h).unwrap(), CanvasSubmission::Paths(8));
     s.render().unwrap();
     let expected = s.pixels().to_vec();
-    let mut renderer = AngleRenderer::new(Some(
+    let mut renderer = SkiaGpuRenderer::new(Some(
         std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap(),
     ))
     .unwrap();

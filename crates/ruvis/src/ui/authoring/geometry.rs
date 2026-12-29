@@ -1,13 +1,33 @@
 use super::*;
-/// Polygon set operations.
-pub use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::{
-    core::fill_rule::FillRule as Rule,
-    float::single::SingleFloatOverlay,
-    mesh::float::{outline::offset::OutlineOffset, style::OutlineStyle},
-};
+use crate::ui::graphics::{FillRule, Path, PathBuilder};
+use skia_safe as sk;
 use std::collections::BTreeMap;
-use tiny_skia::{FillRule, Path, PathBuilder};
+
+/// Polygon set operation for [Region::combine].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverlayRule {
+    /// The first region alone.
+    Subject,
+    /// The second region alone.
+    Clip,
+    /// Points covered by both regions.
+    Intersect,
+    /// Points covered by either region.
+    Union,
+    /// The first region minus the second.
+    Difference,
+    /// The second region minus the first.
+    InverseDifference,
+    /// Points covered by exactly one region.
+    Xor,
+}
+
+impl std::fmt::Display for OverlayRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+
 /// Closed linear contours, including holes. Coordinates are in drawing units.
 #[derive(Clone, Default)]
 pub struct Region(Vec<Vec<[f32; 2]>>);
@@ -20,30 +40,78 @@ impl Region {
         {
             return Err(Error::Invalid);
         }
-        let empty: Vec<Vec<[f32; 2]>> = Vec::new();
-        Ok(Self(
-            paths
-                .overlay(&empty, OverlayRule::Union, Rule::EvenOdd)
-                .into_iter()
-                .flatten()
-                .collect(),
-        ))
+        let mut path = Self(paths).skia_path();
+        path.set_fill_type(sk::PathFillType::EvenOdd);
+        Self::resolved(path.simplify())
+    }
+    pub(super) fn skia_path(&self) -> sk::Path {
+        let mut builder = sk::PathBuilder::new();
+        for c in &self.0 {
+            builder.move_to((c[0][0], c[0][1]));
+            for &[x, y] in &c[1..] {
+                builder.line_to((x, y));
+            }
+            builder.close();
+        }
+        builder.detach()
+    }
+    // Only call after simplify or a Boolean op. Winding conversion assumes
+    // there are no crossings. Keep holes oppositely wound for nonzero fills.
+    fn resolved(result: Option<sk::Path>) -> Result<Self, Error> {
+        let path = result.ok_or(Error::Invalid)?;
+        if !path.is_finite() || path.is_inverse_fill_type() {
+            return Err(Error::Invalid);
+        }
+        if path.is_empty() {
+            return Ok(Self::default());
+        }
+        let path = path.as_winding().ok_or(Error::Invalid)?;
+        let mut contours = Vec::new();
+        let mut points = Vec::new();
+        for segment in path.iter() {
+            use sk::PathVerb as V;
+            match (segment.verb(), segment.points()) {
+                (V::Move, [p]) if points.is_empty() => points.push([p.x, p.y]),
+                (V::Line, [_, p]) => points.push([p.x, p.y]),
+                (V::Close, _) => {
+                    points.dedup();
+                    if points.first() == points.last() {
+                        points.pop();
+                    }
+                    if points.len() >= 3 {
+                        contours.push(std::mem::take(&mut points));
+                    } else {
+                        points.clear();
+                    }
+                }
+                // Linear inputs and bevel joins must never produce curves.
+                _ => return Err(Error::Invalid),
+            }
+        }
+        if !points.is_empty() {
+            return Err(Error::Invalid);
+        }
+        Ok(Self(contours))
     }
     /// Read the normalized contours.
     pub fn contours(&self) -> &[Vec<[f32; 2]>] {
         &self.0
     }
-    /// Operate in vector space before rasterization.
-    pub fn combine(&self, other: &Self, op: OverlayRule) -> Self {
-        Self(
-            self.0
-                .overlay(&other.0, op, Rule::EvenOdd)
-                .into_iter()
-                .flatten()
-                .collect(),
-        )
+    /// Operate in vector space. An empty intersection succeeds. An
+    /// unresolved path operation returns [Error::Invalid].
+    pub fn combine(&self, other: &Self, op: OverlayRule) -> Result<Self, Error> {
+        let op = match op {
+            OverlayRule::Subject => return Ok(self.clone()),
+            OverlayRule::Clip => return Ok(other.clone()),
+            OverlayRule::Intersect => sk::PathOp::Intersect,
+            OverlayRule::Union => sk::PathOp::Union,
+            OverlayRule::Difference => sk::PathOp::Difference,
+            OverlayRule::InverseDifference => sk::PathOp::ReverseDifference,
+            OverlayRule::Xor => sk::PathOp::XOR,
+        };
+        Self::resolved(self.skia_path().op(&other.skia_path(), op))
     }
-    /// Positive values expand and negative values erode.
+    /// Positive values expand and negative values erode. Corners are beveled.
     pub fn offset(&self, distance: f32) -> Result<Self, Error> {
         if !(-1e6..=1e6).contains(&distance) {
             return Err(Error::Invalid);
@@ -51,13 +119,24 @@ impl Region {
         if self.0.is_empty() || distance == 0. {
             return Ok(self.clone());
         }
-        Ok(Self(
-            self.0
-                .outline(&OutlineStyle::new(distance))
-                .into_iter()
-                .flatten()
-                .collect(),
-        ))
+        // Stroke the resolved boundaries once, including all holes. A
+        // nonzero fill keeps overlapping strips covered where edges meet.
+        let path = self.skia_path();
+        let mut paint = sk::Paint::default();
+        paint
+            .set_style(sk::PaintStyle::Stroke)
+            .set_stroke_join(sk::PaintJoin::Bevel)
+            .set_stroke_width(2. * distance.abs());
+        let mut border = sk::PathBuilder::new();
+        if !sk::path_utils::fill_path_with_paint(&path, &paint, &mut border, None, None) {
+            return Err(Error::Invalid);
+        }
+        let op = if distance > 0. {
+            sk::PathOp::Union
+        } else {
+            sk::PathOp::Difference
+        };
+        Self::resolved(path.op(&border.detach(), op))
     }
     /// Shared path for canvas, vector and clip operations.
     pub fn path(&self) -> Option<Path> {
@@ -219,5 +298,18 @@ impl Region {
             }
         }
         Self::new(contours)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pathops_failure_and_empty_geometry_are_distinct() {
+        assert!(matches!(Region::resolved(None), Err(Error::Invalid)));
+        let empty = Region::resolved(Some(sk::Path::default())).unwrap();
+        assert!(empty.contours().is_empty());
+        assert!(empty.offset(1.).unwrap().path().is_none());
     }
 }

@@ -16,16 +16,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
-        backend: [desktop, gles]
+        backend: [desktop, skia-gpu]
         device: [default]
         exclude:
           - os: windows-latest
-            backend: gles
+            backend: skia-gpu
           - os: ubuntu-latest
-            backend: gles
+            backend: skia-gpu
         include:
           - os: ubuntu-latest
-            backend: gles
+            backend: skia-gpu
             device: lavapipe
     timeout-minutes: 35
     runs-on: ${{ matrix.os }}
@@ -42,30 +42,26 @@ jobs:
       - if: matrix.backend == 'desktop'
         run: cargo check --locked -p ruvis --no-default-features
       - run: cargo build --locked -p ruvis --features ${{ matrix.backend }} --example platform_probe
-      - if: matrix.backend == 'gles'
-        id: chrome
-        uses: browser-actions/setup-chrome@v2
-        with:
-          # Only native libraries from this archive are used by the probe.
-          chrome-version: '131.0.6778.204'
-      - if: matrix.backend == 'gles' && runner.os == 'macOS'
-        run: system_profiler SPDisplaysDataType
-      - if: matrix.backend == 'gles' && runner.os == 'Linux'
+      - if: matrix.backend == 'skia-gpu' && runner.os == 'macOS'
         run: |
-          ls -l /dev/dri || echo "No DRM devices"
-          xvfb-run -a vulkaninfo --summary || echo "Vulkan enumeration failed"
-          loader=$(dpkg -L libvulkan1:amd64 | grep '/libvulkan.so.1$')
-          test -f "$loader"
-          for name in libvulkan.so.1 libvulkan.so; do
-            ln -s "$loader" "target/debug/examples/$name"
-          done
+          system_profiler SPDisplaysDataType
+          brew install vulkan-loader molten-vk
+          loader="$(brew --prefix vulkan-loader)/lib"
+          icd="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
+          test -f "$loader/libvulkan.dylib"
+          test -f "$icd"
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$loader:/usr/local/lib:/usr/lib" >> "$GITHUB_ENV"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
       - if: matrix.device == 'lavapipe'
-        name: Build the CPU Vulkan diagnostic separately
-        env:
-          RUVIS_PROBE_LAVAPIPE: '1'
-        run: cargo build --locked -p ruvis --features gles --example platform_probe
-      - if: matrix.backend == 'gles'
-        run: python tools/platform/stage.py "${{ steps.chrome.outputs.chrome-path }}" target/debug/examples
+        name: Select only the CPU Vulkan diagnostic driver
+        run: |
+          icd=$(dpkg -L mesa-vulkan-drivers:amd64 | grep -E '/icd.d/lvp_icd(\.x86_64)?\.json$')
+          test -f "$icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          echo "RUVIS_ALLOW_SOFTWARE_VULKAN=1" >> "$GITHUB_ENV"
+          VK_DRIVER_FILES="$icd" xvfb-run -a vulkaninfo --summary
+      - if: matrix.backend == 'skia-gpu'
+        run: python3 tools/platform/stage.py
       - shell: bash
         run: |
           set -eo pipefail
@@ -75,6 +71,8 @@ jobs:
           "${prefix[@]}" target/debug/examples/platform_probe 2>&1 | tee renderer.log || failed=1
           "${prefix[@]}" target/debug/examples/platform_probe --window 2>&1 | tee -a renderer.log || failed=1
           exit "$failed"
+      - if: matrix.backend == 'skia-gpu'
+        run: python3 tools/gpu_probe.py renderer.log --device "${{ matrix.device }}"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -84,8 +82,8 @@ jobs:
         uses: ./.github/actions/probe-artifact
         with:
           platform: desktop
-  gles-build:
-    name: GLES compile and link (${{ matrix.os }})
+  skia-gpu-build:
+    name: Skia Vulkan compile and link (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -102,7 +100,7 @@ jobs:
           cache-on-failure: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev
-      - run: cargo build --locked -p ruvis --features gles --example platform_probe
+      - run: cargo build --locked -p ruvis --features skia-gpu --example platform_probe --example skia_gpu
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -138,13 +136,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-emscripten
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ github.job }}-${{ matrix.backend }}-${{ matrix.device }}-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
           env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
           cache-on-failure: false
-      - run: python3 tools/settings/build.py
+      - name: Install Emscripten for Skia
+        run: |
+          git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.5
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.5
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          python3 tools/settings/build.py
       - run: python3 -m pip install playwright==1.56.0 pillow==11.3.0
       - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
       - run: python3 tools/settings/test.py "$(command -v google-chrome)" "Noto Sans CJK SC" /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc

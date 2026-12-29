@@ -113,12 +113,9 @@ fn budgets_and_tails() {
             software: 0,
             per_list: 0,
             text_entries: 0,
-            #[cfg(any(
-                all(feature = "webgl2", target_arch = "wasm32"),
-                all(
-                    feature = "gles",
-                    any(windows, target_os = "macos", target_os = "linux")
-                )
+            #[cfg(all(
+                feature = "skia-gpu",
+                any(windows, target_os = "macos", target_os = "linux")
             ))]
             gpu: GpuBudget::default(),
         },

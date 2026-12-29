@@ -1,14 +1,14 @@
 # Verification
 
-Run Python 3.11+ from the repository root. Use a writable, ignored target directory per worktree. Keep the Cargo download cache separate from build outputs. Install the Rust components rustfmt and Clippy. L4 also requires the wasm32-unknown-unknown target and an interactive desktop.
+Run Python 3.11+ from the repository root. Use a writable, ignored target directory per worktree. Keep the Cargo download cache separate from build outputs. Install the Rust components rustfmt and Clippy. L4 also requires an interactive desktop, wasm32-unknown-unknown for the core probe and [Emscripten setup](web-settings.md) with wasm32-unknown-emscripten for Skia UI examples.
 
 | Level | Command | Scope |
 | --- | --- | --- |
 | L0 | `python tools/verify.py L0` | Dependency-free core compilation |
 | L1 | `python tools/verify.py L1 --module input` | Core, all-feature library tests and selected integration suites |
 | L2 | `python tools/verify.py L2 --base origin/main` | Union of affected suites plus individual Cargo profiles |
-| L3 | `python tools/verify.py L3` | Workspace, UI, desktop GLES, Settings, lint, doctests and 14 independent feature profiles |
-| L4 | `python tools/verify.py L4` | L3, desktop smoke and native/WebGL2 docs locally. Also require hosted platform and API documentation checks on the same revision. |
+| L3 | `python tools/verify.py L3` | Workspace, UI, desktop `skia-gpu`, Settings, lint, doctests and all [independent feature profiles](../tools/feature_matrix.py) |
+| L4 | `python tools/verify.py L4` | L3, desktop smoke and native and Emscripten API docs locally. Also require hosted platform and API documentation checks on the same revision. |
 
 Pass `--plan` to inspect commands without executing them. Repeat `--module` for layout, input, text, drawing or backend. Explicit modules override automatic selection and are for iteration only. With no override, L1 and L2 inspect tracked changes against the base and untracked non-ignored files. Unknown paths, an unavailable base or no detected changes select L3. The planner maps files conservatively and does not prove independence. Shared changes require full integration before release. Run `python tools/test_verify.py` to check selection and invalidation.
 
@@ -16,7 +16,9 @@ Each run creates `target/verification/<timestamp>/report.json` and per-stage log
 
 ## Automation and isolation
 
-Engine regression runs L3 for every push, pull request, manual and weekly run. Platform and rustdoc jobs still run independently. Superseded development runs may be cancelled. Release runs keep unique concurrency groups. Each desktop host OS checks the minimal core once. A locked build of the platform probe covers compilation and linking. The Linux Lavapipe build changes the probe environment and remains separate. See [platforms](platforms.md) for actual backend requirements. A browser WebGL2 context, software Vulkan and dedicated hardware have distinct evidence requirements. Run Hardware rendering on the dedicated runner for GPU acceptance.
+Engine regression runs L3 for every push, pull request, manual and weekly run. Platform and rustdoc jobs still run independently. Superseded development runs may be cancelled. Release runs keep unique concurrency groups. Each desktop host OS checks the minimal core once. A locked build of the platform probe covers compilation and linking. The Linux Lavapipe build changes the probe environment and remains separate. See [platforms](platforms.md) for actual backend requirements. Browser Skia CPU, software Vulkan and dedicated hardware have distinct evidence requirements. Run Hardware rendering on the dedicated runner for GPU acceptance.
+
+For [Skia GPU](skia-gpu.md), retain the offscreen and window logs from `platform_probe` and verify both with `tools/gpu_probe.py`. The window probe reads the retained image. Record a separate client-area capture for compositor validation. Only set `RUVIS_ALLOW_SOFTWARE_VULKAN=1` in a software-driver diagnostic. Keep historical ANGLE times and hashes under their original backend. A new Vulkan run needs its own evidence.
 
 Use the same compiled host within one configuration. The Settings browser suite shares the browser and creates isolated pages. Reuse compiled window and font fixtures while keeping separate process launches for cold startup, close, resource destruction and GPU context loss. Never reuse a live scene, font registry or graphics context across those boundaries. The native probe and its window invocation remain separate.
 
@@ -71,6 +73,6 @@ After extracting the Actions ZIP, check `SHA256SUMS` against the payload.
 Run `platform_probe.exe` on Windows or extract `platform_probe.tar.gz`
 and run `./platform_probe` on Unix. Add `--window` for the window test.
 Open `probe.html` for the embedded browser fixture. The separate WASM is
-also included. Native probes use software rendering. Browser WebGL2 may
-use software acceleration. See `renderer.log` for actual results. These
-artifacts do not bundle Chrome, ANGLE libraries or a Rust SDK.
+also included. Native probes use software rendering. The browser probe checks
+Canvas 2D pixel output. See `renderer.log` for actual results. These
+artifacts do not bundle Chrome, Vulkan drivers or a Rust SDK.

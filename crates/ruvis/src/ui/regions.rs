@@ -6,13 +6,36 @@ pub(super) struct Regions {
     surface: Option<Rect>,
     parts: Vec<Rect>,
     bounds: Option<Rect>,
+    // Nonempty only when every invalidation in this frame was an
+    // identified visual replacement. A general invalidation cancels it.
+    pub(super) visuals: Vec<Handle>,
     pub(super) motion: Option<reuse::Slide>,
 }
 impl Regions {
+    pub(super) fn empty(surface: Rect) -> Self {
+        Self {
+            surface: Some(surface),
+            ..Default::default()
+        }
+    }
     pub(super) fn pending(&self) -> Option<Rect> {
         self.bounds
     }
+    pub(super) fn invalidate_visual(&mut self, h: Handle, r: Rect) {
+        let eligible = self.bounds.is_none() || !self.visuals.is_empty();
+        let mut handles = std::mem::take(&mut self.visuals);
+        self.invalidate(r);
+        // Coalesce adjacent writes eagerly. The backend orders and deduplicates
+        // the rest in one pass. Do not grow without bound between frame ticks.
+        if eligible && handles.len() < 65536 {
+            if handles.last() != Some(&h) {
+                handles.push(h);
+            }
+            self.visuals = handles;
+        }
+    }
     pub(super) fn reset(&mut self, surface: Rect) {
+        self.visuals.clear();
         self.motion = None;
         self.surface = Some(surface);
         self.bounds = Some(surface);
@@ -21,6 +44,7 @@ impl Regions {
     }
     // Retired draws and shadows may belong to a larger previous surface.
     pub(super) fn invalidate(&mut self, r: Rect) {
+        self.visuals.clear();
         self.motion = None;
         let Some(mut r) = self.surface.and_then(|s| s.intersection(r)) else {
             return;
@@ -69,6 +93,45 @@ impl Regions {
         {
             self.invalidate(layers.swap_remove(i));
         }
+    }
+    // A chain of overlapping shapes may expose earlier ones. Bound the
+    // number of scans independent of scene size, retaining full coverage.
+    pub(super) fn include_shapes(
+        &mut self,
+        shapes: impl Iterator<Item = (Rect, Rect, i32)> + Clone,
+    ) {
+        let Some(surface) = self.surface else { return };
+        if self.parts.is_empty() || self.parts == [surface] {
+            return;
+        }
+        for _ in 0..4 {
+            let mut expanded = false;
+            for (bounds, clip, radius) in shapes.clone() {
+                let Some(shape) = surface
+                    .intersection(clip)
+                    .and_then(|r| r.intersection(bounds))
+                else {
+                    continue;
+                };
+                let [x0, y0, x1, y1] = bounds.edges();
+                if self.parts.iter().any(|part| {
+                    let Some(shared) = part.intersection(shape) else {
+                        return false;
+                    };
+                    let [l, t, r, b] = shared.edges();
+                    shared != shape
+                        && (l < x0.saturating_add(radius) || r > x1.saturating_sub(radius))
+                        && (t < y0.saturating_add(radius) || b > y1.saturating_sub(radius))
+                }) {
+                    self.invalidate(shape);
+                    expanded = true;
+                }
+            }
+            if !expanded {
+                return;
+            }
+        }
+        self.reset(surface);
     }
     pub(super) fn take(&mut self) -> Vec<Rect> {
         self.bounds = None;

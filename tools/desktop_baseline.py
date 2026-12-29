@@ -8,6 +8,8 @@ from pathlib import Path
 import statistics
 import subprocess
 
+from gpu_probe import require_hardware
+
 PHASES = {"first": 1, "scroll": 166, "focus": 1, "edit": 100,
           "batch100": 100, "recovery": 1}
 
@@ -64,14 +66,11 @@ def main():
     for luid, name in args.gpu or []:
         if not luid.isdecimal() or not name.strip() or luid in modes:
             parser.error("each GPU requires a unique decimal LUID and renderer substring")
-        modes[luid] = ["angle", luid, name]
+        modes[luid] = ["skia_gpu", luid, name]
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
     exe = args.exe.resolve(strict=True)
-    files = [exe]
-    if args.gpu:
-        files += [exe.with_name(n) for n in ("libEGL.dll", "libGLESv2.dll")]
-    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+    hashes = {exe.name: hashlib.sha256(exe.read_bytes()).hexdigest()}
     (out / "manifest.json").write_text(json.dumps({"sha256": hashes, "modes": modes}, indent=2))
     runs = {k: [] for k in modes}
     order = list(modes)
@@ -84,6 +83,8 @@ def main():
                 subprocess.run([str(exe), "--window", *modes[mode]], stdout=stdout,
                                stderr=stderr, check=True, timeout=90)
             report = log.read_text(encoding="utf-8")
+            if mode != "software":
+                require_hardware(report.partition("renderer=")[2].partition(" adapter=")[0])
             if "extra=0 size=800x600 scale=1" not in report:
                 raise ValueError(f"{log}: extra presentations or unexpected dimensions")
             runs[mode].append(read_run(path))

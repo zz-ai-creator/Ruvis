@@ -9,6 +9,9 @@ from statistics import median
 import subprocess
 import tempfile
 
+from gpu_probe import require_hardware
+from icu_copy import copy_icu
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -26,11 +29,10 @@ def main():
     host = out / ("paint_bench.exe" if os.name == "nt" else "paint_bench")
     env = os.environ.copy()
     env.pop("RUVIS_BENCH_CAPTURE", None)
-    env["PATH"] = str(args.before.resolve().parent) + os.pathsep + env["PATH"]
-    if args.adapter and os.name == "nt":
-        for dll in ("libEGL.dll", "libGLESv2.dll"):
-            shutil.copy2(args.before.resolve().parent / dll, out / dll)
     builds = [args.before, args.after]
+    if os.name == "nt":
+        for build in builds:
+            copy_icu(build.parent, out)
     report = {"builds": [hashlib.sha256(p.read_bytes()).hexdigest() for p in builds]}
     for adapter in ["software", *args.adapter]:
         cmd = [host] if adapter == "software" else [host, str(int(adapter))]
@@ -50,6 +52,8 @@ def main():
                 batch = {}
                 for line in text.splitlines():
                     fields, renderer = line.split(" renderer=")
+                    if adapter != "software":
+                        require_hardware(renderer)
                     record = dict(field.split("=") for field in fields.split())
                     name = record.pop("case")
                     batch[name] = dict(

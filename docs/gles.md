@@ -2,6 +2,8 @@
 
 [Documentation](README.md) · [简体中文](gles.zh-CN.md)
 
+> **Historical record.** The commands, dependencies and measurements below describe the previous renderer. See [Skia GPU](skia-gpu.md) for the current desktop backend and [migration results](skia-migration.zh-CN.md) for outstanding checks.
+
 ## Enable a window
 
 Build with `cargo build --locked -p ruvis --features gles --example gles`. Use a trusted, architecture-matched [ANGLE](https://github.com/google/angle) build with D3D11 and GLES 3. Place its matching `libEGL.dll` and `libGLESv2.dll` beside the executable. Provide the runtime dependencies required by that build. Keep its license and third-party notices when redistributing. The crates do not bundle ANGLE. Only install application-controlled binaries in this directory.
@@ -51,6 +53,6 @@ On Windows run the built example with `--verify`, optionally adding `--luid=<dec
 
 On Windows with the `gles` feature, `scene.render_angle() -> Result<Stats, String>` creates a surfaceless D3D11 context, renders a complete frame and synchronously reads it into `scene.pixels()`. Check `Stats::gpu_renderer` for the actual adapter. The executable needs the ANGLE DLL pair alongside it. Use the same event thread for active windows and captures. An unavailable device, a concurrent owner on another thread or an unsupported scene returns an error. This diagnostic call leaves the next frame fully invalidated. `scene.render()` continues to use software.
 
-Square-cornered panels with four opaque, positive integer border widths and a nonempty interior use a GLES triangle mesh for independent side colors. Horizontal bands are painted first. The vertical sides interpolate signed distances from each trapezoid's centroid to its edges, with an outer strip for fractional coverage. Rounded, translucent or degenerate joins retain the analytic distance path. Retained framebuffers use top-down logical rows, with a vertical flip at presentation. Direct window surfaces keep their native orientation.
+Skia Ganesh rasterizes GPU frames. Ruvis submits border geometry, rounded clips and layer composition to Skia. ANGLE supplies the graphics context and presentation.
 
 [Platform backends and runtime checks](platforms.md) · [Shared textures and synchronization](textures.md)

@@ -1,6 +1,6 @@
 # Typography and editor geometry
 
-Resolve runs and paragraphs first, derive line and input geometry, then validate accessibility, atlas composition and cache bounds. Ruvue owns cascade and binding. Probe run-typography, inline-direction, text-language and editor-selectable at revision 1. Keep existing performance gates. Verify OS candidate windows, screen readers and additional drivers separately.
+Resolve runs and paragraphs first, derive line and input geometry, then validate accessibility, glyph rendering and cache bounds. Ruvue owns cascade and binding. Probe run-typography, inline-direction, text-language and editor-selectable at revision 1. Keep existing performance gates. Verify OS candidate windows, screen readers and additional drivers separately.
 
 ## P0-1 Shaping
 
@@ -8,11 +8,11 @@ Call set_text_runs before set_run_styles and set_run_typography. Both arrays fol
 
 ## P0-2 Inline direction
 
-set_inline_direction accepts Auto, Ltr and Rtl. Represent atomic boxes with U+FFFC and reorder fragments per line using Unicode levels. Preserve margins, handles and keyboard order. Parley shapes each fragment. Unset keeps source order. The starting level represents a fragment. Mixed levels across leaves, explicit isolates and overrides remain limited.
+set_inline_direction accepts Auto, Ltr and Rtl. Represent atomic boxes with U+FFFC and reorder fragments per line using Unicode levels. Preserve margins, handles and keyboard order. Skia Paragraph shapes each fragment. Unset keeps source order. The starting level represents a fragment. Mixed levels across leaves, explicit isolates and overrides remain limited.
 
 ## P0-3 Breaks
 
-set_text_language passes a language tag to Parley. set_paragraph_style supplies word spacing, word breaks, emergency wrapping and punctuation strictness. Enable wrap on labels. Multiline fields use their available width. Dictionaries and fonts depend on the build and platform.
+set_text_language passes a language tag to Skia Paragraph. set_paragraph_style supplies word spacing, word breaks, emergency wrapping and punctuation strictness. Enable wrap on labels. Multiline fields use their available width. Breaks and font availability depend on Skia’s Unicode data and platform fonts.
 
 ## P0-4 Selection
 
@@ -28,14 +28,14 @@ editor_lines exposes committed UTF-8 ranges, with hard breaks on the preceding r
 
 ## P0-7 Compositing
 
-Software and GPU atlas uploads combine coverage and foreground alpha before premultiplication. Avoid opaque LCD assumptions on transparent targets. Editors can still upload software layers. Check actual renderer and exact pixel output independently.
+Skia handles glyph coverage and foreground alpha. Avoid opaque LCD assumptions on transparent targets. Check the actual renderer and exact pixel output independently.
 
 ## P0-8 Documents
 
 Document::layout_window bounds retained paragraph shapes by viewport and overscan. Repaint tiles for returned rebuilt indices and handle scroll displacement separately. cached_text counts retained shapes and their source bytes. Editor mask traversal clips actual strike rows before visiting pixels. Multiline fields use complete layout by default. See [windowed layout](editor-runtime.md) for opt-in virtualization and long-paragraph limitations.
 
 ```sh
-cargo test --locked -p ruvis --features desktop,gles --test inline --test authoring --test edit --test text_runs
+cargo test --locked -p ruvis --features skia-gpu,authoring --test inline --test authoring --test edit --test text_runs
 cargo test --locked -p ruvis --features desktop --lib multiline_ranges_use_row_local_graphemes
-cargo test --locked -p ruvis --features desktop,gles --test inline -- --ignored --test-threads=1 --nocapture
+cargo test --locked -p ruvis --features skia-gpu --test inline -- --ignored --test-threads=1 --nocapture
 ```

@@ -11,12 +11,10 @@ runtime.engine="native"
 renderer.backend="software"
 
 [features]
+skia-bundle=["retained","ruvis/skia-bundle"]
 default=[]
 retained=["full","ruvis/skia-renderer"]
 full=["ruvis/skia-glyphs"]
-gles=[]
-texture-d3d11=[]
-texture-tree=[]
 
 [dependencies]
 ruvue-runtime={path="../../../Ruvue/crates/ruvue-runtime"}

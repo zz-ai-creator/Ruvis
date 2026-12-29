@@ -5,10 +5,9 @@
 ## 构建选择
 
 - `ui-core` 和 `window` 支持静态文字、命中和文字选择。系统剪贴板另选 `clipboard`。
-- 通用宿主只要引用输入框 API，就需要 `text-input`，即使本次模板没有输入框。`ui`、`desktop`、`gles`、`webgl2` 已包含此项。旧的精简宿主应改用 `window,text-input` 或离屏 `text-input`。
+- 通用宿主只要引用输入框 API，就需要 `text-input`，即使本次模板没有输入框。`ui`、`desktop`、`skia-gpu` 已包含此项。旧的精简宿主应改用 `window,text-input` 或离屏 `text-input`。
 - 从前一版本迁移使用 `set_editor_window` 的代码时，加选 `large-editor`，再按字段启用。此特性包含普通输入。单独编译此特性不会自动切换所有字段。
 - Cargo 清单中的能力版本描述源码接口。生成宿主应核对实际启用的特性。运行时查 `ui::CAPABILITIES` 中的 `editor` 和 `editor-window`。同一构建图中其他依赖可能重新启用特性，请用 `cargo tree -e features -i ruvis` 核查。
-
 
 ## 实施与验收
 
@@ -19,7 +18,7 @@
 5. 超长段落只从安全的实测换行处重新开始，保留字素簇和无法安全切分的上下文。
 6. 选区、输入法、命中和辅助技术采用全局偏移，验证离屏跳转和反向选择。
 7. GPU 复用命令缓冲，遵循损伤裁剪，保留原有选区合成规则。
-8. 十万行、百万行、超长单段和连续编辑分别计时，渲染提交独立对比软件、两张显卡和 WebGL2。与 Ruvue 联验并保留原始断言。
+8. 十万行、百万行、超长单段和连续编辑分别计时，渲染提交独立对比桌面 CPU、各 Vulkan 适配器和浏览器 CPU。与 Ruvue 联验并保留原始断言。
 
 ## 接口与约束
 
@@ -33,17 +32,20 @@ Cargo 元数据能力为 `editor-window = 1`。在 `text_area` 之后调用 `sce
 
 ## 复测方法
 
-使用 Release 和相同字体环境，设置 RUVIS_MATRIX_ROWS 为 1000，在同一二进制上对比 RUVIS_MATRIX_WINDOW=0 和 1。规模测试设置为 1000000 并开启窗口化。未设置变量时保留原 12 行负载。WebGL2 脚本传入已安装的 Chrome 路径，诊断读回在计时外。
+使用 Release 和相同字体环境，设置 RUVIS_MATRIX_ROWS 为 1000，在同一二进制上对比 RUVIS_MATRIX_WINDOW=0 和 1。规模测试设置为 1000000 并开启窗口化。未设置变量时保留原 12 行负载。Skia CPU 脚本传入已安装的 Chrome 路径，诊断读回在计时外。
+
+按[浏览器构建说明](web-settings.zh-CN.md)准备 Emscripten，核对 Skia CPU 输出。Windows 原生示例不传参数时使用 CPU，指定十进制 DXGI LUID 时使用 [Vulkan](skia-gpu.zh-CN.md)。
 
 ```sh
-cargo test --release -p ruvis --features gles,large-editor --test edit window_stress -- --ignored --nocapture
-cargo run --release -p ruvis --features gles,large-editor --example editor_matrix
-cargo run --release -p ruvis --features gles,large-editor --example editor_matrix -- <adapter-luid>
-cargo build --release -p ruvis --features webgl2,large-editor --example editor_matrix --target wasm32-unknown-unknown
+cargo test --release -p ruvis --features skia-gpu,large-editor --test edit window_stress -- --ignored --nocapture --test-threads=1
+cargo run --release -p ruvis --features skia-gpu,large-editor --example editor_matrix
+cargo run --release -p ruvis --features skia-gpu,large-editor --example editor_matrix -- <adapter-luid>
 python tools/editor_matrix.py <chrome-path>
 ```
 
 ## Windows x64 实测
+
+> **历史测量。** 下列数据仅适用于原构建。当前验证请查看[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)和[浏览器 Skia CPU](web-settings.zh-CN.md)。
 
 Release eccec2f，640 × 320，Chrome 159.0.8154.108。在文档中部移动折叠光标。表内为每帧提交 P50 / P90 毫秒，不含诊断读回与显示延迟。千行在同一程序交替顺序各测三轮，每轮预热 10 帧、计时 100 帧，各分位取中位。百万行单独测一轮。期间有本地回归并发，小幅差距不作归因。
 

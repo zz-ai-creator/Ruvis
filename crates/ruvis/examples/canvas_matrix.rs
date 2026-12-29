@@ -227,27 +227,16 @@ mod web {
             }
         }
     }
-    #[cfg(feature = "webgl2")]
-    thread_local! {static SOURCES:std::cell::Cell<[usize;4]>=const{std::cell::Cell::new([0;4])};}
-    #[cfg(feature = "webgl2")]
-    #[unsafe(no_mangle)]
-    pub extern "C" fn source_count(index: usize) -> usize {
-        SOURCES.get()[index]
-    }
     struct Host {
         size: [u32; 2],
         end: [f32; 2],
         scale: f32,
-        #[cfg(not(feature = "webgl2"))]
         rgba: bool,
-        #[cfg(not(feature = "webgl2"))]
         export: Option<drawing::Export>,
         retained: Option<Retained>,
         scene: Scene,
         leaf: Handle,
         canvas: Canvas2D,
-        #[cfg(feature = "webgl2")]
-        gpu: WebGlRenderer,
     }
     thread_local! {static HOST:std::cell::RefCell<Option<Host>>=const{std::cell::RefCell::new(None)};}
     thread_local! {static FONT:std::cell::RefCell<Vec<u8>>=const{std::cell::RefCell::new(Vec::new())};}
@@ -280,12 +269,7 @@ mod web {
                 Visual::Empty,
             )
             .unwrap();
-        let mut canvas = if cfg!(feature = "webgl2") {
-            Canvas2D::accelerated(w, h)
-        } else {
-            Canvas2D::new(w, h)
-        }
-        .unwrap();
+        let mut canvas = Canvas2D::new(w, h).unwrap();
         canvas
             .register_font("Inter Variable", FONT.with_borrow(Clone::clone))
             .unwrap();
@@ -293,20 +277,12 @@ mod web {
             size: [width, height],
             scale,
             end: [0.; 2],
-            #[cfg(not(feature = "webgl2"))]
             rgba,
-            #[cfg(not(feature = "webgl2"))]
             export: None,
             retained: None,
             scene,
             leaf,
             canvas,
-            #[cfg(feature = "webgl2")]
-            gpu: {
-                let mut gpu = WebGlRenderer::new().unwrap();
-                gpu.set_transparent(rgba);
-                gpu
-            },
         }));
     }
     #[unsafe(no_mangle)]
@@ -430,7 +406,6 @@ mod web {
     pub extern "C" fn frame() -> usize {
         HOST.with_borrow_mut(|host| {
             let a = host.as_mut().unwrap();
-            #[cfg(not(feature = "webgl2"))]
             if a.rgba {
                 if let Some(d) = &a.retained {
                     let [w, h] = a.size;
@@ -444,29 +419,14 @@ mod web {
                 return a.canvas.premultiplied_pixels().as_ptr() as usize;
             }
             if let Some(d) = &mut a.retained {
-                let _frame = d
-                    .drawing
+                d.drawing
                     .sync_paths(&mut a.scene, a.leaf, a.size, Camera::default())
                     .unwrap();
-                #[cfg(feature = "webgl2")]
-                SOURCES.set([
-                    _frame.image_ops,
-                    _frame.glyph_runs,
-                    _frame.bitmap_tiles,
-                    _frame.frame.tiles,
-                ]);
             } else {
                 a.canvas.sync(&mut a.scene, a.leaf).unwrap();
             }
-            #[cfg(feature = "webgl2")]
-            {
-                a.gpu.render(&mut a.scene).unwrap().gpu_paths
-            }
-            #[cfg(not(feature = "webgl2"))]
-            {
-                a.scene.render().unwrap();
-                a.scene.pixels().as_ptr() as usize
-            }
+            a.scene.render().unwrap();
+            a.scene.pixels().as_ptr() as usize
         })
     }
 }

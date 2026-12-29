@@ -1,5 +1,7 @@
 # GPU 增量绘制
 
+> **历史记录。** 下文的构建命令、接口和测量只适用于原测试版本。当前请查阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)和[外部表面](surfaces.zh-CN.md)。
+
 [English](gpu-pipeline.md) · [绘制模式与提交](path-submission.zh-CN.md)
 
 Scene 管理设备像素损伤，Drawing 管理世界坐标、对象顺序与视口瓦片，Canvas2D 管理后备坐标和软件回放所需操作。GLES 驱动持有渲染目标、纹理与提交队列。WebGL2 复用 Rust 提交代码，底层图形实现由浏览器选择。默认软件渲染不依赖这两个特性。

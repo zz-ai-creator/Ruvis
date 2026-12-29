@@ -9,6 +9,7 @@ import sys
 import tempfile
 from PIL import Image
 from inspector import Client
+from gpu_probe import require_hardware
 from inspector_depth import analyze, compare, retry
 from test_live_inspector import wait, window, user
 
@@ -56,6 +57,11 @@ def run(exe, extra, folder):
         data = [json.loads(line) for line in reply.splitlines()]
         assert data[-1]["error"] == "unknownWindow"
         assert [r["result"]["scale"] for r in data[:-1]] == list(map(float, keys))
+        if "--skia-gpu" in extra:
+            for reply in data[:-1]:
+                gpu = reply["result"]["frame"]["gpu"]
+                assert gpu and not gpu["fallback"]
+                require_hardware(gpu["renderer"])
         pattern = str(folder/"probe-{scale}.png")
         for k, secret in keys.items():
             env = dict(os.environ, RUVIS_INSPECTOR=secret)

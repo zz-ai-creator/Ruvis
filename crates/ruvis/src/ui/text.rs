@@ -1,13 +1,11 @@
-//! Parley layout and glyph placement shared by software and GLES.
-pub(super) mod design;
-use super::{TextAlign, TextStyle};
-use parley::{FontContext, FontData, LayoutContext, StyleProperty};
-use std::{collections::HashMap, prelude::rust_2021::*};
-use swash::scale::{
-    Render, ScaleContext, Source, StrikeWith,
-    image::{Content, Image},
-};
-
+//! SkParagraph layout and glyph placement for all UI targets.
+pub(super) mod breaks;
+mod paragraph;
+use super::{Shaping, TextAlign, TextRun, TextStyle};
+use skia_safe::{self as sk, textlayout as tl};
+#[cfg(windows)]
+use std::collections::HashMap;
+use std::prelude::rust_2021::*;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct CacheKey {
     pub font_id: usize,
@@ -24,6 +22,7 @@ pub(super) struct PhysicalGlyph {
 pub(super) struct Glyph {
     pub ink: Option<super::Ink>,
     pub start: usize,
+    #[cfg_attr(not(feature = "text-input"), allow(dead_code))]
     pub end: usize,
     pub font_id: usize,
     pub glyph_id: u16,
@@ -34,11 +33,6 @@ pub(super) struct Glyph {
 /// Device-space phase used for horizontal glyph strikes.
 pub(super) fn strike_x(x: f32) -> f32 {
     (x * 4. + 0.5).floor() * 0.25
-}
-// Convert the fractional quarter phase without a potentially large
-// device offset. A sixth of a pixel is not exactly representable in f32.
-pub(super) fn fill_phase(quarter: u8) -> f32 {
-    (quarter as f32 * 1.5).round() / 6.
 }
 impl Glyph {
     pub fn physical(&self, origin: (f32, f32)) -> PhysicalGlyph {
@@ -95,6 +89,7 @@ pub(super) struct Line {
     pub underlines: Vec<Underline>,
     pub max_ascent: f32,
     pub max_descent: f32,
+    leading: f32,
     pub line_i: usize,
     pub line_top: f32,
     pub line_height: f32,
@@ -103,6 +98,14 @@ pub(super) struct Line {
     pub clusters: Vec<Cluster>,
 }
 impl Line {
+    fn snap_height(&mut self, scale: f32) {
+        if self.max_ascent > 0. {
+            let snap = |v: f32| (v / scale).round();
+            self.line_height =
+                (snap(self.max_ascent) + snap(self.max_descent) + snap(self.leading)).max(1.)
+                    * scale;
+        }
+    }
     // Single-line web fields lay out each bidi fragment in 1/64 device
     // pixels. A font fallback within the same direction is not a new
     // fragment. Keep glyph advances intact and give the fractional tail
@@ -137,36 +140,57 @@ pub(super) struct Buffer {
     pub lines: Vec<Line>,
 }
 impl Buffer {
+    // The device grid is independent of animated font density. Keep original
+    // metrics available so the cached document layout is never modified.
+    pub(super) fn snap_heights(&mut self, scale: f32) {
+        let mut top = 0.;
+        for line in &mut self.lines {
+            line.line_top = top;
+            line.snap_height(scale);
+            top += line.line_height;
+        }
+    }
     pub fn layout_runs(&self) -> impl Iterator<Item = &Line> {
         self.lines.iter()
     }
 }
+// A typeface may be reused by SkParagraph with synthetic slant or bold.
+// Those attributes must survive the handoff to TextBlob and path drawing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FontKey {
+    id: u32,
+    scale: u32,
+    skew: u32,
+    bold: bool,
+}
+impl FontKey {
+    fn from_font(font: &sk::Font) -> Self {
+        Self {
+            id: font.typeface().unique_id(),
+            scale: font.scale_x().to_bits(),
+            skew: font.skew_x().to_bits(),
+            bold: font.is_embolden(),
+        }
+    }
+}
 pub(super) struct Face {
-    pub data: FontData,
-    pub(super) coords: Vec<i16>,
-    key: swash::CacheKey,
-    offset: u32,
-    #[cfg(windows)]
-    pub path: Option<std::sync::Arc<std::path::Path>>,
+    pub(super) key: FontKey,
+    pub(super) typeface: sk::Typeface,
     #[cfg(windows)]
     win_metrics: Option<[u16; 3]>,
+    strikes: Vec<u8>,
 }
 impl Face {
-    // Windows line metrics use OS/2 win extents unless the font opts into
-    // typographic metrics. Preserve the shaper's values for variable faces.
     #[cfg(windows)]
-    fn read_win_metrics(font: swash::FontRef<'_>) -> Option<[u16; 3]> {
-        let os2 = font.table(u32::from_be_bytes(*b"OS/2"))?;
+    fn read_win_metrics(font: &sk::Typeface) -> Option<[u16; 3]> {
+        let os2 = font.copy_table_data(u32::from_be_bytes(*b"OS/2"))?;
         let word = |i: usize| Some(u16::from_be_bytes(os2.get(i..i + 2)?.try_into().ok()?));
         if word(62)? & (1 << 7) != 0 {
             return None;
         }
         let (up, down) = (word(74)?, word(76)?);
-        let em = font.metrics(&[]).units_per_em;
-        if up == 0 || em == 0 {
-            return None;
-        }
-        Some([up, down, em])
+        let em = u16::try_from(font.units_per_em()?).ok()?;
+        (up != 0 && em != 0).then_some([up, down, em])
     }
     #[cfg(windows)]
     fn windows_extents(&self, size: f32) -> Option<(f32, f32)> {
@@ -175,180 +199,225 @@ impl Face {
         Some((f32::from(up) * unit, f32::from(down) * unit))
     }
 
-    pub fn monochrome(&self, size: f32) -> bool {
-        cfg!(windows)
-            && self
-                .font()
-                .alpha_strikes()
-                .any(|strike| strike.bit_depth() == 1 && strike.ppem() == size.round() as u16)
-    }
-    pub fn font(&self) -> swash::FontRef<'_> {
-        swash::FontRef {
-            data: self.data.data.data(),
-            offset: self.offset,
-            key: self.key,
+    // Read only strike metadata. The Skia font owns all glyph data.
+    fn new(typeface: sk::Typeface, key: FontKey) -> Self {
+        let mut strikes = Vec::new();
+        if cfg!(windows) {
+            for tag in [*b"EBLC", *b"bloc"] {
+                let Some(t) = typeface.copy_table_data(u32::from_be_bytes(tag)) else {
+                    continue;
+                };
+                let Some(n) = t.get(4..8) else { continue };
+                let count = u32::from_be_bytes(n.try_into().unwrap()) as usize;
+                strikes.extend(
+                    t[8..]
+                        .as_chunks::<48>()
+                        .0
+                        .iter()
+                        .take(count)
+                        .filter(|r| r[46] == 1)
+                        .map(|r| r[45]),
+                );
+            }
+        }
+        Self {
+            #[cfg(windows)]
+            win_metrics: Self::read_win_metrics(&typeface),
+            typeface,
+            strikes,
+            key,
         }
     }
-    #[cfg(windows)]
-    pub fn static_face(&self) -> bool {
-        self.coords.iter().all(|v| *v == 0)
+    pub(super) fn font(&self, size: f32) -> sk::Font {
+        let mut font = sk::Font::from_typeface(self.typeface.clone(), size);
+        font.set_scale_x(f32::from_bits(self.key.scale))
+            .set_skew_x(f32::from_bits(self.key.skew))
+            .set_embolden(self.key.bold);
+        font
+    }
+    pub fn monochrome(&self, size: f32) -> bool {
+        self.strikes.iter().any(|&v| f32::from(v) == size.round())
     }
 }
-#[derive(Default)]
-pub(super) struct FontSystem {
-    pub context: FontContext,
-    fallback: String,
-    pub(super) optical_sizing: bool,
-    layout: LayoutContext<()>,
-    pub faces: Vec<Face>,
-    #[cfg(windows)]
-    coverage: HashMap<char, Option<String>>,
-    #[cfg(windows)]
-    weights: HashMap<(parley::fontique::FamilyId, u16, bool), u16>,
-}
-impl FontSystem {
-    pub fn new() -> Self {
-        let mut fonts = Self::default();
-        fonts.configure_generics();
-        fonts
-    }
 
-    #[cfg(feature = "window")]
-    pub(super) fn from_seed(context: FontContext) -> Self {
+#[cfg(windows)]
+type WeightCache = HashMap<String, HashMap<(i32, bool), sk::FontStyle>>;
+
+pub(super) struct FontContext {
+    manager: sk::FontMgr,
+    collection: tl::FontCollection,
+    registered: Vec<(String, sk::Typeface)>,
+    #[cfg(windows)]
+    weights: std::cell::RefCell<WeightCache>,
+}
+#[cfg(windows)]
+const UI_FONT: &str = "Segoe UI";
+#[cfg(target_os = "macos")]
+const UI_FONT: &str = "Helvetica Neue";
+#[cfg(not(any(windows, target_os = "macos")))]
+const UI_FONT: &str = "sans-serif";
+const SANS_FONT: &str = if cfg!(windows) { "Arial" } else { "sans-serif" };
+
+pub(super) fn system_manager() -> sk::FontMgr {
+    // DirectWrite gives the same system font a new SkTypeface identity with
+    // each fresh manager. Skia's process-wide strikes keep those faces alive
+    // after a scene closes. Share discovery on this UI thread only, keeping
+    // the paragraph collection and any asset fonts private to each context.
+    #[cfg(windows)]
+    {
+        std::thread_local! {
+            static SYSTEM: sk::FontMgr = sk::FontMgr::new();
+        }
+        SYSTEM
+            .try_with(Clone::clone)
+            .unwrap_or_else(|_| sk::FontMgr::new())
+    }
+    #[cfg(not(windows))]
+    sk::FontMgr::new()
+}
+
+impl FontContext {
+    #[cfg(feature = "authoring")]
+    pub(super) fn new() -> Self {
+        Self::with_manager(system_manager())
+    }
+    fn with_manager(manager: sk::FontMgr) -> Self {
+        let mut collection = tl::FontCollection::new();
+        collection.set_default_font_manager(manager.clone(), Some(UI_FONT));
         Self {
-            context,
-            fallback: String::new(),
-            optical_sizing: false,
-            layout: Default::default(),
-            faces: Vec::new(),
-            #[cfg(windows)]
-            coverage: Default::default(),
+            manager,
+            collection,
+            registered: Vec::new(),
             #[cfg(windows)]
             weights: Default::default(),
         }
     }
-    fn configure_generics(&mut self) {
-        use parley::GenericFamily as G;
-        let collection = &mut self.context.collection;
+    pub(super) fn collection(&self) -> tl::FontCollection {
+        self.collection.clone()
+    }
+    pub(super) fn register(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
+        let family = family.trim();
+        if family.is_empty() || family.contains('\0') || bytes.is_empty() {
+            return Err(super::Error::Invalid);
+        }
+        let tf = self
+            .manager
+            .new_from_data(sk::Data::new_with_owner(bytes), 0)
+            .ok_or(super::Error::Invalid)?;
+        self.registered.push((family.into(), tf));
+        let mut provider = tl::TypefaceFontProvider::new();
+        for (alias, face) in &self.registered {
+            provider.register_typeface(face.clone(), Some(alias.as_str()));
+        }
+        self.collection
+            .set_asset_font_manager(sk::FontMgr::from(provider));
+        self.collection.clear_caches();
         #[cfg(windows)]
+        self.weights.get_mut().clear();
+        Ok(())
+    }
+    // Match intermediate system weights once. Registered families are
+    // resolved by SkParagraph's asset provider, including variable axes.
+    #[cfg(windows)]
+    fn resolved_style(&self, names: &[String], style: sk::FontStyle) -> sk::FontStyle {
+        let key = (
+            *style.weight(),
+            style.slant() == sk::font_style::Slant::Italic,
+        );
+        if matches!(key.0, 400 | 700) {
+            return style;
+        }
+        let mut cache = self.weights.borrow_mut();
+        for name in names {
+            if self
+                .registered
+                .iter()
+                .any(|(family, _)| family.eq_ignore_ascii_case(name))
+            {
+                break;
+            }
+            if let Some(cached) = cache.get(name).and_then(|map| map.get(&key)) {
+                return *cached;
+            }
+            let Some(face) = self.manager.match_family_style(name, style) else {
+                continue;
+            };
+            let resolved =
+                sk::FontStyle::new(face.font_style().weight(), style.width(), style.slant());
+            if cache.len() >= 128 {
+                cache.clear();
+            }
+            cache.entry(name.clone()).or_default().insert(key, resolved);
+            return resolved;
+        }
+        style
+    }
+    #[cfg(all(test, windows))]
+    pub(super) fn family_by_name(&self, name: &str) -> Option<sk::Typeface> {
+        self.manager
+            .match_family_style(name, sk::FontStyle::normal())
+    }
+    pub(super) fn families(&self, requested: &[String]) -> Vec<String> {
+        let mut names = Vec::with_capacity(requested.len() + self.registered.len() + 3);
+        for name in requested {
+            let name = name.trim().trim_matches(['\'', '"']);
+            if name.is_empty() || name.contains('\0') {
+                continue;
+            }
+            let family = match name.to_ascii_lowercase().as_str() {
+                "system-ui" | "ui-sans-serif" => UI_FONT,
+                "sans-serif" => SANS_FONT,
+                "serif" | "ui-serif" if cfg!(windows) => "Times New Roman",
+                "monospace" | "ui-monospace" if cfg!(windows) => "Consolas",
+                "emoji" if cfg!(windows) => "Segoe UI Emoji",
+                _ => name,
+            };
+            names.push(family.into());
+        }
+        for family in self
+            .registered
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .chain([UI_FONT, SANS_FONT])
         {
-            let families = ruvis_dwrite::system_families();
-            for (generic, names) in [
-                (G::SystemUi, families.ui.as_slice()),
-                (G::SansSerif, families.sans.as_slice()),
-            ] {
-                let mut ids: Vec<_> = names
-                    .iter()
-                    .filter_map(|name| collection.family_by_name(name).map(|f| f.id()))
-                    .collect();
-                if !ids.is_empty() {
-                    for id in collection.generic_families(generic) {
-                        if !ids.contains(&id) {
-                            ids.push(id);
-                        }
-                    }
-                    collection.set_generic_families(generic, ids.into_iter());
-                }
+            if !names.iter().any(|n| n == family) {
+                names.push(family.into());
             }
         }
-        if collection.generic_families(G::UiSansSerif).next().is_none() {
-            let ids: Vec<_> = collection.generic_families(G::SystemUi).collect();
-            collection.set_generic_families(G::UiSansSerif, ids.into_iter());
-        }
+        names
     }
+}
 
+pub(super) struct FontSystem {
+    pub context: FontContext,
+    pub(super) optical_sizing: bool,
+    pub faces: Vec<Face>,
     #[cfg(windows)]
-    fn resolve_weight(&mut self, style: &TextStyle, weight: u16, italic: bool) -> u16 {
-        for name in &style.families {
-            let collection = &mut self.context.collection;
-            let family = if let Some(generic) = parley::GenericFamily::parse(name.trim()) {
-                let id = collection.generic_families(generic).next();
-                id.and_then(|id| collection.family(id))
-            } else {
-                collection.family_by_name(name)
-            };
-            let Some(family) = family else {
-                continue;
-            };
-            return *self
-                .weights
-                .entry((family.id(), weight, italic))
-                .or_insert_with(|| {
-                    let fonts = family.fonts();
-                    if fonts
-                        .iter()
-                        .any(|f| f.has_weight_axis() || f.weight().value() == f32::from(weight))
-                    {
-                        return weight;
-                    }
-                    ruvis_dwrite::Rasterizer::new()
-                        .and_then(|r| r.matching_weight(family.name(), weight, italic))
-                        .filter(|w| fonts.iter().any(|f| f.weight().value() == f32::from(*w)))
-                        .unwrap_or(weight)
-                });
-        }
-        weight
+    coverage: HashMap<char, Option<String>>,
+}
+impl FontSystem {
+    pub fn new() -> Self {
+        Self::from_seed(system_manager())
     }
-    #[cfg(windows)]
-    fn path(
-        &mut self,
-        font: swash::FontRef<'_>,
-        data: &FontData,
-    ) -> Option<std::sync::Arc<std::path::Path>> {
-        use parley::fontique::SourceKind;
-        use swash::StringId;
-        // Reuse a file-backed face only when Fontique selected this exact blob.
-        for id in [StringId::Family, StringId::TypographicFamily] {
-            let Some(name) = font.localized_strings().find_by_id(id, None) else {
-                continue;
-            };
-            let Some(family) = self.context.collection.family_by_name(&name.to_string()) else {
-                continue;
-            };
-            for f in family.fonts() {
-                if f.index() == data.index
-                    && let SourceKind::Path(path) = &f.source().kind
-                    && f.load(Some(&mut self.context.source_cache))
-                        .is_some_and(|blob| blob.id() == data.data.id())
-                {
-                    return Some(path.clone());
-                }
-            }
+    pub(super) fn from_seed(manager: sk::FontMgr) -> Self {
+        #[cfg(test)]
+        super::prepare_text_data().expect("test requires the configured Skia ICU data");
+        Self {
+            context: FontContext::with_manager(manager),
+            optical_sizing: false,
+            faces: Vec::new(),
+            #[cfg(windows)]
+            coverage: Default::default(),
         }
-        None
     }
-    fn face(
-        &mut self,
-        data: &FontData,
-        coords: impl Iterator<Item = i16> + Clone,
-    ) -> Option<usize> {
-        if let Some(i) = self.faces.iter().position(|f| {
-            f.data.index == data.index
-                && f.data.data.id() == data.data.id()
-                && f.coords.iter().copied().eq(coords.clone())
-        }) {
-            return Some(i);
+    fn face(&mut self, font: &sk::Font) -> usize {
+        let key = FontKey::from_font(font);
+        if let Some(i) = self.faces.iter().position(|f| f.key == key) {
+            return i;
         }
-        let font = swash::FontRef::from_index(data.data.data(), data.index as usize)?;
         let i = self.faces.len();
-        #[cfg(windows)]
-        let path = self.path(font, data);
-        let coords: Vec<_> = coords.collect();
-        self.faces.push(Face {
-            key: font.key,
-            offset: font.offset,
-            data: data.clone(),
-            #[cfg(windows)]
-            win_metrics: if coords.iter().all(|&v| v == 0) {
-                Face::read_win_metrics(font)
-            } else {
-                None
-            },
-            coords,
-            #[cfg(windows)]
-            path,
-        });
-        Some(i)
+        self.faces.push(Face::new(font.typeface(), key));
+        i
     }
     pub fn shape(
         &mut self,
@@ -367,42 +436,19 @@ impl FontSystem {
         if self.coverage.len() + missing.len() > 4096 {
             self.coverage.clear();
         }
-        let mut pending: Vec<_> = missing
-            .iter()
-            .copied()
-            .filter(|ch| !self.coverage.contains_key(ch))
-            .collect();
-        if !pending.is_empty() {
-            let fonts = &mut self.context.collection;
-            let mut names: Vec<_> = fonts.family_names().map(String::from).collect();
-            names.sort_unstable();
-            for name in names {
-                let Some(family) = fonts.family_by_name(&name) else {
-                    continue;
-                };
-                let Some(face) = family.fonts().first() else {
-                    continue;
-                };
-                let Some(data) = face.load(None) else {
-                    continue;
-                };
-                let Some(map) = face.charmap_index().charmap(data.as_ref()) else {
-                    continue;
-                };
-                pending.retain(|&ch| {
-                    if map.map(ch).is_some_and(|id| id != 0) {
-                        self.coverage.insert(ch, Some(name.clone()));
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if pending.is_empty() {
-                    break;
-                }
-            }
-            self.coverage
-                .extend(pending.into_iter().map(|ch| (ch, None)));
+        for &ch in missing {
+            self.coverage.entry(ch).or_insert_with(|| {
+                self.context
+                    .manager
+                    .match_family_style_character(UI_FONT, sk::FontStyle::normal(), &[], ch as i32)
+                    .or_else(|| {
+                        self.context
+                            .manager
+                            .match_family_style(UI_FONT, sk::FontStyle::normal())
+                    })
+                    .filter(|tf| tf.unichar_to_glyph(ch as i32) != 0)
+                    .map(|tf| tf.family_name())
+            });
         }
         let mut names = Vec::new();
         for ch in missing {
@@ -436,9 +482,11 @@ impl FontSystem {
             Some(runs),
             scale,
         )
+        .0
     }
     // None denotes one anonymous directional span, without allocating a
     // TextRun or overriding inherited ink and font properties.
+    // The optional cut is a source byte offset, used only during truncation.
     #[allow(clippy::too_many_arguments)]
     pub fn shape_content(
         &mut self,
@@ -450,7 +498,7 @@ impl FontSystem {
         width: Option<f32>,
         runs: Option<&[super::TextRun]>,
         scale: f32,
-    ) -> Buffer {
+    ) -> (Buffer, Option<usize>) {
         let mut missing = std::collections::BTreeSet::new();
         let first = self.shape_stack(
             typography,
@@ -497,32 +545,10 @@ impl FontSystem {
         scale: f32,
         extra: &[String],
         _missing: &mut std::collections::BTreeSet<char>,
-    ) -> Buffer {
+    ) -> (Buffer, Option<usize>) {
         let anonymous = runs.is_none();
         let runs = runs.unwrap_or_default();
-        #[cfg(windows)]
-        let weight = self.resolve_weight(style, weight, false);
         let spans = typography.map_or(&[][..], |t| t.spans.as_slice());
-        let families: Vec<_> = spans.iter().map(|s| s.families.join(", ")).collect();
-        #[cfg(windows)]
-        let span_weights: Vec<_> = runs
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                if let Some(s) = spans.get(i).filter(|s| !s.families.is_empty()) {
-                    self.resolve_weight(
-                        &TextStyle {
-                            families: s.families.clone(),
-                            ..style.clone()
-                        },
-                        r.weight,
-                        r.italic,
-                    )
-                } else {
-                    self.resolve_weight(style, r.weight, r.italic)
-                }
-            })
-            .collect();
         let tab = typography
             .and_then(|v| v.tab)
             .filter(|_| text.contains('\t'))
@@ -538,28 +564,8 @@ impl FontSystem {
                 }
             });
         let underline = typography.and_then(|v| v.underline).map(|v| v * scale);
-        let mut stack = style.families.join(", ");
-        if !self.fallback.is_empty() {
-            if !stack.is_empty() {
-                stack.push_str(", ");
-            }
-            stack.push_str(&self.fallback);
-        }
-        if stack.is_empty() {
-            #[cfg(windows)]
-            stack.push_str(ruvis_dwrite::default_family());
-            #[cfg(not(windows))]
-            stack.push_str("sans-serif");
-        }
-        #[cfg(windows)]
-        stack.push_str(", system-ui, sans-serif, emoji");
-        for name in extra {
-            stack.push_str(", ");
-            stack.push_str(name);
-        }
-        let height = style
-            .line_height
-            .map_or(parley::LineHeight::NORMAL, parley::LineHeight::Absolute);
+        let mut names = self.context.families(&style.families);
+        names.extend_from_slice(extra);
         let ends: Vec<_> = runs
             .iter()
             .scan(0, |end, r| {
@@ -570,148 +576,46 @@ impl FontSystem {
         let mut base = 0;
         let mut top = 0.;
         let mut lines = Vec::new();
+        let mut ellipsis_end = None;
         for (line_i, part) in text.split('\n').enumerate() {
-            let mut b = self
-                .layout
-                .ranged_builder(&mut self.context, part, 1., false);
-            b.push_default(parley::FontFamily::from(stack.as_str()));
-            b.push_default(StyleProperty::FontSize(size));
-            use parley::setting::{FontFeature, FontVariation, Tag};
-            let mut axes = Vec::new();
-            if let Some(t) = typography {
-                b.set_base_direction(match t.direction {
-                    Some(taffy::Direction::Ltr) => parley::BaseDirection::Ltr,
-                    Some(taffy::Direction::Rtl) => parley::BaseDirection::Rtl,
-                    None => parley::BaseDirection::Auto,
-                });
-                b.push_default(StyleProperty::Locale(t.language));
-                let p = t.paragraph.unwrap_or_default();
-                b.push_default(StyleProperty::WordSpacing(p.word_spacing * scale));
-                b.push_default(StyleProperty::WordBreak(p.word_break));
-
-                b.push_default(StyleProperty::LineBreak(p.line_break));
-                b.push_default(StyleProperty::LetterSpacing(t.letter_spacing * scale));
-                if !t.features.is_empty() {
-                    let features = t
-                        .features
-                        .iter()
-                        .map(|(tag, v)| FontFeature::new(Tag::new(tag), *v))
-                        .collect::<Vec<_>>();
-                    b.push_default(StyleProperty::FontFeatures(parley::FontFeatures::List(
-                        features.into(),
-                    )));
+            let policy = typography.and_then(|s| s.paragraph).unwrap_or_default();
+            let (prepared, map) = breaks::prepare_spans(
+                part,
+                policy,
+                base,
+                &ends,
+                typography.map_or(&[][..], |t| t.breaks.as_slice()),
+            );
+            // An empty paragraph has no visitor runs. Use the font's space to
+            // resolve its strut, but never expose the synthetic character.
+            let shaped = if part.is_empty() {
+                " "
+            } else {
+                prepared.as_ref()
+            };
+            let paragraph = |fonts: &Self, width, ellipsis| {
+                paragraph::Styles {
+                    context: &fonts.context,
+                    names: &names,
+                    shape: typography,
+                    optical: fonts.optical_sizing,
+                    scale,
                 }
-                axes.extend(
-                    t.variations
-                        .iter()
-                        .map(|(tag, v)| FontVariation::new(Tag::new(tag), *v)),
-                );
-            }
-            if self.optical_sizing && !axes.iter().any(|v| v.tag == Tag::new(b"opsz")) {
-                axes.push(FontVariation::new(Tag::new(b"opsz"), size));
-            }
-            if !axes.is_empty() {
-                b.push_default(StyleProperty::FontVariations(parley::FontVariations::List(
-                    axes.into(),
-                )));
-            }
-            b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
-                weight as f32,
-            )));
-            b.push_default(StyleProperty::LineHeight(height));
-            b.push_default(StyleProperty::OverflowWrap(
-                typography
-                    .and_then(|t| t.paragraph)
-                    .map_or(parley::OverflowWrap::Anywhere, |p| p.overflow_wrap),
-            ));
-            let first = ends.partition_point(|&end| end <= base);
-            for (i, span) in runs.iter().enumerate().skip(first) {
-                let start = if i == 0 {
-                    0
+                .paragraph(
+                    shaped, size, weight, base, &ends, runs, &map, width, ellipsis,
+                )
+            };
+            let (mut layout, rtl) = paragraph(
+                self,
+                width.filter(|_| style.wrap && !part.is_empty()),
+                false,
+            );
+            let graphemes = paragraph::Graphemes::new(shaped);
+            for line in paragraph::rows(&mut layout, shaped, rtl, &graphemes) {
+                let advance = if part.is_empty() {
+                    0.
                 } else {
-                    ends[i - 1].saturating_sub(base)
-                };
-                if start >= part.len() {
-                    break;
-                }
-                let end = (ends[i] - base).min(part.len());
-                if end <= start || !part.is_char_boundary(start) || !part.is_char_boundary(end) {
-                    continue;
-                }
-                #[cfg(windows)]
-                let span_weight = span_weights[i];
-                #[cfg(not(windows))]
-                let span_weight = span.weight;
-                if let Some(stack) = families.get(i).filter(|v| !v.is_empty()) {
-                    b.push(
-                        StyleProperty::FontFamily(parley::FontFamily::from(stack.as_str())),
-                        start..end,
-                    );
-                }
-                if let Some(v) = typography.and_then(|s| s.breaks.get(i)) {
-                    if let Some(tag) = &v.language {
-                        b.push(
-                            StyleProperty::Locale(parley::style::Language::parse(tag).ok()),
-                            start..end,
-                        );
-                    }
-                    if let Some(p) = v.paragraph {
-                        b.push(
-                            StyleProperty::WordSpacing(p.word_spacing * scale),
-                            start..end,
-                        );
-                        b.push(StyleProperty::WordBreak(p.word_break), start..end);
-                        b.push(StyleProperty::LineBreak(p.line_break), start..end);
-                        b.push(StyleProperty::OverflowWrap(p.overflow_wrap), start..end);
-                    }
-                }
-                if let Some(t) = typography.and_then(|s| s.per_run.get(i)) {
-                    b.push(
-                        StyleProperty::LetterSpacing(t.letter_spacing * scale),
-                        start..end,
-                    );
-                    let features = t
-                        .features
-                        .iter()
-                        .map(|(tag, v)| FontFeature::new(Tag::new(tag), *v))
-                        .collect::<Vec<_>>();
-                    b.push(
-                        StyleProperty::FontFeatures(parley::FontFeatures::List(features.into())),
-                        start..end,
-                    );
-                    let mut vars = t
-                        .variations
-                        .iter()
-                        .map(|(tag, v)| FontVariation::new(Tag::new(tag), *v))
-                        .collect::<Vec<_>>();
-                    if self.optical_sizing && !vars.iter().any(|v| v.tag == Tag::new(b"opsz")) {
-                        vars.push(FontVariation::new(Tag::new(b"opsz"), span.size));
-                    }
-                    b.push(
-                        StyleProperty::FontVariations(parley::FontVariations::List(vars.into())),
-                        start..end,
-                    );
-                }
-                b.push(StyleProperty::FontSize(span.size), start..end);
-                b.push(
-                    StyleProperty::FontWeight(parley::FontWeight::new(span_weight as f32)),
-                    start..end,
-                );
-                if span.italic {
-                    b.push(
-                        StyleProperty::FontStyle(parley::FontStyle::Italic),
-                        start..end,
-                    );
-                }
-            }
-            let mut layout = b.build(part);
-            layout.break_all_lines(width.filter(|_| style.wrap));
-            for line in layout.lines() {
-                let m = line.metrics();
-                let advance = if style.wrap {
-                    m.advance - m.hanging_advance
-                } else {
-                    m.advance
+                    line.width + if style.wrap { 0. } else { line.hanging }
                 };
                 // Align the line on the intrinsic layout grid before positioning
                 // individual glyphs. Preserve fractional advances within the line.
@@ -727,11 +631,8 @@ impl FontSystem {
                 let content_start = x;
                 // In an RTL paragraph the hanging whitespace is visually first.
                 // Its advance is excluded from alignment but still visited below.
-                if style.wrap
-                    && layout.is_rtl()
-                    && line.break_reason() == parley::layout::BreakReason::Regular
-                {
-                    x -= m.hanging_advance;
+                if style.wrap && rtl {
+                    x -= line.hanging;
                 }
                 let mut out = Line {
                     line_i,
@@ -739,10 +640,11 @@ impl FontSystem {
                     underlines: Vec::new(),
                     line_height: style
                         .line_height
-                        .unwrap_or_else(|| (m.line_height / scale).round().max(1.) * scale),
+                        .unwrap_or_else(|| (line.height / scale).round().max(1.) * scale),
                     line_w: advance,
                     max_ascent: 0.,
                     max_descent: 0.,
+                    leading: 0.,
                     glyphs: Vec::new(),
                     clusters: Vec::new(),
                 };
@@ -757,7 +659,7 @@ impl FontSystem {
                 // outside the aligned line. Only round the visible part of
                 // each span, including when whitespace has a style of its own.
                 let adjustment = |start: f32, end: f32, delta: f32| {
-                    let width = if style.wrap && m.hanging_advance > 0. {
+                    let width = if style.wrap && line.hanging > 0. {
                         let content_end = content_start + advance + delta;
                         (end.min(content_end) - start.max(content_start)).max(0.)
                     } else {
@@ -767,29 +669,36 @@ impl FontSystem {
                 };
                 let mut delta = 0.;
                 let mut leading = 0_f32;
-                for run in line.runs() {
-                    let metrics = run.font_metrics();
+                for run in line.runs {
+                    let font = &run.font;
+                    let metrics = font.metrics().1;
+                    let underline_size = metrics.underline_thickness().unwrap_or(font.size() / 16.);
+                    let underline_offset =
+                        -metrics.underline_position().unwrap_or(font.size() / 8.);
                     leading = leading.max(metrics.leading);
-                    let coords = run.normalized_coords().iter().map(|c| c.to_bits());
-                    let Some(font_id) = self.face(run.font(), coords) else {
-                        continue;
-                    };
-                    let extents = (metrics.ascent, metrics.descent);
+                    let font_id = self.face(font);
+                    let extents = (-metrics.ascent, metrics.descent);
                     #[cfg(windows)]
                     let extents = self.faces[font_id]
-                        .windows_extents(run.font_size())
+                        .windows_extents(font.size())
                         .unwrap_or(extents);
                     out.max_ascent = out.max_ascent.max(extents.0);
                     out.max_descent = out.max_descent.max(extents.1);
                     // Monochrome runs use integer advances for caret stops
                     // and glyph origins, including Latin glyphs in CJK fonts.
-                    let mono = self.faces[font_id].monochrome(run.font_size());
-                    let mut gx = x;
-                    for cluster in run.visual_clusters() {
-                        let range = cluster.text_range();
-                        let mut w = cluster.advance();
+                    let mono = self.faces[font_id].monochrome(font.size());
+                    for glyphs in run.glyphs.chunk_by(|a, b| a.index == b.index) {
+                        let Some(cluster) = layout.get_glyph_cluster_at(glyphs[0].index) else {
+                            continue;
+                        };
+                        let range = breaks::source_byte(&map, cluster.text_range.start)
+                            ..breaks::source_byte(&map, graphemes.ceil(cluster.text_range.end));
+                        if range.is_empty() || part.get(range.clone()).is_none() {
+                            continue;
+                        }
+                        let mut w = cluster.bounds.width();
                         if mono {
-                            let snapped = cluster.glyphs().map(|g| g.advance.round()).sum::<f32>();
+                            let snapped = w.round();
                             out.line_w += snapped - w;
                             w = snapped;
                         }
@@ -799,19 +708,15 @@ impl FontSystem {
                             let prev = w;
                             w = 0.;
                             let mut glyph = None;
-                            if range.end == line.text_range().end && range.end < part.len() {
-                                let face = &self.faces[font_id];
-                                let font = face.font();
-                                let map = font.charmap();
-                                let mut id = map.map('\u{2010}');
+                            if range.end == breaks::source_byte(&map, line.end)
+                                && range.end < part.len()
+                            {
+                                let mut id = font.unichar_to_glyph('\u{2010}' as i32);
                                 if id == 0 {
-                                    id = map.map('-');
+                                    id = font.unichar_to_glyph('-' as i32);
                                 }
                                 if id != 0 {
-                                    w = font
-                                        .glyph_metrics(&face.coords)
-                                        .scale(run.font_size())
-                                        .advance_width(id);
+                                    font.get_widths(&[id], std::slice::from_mut(&mut w));
                                     if mono {
                                         w = w.round();
                                     }
@@ -844,7 +749,7 @@ impl FontSystem {
                         let span = runs.get(index);
                         // Visual neighbours can both be LTR yet belong to
                         // different embeddings, e.g. digits in RTL text.
-                        let rtl = cluster.is_rtl();
+                        let rtl = cluster.position == tl::TextDirection::RTL;
                         let segment = (index, rtl, if rtl { range.end } else { range.start });
                         if (anonymous || span.is_some()) && previous != Some(segment) {
                             let extra = adjustment(fragment, x, delta);
@@ -855,7 +760,6 @@ impl FontSystem {
                             }
                             delta += extra;
                             x += extra;
-                            gx += extra;
                             fragment = x;
                         }
                         if anonymous || span.is_some() {
@@ -875,16 +779,16 @@ impl FontSystem {
                                 })
                             };
                             if let Some(bg) = ext.background {
-                                band(bg, -metrics.ascent, metrics.ascent + metrics.descent);
+                                band(bg, metrics.ascent, metrics.descent - metrics.ascent);
                             }
                             if ext.overline {
-                                band(span.ink, -metrics.ascent, metrics.underline_size);
+                                band(span.ink, metrics.ascent, underline_size);
                             }
                             if ext.strike {
                                 band(
                                     span.ink,
-                                    -metrics.strikethrough_offset,
-                                    metrics.strikethrough_size,
+                                    metrics.strikeout_position().unwrap_or(-font.size() / 3.),
+                                    metrics.strikeout_thickness().unwrap_or(underline_size),
                                 );
                             }
                         }
@@ -896,8 +800,8 @@ impl FontSystem {
                                 && !rule.solid
                                 && rule.ink == ink
                                 && rule.end == x
-                                && rule.offset == underline.unwrap_or(metrics.underline_offset)
-                                && rule.thickness == metrics.underline_size
+                                && rule.offset == underline.unwrap_or(underline_offset)
+                                && rule.thickness == underline_size
                             {
                                 rule.end = x + w;
                             } else {
@@ -906,9 +810,9 @@ impl FontSystem {
                                     ink,
                                     x,
                                     end: x + w,
-                                    offset: underline.unwrap_or(metrics.underline_offset),
+                                    offset: underline.unwrap_or(underline_offset),
                                     explicit: underline.is_some(),
-                                    thickness: metrics.underline_size,
+                                    thickness: underline_size,
                                 });
                             }
                         }
@@ -917,14 +821,14 @@ impl FontSystem {
                             end: range.end,
                             x,
                             w,
-                            rtl: cluster.is_rtl(),
+                            rtl: cluster.position == tl::TextDirection::RTL,
                         });
                         if let Some(glyph_id) = hyphen {
                             out.glyphs.push(Glyph {
                                 ink: span.map(|r| r.ink),
                                 font_id,
                                 glyph_id,
-                                size: run.font_size(),
+                                size: font.size(),
                                 x,
                                 y: 0.,
                                 start: range.start,
@@ -933,10 +837,9 @@ impl FontSystem {
                         }
                         if is_tab || soft {
                             x += w;
-                            gx = x;
                             continue;
                         }
-                        for g in cluster.glyphs() {
+                        for g in glyphs {
                             #[cfg(windows)]
                             if g.id == 0 && extra.is_empty() {
                                 _missing.extend(
@@ -946,14 +849,13 @@ impl FontSystem {
                             out.glyphs.push(Glyph {
                                 ink: span.map(|r| r.ink),
                                 font_id,
-                                glyph_id: g.id as u16,
-                                size: run.font_size(),
-                                x: gx + g.x,
+                                glyph_id: g.id,
+                                size: font.size(),
+                                x: x + (g.x - cluster.bounds.left),
                                 y: g.y,
                                 start: range.start,
                                 end: range.end,
                             });
-                            gx += if mono { g.advance.round() } else { g.advance };
                         }
                         x += w;
                     }
@@ -967,13 +869,9 @@ impl FontSystem {
                     }
                     out.line_w += delta + extra;
                 }
-                if style.line_height.is_none() && out.max_ascent > 0. {
-                    // Use the same logical pixel grid as aligned_runs. Rounding the
-                    // total instead shifts some baselines by a pixel per line.
-                    let snap = |v: f32| (v / scale).round();
-                    out.line_height =
-                        (snap(out.max_ascent) + snap(out.max_descent) + snap(leading)).max(1.)
-                            * scale;
+                out.leading = leading;
+                if style.line_height.is_none() {
+                    out.snap_height(scale);
                 }
                 // Each inline fragment rounds independently. Align against their
                 // final sum, not the once-rounded advance of the unsplit line.
@@ -1015,14 +913,28 @@ impl FontSystem {
                 top += out.line_height;
                 lines.push(out);
             }
+            if style.ellipsis
+                && let Some(limit) = width.filter(|v| v.is_finite() && *v > 0.)
+                && lines.iter().any(|line| line.line_w > limit)
+            {
+                // SkParagraph excludes its synthetic ellipsis from the visible
+                // range. Map hint bytes back before snapping to a source grapheme.
+                let (short, _) = paragraph(self, Some(limit), true);
+                if short.line_number() != 0 {
+                    let end = short.get_actual_text_range(0, true).end;
+                    ellipsis_end = Some(breaks::source_byte(&map, end.min(shaped.len())));
+                }
+            }
             base += part.len() + 1;
         }
-        Buffer { lines }
+        (Buffer { lines }, ellipsis_end)
     }
 }
 
+#[cfg(feature = "text-input")]
 #[derive(Clone, Copy)]
 pub(super) struct Color([u8; 4]);
+#[cfg(feature = "text-input")]
 impl Color {
     pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self([r, g, b, a])
@@ -1044,375 +956,11 @@ impl Color {
         self.0[3]
     }
 }
-#[derive(Default)]
-pub(super) struct GlyphCache {
-    ctx: Option<ScaleContext>,
-    pub(super) unhinted: bool,
-    pub(super) stroke: Option<swash::zeno::Stroke<'static>>,
-    pub image_cache: HashMap<CacheKey, Option<Image>>,
-}
-
-// Assemble only the ink bounds. Keep the strike cache independent of paint
-// color so repeated labels and different brushes can reuse the same masks.
-impl GlyphCache {
-    pub(super) fn solid_run(
-        &mut self,
-        system: &FontSystem,
-        line: &Line,
-        origin: [f32; 2],
-        rgba: [u8; 4],
-    ) -> Option<(super::Pixmap, [f32; 2])> {
-        if self.image_cache.len() >= 256 {
-            // Keep hot strikes across a capacity rollover, bounded even for long lines.
-            let hot: std::collections::HashSet<_> = line
-                .glyphs
-                .iter()
-                .take(128)
-                .map(|g| g.physical((origin[0], 0.)).cache_key)
-                .collect();
-            self.image_cache.retain(|key, _| hot.contains(key));
-        }
-        let mut glyphs = Vec::new();
-        let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-        for g in &line.glyphs {
-            let x = origin[0] + g.x;
-            let y = origin[1] - g.y;
-            if ![x, y].iter().all(|n| n.abs() < 32768.) || self.image_cache.len() >= 512 {
-                return None;
-            }
-            let mut pos = g.physical((origin[0], 0.));
-            pos.y = (y + 0.5).floor() as i32;
-            let mask = self.get_image(system, pos.cache_key)?;
-            if mask.content != Content::Mask {
-                return None;
-            }
-            let p = mask.placement;
-            if p.width == 0 || p.height == 0 {
-                continue;
-            }
-            pos.x += p.left;
-            pos.y -= p.top;
-            l = l.min(pos.x);
-            t = t.min(pos.y);
-            r = r.max(pos.x + p.width as i32);
-            b = b.max(pos.y + p.height as i32);
-            glyphs.push(pos);
-        }
-        if glyphs.is_empty() || i64::from(r - l) * i64::from(b - t) > 262144 {
-            return None;
-        }
-        let mut pixels = super::Pixmap::new((r - l) as u32, (b - t) as u32)?;
-        let [red, green, blue, alpha] = rgba;
-        let color = tiny_skia::ColorU8::from_rgba(red, green, blue, alpha).premultiply();
-        let transfer = mask_transfer([red, green, blue]);
-        for pos in glyphs {
-            let mask = self.image_cache.get(&pos.cache_key)?.as_ref()?;
-            for (row, src) in mask
-                .data
-                .chunks_exact(mask.placement.width as usize)
-                .enumerate()
-            {
-                let i = ((pos.y - t) as usize + row) * (r - l) as usize + (pos.x - l) as usize;
-                for (dst, &a) in pixels.pixels_mut()[i..].iter_mut().zip(src) {
-                    if a != 0 {
-                        *dst = super::paint::source_over_a8(*dst, color, transfer[a as usize]);
-                    }
-                }
-            }
-        }
-        Some((pixels, [l as f32, t as f32]))
-    }
-}
-
-// Skia uses three bits per component for the mask transfer functions.
-fn canonical(channel: u8) -> u8 {
-    let level = channel >> 5;
-    (level << 5) | (level << 2) | (level >> 1)
-}
-
-pub(super) fn coverage_table(channel: u8) -> &'static [u8; 256] {
-    use std::sync::OnceLock;
-    static TABLES: [OnceLock<[u8; 256]>; 8] = [const { OnceLock::new() }; 8];
-    TABLES[(channel >> 5) as usize].get_or_init(|| table(canonical(channel)))
-}
-
-// A8 strikes use luminance of the canonical paint, then select a gray table.
-// Keep cached glyphs linear so the same strike works with any paint color.
-pub(super) fn mask_transfer(rgb: [u8; 3]) -> &'static [u8; 256] {
-    let [r, g, b] = rgb.map(|v| u32::from(canonical(v)));
-    coverage_table(((54 * r + 183 * g + 19 * b) >> 8) as u8)
-}
-
-// The display transfer function acts on coverage, before compositing.
-// Blend in linear light against the complementary background, then express
-// the result as an alpha usable on an sRGB render target.
-fn table(channel: u8) -> [u8; 256] {
-    let linear = |v: f32| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let srgb = |v: f32| {
-        if v <= 0.0031308 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1. / 2.4) - 0.055
-        }
-    };
-    let fg = channel as f32 / 255.;
-    let bg = 1. - fg;
-    let (a, b) = (linear(fg), linear(bg));
-    std::array::from_fn(|i| {
-        let t = i as f32 / 255.;
-        let alpha = t + t * (1. - t) * b;
-        let v = if (fg - bg).abs() <= 1. / 255. {
-            alpha
-        } else {
-            (srgb(a * alpha + b * (1. - alpha)) - bg) / (fg - bg)
-        };
-        (v * 255.).round() as u8
-    })
-}
-/// Append a font-space contour, flipping Y only for top-down destinations.
-pub(super) fn append_outline(
-    path: &mut tiny_skia::PathBuilder,
-    outline: &swash::scale::outline::Outline,
-    [u, v]: [f32; 2],
-    vertical_scale: f32,
-) {
-    use swash::zeno::{Command, PathData};
-    for command in outline.path().commands() {
-        match command {
-            Command::MoveTo(p) => path.move_to(u + p.x, v + vertical_scale * p.y),
-            Command::LineTo(p) => path.line_to(u + p.x, v + vertical_scale * p.y),
-            Command::QuadTo(a, b) => path.quad_to(
-                u + a.x,
-                v + vertical_scale * a.y,
-                u + b.x,
-                v + vertical_scale * b.y,
-            ),
-            Command::CurveTo(a, b, c) => path.cubic_to(
-                u + a.x,
-                v + vertical_scale * a.y,
-                u + b.x,
-                v + vertical_scale * b.y,
-                u + c.x,
-                v + vertical_scale * c.y,
-            ),
-            Command::Close => path.close(),
-        }
-    }
-}
-
-// Symmetric antialiasing on a six-by-five grid. Each RGB subpixel
-// integrates one pixel of coverage, shifted horizontally by a third.
-fn fill_strike(path: tiny_skia::Path, phase: u8) -> Option<Image> {
-    use tiny_skia as sk;
-    // The quarter-pixel origin is rounded on the sample grid before
-    // translating the outline, independently of its edge coordinates.
-    let origin = fill_phase(phase);
-    let path = path.transform(sk::Transform::from_translate(origin, 0.))?;
-    let rect = path.bounds().round_out()?;
-    let left = rect.left().checked_sub(1)?;
-    let width = rect.width().checked_add(2)?;
-    let height = rect.height();
-    if width.checked_mul(height)? > 262144 {
-        return None;
-    }
-    let mut samples = sk::Mask::new(width * 6, height * 5)?;
-    let transform = sk::Transform::from_row(
-        6.,
-        0.,
-        0.,
-        5.,
-        -(left as f32) * 6.,
-        -(rect.top() as f32) * 5.,
-    );
-    if super::coverage::scan_strike(&path, &mut samples, transform).is_none() {
-        samples.fill_path(&path, sk::FillRule::Winding, false, transform);
-    }
-    let data = super::coverage::symmetric_a8(&samples);
-    Some(Image {
-        source: Source::Outline,
-        content: Content::Mask,
-        placement: swash::zeno::Placement {
-            left,
-            top: rect.top().checked_neg()?,
-            width,
-            height,
-        },
-        data,
-    })
-}
-
-// Horizontal subpixel reconstruction for path-based glyph strikes.
-// Four samples per device pixel, three adjacent pixels per filter window.
-// Coefficients from Skia SkScalerContext.cpp (see LICENSE-Skia).
-fn filtered_strike(
-    path: tiny_skia::Path,
-    phase: u8,
-    stroke: swash::zeno::Stroke<'static>,
-) -> Option<Image> {
-    use swash::zeno::Join;
-    use tiny_skia as sk;
-
-    let style = sk::Stroke {
-        width: stroke.width,
-        miter_limit: stroke.miter_limit,
-        line_join: match stroke.join {
-            Join::Round => sk::LineJoin::Round,
-            Join::Bevel => sk::LineJoin::Bevel,
-            Join::Miter => sk::LineJoin::Miter,
-        },
-        ..Default::default()
-    };
-    let outline = path
-        .stroke(&style, 1.)?
-        .transform(sk::Transform::from_translate(phase as f32 / 4., 0.))?;
-    let strike = super::coverage::Strike::new(&outline, [0, 0, 0, 255], true)?;
-    let (data, [left, top], width, height) = strike.linear_mask();
-    let placement = swash::zeno::Placement {
-        left,
-        top: top.checked_neg()?,
-        width,
-        height,
-    };
-    Some(Image {
-        source: Source::Outline,
-        content: Content::Mask,
-        placement,
-        data,
-    })
-}
-
-impl GlyphCache {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    pub fn get_image(&mut self, system: &FontSystem, key: CacheKey) -> Option<&Image> {
-        self.image_cache
-            .entry(key)
-            .or_insert_with(|| {
-                let face = system.faces.get(key.font_id)?;
-                let mut scaler = self
-                    .ctx
-                    .get_or_insert_with(ScaleContext::default)
-                    .builder(face.font())
-                    .size(f32::from_bits(key.font_size_bits))
-                    .hint(!self.unhinted)
-                    .normalized_coords(&face.coords)
-                    .build();
-                if self.unhinted
-                    && !scaler.has_color_outlines()
-                    && !scaler.has_color_bitmaps()
-                    && let Some(path) = design::instance(
-                        face.data.data.data(),
-                        face.data.index,
-                        key.glyph_id,
-                        &face.coords,
-                        f32::from_bits(key.font_size_bits),
-                        self.stroke.is_none(),
-                    )
-                    .or_else(|| {
-                        let outline = scaler.scale_outline(key.glyph_id)?;
-                        let mut builder = tiny_skia::PathBuilder::new();
-                        append_outline(&mut builder, &outline, [0., 0.], -1.);
-                        builder.finish()
-                    })
-                    && let Some(mask) = (match self.stroke {
-                        Some(stroke) => filtered_strike(path, key.phase, stroke),
-                        None => fill_strike(path, key.phase),
-                    })
-                {
-                    return Some(mask);
-                }
-                let mut render = Render::new(&[
-                    Source::ColorOutline(0),
-                    Source::ColorBitmap(StrikeWith::BestFit),
-                    Source::Outline,
-                ]);
-                if let Some(stroke) = self.stroke {
-                    render.style(stroke);
-                }
-                render
-                    .format(swash::zeno::Format::Alpha)
-                    .offset(swash::zeno::Vector::new(key.phase as f32 * 0.25, 0.))
-                    .render(&mut scaler, key.glyph_id)
-            })
-            .as_ref()
-    }
-    pub fn with_pixels(
-        &mut self,
-        system: &FontSystem,
-        key: CacheKey,
-        color: Color,
-        y_clip: Option<std::ops::Range<i32>>,
-        mut paint: impl FnMut(i32, i32, Color),
-    ) {
-        let Some(img) = self.get_image(system, key) else {
-            return;
-        };
-        let p = img.placement;
-        let stride = p.width as usize;
-        if stride == 0 {
-            return;
-        }
-        let channels = if img.content == Content::Mask { 1 } else { 4 };
-        let rows = if let Some(clip) = y_clip {
-            let row = |y: i32| y.saturating_add(p.top).clamp(0, p.height as i32) as usize;
-            row(clip.start)..row(clip.end)
-        } else {
-            0..p.height as usize
-        };
-        if rows.is_empty() {
-            return;
-        }
-        let start = rows.start * stride;
-        for (offset, px) in img.data[start * channels..rows.end * stride * channels]
-            .chunks_exact(channels)
-            .enumerate()
-        {
-            let i = offset + start;
-            let c = if channels == 1 {
-                Color::rgba(color.r(), color.g(), color.b(), px[0])
-            } else {
-                Color::rgba(px[0], px[1], px[2], px[3])
-            };
-            if c.a() != 0 {
-                let a = ((u16::from(c.a()) * u16::from(color.a()) + 127) / 255) as u8;
-                if a == 0 {
-                    continue;
-                }
-                paint(
-                    p.left + (i % stride) as i32,
-                    (i / stride) as i32 - p.top,
-                    Color::rgba(c.r(), c.g(), c.b(), a),
-                );
-            }
-        }
-    }
-}
-
 impl FontSystem {
     pub(super) fn register(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), super::Error> {
-        if family.trim().is_empty()
-            || self
-                .context
-                .collection
-                .register_fonts(
-                    parley::fontique::Blob::new(std::sync::Arc::new(bytes)),
-                    None,
-                )
-                .is_empty()
-        {
-            return Err(super::Error::Invalid);
-        }
-        if !self.fallback.is_empty() {
-            self.fallback.push_str(", ");
-        }
-        self.fallback.push_str(family);
+        self.context.register(family, bytes)?;
+        #[cfg(windows)]
+        self.coverage.clear();
         Ok(())
     }
 }
@@ -1429,20 +977,21 @@ mod tests {
             ("中文分词需要词典", &[0, 6, 12, 18][..]),
             ("日本語の文章こんにちは世界", &[0, 9, 12, 18, 33][..]),
         ] {
-            let mut layout = fonts
-                .layout
-                .ranged_builder(&mut fonts.context, text, 1., false)
-                .build(text);
-            layout.break_all_lines(None);
+            let (layout, _) = paragraph::Styles {
+                context: &fonts.context,
+                names: &fonts.context.families(&[]),
+                shape: None,
+                optical: false,
+                scale: 1.,
+            }
+            .paragraph(text, 16., 400, 0, &[], &[], &[], None, false);
             let mut starts = Vec::new();
-            for line in layout.lines() {
-                for run in line.runs() {
-                    for cluster in run.clusters() {
-                        if cluster.is_word_boundary() {
-                            starts.push(cluster.text_range().start);
-                        }
-                    }
+            let mut utf16 = 0;
+            for (i, ch) in text.char_indices() {
+                if layout.get_word_boundary(utf16).start == utf16 as usize {
+                    starts.push(i);
                 }
+                utf16 += ch.len_utf16() as u32;
             }
             assert_eq!(starts, expected, "{text}");
             let style = TextStyle {
@@ -1552,6 +1101,67 @@ mod tests {
     }
 
     #[test]
+    fn combining_marks_keep_one_advance_and_one_editable_cluster() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut fonts = FontSystem::new();
+        for value in ["أَهْلًا", "اَلْعَرَبِيَّةُ", "A\u{301}\u{331}", "x🙂中"]
+        {
+            let b = fonts.shape(value, 16., 400, &TextStyle::default(), None);
+            let line = &b.lines[0];
+            let stops = value
+                .grapheme_indices(true)
+                .map(|(offset, _)| offset)
+                .chain([value.len()])
+                .collect::<Vec<_>>();
+            assert!(
+                line.clusters
+                    .iter()
+                    .all(|c| stops.contains(&c.start) && stops.contains(&c.end))
+            );
+            let advance = line.clusters.iter().map(|c| c.w).sum::<f32>();
+            assert!(
+                (line.line_w - advance).abs() < 0.01,
+                "{value}: {advance} vs {}",
+                line.line_w
+            );
+        }
+    }
+    #[test]
+    fn empty_lines_keep_the_same_strut_and_no_caret_artifacts() {
+        let mut fonts = FontSystem::new();
+        let b = fonts.shape("\nA\n\nA", 16., 400, &TextStyle::default(), None);
+        let line = &b.lines[1];
+        for i in [0, 2] {
+            let blank = &b.lines[i];
+            assert_eq!(blank.max_ascent, line.max_ascent);
+            assert_eq!(blank.max_descent, line.max_descent);
+            assert_eq!(blank.line_height, line.line_height);
+            assert!(blank.glyphs.is_empty() && blank.clusters.is_empty());
+        }
+    }
+    #[test]
+    fn preserved_separators_have_individual_spacing() {
+        let mut fonts = FontSystem::new();
+        for value in [" ", "  ", "  A ", "A  B", "A B "] {
+            let style = TextStyle::default();
+            let shape = Shaping {
+                paragraph: Some(super::super::ParagraphStyle {
+                    word_spacing: 4.,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let plain = fonts.shape(value, 16., 400, &style, None);
+            let b = fonts.shape_runs(Some(&shape), value, 16., 400, &style, None, &[], 1.);
+            let diff = b.lines[0].line_w - plain.lines[0].line_w;
+            assert!(
+                (diff - 4. * value.matches(' ').count() as f32).abs() < 0.01,
+                "{value:?}: {diff}"
+            );
+        }
+    }
+
+    #[test]
     fn strike_phase_transitions_match_device_grid() {
         let transitions: Vec<_> = (1..=32)
             .filter(|&i| strike_x(i as f32 / 32.) != strike_x((i - 1) as f32 / 32.))
@@ -1559,22 +1169,6 @@ mod tests {
         assert_eq!(transitions, [4, 12, 20, 28]);
         assert_eq!(strike_x(-0.125), 0.);
         assert_eq!(strike_x(-0.375), -0.25);
-    }
-
-    #[test]
-    fn strike_transfer_uses_canonical_paint_luminance() {
-        let black = mask_transfer([0; 3]);
-        let white = mask_transfer([255; 3]);
-        assert_eq!(
-            [black[1], black[128], white[1], white[128]],
-            [1, 119, 13, 188]
-        );
-        assert_eq!(mask_transfer([167, 84, 50]), coverage_table(93));
-        for v in (0..=224).step_by(32) {
-            let curve = coverage_table(v);
-            assert_eq!((curve[0], curve[255]), (0, 255));
-            assert!(curve.is_sorted());
-        }
     }
 
     #[test]
@@ -1637,7 +1231,7 @@ mod tests {
         };
         let shape = super::super::Shaping {
             paragraph: Some(Default::default()),
-            language: Some(parley::style::Language::parse("zh-Hans").unwrap()),
+            language: Some(super::super::Language::parse("zh-Hans").unwrap()),
             ..Default::default()
         };
         let full = fonts.shape_runs(Some(&shape), text, 16., 400, &style, None, &[], 1.);
@@ -1944,12 +1538,8 @@ mod tests {
     #[test]
     fn system_stack_preserves_face_weight_and_explicit_priority() {
         let mut fonts = FontSystem::new();
-        let prefs = ruvis_dwrite::system_families();
-        let ui = prefs
-            .ui
-            .iter()
-            .find(|name| fonts.context.collection.family_by_name(name).is_some())
-            .expect("installed system UI family");
+        let ui = UI_FONT;
+        assert!(fonts.context.family_by_name(ui).is_some());
         for weight in [400, 600] {
             let mut measure = |names: &[&str]| {
                 let style = TextStyle {
@@ -1968,7 +1558,8 @@ mod tests {
                 expected
             );
             assert_eq!(measure(&["Arial", "system-ui"]), measure(&["Arial"]));
-            if let Some(sans) = &prefs.sans {
+            {
+                let sans = SANS_FONT;
                 assert_eq!(measure(&["sans-serif"]), measure(&[sans]));
             }
         }
@@ -2013,6 +1604,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn shared_system_discovery_keeps_registered_faces_private() {
+        let alias = "Ruvis Private Test Face";
+        let style = TextStyle {
+            families: std::vec![alias.into()],
+            ..Default::default()
+        };
+        let lookup = |fonts: &mut FontSystem| {
+            let buffer = fonts.shape("A", 14., 400, &style, None);
+            fonts.faces[buffer.lines[0].glyphs[0].font_id]
+                .typeface
+                .family_name()
+        };
+        let system = lookup(&mut FontSystem::new());
+        let mut owner = FontSystem::new();
+        let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/settings/InterVariable.ttf");
+        owner.register(alias, std::fs::read(font).unwrap()).unwrap();
+        let private = lookup(&mut owner);
+        assert_ne!(private, system);
+        assert_eq!(lookup(&mut FontSystem::new()), system);
+        assert_eq!(lookup(&mut owner), private);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn fallback_coverage_is_cached_by_scalar() {
         let mut fonts = FontSystem::new();
         let missing = ['A', '\u{10ffff}'].into_iter().collect();
@@ -2027,7 +1643,7 @@ mod tests {
     fn mixed_scripts_resolve_fallback_faces() {
         let mut fonts = FontSystem::new();
         for name in ["Segoe UI", "Microsoft YaHei UI"] {
-            if fonts.context.collection.family_by_name(name).is_none() {
+            if fonts.context.family_by_name(name).is_none() {
                 return;
             }
         }

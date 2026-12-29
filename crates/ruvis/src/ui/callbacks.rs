@@ -102,7 +102,7 @@ impl Scene {
     pub fn frame_pending(&self) -> bool {
         !self.callbacks.frames.is_empty()
     }
-    pub(super) fn run_frames(&mut self) {
+    pub(crate) fn run_frames(&mut self) {
         if self.callbacks.running {
             return;
         }

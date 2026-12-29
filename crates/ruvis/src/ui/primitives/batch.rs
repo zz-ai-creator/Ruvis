@@ -1,17 +1,14 @@
-//! Bounded isolated paint batches. The GPU reads little-endian vec4 records
-//! from the existing RGBA atlas. Offsets are in records, not individual texels.
+//! Bounded immutable Canvas operations. Skia consumes the original paths and
+//! shared image handles directly on both CPU and GPU.
 use super::super::*;
-use canvas::{Brush, CanvasFallback, CanvasStats, FillRule, Repeat, State, brush::Geometry};
-use tiny_skia as sk;
-type Box4 = [f32; 4];
-type Rgba = [u8; 4];
+use canvas::{Brush, CanvasFallback, CanvasStats, State};
 #[derive(Clone)]
 pub(in crate::ui) struct Op {
-    pub(in crate::ui) strike: Option<Arc<coverage::StrikeRun>>,
     pub(in crate::ui) boundary: Option<primitives::Boundary>,
     pub(in crate::ui) shape: Vector,
     pub(in crate::ui) state: State,
     pub(in crate::ui) image: Option<Image>,
+    pub(in crate::ui) glyphs: Option<skia_cpu::CanvasGlyphs>,
 }
 pub(in crate::ui) fn replay(ops: &[Op], dst: &mut Pixmap) -> CanvasStats {
     if ops.is_empty() {
@@ -23,8 +20,8 @@ pub(in crate::ui) fn replay(ops: &[Op], dst: &mut Pixmap) -> CanvasStats {
     for op in ops {
         c.state = op.state.clone();
         let s = &op.shape.shapes()[0];
-        if let Some(strike) = &op.strike {
-            strike.paint(&mut c.pixels)
+        if let Some(run) = &op.glyphs {
+            skia_cpu::on_pixmap(&mut c.pixels, |target| run.draw(target));
         } else if let Some(image) = &op.image {
             let _ = c.image_layer(&s.path, image, c.state.transform);
         } else {
@@ -34,301 +31,168 @@ pub(in crate::ui) fn replay(ops: &[Op], dst: &mut Pixmap) -> CanvasStats {
     core::mem::swap(&mut c.pixels, dst);
     c.stats()
 }
-#[allow(dead_code)]
 pub(in crate::ui) struct Program {
-    pub id: u64,
     pub size: [u32; 2],
     pub count: usize,
     pub saved_image_bytes: usize,
-    pub width: usize,
-    pub bytes: Arc<Vec<u8>>,
-    ops: Vec<Op>,
+    pub logical_bytes: usize,
+    pub(in crate::ui) ops: Vec<Op>,
 }
-fn normalized(c: Rgba) -> Box4 {
-    c.map(|v| v as f32 / 255.)
-}
-fn blend(b: BlendMode) -> f32 {
-    use BlendMode::*;
-    [
-        SourceOver,
-        SourceIn,
-        SourceOut,
-        SourceAtop,
-        DestinationOver,
-        DestinationIn,
-        DestinationOut,
-        DestinationAtop,
-        Plus,
-        Source,
-        Xor,
-        Multiply,
-        Screen,
-        Overlay,
-        Darken,
-        Lighten,
-        ColorDodge,
-        ColorBurn,
-        HardLight,
-        SoftLight,
-        Difference,
-        Exclusion,
-        Hue,
-        Saturation,
-        Color,
-        Luminosity,
-        Clear,
-        Destination,
-        Modulate,
-    ]
-    .iter()
-    .position(|v| *v == b)
-    .unwrap() as f32
-}
-fn geometry(data: &mut Vec<Box4>, v: &Vector) -> Option<()> {
-    let s = v.shapes().first()?;
-    if s.edges.len() > 1024 {
-        return None;
-    }
-    let b = s.path.bounds();
-    if let Some(rect) = primitives::effects::axis_rect(&s.path)
-        && rect.iter().any(|x| x.fract() != 0.)
-    {
-        data.push([8., 0., 0., 2.]);
-        data.push(rect);
-        data.extend(primitives::strips::rect_planes(rect));
-        return Some(());
-    }
-    data.push([
-        s.edges.len() as f32,
-        if s.rule == FillRule::EvenOdd { 1. } else { 0. },
-        0.,
-        if primitives::effects::axis_rect(&s.path).is_some() {
-            1.
-        } else {
-            0.
-        },
-    ]);
-    data.push([b.left(), b.top(), b.right(), b.bottom()]);
-    data.extend_from_slice(&s.edges);
-    Some(())
-}
+
+// Keep the public recording budget stable in units of 16 bytes. Never build
+// a second geometry stream, sample table, or buffer of packed source pixels.
 #[derive(Default)]
-struct Images {
-    offsets: std::collections::HashMap<usize, usize>,
+struct Budget {
+    images: std::collections::HashSet<usize>,
     saved: usize,
-    failure: Option<CanvasFallback>,
+    units: usize,
 }
-fn pack(data: &mut Vec<Box4>, op: &Op, images: &mut Images) -> Option<()> {
-    let state = &op.state;
-    if state.clip_paths.len() > 8 || state.filters.len() > 8 || !state.alpha.is_finite() {
-        return None;
-    }
-    let start = data.len();
-    let mut header = [[0.; 4]; 10];
-    data.resize(start + 10, [0.; 4]);
-    let mut transform = state.transform;
-    header[0][2] = state.alpha.clamp(0., 1.);
-    header[0][3] = blend(state.composite);
-    let mut bitmap = op.image.as_ref();
-    let mut tile = 0.;
-    if bitmap.is_none() {
-        match &state.fill {
-            Brush::Solid(c) => {
-                header[3] = normalized(*c);
-                header[4] = normalized(primitives::analytic::rect_source(*c, state.alpha));
-            }
-            Brush::Gradient(g) => {
-                if g.stops.len() > 128 {
-                    return None;
-                }
-                match g.geometry {
-                    Geometry::Linear([x, y], [u, v]) => {
-                        header[0][1] = 1.;
-                        header[3] = [x, y, u, v]
-                    }
-                    Geometry::Radial([x, y], a, [u, v], b) => {
-                        header[0][1] = 2.;
-                        header[3] = [x, y, u, v];
-                        header[4] = [a, b, 0., 0.]
-                    }
-                    Geometry::Conic([x, y], angle) => {
-                        header[0][1] = 3.;
-                        header[3] = [x, y, angle, 0.]
-                    }
-                }
-                header[5] = [
-                    data.len() as f32,
-                    g.stops.len() as f32,
-                    if g.dither { 1. } else { 0. },
-                    0.,
-                ];
-                for (x, c) in &g.stops {
-                    data.push([*x, 0., 0., 0.]);
-                    data.push(normalized(*c))
-                }
-            }
-            Brush::Pattern(img, repeat, m) => {
-                bitmap = Some(img);
-                transform = transform.pre_concat(*m);
-                tile = match repeat {
-                    Repeat::Both => 1.,
-                    Repeat::X => 2.,
-                    Repeat::Y => 3.,
-                    Repeat::None => 4.,
-                };
-            }
+impl Budget {
+    fn geometry(&mut self, v: &Vector) -> Result<(), CanvasFallback> {
+        let s = v
+            .shapes()
+            .first()
+            .ok_or(CanvasFallback::UnsupportedOperation)?;
+        if s.edges.len() > 1024 {
+            return Err(CanvasFallback::UnsupportedOperation);
         }
-    }
-    let inv = transform.invert()?;
-    if !inv.is_finite() {
-        return None;
-    }
-    header[1] = [
-        inv.sx,
-        inv.kx,
-        inv.tx,
-        if state.smoothing { 1. } else { 0. },
-    ];
-    header[2] = [inv.ky, inv.sy, inv.ty, tile];
-    if let Some(img) = bitmap {
-        let Some(p) = img.0.bitmap() else {
-            images.failure = Some(CanvasFallback::UnsupportedImage);
-            return None;
-        };
-        if p.data().len() > 1024 * 1024 {
-            images.failure = Some(CanvasFallback::ImageLimit);
-            return None;
-        }
-        header[0][1] = 4.;
-        // The operations own these immutable sources throughout packing.
-        // Only the bytes are shared. Each placement retains its own header.
-        let id = Arc::as_ptr(&img.0) as usize;
-        let offset = if let Some(&offset) = images.offsets.get(&id) {
-            images.saved += p.data().len();
-            offset
+        self.units += if primitives::effects::axis_rect(&s.path)
+            .is_some_and(|a| a.iter().any(|n| n.fract() != 0.))
+        {
+            10
         } else {
-            let offset = data.len();
-            images.offsets.insert(id, offset);
-            for bytes in p.data().chunks(16) {
-                let mut raw = [0; 16];
-                raw[..bytes.len()].copy_from_slice(bytes);
-                data.push(core::array::from_fn(|i| {
-                    f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap())
-                }))
-            }
-            offset
+            2 + s.edges.len()
         };
-        header[3] = [offset as f32, p.width() as f32, p.height() as f32, 0.];
+        Ok(())
     }
-    header[6][0] = data.len() as f32;
-    if let Some(strike) = &op.strike {
-        strike.pack(data)
-    } else if let Some(boundary) = op.boundary {
-        data.push([0., 0., 1., 0.]);
-        data.extend(boundary.records());
-    } else {
-        geometry(data, &op.shape)?;
-    }
-    header[6][1] = data.len() as f32;
-    header[6][2] = state.clip_paths.len() as f32;
-    for (p, rule) in &state.clip_paths {
-        let v = Vector::path(p.clone()?, Some((Ink::Rgb(0), *rule)), None).ok()?;
-        geometry(data, &v)?;
-    }
-    header[7][0] = data.len() as f32;
-    header[7][2] = -1.;
-    let mut spatial = false;
-    for fx in state
-        .filters
-        .iter()
-        .chain(state.shadow.map(|(p, r, c)| Effect::Shadow(p, r, c)).iter())
-    {
-        if spatial {
-            return None;
+
+    fn charge(&mut self, op: &Op) -> Result<(), CanvasFallback> {
+        use CanvasFallback::UnsupportedOperation as Unsupported;
+        let state = &op.state;
+        if state.clip_paths.len() > 8 || state.filters.len() > 8 || !state.alpha.is_finite() {
+            return Err(Unsupported);
         }
-        match fx {
-            Effect::ComponentTransfer(s, b)
-                if s.iter().chain(b).all(|x| x.is_finite()) && b[3] <= 0. =>
-            {
-                header[7][3] += (1u32 << header[6][3] as u32) as f32;
-                header[6][3] += 1.;
-                data.extend([*s, *b, [0.; 4], [0.; 4], [0.; 4]]);
-            }
-            Effect::GaussianBlur(s) if *s > 0. && *s <= 4. => {
-                header[7][1] = *s;
-                header[8][2] = data.len() as f32;
-                let kernel = primitives::effects::gaussian_kernel(*s);
-                header[8][3] = (kernel.len() / 2) as f32;
-                data.extend(kernel.iter().copied().map(|w| [w, 0., 0., 0.]));
-                spatial = true;
-            }
-            Effect::ColorMatrix(m) => {
-                if !m.iter().all(|v| v.is_finite()) {
-                    return None;
+        self.units += 10;
+        if let Some(run) = &op.glyphs {
+            self.units += run.count();
+        }
+        let mut transform = state.transform;
+        let bitmap = match (&op.image, &state.fill) {
+            (Some(image), _) => Some(image),
+            (None, Brush::Solid(_)) => None,
+            (None, Brush::Gradient(g)) => {
+                if g.stops.len() > 128 {
+                    return Err(Unsupported);
                 }
-                header[6][3] += 1.;
-                for row in m.as_chunks::<5>().0 {
-                    data.push([row[0], row[1], row[2], row[3]])
+                self.units += 2 * g.stops.len();
+                None
+            }
+            (None, Brush::Pattern(img, _, matrix)) => {
+                transform = transform.pre_concat(*matrix);
+                Some(img)
+            }
+        };
+        if !transform.invert().is_some_and(|m| m.is_finite()) {
+            return Err(Unsupported);
+        }
+        if let Some(img) = bitmap {
+            let bytes = img
+                .0
+                .bitmap()
+                .ok_or(CanvasFallback::UnsupportedImage)?
+                .data()
+                .len();
+            if bytes > 1024 * 1024 {
+                return Err(CanvasFallback::ImageLimit);
+            }
+            // All handles stay alive until the program has been built.
+            if self.images.insert(Arc::as_ptr(&img.0) as usize) {
+                self.units += bytes.div_ceil(16);
+            } else {
+                self.saved += bytes;
+            }
+        }
+        if let Some(boundary) = op.boundary {
+            use primitives::Boundary::*;
+            self.units += match boundary {
+                Triangle(_) => 17,
+                Circle(..) => 19,
+                Box(..) => 7,
+                Quadratic(..) => 8,
+            };
+        } else {
+            self.geometry(&op.shape)?;
+        }
+        for (path, rule) in &state.clip_paths {
+            let path = path.clone().ok_or(Unsupported)?;
+            self.geometry(
+                &Vector::path(path, Some((Ink::Rgb(0), *rule)), None).map_err(|_| Unsupported)?,
+            )?;
+        }
+        let mut spatial = false;
+        for fx in state
+            .filters
+            .iter()
+            .chain(state.shadow.map(|(p, r, c)| Effect::Shadow(p, r, c)).iter())
+        {
+            if spatial {
+                return Err(Unsupported);
+            }
+            match fx {
+                Effect::ComponentTransfer(s, b)
+                    if s.iter().chain(b).all(|x| x.is_finite()) && b[3] <= 0. =>
+                {
+                    self.units += 5
                 }
-                data.push([m[4], m[9], m[14], m[19]])
-            }
-            Effect::Blur(r) if (0.0..=4.).contains(r) => {
-                header[7][1] = r.floor();
-                spatial = true
-            }
-            Effect::Shadow([x, y], r, ink)
-                if (0.0..=256.).contains(r) && x.is_finite() && y.is_finite() =>
-            {
-                header[7][2] = r.floor();
-                header[8] = [x.round(), y.round(), 0., 0.];
-                if *r > 0. {
-                    let sigma = 0.5 * r;
-                    header[7][2] = sigma;
-                    header[8][2] = data.len() as f32;
-                    if (state.filters.is_empty()
-                        || matches!(state.filters.as_slice(), [Effect::Shadow(..)]))
-                        && state.alpha == 1.
-                        && op.image.is_none()
-                        && matches!(state.fill, Brush::Solid([_, _, _, 255]))
-                        && primitives::effects::axis_rect(&op.shape.shapes()[0].path).is_some()
-                    {
-                        let table = primitives::effects::integral(sigma);
-                        header[8] = [*x, *y, data.len() as f32, -(table.len() as f32)];
-                        data.extend(table.iter().copied().map(|v| [v, 0., 0., 0.]));
-                    } else {
-                        // Integral rectangles have constant shader cost. General
-                        // shadows must still respect the convolution budget.
-                        if *r > 4. {
-                            return None;
+                Effect::ColorMatrix(m) if m.iter().all(|v| v.is_finite()) => self.units += 5,
+                Effect::GaussianBlur(s) if *s > 0. && *s <= 4. => {
+                    self.units += 2 * (3. * s).ceil() as usize + 1;
+                    spatial = true;
+                }
+                Effect::Blur(r) if (0.0..=4.).contains(r) => spatial = true,
+                Effect::Shadow([x, y], r, _)
+                    if (0.0..=256.).contains(r) && x.is_finite() && y.is_finite() =>
+                {
+                    if *r > 0. {
+                        let sigma = 0.5 * r;
+                        if (state.filters.is_empty()
+                            || matches!(state.filters.as_slice(), [Effect::Shadow(..)]))
+                            && state.alpha == 1.
+                            && op.image.is_none()
+                            && matches!(state.fill, Brush::Solid([_, _, _, 255]))
+                            && primitives::effects::axis_rect(&op.shape.shapes()[0].path).is_some()
+                        {
+                            self.units += (2 * (6. * sigma).ceil() as usize)
+                                .next_power_of_two()
+                                .max(32);
+                        } else if *r <= 4. {
+                            self.units += 2 * (3. * sigma).ceil() as usize + 1;
+                        } else {
+                            return Err(Unsupported);
                         }
-                        let kernel = primitives::effects::gaussian_kernel(sigma);
-                        header[8][3] = (kernel.len() / 2) as f32;
-                        data.extend(kernel.iter().copied().map(|w| [w, 0., 0., 0.]));
                     }
+                    spatial = true;
                 }
-                let c = paint::solid(*ink, state.accent);
-                header[9] =
-                    normalized([(c >> 16) as u8, (c >> 8) as u8, c as u8, paint::alpha(*ink)]);
-                spatial = true
+                _ => return Err(Unsupported),
             }
-            _ => return None,
         }
+        if spatial && op.shape.shapes()[0].edges.len() > 32 {
+            return Err(Unsupported);
+        }
+        if self.units > 131072 {
+            return Err(CanvasFallback::ProgramLimit);
+        }
+        Ok(())
     }
-    if spatial && op.shape.shapes()[0].edges.len() > 32 {
-        return None;
-    }
-    header[0][0] = data.len() as f32;
-    data[start..start + 10].copy_from_slice(&header);
-    Some(())
 }
 impl Program {
-    /// Count bitmap sampling and vector glyph runs separately from path commands.
+    /// Count bitmap sources and positioned glyph runs separately. Outlines remain paths.
     pub(in crate::ui) fn sources(&self) -> [usize; 2] {
         let mut counts = [0; 2];
         for op in &self.ops {
+            counts[1] += usize::from(op.glyphs.is_some());
             counts[0] +=
                 usize::from(op.image.is_some() || matches!(op.state.fill, Brush::Pattern(..)));
-            counts[1] += usize::from(op.strike.is_some());
         }
         counts
     }
@@ -375,51 +239,21 @@ impl Program {
     }
 
     pub(in crate::ui) fn build(ops: &[Op], size: [u32; 2]) -> Result<Self, CanvasFallback> {
-        let mut images = Images::default();
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let mut data = Vec::new();
+        let mut budget = Budget::default();
         for op in ops {
-            pack(&mut data, op, &mut images).ok_or_else(|| {
-                images
-                    .failure
-                    .unwrap_or(CanvasFallback::UnsupportedOperation)
-            })?;
-            if data.len() > 131072 {
-                return Err(CanvasFallback::ProgramLimit);
-            }
+            budget.charge(op)?;
         }
-        let width = (data.len() * 4).min(1024);
-        let mut bytes: Vec<u8> = data
-            .iter()
-            .flatten()
-            .flat_map(|n| n.to_le_bytes())
-            .collect();
-        bytes.resize(bytes.len().div_ceil(width * 4) * width * 4, 0);
+        let bytes = budget.units * 16;
         Ok(Self {
-            saved_image_bytes: images.saved,
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            saved_image_bytes: budget.saved,
+            logical_bytes: if bytes > 4096 {
+                bytes.next_multiple_of(4096)
+            } else {
+                bytes
+            },
             size,
             count: ops.len(),
-            width,
-            bytes: Arc::new(bytes),
             ops: ops.to_vec(),
         })
-    }
-    pub(in crate::ui) fn paint(&self, dst: &mut Pixmap) {
-        if self.size == [dst.width(), dst.height()] {
-            replay(&self.ops, dst);
-            return;
-        }
-        // Resized hosts must not reuse backing-space masks at a different stride.
-        let mut tmp = Pixmap::new(self.size[0], self.size[1]).unwrap();
-        replay(&self.ops, &mut tmp);
-        dst.draw_pixmap(
-            0,
-            0,
-            tmp.as_ref(),
-            &sk::PixmapPaint::default(),
-            Matrix::identity(),
-            None,
-        );
     }
 }

@@ -28,7 +28,7 @@ query = "&".join(flag for flag in ("extended", "strikes", "drawing") if "--" + f
 with sync_playwright() as pw:
     browser = pw.chromium.launch(
         executable_path=sys.argv[1], headless=True,
-        args=["--enable-gpu", "--use-angle=d3d11"] if sys.platform == "win32" else ["--enable-gpu"],
+        args=["--disable-gpu"],
     )
     if "--rgba" in sys.argv[2:] or "--random" in sys.argv[2:]:
         from rgba import compare
@@ -48,7 +48,7 @@ server.shutdown()
 
 out = site / (query.replace("&", "-") + "-results" if query else "results")
 out.mkdir(exist_ok=True)
-report = {"chrome": version, "renderer": data["gpu"]["renderer"], "frames": {}}
+report = {"chrome": version, "renderer": data["software"]["renderer"], "frames": {}}
 report["textWidth"] = data["textWidth"]
 print(version, report["renderer"])
 
@@ -59,19 +59,19 @@ def image(pixels):
 
 if "excluded" in data:
     report["excluded"] = data["excluded"]
-    report["drawingRenderer"] = data["drawingGpu"]["renderer"]
+    report["drawingRenderer"] = data["drawingSoftware"]["renderer"]
     assert report["drawingRenderer"] == report["renderer"]
     expected = data["web"].keys() - data["excluded"].keys()
-    assert expected == data["drawingGpu"]["frames"].keys() == data["drawingSoftware"]["frames"].keys()
-    assert expected and "swiftshader" not in report["renderer"].lower()
+    assert expected == data["drawingSoftware"]["frames"].keys()
+    assert expected and report["renderer"] == "Skia CPU"
 
 for name, ref in data["web"].items():
     web = image(ref)
     web.save(out / (name + "-chrome.png"))
     row = report["frames"][name] = {}
-    modes = ["software", "gpu"]
+    modes = ["software"]
     if "excluded" in data and name not in data["excluded"]:
-        modes.extend(["drawingSoftware", "drawingGpu"])
+        modes.append("drawingSoftware")
     for mode in modes:
         sample = data[mode]["frames"][name]
         actual = image(sample.pop("pixels"))
@@ -94,60 +94,29 @@ for name, ref in data["web"].items():
 if "excluded" in data:
     if extended and strikes:
         assert len(report["frames"]) == 197 and len(expected) == 197
-    groups = {"gpuPaths": [], "compositedLayers": []}
-    for name in sorted(expected):
-        row = report["frames"][name]
-        groups["gpuPaths" if row["drawingGpu"]["paths"] else "compositedLayers"].append(name)
-    gpu_rows = {k: report["frames"][k]["drawingGpu"] for k in sorted(expected)}
-    groups["imageSampling"] = [k for k, row in gpu_rows.items() if row["imageOps"]]
-    groups["vectorText"] = [k for k, row in gpu_rows.items() if row["glyphRuns"]]
-    groups["noBitmapSource"] = [k for k, row in gpu_rows.items() if row["paths"] and not row["imageOps"]]
-    report["drawingSubmission"] = groups
     report["common"] = {}
-    for mode in ("software", "gpu", "drawingSoftware", "drawingGpu"):
+    for mode in ("software", "drawingSoftware"):
         samples = [report["frames"][k][mode] for k in expected]
         report["common"][mode] = dict(
             cases=len(samples), exact=sum(s["different"] == 0 for s in samples),
             different=sum(s["different"] for s in samples), peak=max(max(s["peak"]) for s in samples),
         )
 (out / "report.json").write_text(json.dumps(report, indent=2))
-for mode in ("software", "gpu"):
-    assert Image.open(out / f"text-{mode}.png").getextrema()[0][0] < 255
-for name, row in report["frames"].items():
-    assert bool(row["gpu"]["paths"]) == (name != "pixel"), name
+assert Image.open(out / "text-software.png").getextrema()[0][0] < 255
 if strikes:
     names = [k for k in report["frames"] if k.startswith("strike-")]
     assert len(names) == 112
-    for name in names:
-        assert Image.open(out / f"{name}-software.png").tobytes() == Image.open(
-            out / f"{name}-gpu.png"
-        ).tobytes(), name
-print("GPU submissions", sum(bool(r["gpu"]["paths"]) for r in report["frames"].values()))
 if extended:
-    # This case uploads CPU glyph masks for GPU composition.
-    assert Image.open(out / "text-masks-software.png").tobytes() == Image.open(
-        out / "text-masks-gpu.png"
-    ).tobytes()
-    assert report["frames"]["text-masks"]["gpu"]["uploaded"] > 0
     # Independently rendered contours and cached masks share the same
     # per-glyph transfer and compositing order in this opaque text scene.
-    for backend in ("software", "gpu"):
+    for backend in report["frames"]["text-masks"]:
         assert Image.open(out / f"text-{backend}.png").tobytes() == Image.open(
             out / f"text-masks-{backend}.png"
         ).tobytes(), backend
 if "excluded" in data:
-    print("Drawing GPU path submissions", sum(bool(report["frames"][k]["drawingGpu"]["paths"]) for k in expected), "/", len(expected))
-    assert groups["gpuPaths"]
-    assert not any(row["bitmapTiles"] for row in gpu_rows.values())
-    assert gpu_rows["text"]["glyphRuns"] == 2 and gpu_rows["text"]["imageOps"] == 0
-    assert gpu_rows["text"]["widthDelta"] == 0
+    assert report["frames"]["text"]["drawingSoftware"]["widthDelta"] == 0
     if extended:
-        assert gpu_rows["text-masks"]["imageOps"] == 2
-        assert gpu_rows["text-masks"]["widthDelta"] == 0
-    if strikes:
-        assert all(gpu_rows[name]["imageOps"] == 1 for name in names)
-    if extended and strikes:
-        assert len(groups["gpuPaths"]) == 197
+        assert report["frames"]["text-masks"]["drawingSoftware"]["widthDelta"] == 0
 for mode in sorted({m for row in report["frames"].values() for m in row}):
     failed = [k for k, v in report["frames"].items() if mode in v and v[mode]["different"]]
     print(mode, len(failed), "strict failures", failed)

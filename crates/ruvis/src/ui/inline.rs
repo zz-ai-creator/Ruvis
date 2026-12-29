@@ -61,6 +61,9 @@ pub(super) struct Formatting {
     baselines: HashMap<NodeId, f32>,
 }
 impl Formatting {
+    pub(super) fn has_tables(&self) -> bool {
+        !self.tables.is_empty()
+    }
     pub fn remove(&mut self, k: NodeId) {
         self.tables.remove(&k);
         self.fragments.remove(&k);

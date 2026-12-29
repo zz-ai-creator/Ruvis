@@ -1,5 +1,7 @@
 # 应用启动与交互性能
 
+> **历史记录。** 下文的构建命令、接口和测量只适用于原测试版本。当前请查阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)和[外部表面](surfaces.zh-CN.md)。
+
 [English](application-performance.md) · [设备启动门禁](gpu-start.zh-CN.md) · [运行时性能](runtime-efficiency.zh-CN.md)
 
 ## 架构与实施顺序

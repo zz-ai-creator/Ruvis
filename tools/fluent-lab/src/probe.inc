@@ -8,7 +8,8 @@
  #[cfg(feature="full")] let hits=[_stats.skia_draws[0],_stats.skia_draws[1],_stats.skia_shadows]; #[cfg(not(feature="full"))] let hits=[0;3]; static SEEN:AtomicU32=AtomicU32::new(0);
  #[cfg(feature="retained")]
  eprintln!("R {k} {} {} {} {} {}",_stats.skia_fallback,_stats.retained_draws,_stats.skia_blurs,_stats.regions.len(),screen.render_cache_bytes());
- let width=screen.physical_size()[0] as usize;
+ let [width,height]=screen.physical_size().map(|n|n as usize);
+ assert_eq!(screen.pixels().len(),width*height);
  let actual=screen.pixels().get(40*width+width-55).copied().unwrap_or(0)&0xffffff;
  eprintln!("P {k} {actual:x} {} {:?}",_stats.present_time.unwrap_or_default().as_micros(),hits);
  let desired=if k%2==0 {0x1165cc}else{0x14b878};

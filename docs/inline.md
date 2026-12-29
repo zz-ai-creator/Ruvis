@@ -1,6 +1,6 @@
 # Inline layout and advanced typography
 
-Hosts provide computed values and logical nodes. Scene owns identity, focus and edit history. Only the temporary Taffy box tree and constraints change during layout. Restore logical ancestry before collection. Both measurement and painting use Parley.
+Hosts provide computed values and logical nodes. Scene owns identity, focus and edit history. Only the temporary Taffy box tree and constraints change during layout. Restore logical ancestry before collection. Both measurement and painting use Skia Paragraph.
 
 ## Implementation and checks
 
@@ -23,7 +23,7 @@ Children retain their internal layout. Empty atomic boxes use the bottom margin 
 
 Toggle a wrapper with `set_display_contents`. Flatten inner wrappers first, restore ownership in reverse order and skip the wrapper box during collection. Exclude roots, editors and virtual list hosts. For container sizing, pass `Inline` or `Both` to `set_size_containment`. Measure empty containers under parent constraints, restore children and constrain isolated axes. Siblings share a solve. Resolve outer isolation first and nested lines from the inside out.
 
-Call `set_run_styles` after `set_text_runs`. Supply one entry per run or an empty vector to clear. Reapply attributes when replacing runs. `ParagraphStyle` passes word spacing, breaking and emergency wrapping to Parley. Soft breaks require `wrap`. Use `clear_paragraph_style` for legacy emergency wrapping. Editors share node-level letter spacing, OpenType features, variation axes and word spacing. `set_editor_colors` controls caret, highlight and selected foreground independently of undo history.
+Call `set_run_styles` after `set_text_runs`. Supply one entry per run or an empty vector to clear. Reapply attributes when replacing runs. `ParagraphStyle` passes word spacing, breaking and emergency wrapping to Skia Paragraph. Soft breaks require `wrap`. Use `clear_paragraph_style` for legacy emergency wrapping. Editors share node-level letter spacing, OpenType features, variation axes and word spacing. `set_editor_colors` controls caret, highlight and selected foreground independently of undo history.
 
 ## Boundaries and checks
 
@@ -35,7 +35,7 @@ Run `cargo test --locked -p ruvis --features ui --test inline`. Compare baseline
 
 - Use Times New Roman at 16px on Windows. With 96 available pixels, three empty boxes of height 32 and widths 48, 60 and 40 start at 0, 36 and 72. Compare Ruvue's `tools/css-compat/atomic.py`. Reducing the first width to 36 fits two boxes on the first line.
 - In `tools/css-compat/container_boxes.py`, a 320px border box with 8px padding and 2px border per side has 300px of content. An absolute container around a 180 × 48 child changes from 180 × 48 to 0 × 48 under inline containment while the child keeps its size.
-- Build with `cargo test --locked -p ruvis --features desktop,gles --test inline --no-run`. Place the executable beside trusted ANGLE libraries in an isolated directory. Pass `--ignored --nocapture angle_inline_runs` to verify the adapter, line tops and three full pixel comparisons against software before styling, after application and after clearing.
+- On Windows with a [Vulkan driver](skia-gpu.md), run `cargo test --locked -p ruvis --features skia-gpu --test inline skia_gpu_inline_runs -- --ignored --nocapture --test-threads=1`. Compare the adapter, line tops and pixels before styling, after application and after clearing.
 
 ## Text with a leading image
 

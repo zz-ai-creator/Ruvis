@@ -51,8 +51,9 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | Each hook shares its legacy slot. The final source probe and end use the release window event snapshot. Cancellation retains the last source sample. |
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | Unclamped local coordinates and optional native client origin during input. |
 | layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [Layer effects](effects.md) |
-| gpu-effects | 1 | `Scene::set_gpu_effects` | [Native GPU effects](gpu-effects.md) |
-| gpu-startup | 1 | `set_multiscale_blur`, `AngleRenderer::prewarm`, `trim_effects` | [Startup and recovery](gpu-start.md) |
+| gpu-effects | 1 | `Scene::set_gpu_effects` | `Stats::gpu_effect_passes` counts logical steps. Ganesh can combine or split them. |
+| gpu-startup | 2 | `SkiaGpuRenderer::prewarm`, `trim_effects` and Windows device preparation | Inspect `gpu_open_time`, `gpu_display_reused`, `gpu_retries` and `provisional`. |
+| skia-gpu | 1 | `Scene::prefer_skia_gpu`, `SkiaGpuRenderer` | [Vulkan presentation and readback](skia-gpu.md) |
 | top-layer | 1 | `set_top_layer`, `top_layers` | [Layer effects](effects.md) |
 | inline-prefix-sources | 1 | `set_inline_prefix_sources` | [Density-aware prefix images](inline.md#text-with-a-leading-image) |
 | inline-prefix | 1 | `set_inline_prefix` | [Text with a leading image](inline.md#text-with-a-leading-image) |
@@ -89,6 +90,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | composition | 1 | `ui` provides group opacity, two-stop linear gradients, affine transforms and frame-clock transitions. | `local_point` and `Stats::composition_bytes`. See [composition rules](style-api.md). |
 | positioned-stacking | 1 | `Scene::set_positioned_z_index(handle, Option<i32>)` distinguishes automatic levels from explicit zero. | Only positive, positioned, pointer-excluded leaf decorations may cross automatic ancestors. Clips, effects, transforms, opacity groups, fixed tables and overlays bound the projection. |
 | stacking | 1 | `ui` provides `Scene::set_z_index(handle, i32)`, initially zero. | Painting, hit testing and Tab traversal follow the display list. |
+| frame-pixels | 1 | `request_frame_pixels()` requires `window`. | CPU window frames draw directly by default. Request a snapshot before drawing or use `set_direct_present(false)` for continuous CPU access. |
 | frame-hook | 1 | `desktop::run_with_frame(title, scene, activate, before_render, on_present)` requires `window`. | See the [frame example](../crates/ruvis/examples/frame.rs). |
 | native-style | 1 | `ui` supports visibility, clips, auto scroll, panels, text, states and appearance. System appearance tracking requires `window`. | [Calls and limits](style-api.md) |
 | vector | 2 | [Visual::Vector](vectors.md) | Geometry, paint, transforms and path hits |
@@ -99,6 +101,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | region-export | 1 | [Indexed drawings and editor viewports](drawing.md) | Transparent world regions, RGBA8 and PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.md) | Visible slots, merged ranges, selection and table semantics |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
+| scene-capacity | 1 | `Scene::with_capacity(width, height, scale, nodes)` reserves layout and scene storage including the root. Zero uses the defaults. | Hints above 32,768 return `Error::Invalid`. The tree can grow beyond the hint. |
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |
 | paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG, SVG, JPEG or static WebP). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |
 | batch | 1 | `apply(Vec<Change>)` validates handles and visual parameters before writing in order. | Layout and Visual report writes, Accent reports a changed value. Invalid batches emit no writes. |
@@ -130,12 +133,20 @@ With no features, Ruvis provides only geometry and damage tracking. The `ui` pre
 | `text-input` | Single-line, password and multiline fields, selection, IME and history | Static text selection and copy remain available. Field APIs are excluded. |
 | `large-editor` | `text-input`, line and wrap indexes, and `set_editor_window` | Multiline fields still use full layout with `text-input` |
 | `window` | Software desktop host and `ui-core` | Offscreen UI remains available with `ui-core` |
+| `skia-gpu` | `desktop` plus the native `ruvis-skia` driver | Software windows remain available with `desktop` |
+| `texture` | Standalone slot ownership protocol with a caller-supplied `SyncBackend` | Bitmap surfaces remain available through UI features |
 | `svg` | SVG parsing and rasterization | SVG decode returns `Error::Image` |
 | `png` | PNG decode, export and screenshots | PNG operations including `Scene::save` return `Error::Image` |
 | `jpeg`, `webp` | Each enables its own decoder and encoder | Disabled formats return `Error::Image` |
+| `animation` | `webp` and `ui-core`, Skia GIF and animated WebP, GIF first frame via `Image::decode` | No `ui::media` module |
+| `apng` | `animation`, `png` and an APNG decoder | `Animation::decode` rejects PNG input |
+| `avif` | `animation` and a still AVIF decoder | `Animation::decode` rejects AVIF input |
+| `media` | `ui`, `apng` and `avif` | Select individual codecs as needed |
 | `clipboard` | Window and native clipboard. Editor shortcuts require `text-input` | No `desktop::SystemClipboard` |
 | `clipboard-files`, `clipboard-image` | Each includes `clipboard` and its own transfer format | Disabled transfers return an error |
 | `accessibility` | Window and native AccessKit adapter | Scene semantics remain available, but assistive software cannot query the native adapter |
+
+The `ui`, `desktop` and `skia-gpu` presets include PNG, JPEG, SVG and WebP. The `media` preset adds GIF, APNG, animated WebP and still AVIF. Use `window` or `vulkan` for a small window configuration without these public codecs.
 
 For a local checkout, select only the required features in the consuming manifest.
 
@@ -146,13 +157,13 @@ default-features = false
 features = ["window", "svg", "png", "clipboard-files", "accessibility"]
 ```
 
-Inspect `ui::CAPABILITIES` for `image-svg`, `image-png`, `image-jpeg`, `image-webp`, `system-clipboard`, `clipboard-files`, `clipboard-image` and `native-accessibility`. These flags describe compiled support. Opening a system clipboard can still fail.
+Inspect `ui::CAPABILITIES` for `image-svg`, `image-png`, `image-jpeg`, `image-webp`, `animation`, `apng`, `avif`, `system-clipboard`, `clipboard-files`, `clipboard-image` and `native-accessibility`. The `media` capability identifies the full preset. These flags describe compiled support. Opening a system clipboard can still fail.
 
-Cargo combines requests from dependencies. Check `cargo tree -e features -i ruvis`. The `gles` preset enables `desktop`, while `webgl2`, `complex-scripts`, `media` and `authoring` enable `ui`. SVG can still pull in PNG through resvg, and clipboard images can bring in the image crate. Compare linked executables with identical profiles. Disabling a public format does not guarantee that its transitive dependencies disappear.
+Cargo combines requests from dependencies. Check `cargo tree -e features -i ruvis`. The `skia-gpu` preset enables `desktop`, while `complex-scripts`, `media` and `authoring` enable `ui`. Skia draws SVG pictures and handles PNG and JPEG. Windows uses clipboard-win with Skia. Clipboard images on other platforms can pull in the image crate. Compare linked executables with identical profiles. Disabling a public format does not guarantee that its transitive dependencies disappear.
 
 Run `python tools/feature_matrix.py` for isolated dependency and behavior checks. Use `cargo run --locked -p ruvis --release --example frame --features window` for a self-closing native window check. Repeat with `desktop` for the full preset.
 
-Text remains part of the UI core. Parley and Swash share the font table reader.
+`ui-core` requires Skia `textlayout` and embedded ICU data. `complex-scripts` enables `ui` without adding a separate layout engine. See [Text layout](text.md).
 
 ## Call order
 
@@ -167,7 +178,7 @@ Run `cargo run --locked --features ui --example trace`. The [fixture](../crates/
 
 Read the direct children with `Scene::child_order(parent)`. Pass a complete permutation to `Scene::reorder_children(parent, &order)`, including each direct child exactly once. Reordering preserves handles and node lifetimes. Handle insertion, removal and reparenting separately.
 
-[Scene ownership and frame lifecycle](architecture.md) · [External windows and bitmap surfaces](surfaces.md) · [Shared textures and synchronization](textures.md)
+[Scene ownership and frame lifecycle](architecture.md) · [External windows and bitmap surfaces](surfaces.md) · [Texture slot ownership and synchronization](textures.md)
 
 ## Gesture listener lifetime
 
@@ -179,8 +190,32 @@ Absolute flex containers with automatic width and at least one automatic horizon
 
 ## Software text and presentation
 
-Absolute plain leaf labels with explicit lengths on both axes can redraw changed text at the same size and weight without recomputing layout. Use `Scene::set_paint_only_updates(false)` for layout comparisons. Shaping still respects the active font and glyph positions.
+Desktop Skia CPU draws into the window buffer by default. A preserved buffer can take a damage-only update. After a resize, lost buffer or target change, the first draw repaints the entire target. After a direct frame, `Scene::pixels()` is empty and `save()` requires a capture first.
 
-On Windows, `Scene::set_label_reuse_budget(bytes)` caps additional recycled label and colored glyph data. The default is 512 KiB per scene, including up to 128 KiB for glyphs. Zero disables both. `recycled_label_bytes()` estimates their payload and is included in `pixel_bytes()`. It excludes allocator overhead, live node layers, the original mask cache and font data. `trim_window_caches()` discards derived data and retains the configured budget. Other platforms report zero recycled bytes.
+- For a screenshot, call `request_frame_pixels()` before the draw and request a redraw. Read or save the pixels in the next successful presentation callback. A subsequent direct frame releases the snapshot. A GPU capture synchronizes the device. The next window frame without readback releases the snapshot.
+- For continuous CPU inspection, call `set_direct_present(false)` before the first frame. Call it with `true` to resume direct presentation. For headless rendering, `Scene::render()` maintains its own buffer on demand.
+- After layout retires at least half of a large virtual view, Ruvis shrinks the node map and related lists. It respects explicit node capacity reservations and keeps Taffy slots stable. The process can retain some memory after a resize.
+
+Absolute plain leaf labels with explicit lengths on both axes can redraw changed text at the same size and weight without recomputing layout. Other fixed-width leaves require matching line metrics and content that still fits. Shaping and clip changes can invalidate the proof. Use `Scene::set_paint_only_updates(false)` for layout comparisons.
+
+In this Skia worktree, `Scene::set_label_reuse_budget(bytes)` bounds the positioned glyph run cache. Its default is 512 KiB per scene. `recycled_label_bytes()` estimates the payload and keys. Immutable blobs can still be retained by the current display list after run cache eviction. `set_render_cache_budget(bytes)` separately limits retained commands, images of the background and gradient recordings. `render_cache_bytes()` estimates their cost and may count shared references conservatively. Neither counter includes process-wide Skia caches, all native overhead or all application resources. Use `trim_window_caches()` to discard derived data without changing the configured budget.
+
+`Stats::retained_keys` counts entries whose keys survived a visual-only update. Reusing keys does not exclude redraw when damage intersects an entry. `Stats::painted` counts command-region intersections. A list rebuild can still reuse native pictures.
+
+Use `ui::resources::{Stroke, StrokeDash}` or their reexports in `ui::canvas`. Callers previously passing the corresponding tiny-skia types must construct the Ruvis types instead. The vector API accepts an even on/off interval list with a finite positive period. Canvas2D also accepts odd lists and repeats them before sending the pattern to Skia.
 
 For desktop software frames, `Stats::copy_time` includes damage preparation and buffer copying. `post_time` measures the host presentation call through return. Their sum is `swap_time`. These durations exclude client-side update handling and do not measure monitor scanout.
+
+## Native Skia GPU integration
+
+Compile with `skia-gpu` on Windows, Linux or macOS. Before opening a desktop window, call `scene.prefer_skia_gpu(true)`. This requests Vulkan 1.1. On each presented frame inspect `Stats::gpu_renderer` and `gpu_fallback`. A provisional software frame can precede device creation on Windows. A capability revision describes the API. The runtime still needs a suitable driver and window surface.
+
+For one diagnostic frame, `Scene::render_skia_gpu()` creates an offscreen context and reads the image back. For repeated draws, keep `SkiaGpuRenderer::new(None)` on its creating thread. `render(&mut scene, false)` leaves `scene.pixels()` at the last CPU-visible image. Pass `true` for a synchronous snapshot, or call `request_readback()` and poll `poll_readback()` until it returns a frame. Only one request may be pending. Offscreen failures return an error. After device loss use `recreate` and redraw.
+
+Desktop readback is disabled by default. `set_skia_gpu_readback(true)` synchronizes the retained image for inspection. `Stats::vk_present_time` is the host time spent presenting, already included in `swap_time`. With render timing enabled, `device_ns` can contain an earlier queue sample or be absent. Keep both measurements separate from monitor scanout.
+
+### External content
+
+Use a [bitmap surface](surfaces.md) for straight-alpha RGBA8 input. On Windows an external renderer may present into a child window. The [`texture` protocol](textures.md) tracks ownership independently. There is no shared texture import path.
+
+The [browser UI](web-settings.md) renders with Skia CPU through Emscripten. The example build script selects `ui,skia-safe/textlayout,skia-webp` and supplies the matching linker flags.

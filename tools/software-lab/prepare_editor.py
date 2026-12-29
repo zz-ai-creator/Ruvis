@@ -19,7 +19,10 @@ for name in ('forest.png','wings.png'):
     shutil.copyfile(assets/name,d/'assets'/name)
 d=d/'app'
 p=d/'Cargo.toml'
-s=p.read_text().replace('../../../Ruvis/','../../../').replace('../../../Ruvue/','../../../../Ruvue/').replace('../../../Rufluent/','../../../../Rufluent/').replace('renderer.backend="gles"','renderer.backend="software"').replace('default=["texture-d3d11"]','default=[]').replace('[dependencies]','[dependencies]\nruvue-runtime={path="../../../../Ruvue/crates/ruvue-runtime"}').replace('ruvis={path="../../../crates/ruvis"}','ruvis={path="../../../crates/ruvis",features=["skia-renderer"]}',1)
+# The bitmap-only copy must not forward the source editor's hardware features.
+s=p.read_text().replace('../../../Ruvis/','../../../').replace('../../../Ruvue/','../../../../Ruvue/').replace('../../../Rufluent/','../../../../Rufluent/')
+s=s[:s.index('renderer.backend=')]+'renderer.backend="software"\n\n[features]\ndefault=[]\n\n'+s[s.index('[dependencies]'):]
+s=s.replace('[dependencies]','[dependencies]\nruvue-runtime={path="../../../../Ruvue/crates/ruvue-runtime"}').replace('ruvis={path="../../../crates/ruvis"}','ruvis={path="../../../crates/ruvis",features=["skia-renderer"]}',1)
 p.write_text(s+'\n[profile.release]\nstrip=true\n')
 shutil.copyfile('tools/fluent-lab/Cargo.lock',d/'Cargo.lock')
 p=d/'build.rs'

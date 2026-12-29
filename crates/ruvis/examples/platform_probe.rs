@@ -23,15 +23,25 @@ pub fn command(i: usize, field: usize) -> u32 {
     }
 }
 
+// Frozen row and column indices for the original 160 x 96 fixture.
+// Keep these independent of the commands under test. The probe carries
+// expected data only, without a reference renderer or shader program.
+const COLUMNS: &[u8; W] = b"0000000111111111111111111111111111111111111111111222222222222222222222222333333333333333333333333333333333333333333333333333333333333333333333333333333344444444";
+const ROWS: &[u8; H] = b"000000000001111111111111111111111111122222222222333333333333333333333333333333333333344444444444";
+const EXPECTED: [[u32; 5]; 5] = [
+    [0x123456; 5],
+    [0x123456, 0xd25031, 0xd25031, 0x123456, 0x123456],
+    [0x123456, 0xd25031, 0x24ad80, 0x24ad80, 0x123456],
+    [0x123456, 0x123456, 0x24ad80, 0x24ad80, 0x123456],
+    [0x123456; 5],
+];
+
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub fn pixel(x: i32, y: i32) -> u32 {
-    for i in (0..BOXES.len()).rev() {
-        let [l, t, r, b] = bounds(i);
-        if (l..r).contains(&x) && (t..b).contains(&y) {
-            return BOXES[i][4];
-        }
+    match (ROWS.get(y as usize), COLUMNS.get(x as usize)) {
+        (Some(row), Some(col)) => EXPECTED[(row - b'0') as usize][(col - b'0') as usize],
+        _ => 0,
     }
-    0
 }
 
 #[cfg(feature = "ui")]
@@ -63,11 +73,13 @@ fn main() {
     }
     #[cfg(feature = "desktop")]
     if std::env::args().any(|arg| arg == "--window") {
-        #[cfg(feature = "gles")]
+        #[cfg(feature = "skia-gpu")]
         {
-            scene.prefer_angle(true);
-            scene.set_angle_readback(true);
+            scene.prefer_skia_gpu(true);
+            scene.set_skia_gpu_readback(true);
         }
+        #[cfg(not(feature = "skia-gpu"))]
+        scene.set_direct_present(false);
         let mut presented = false;
         ruvis::desktop::run_with_frame_at_scale(
             "Ruvis probe",
@@ -76,7 +88,7 @@ fn main() {
             |_, _| {},
             |_| {},
             |scene, _stats, wake| {
-                #[cfg(feature = "gles")]
+                #[cfg(feature = "skia-gpu")]
                 println!(
                     "window renderer={}",
                     _stats
@@ -84,7 +96,7 @@ fn main() {
                         .as_deref()
                         .expect("unexpected software fallback")
                 );
-                #[cfg(not(feature = "gles"))]
+                #[cfg(not(feature = "skia-gpu"))]
                 println!("window renderer=Ruvis software");
                 verify(scene);
                 presented = true;
@@ -95,12 +107,12 @@ fn main() {
         assert!(presented);
         return;
     }
-    #[cfg(feature = "gles")]
+    #[cfg(feature = "skia-gpu")]
     {
-        let stats = scene.render_angle().expect("strict ANGLE render");
+        let stats = scene.render_skia_gpu().expect("strict Skia GPU render");
         println!("renderer={}", stats.gpu_renderer.expect("missing renderer"));
     }
-    #[cfg(not(feature = "gles"))]
+    #[cfg(not(feature = "skia-gpu"))]
     {
         scene.render().unwrap();
         println!("renderer=Ruvis software");

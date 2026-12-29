@@ -232,15 +232,22 @@ impl Scene {
         Ok(())
     }
     fn row_charge(&self, h: Handle) -> usize {
-        let text = match self.properties(h).unwrap().0 {
+        let node = &self.nodes[&h.1];
+        let text = match node.surface_base.as_deref().unwrap_or(&node.visual) {
             Visual::Text(s, ..) => s.capacity(),
             _ => 0,
         };
+        let bytes = size_of::<Node>()
+            + size_of::<Style>()
+            + text
+            + node.gradient.as_deref().map_or(0, std::mem::size_of_val)
+            + node.radial_mask.as_deref().map_or(0, std::mem::size_of_val)
+            + node.layer.as_deref().map_or(0, std::mem::size_of_val);
         self.layout
             .children(h.1)
             .unwrap()
             .into_iter()
-            .fold(size_of::<Node>() + size_of::<Style>() + text, |n, id| {
+            .fold(bytes, |n, id| {
                 n.saturating_add(self.row_charge(Handle(self.id, id)))
             })
     }

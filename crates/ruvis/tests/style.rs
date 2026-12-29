@@ -672,7 +672,7 @@ fn separate_border_paint_keeps_centerline_coverage_and_resets() {
         let old = scene.pixels().to_vec();
         scene.set_separate_border_paint(h, true).unwrap();
         scene.render().unwrap();
-        // Chrome 159, D3D11, red channel on white at the top of the disk.
+        // Chrome 159 reference, red channel on white at the top of the disk.
         let (x, expected) = if scale == 1 {
             (4, &[201u32, 103, 38, 17][..])
         } else {

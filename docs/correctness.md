@@ -23,7 +23,7 @@ Use `set_visibility(h, None)` to inherit and `Some(true)` to override an invisib
 
 A layer can include overflow from children. Each background sample is inverse mapped into the local border box. The mixed-radius stroke path subdivides circular centerline arcs into chords, bevels their outer joins and intersects inner offsets. Its coverage triangles use device-space coordinates. The GPU caches CPU-generated corner tiles for untransformed, transparent, uniform-width strokes with integral radii up to 128 device pixels. Other GPU borders keep the analytic shader. The Windows editor path averages the three raw stripe samples before applying the grayscale transfer and hint alpha.
 
-Run `cargo test --locked -p ruvis --features desktop,gles --test correctness`. On Windows, place the trusted ANGLE pair beside the test executable and run it with `--ignored --nocapture` to compare three GPU readbacks with software. This is a separate hardware check. It does not verify WebGL2 or other font rasterizers.
+Run `cargo test --locked -p ruvis --features skia-gpu --test correctness`. For a separate Windows [Vulkan](skia-gpu.md) readback comparison, append `skia_gpu_box_composition -- --ignored --nocapture --test-threads=1`. Browser checks and different font environments need separate baselines.
 
 ## Ruvue integration checks
 

@@ -1,5 +1,7 @@
 # GPU 原生效果与合成
 
+> **历史记录。** 下文的构建命令、接口和测量只适用于原测试版本。当前请查阅[桌面 Skia CPU 与 Vulkan](skia-gpu.zh-CN.md)、[浏览器 Skia CPU](web-settings.zh-CN.md)和[外部表面](surfaces.zh-CN.md)。
+
 [English](gpu-effects.md) · [软件与混合路径](effects.zh-CN.md)
 
 在使用 GLES 或 WebGL2 的 Scene 上调用 `scene.set_gpu_effects(true)`。能力标记为 `gpu-effects = 1`。默认关闭，切换会使整帧失效。软件后端继续执行原有像素算法。应用需配套更新 WebGL 宿主、着色器与 ruvis-gles，不能只替换 WASM。
@@ -48,12 +50,13 @@ Scene 维护绘制顺序与损伤。GPU 后端把当前帧缓冲用作工作面�
 
 前 12 帧与对应软件后端逐像素对照 RGB，只有随后 40 帧计时。每帧改变子节点透明度。提交时间不含诊断用 `finish`，含同步列为调用返回时的主机耗时，不能视为显卡时间戳或屏幕显示延迟。浏览器存在命令缓冲与计时精度限制。即使像素上传和回读均为零，仍有 GPU 内部快照复制。
 
+浏览器工具现按需构建匹配的 Skia 模块。请先按[浏览器构建说明](web-settings.zh-CN.md)准备 Emscripten。以往的 WebGL2 数据仅供历史对照。
+
 ```powershell
 python -B tools/verify.py L3
 cargo build --locked -p ruvis --release --features desktop,gles --example effect_matrix
 & "$env:CARGO_TARGET_DIR/release/examples/effect_matrix.exe" $intelLuid > intel.log
 & "$env:CARGO_TARGET_DIR/release/examples/effect_matrix.exe" $nvidiaLuid > nvidia.log
-cargo build --locked -p ruvis --release --target wasm32-unknown-unknown --features webgl2 --example effect_matrix
 python -B tools/effect_matrix.py $chrome --native > web.log
 python -B tools/effect_matrix.py $chrome --transparent
 python -B tools/effect_report.py intel.log nvidia.log web.log

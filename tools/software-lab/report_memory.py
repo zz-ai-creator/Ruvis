@@ -10,6 +10,10 @@ for name in names:
     if name in ('list','pure','slint','slintlist'):
         print(name,'updates',*[s['updates'] for s in samples])
     info={'app':name,'size':samples[0]['size']}
+    if any('sha' in s for s in samples):
+        if not all('sha' in s and s['sha']==samples[0]['sha'] for s in samples):
+            raise ValueError(f'inconsistent memory samples: {name}')
+        info['sha']=samples[0]['sha']
     for stage in stages:
         if not all(stage in s for s in samples):continue
         info[stage]={field:round(st.mean(row[stage][field] for row in samples),4) for field in ('private_ws','private','ws','peak_ws')}

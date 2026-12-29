@@ -277,29 +277,6 @@ impl Scene {
         }
         bars
     }
-    pub(super) fn paint_bars(&mut self, h: Handle, area: Rect) {
-        let [l, t, _, _] = self.nodes[&h.1].local.unwrap().edges();
-        for bar in self.scrollbars(h).into_iter().flatten() {
-            let [x, y, r, b] = bar.edges();
-            let Some(rect) = composition::mapped(
-                self.nodes[&h.1].world,
-                Rect::new(l + x, t + y, l + r, t + b).unwrap(),
-            )
-            .and_then(|v| v.intersection(area)) else {
-                continue;
-            };
-            let [a, c, d, e] = rect.edges();
-            for j in c..e {
-                for i in a..d {
-                    if self.local_point(h, i, j).is_some_and(|[u, v]| {
-                        (x..r).contains(&(u as i32)) && (y..b).contains(&(v as i32))
-                    }) {
-                        self.pixels[j as usize * self.width as usize + i as usize] = self.accent;
-                    }
-                }
-            }
-        }
-    }
     /// Move a focused viewport by logical lines, pages or directly to its ends.
     pub fn scroll_key(&mut self, h: Handle, key: ScrollKey) -> bool {
         let Some(s) = self.scrolls.get(&h) else {
@@ -687,9 +664,7 @@ impl Scene {
                 if !changes.is_empty() {
                     struct Raster {
                         slot: Handle,
-                        pixels: Option<Pixmap>,
-                        #[cfg(windows)]
-                        lcd: Option<Box<lcd::Layer>>,
+                        pixels: Option<Box<Pixmap>>,
                     }
                     let mut carry = Vec::new();
                     if fixed && first.abs_diff(list.first) < n {
@@ -707,12 +682,7 @@ impl Scene {
                             if src.visual != *next || !simple_label(src) {
                                 continue;
                             }
-                            #[cfg(not(windows))]
                             if src.layer.is_none() {
-                                continue;
-                            }
-                            #[cfg(windows)]
-                            if src.layer.is_none() && src.lcd_layer.is_none() {
                                 continue;
                             }
                             carry.push(Raster {
@@ -722,8 +692,6 @@ impl Scene {
                                 } else {
                                     None
                                 },
-                                #[cfg(windows)]
-                                lcd: src.lcd_layer.take(),
                             });
                         }
                     }
@@ -734,10 +702,6 @@ impl Scene {
                         if let Some(p) = raster.pixels {
                             node.layer_density = 1;
                             node.layer = Some(p);
-                        }
-                        #[cfg(windows)]
-                        if raster.lcd.is_some() {
-                            node.lcd_layer = raster.lcd;
                         }
                     }
                 }

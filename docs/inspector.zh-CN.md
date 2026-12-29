@@ -48,4 +48,4 @@ if let Some(hit) = scene.inspect_pick(40, 30) {
 
 ## 回归
 
-运行 `cargo test --locked -p ruvis --features inspector --test inspector`。追加 gles 特性可验证 GPU 诊断字段的模拟输入。运行上述示例后，安装 Playwright 并执行 `python tools/test_inspector.py <Chrome可执行文件>`。真实硬件性能和扫描输出需独立测量。
+运行 `cargo test --locked -p ruvis --features inspector --test inspector`。追加 `skia-gpu` 特性可验证 GPU 诊断字段的模拟输入。运行上述示例后，安装 Playwright 并执行 `python tools/test_inspector.py <Chrome可执行文件>`。真实硬件性能和扫描输出需独立测量。

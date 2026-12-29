@@ -46,6 +46,26 @@ fn selection_spans_objects_and_paragraphs() {
     );
 }
 #[test]
+fn byte_lookup_and_edits_distinguish_scalar_and_grapheme_boundaries_before_layout() {
+    for cluster in ["a\u{301}", "👩\u{200d}🚀", "🇨🇳", "👍🏽"] {
+        let mut d = Document::new(cluster);
+        let end = Position(0, cluster.len());
+        for (byte, _) in cluster.char_indices().skip(1) {
+            let pos = Position(0, byte);
+            assert_eq!(d.position_at_byte(byte), Some(pos));
+            assert_eq!(d.byte_offset(pos), Some(byte));
+            assert!(d.replace(pos..pos, "!", Format::default()).is_err());
+            assert!(d.format(pos..end, Format::default()).is_err());
+            assert_eq!(d.text(0), Some(cluster));
+        }
+        assert!(d.shaped(0).is_none());
+        d.replace(Position(0, 0)..end, "x", Format::default())
+            .unwrap();
+        assert_eq!(d.text(0), Some("x"));
+    }
+}
+
+#[test]
 fn visible_only_reflow() {
     let mut d = Document::new(&"a\n".repeat(100000));
     assert_eq!(d.layout(90000..90010, 100.).unwrap(), 10);
@@ -62,7 +82,7 @@ fn visible_only_reflow() {
 fn visual_order_reverses_inside_rtl_run() {
     let mut d = Document::new("abc \u{05d0}\u{05d1}\u{05d2} xyz");
     d.layout(0..1, 400.).unwrap();
-    let c = parley::Cursor::from_byte_index(d.shaped(0).unwrap(), 6, parley::Affinity::Downstream);
+    let c = Cursor::from_byte_index(d.shaped(0).unwrap(), 6, Affinity::Downstream);
     assert!(d.step(0, c, true).unwrap().index() < 6);
     assert!(d.step(0, c, false).unwrap().index() > 6);
 }
@@ -71,17 +91,63 @@ fn polygon_algebra_and_offsets() {
     let a = square(0.);
     let b = square(5.);
     for (op, bits) in [
+        (OverlayRule::Subject, [true, true, false]),
+        (OverlayRule::Clip, [false, true, true]),
+        (OverlayRule::InverseDifference, [false, false, true]),
         (OverlayRule::Union, [true, true, true]),
         (OverlayRule::Difference, [true, false, false]),
         (OverlayRule::Xor, [true, false, true]),
         (OverlayRule::Intersect, [false, true, false]),
     ] {
-        let v = paint(&a.combine(&b, op));
+        let v = paint(&a.combine(&b, op).unwrap());
         assert_eq!([2., 7., 12.].map(|x| v.contains([x, 5.])), bits)
     }
     assert!(paint(&a.offset(2.).unwrap()).contains([-1., 5.]));
     assert!(!paint(&a.offset(-2.).unwrap()).contains([1., 5.]));
-    assert!(a.combine(&a, OverlayRule::Xor).path().is_none());
+    assert!(a.combine(&a, OverlayRule::Xor).unwrap().path().is_none());
+}
+
+#[test]
+fn region_normalizes_crossings_duplicates_and_holes_for_both_fills() {
+    let bow = Region::new(vec![vec![[0., 0.], [8., 8.], [0., 8.], [8., 0.]]]).unwrap();
+    let v = paint(&bow);
+    assert!(v.contains([4., 1.]) && v.contains([4., 7.]));
+    assert!(!v.contains([1., 4.]));
+    let shell = vec![[0., 0.], [20., 0.], [20., 20.], [0., 20.], [0., 0.]];
+    let hole = vec![[5., 5.], [15., 5.], [15., 15.], [5., 15.]];
+    let ring = Region::new(vec![shell.clone(), hole]).unwrap();
+    let empty = Region::new(vec![shell.clone(), shell]).unwrap();
+    assert!(empty.contours().is_empty());
+    assert!(paint(&ring.offset(6.).unwrap()).contains([10., 10.]));
+    assert!(ring.offset(-8.).unwrap().path().is_none());
+    for (distance, expected) in [
+        (0., [true, true, false, false]),
+        (2., [true, true, true, false]),
+        (-2., [false, true, false, false]),
+    ] {
+        let offset = ring.offset(distance).unwrap();
+        for rule in [FillRule::Winding, FillRule::EvenOdd] {
+            let v = Vector::path(offset.path().unwrap(), Some((Ink::Rgb(0), rule)), None).unwrap();
+            assert_eq!([1., 2.5, 6., 10.].map(|x| v.contains([x, 10.])), expected);
+        }
+    }
+}
+
+#[test]
+fn bevel_offsets_merge_neighbours_and_erase_collapsed_interiors() {
+    let a = square(0.);
+    let b = square(12.);
+    let joined = a.combine(&b, OverlayRule::Union).unwrap();
+    let wider = paint(&joined.offset(2.).unwrap());
+    assert!(wider.contains([11., 5.]));
+    assert!(wider.contains([-0.5, -0.5]));
+    assert!(!wider.contains([-1.5, -1.5]));
+    for distance in [-5., -8.] {
+        assert!(a.offset(distance).unwrap().path().is_none());
+    }
+    assert!(a.offset(f32::NAN).is_err());
+    assert!(a.offset(f32::INFINITY).is_err());
+    assert_eq!(a.offset(0.).unwrap().contours(), a.contours());
 }
 #[test]
 fn pen_pressure_tilt_and_smoothing() {
@@ -178,6 +244,18 @@ fn paper_and_vector_output() {
     let mut p = Printer(false);
     out.print(432., &mut p).unwrap();
     assert!(p.0);
+    let image = Image::svg(out.svg().unwrap().as_bytes()).unwrap();
+    let mut canvas = ruvis::ui::canvas::Canvas2D::new(96, 96).unwrap();
+    canvas.draw_image_at(&image, [0., 0.]).unwrap();
+    let actual = canvas.get_image_data([0, 0], [96, 96]).unwrap();
+    assert!(actual.chunks_exact(4).any(|p| p == [255, 0, 0, 255]));
+    assert!(actual.chunks_exact(4).any(|p| p == [0; 4]));
+    assert!(
+        actual
+            .chunks_exact(4)
+            .zip(out.pixels().chunks_exact(4))
+            .all(|(a, b)| a[3] == b[3])
+    );
     for s in [
         out.svg().unwrap(),
         square(0.).svg([96, 96], 0xff0000).unwrap(),
@@ -187,6 +265,88 @@ fn paper_and_vector_output() {
             [96., 96.]
         );
     }
+}
+#[test]
+fn paper_preserves_fractional_points_pixel_dimensions_and_opacity() {
+    let mut d = GroupDrawing::default();
+    d.sync(&grouped()).unwrap();
+    let out = d.drawing().export([0., 0., 13., 7.], 1., 0).unwrap();
+    for dpi in [0., 0.99, 9601., f32::INFINITY, f32::NAN] {
+        assert!(matches!(out.pdf(dpi), Err(Error::Invalid)));
+    }
+    for dpi in [1., 72., 96., 300., 432., 9600.] {
+        let pdf = out.pdf(dpi).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        let media_box = text
+            .split_once("/MediaBox")
+            .unwrap()
+            .1
+            .split_once('[')
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0;
+        let values: Vec<f32> = media_box
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let points_per_pixel = 72. / dpi;
+        assert_eq!(
+            values,
+            [0., 0., 13. * points_per_pixel, 7. * points_per_pixel],
+            "{text}"
+        );
+        assert!(text.contains("/Width 13") && text.contains("/Height 7"));
+        assert!(text.contains("/DeviceRGB"));
+        assert!(!text.contains("/SMask") && !text.contains("/DCTDecode"));
+    }
+}
+#[test]
+fn svg_snapshot_keeps_translucency_even_after_printing() {
+    let mut part = Graphic::new(paint(&square(0.)));
+    part.opacity = 0.5;
+    let mut group = Group::default();
+    group.insert(1, part);
+    let mut d = GroupDrawing::default();
+    d.sync(&group).unwrap();
+    let out = d.drawing().export([0., 0., 12., 7.], 1., 0).unwrap();
+    let alpha = out.pixels()[3];
+    assert!((1..255).contains(&alpha));
+    out.pdf(72.).unwrap();
+    let source = out.svg().unwrap();
+    assert!(source.contains("data:image/png;base64,"));
+    let image = Image::svg(source.as_bytes()).unwrap();
+    assert_eq!(image.intrinsic_size(), [12., 7.]);
+    let mut canvas = ruvis::ui::canvas::Canvas2D::new(12, 7).unwrap();
+    canvas.draw_image_at(&image, [0., 0.]).unwrap();
+    assert_eq!(
+        canvas.get_image_data([5, 4], [1, 1]).unwrap(),
+        [255, 0, 0, alpha]
+    );
+    assert_eq!(canvas.get_image_data([11, 4], [1, 1]).unwrap(), [0; 4]);
+}
+#[test]
+fn vector_output_keeps_an_editable_inner_hole() {
+    let ring = Region::new(vec![
+        vec![[0., 0.], [20., 0.], [20., 20.], [0., 20.]],
+        vec![[5., 5.], [15., 5.], [15., 15.], [5., 15.]],
+    ])
+    .unwrap();
+    assert!(ring.svg([20, 0], 0).is_err());
+    let source = ring.svg([20, 20], 0x123456).unwrap();
+    let xml = roxmltree::Document::parse(&source).unwrap();
+    let path = xml.descendants().find(|n| n.has_tag_name("path")).unwrap();
+    assert_eq!(path.attribute("fill-rule"), Some("evenodd"));
+    assert!(!xml.descendants().any(|n| n.has_tag_name("image")));
+    let image = Image::svg(source.as_bytes()).unwrap();
+    let mut canvas = ruvis::ui::canvas::Canvas2D::new(20, 20).unwrap();
+    canvas.draw_image_at(&image, [0., 0.]).unwrap();
+    assert_eq!(
+        canvas.get_image_data([2, 2], [1, 1]).unwrap(),
+        [0x12, 0x34, 0x56, 255]
+    );
+    assert_eq!(canvas.get_image_data([10, 10], [1, 1]).unwrap(), [0; 4]);
 }
 #[test]
 fn icc_roundtrip_and_linear_blend() {
@@ -205,6 +365,28 @@ fn icc_roundtrip_and_linear_blend() {
         Linear([2., 0., 0., 0.5]).over(Linear([0., 0., 1., 1.])),
         Linear([1., 0., 0.5, 1.])
     );
+}
+
+#[test]
+fn icc_keeps_independent_channel_curves_and_validates_samples_first() {
+    let srgb = ColorProfile::new_srgb();
+    let mut custom = ColorProfile::new_srgb();
+    custom.cicp = None;
+    custom.red_trc = ColorProfile::new_aces_cg_linear().red_trc;
+    let source = ColorProfile::new_from_slice(&custom.encode().unwrap()).unwrap();
+    assert_ne!(source.red_trc, source.green_trc);
+    let mut samples = [[0.5; 3]];
+    convert_rgb(&source, &srgb, &mut samples).unwrap();
+    let [red, green, blue] = samples[0];
+    assert!(red > green && red > blue);
+
+    let mut invalid = [[0.5; 3], [0., f32::INFINITY, 0.]];
+    let original = invalid;
+    assert!(matches!(
+        convert_rgb(&source, &srgb, &mut invalid),
+        Err(Error::Invalid)
+    ));
+    assert_eq!(invalid, original);
 }
 
 #[test]
@@ -229,7 +411,7 @@ fn outlines_and_inline_boxes_follow_visual_order() {
 fn curves_holes_and_degenerate_inputs() {
     let circle = ruvis::ui::resources::PathBuilder::from_circle(5., 5., 3.).unwrap();
     let hole = Region::from_path(&circle).unwrap();
-    let ring = square(0.).combine(&hole, OverlayRule::Difference);
+    let ring = square(0.).combine(&hole, OverlayRule::Difference).unwrap();
     let v = paint(&ring);
     assert!(!v.contains([5., 5.]));
     assert!(v.contains([1., 5.]));
@@ -300,4 +482,135 @@ fn hundred_thousand_rows() {
         "edit+layout ns p50 {} p90 {} p99 {}",
         lat[499], lat[899], lat[989]
     );
+}
+
+#[test]
+fn document_handles_utf16_hit_tests_and_visual_selection() {
+    let text = "A\u{301}😃B";
+    let mut d = Document::new(text);
+    d.layout(0..1, 400.).unwrap();
+    let layout = d.shaped(0).unwrap();
+    assert!(layout.selection(1..3).is_none());
+    assert!(layout.selection(3..6).is_none());
+    let b = layout.selection(7..8).unwrap();
+    let b = b.first().unwrap().rect;
+    assert!(b.width() > 0.);
+    let y = (b.top + b.bottom) / 2.;
+    let left = Cursor::from_point(layout, b.left + 0.1 * b.width(), y);
+    let right = Cursor::from_point(layout, b.right - 0.1 * b.width(), y);
+    assert_eq!([left.index(), right.index()], [7, 8]);
+    assert_eq!(left.previous_visual(layout).index(), 3);
+    assert_eq!(right.next_visual(layout).index(), text.len());
+    assert_eq!(
+        Cursor::from_byte_index(layout, 5, Affinity::Downstream).index(),
+        3
+    );
+}
+
+#[test]
+fn document_inline_geometry_and_glyph_brush_share_one_layout() {
+    let mut d = Document::new("AB");
+    let at = d.object(Position(0, 1), 87, [20., 18.]).unwrap();
+    d.format(
+        at..Position(0, 5),
+        Format {
+            color: 0x421763ff,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    d.layout(0..1, 200.).unwrap();
+    let layout = d.shaped(0).unwrap();
+    let object = layout.inline_boxes().next().unwrap();
+    let expected = layout.paragraph().get_rects_for_placeholders()[0].rect;
+    assert_eq!([object.x, object.y], [expected.left, expected.top]);
+    let mut brushes = Vec::new();
+    d.fragments(0, |item| {
+        if let Fragment::Glyph(_, Ink::Rgba(brush)) = item {
+            brushes.push(brush)
+        }
+    })
+    .unwrap();
+    assert_eq!(brushes, [255, 0x421763ff]);
+}
+
+#[test]
+fn document_wrap_policy_keeps_source_and_inline_positions() {
+    use ruvis::ui::{ParagraphStyle, WordBreak};
+    let text = "abcdefghijklmnop";
+    let mut d = Document::new(text);
+    let normal = ParagraphStyle::default();
+    d.style_paragraphs(0..1, normal).unwrap();
+    d.layout(0..1, 40.).unwrap();
+    assert_eq!(d.shaped(0).unwrap().lines().count(), 1);
+    let wrap = ParagraphStyle {
+        word_break: WordBreak::BreakAll,
+        ..normal
+    };
+    d.style_paragraphs(0..1, wrap).unwrap();
+    d.object(Position(0, 8), 300, [10., 12.]).unwrap();
+    d.layout(0..1, 40.).unwrap();
+    let layout = d.shaped(0).unwrap();
+    assert!(layout.lines().count() > 1);
+    assert_eq!(d.text(0), Some("abcdefgh\u{fffc}ijklmnop"));
+    let embedded = layout.inline_boxes().next().unwrap();
+    assert_eq!((embedded.id, embedded.index), (300, 8));
+    let hit = Cursor::from_point(layout, embedded.x + 1., embedded.y + 1.);
+    assert_eq!(hit.index(), 8);
+    assert!(
+        layout
+            .selection(8..11)
+            .unwrap()
+            .iter()
+            .any(|b| b.rect.width() == 10.)
+    );
+    assert!(
+        layout
+            .glyph_runs()
+            .iter()
+            .flat_map(|r| &r.glyphs)
+            .all(|g| g.index < text.len() + 3)
+    );
+}
+
+#[test]
+fn document_soft_wrap_preserves_both_visual_caret_sites() {
+    let mut d = Document::new("abcdefghijklmnop");
+    d.layout(0..1, 40.).unwrap();
+    let layout = d.shaped(0).unwrap();
+    let index = layout
+        .glyph_runs()
+        .iter()
+        .find(|r| r.line == 1)
+        .unwrap()
+        .glyphs[0]
+        .index;
+    assert!(index > 0);
+    let end = Cursor::from_byte_index(layout, index, Affinity::Upstream);
+    let start = Cursor::from_byte_index(layout, index, Affinity::Downstream);
+    assert_eq!(d.step(0, end, true), Some(start));
+    assert_eq!(d.step(0, start, false), Some(end));
+    assert!(end.previous_visual(layout).index() < index);
+    assert!(start.next_visual(layout).index() > index);
+}
+
+#[test]
+fn document_style_boundary_can_fall_inside_an_inserted_grapheme() {
+    let mut d = Document::new("ax");
+    let at = Position(0, 1);
+    d.replace(
+        at..at,
+        "\u{301}",
+        Format {
+            color: 0xaa2233ff,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    d.layout(0..1, 240.).unwrap();
+    let layout = d.shaped(0).unwrap();
+    assert_eq!(layout.styles()[1].range, 1..3);
+    assert!(layout.selection(1..3).is_none());
+    let start = Cursor::from_byte_index(layout, 0, Affinity::Downstream);
+    assert_eq!(start.next_visual(layout).index(), 3);
 }

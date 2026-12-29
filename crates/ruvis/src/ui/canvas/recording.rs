@@ -100,6 +100,9 @@ impl Canvas2D {
                     }
                     // Only an exclusively owned scene image can be updated in place.
                     // A retained snapshot or another scene must keep its old pixels.
+                    if self.resources.snapshot.get().is_none() {
+                        scene.retained.release_bitmap(a);
+                    }
                     if self.resources.snapshot.get().is_none()
                         && let Some(Source::Bitmap(dst)) = Arc::get_mut(&mut a.0)
                     {
@@ -298,8 +301,12 @@ impl Canvas2D {
         path: &Path,
         rule: FillRule,
         color: Rgba,
-        raster: Option<primitives::analytic::Raster>,
+        boundary: Option<primitives::Boundary>,
     ) -> bool {
+        let circle = match boundary {
+            Some(primitives::Boundary::Circle(center, radius)) => Some((center, radius)),
+            _ => None,
+        };
         let Some(r) = &mut self.recording else {
             return false;
         };
@@ -315,7 +322,7 @@ impl Canvas2D {
         let v = if let Some(v) = r.cache.get(index)
             && {
                 let s = &v.shapes()[0];
-                s.raster == raster && s.ink == ink && s.rule == rule && s.path == *path
+                s.ink == ink && s.rule == rule && s.path == *path && s.circle == circle
             } {
             v.clone()
         } else {
@@ -323,7 +330,7 @@ impl Canvas2D {
                 return false;
             };
             if let Some(primitives::Geometry::Path(shapes)) = Arc::get_mut(&mut v.0) {
-                shapes[0].raster = raster;
+                shapes[0].circle = circle;
             }
             if index < 128 && path.len() <= 256 {
                 if index < r.cache.len() {

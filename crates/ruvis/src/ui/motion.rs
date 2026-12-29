@@ -1093,10 +1093,10 @@ impl Scene {
         let n = &self.nodes[&h.1];
         match p {
             P::Opacity => Base::Value(V::Scalar(n.opacity)),
-            P::Gradient => Base::Gradient(n.gradient),
+            P::Gradient => Base::Gradient(n.gradient.as_deref().copied()),
             P::BorderColor => Base::Border(n.decoration.border, n.border_colors),
             P::Radius => Base::Radii(n.decoration.radii),
-            P::Shadow => Base::Shadows(n.shadows.clone(), n.decoration.shadow),
+            P::Shadow => Base::Shadows(n.shadows.to_vec(), n.decoration.shadow),
             P::Color | P::Background | P::Path => match n.visual {
                 Visual::Panel(i, _) | Visual::Text(_, _, _, i) => Base::Value(V::Ink(i)),
                 _ => Base::Visual(n.visual.clone()),
@@ -1290,6 +1290,13 @@ impl Motions {
             })
             .map(|job| job.owner)
     }
+    pub(super) fn samples_rigid_transform(&self, h: Handle) -> bool {
+        self.independent_translation(h)
+            || self.nodes.get(&h).is_some_and(|state| {
+                state.active.contains_key(&P::Rotate) || state.active.contains_key(&P::Transform)
+            })
+    }
+
     // Independent translate is sampled separately from the transform list.
     pub(super) fn independent_translation(&self, h: Handle) -> bool {
         self.nodes
@@ -1308,6 +1315,7 @@ impl Motions {
         })
     }
 
+    #[cfg(windows)]
     pub(super) fn sampled_opacity(&self, h: Handle) -> Option<f32> {
         match self.nodes.get(&h)?.active.get(&P::Opacity)? {
             V::Scalar(a) => Some(*a),

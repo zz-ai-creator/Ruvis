@@ -125,7 +125,7 @@ fn crossing(a: P, d: P, b: P, c: P) -> Option<f32> {
 }
 impl Vector {
     /// Shortest distance to the painted fill or stroke. Holes have positive distance.
-    /// Curves use the same flattened outline as winding tests.
+    /// Skia tests the fill. Exterior distances use the bounded, flattened outline.
     pub fn distance(&self, p: P) -> f32 {
         if !finite(p) {
             return f32::INFINITY;
@@ -156,12 +156,16 @@ impl Graphic {
             .reduce(Box2::union)
             .ok_or(Error::Invalid)?;
         for f in &self.effects {
+            let coverage = skia_cpu::logical_coverage(f, bounds.0);
             bounds = match *f {
                 Effect::GaussianBlur(r) | Effect::Blur(r) => bounds.expand(3. * r),
                 Effect::Shadow([x, y], r, _) => {
                     bounds.union(bounds.expand(3. * r).mapped(Matrix::from_translate(x, y)))
                 }
                 _ => bounds,
+            };
+            if let Some(extent) = coverage {
+                bounds = bounds.union(Box2(extent));
             }
         }
         if !bounds.valid() || bounds.0.iter().any(|x| x.abs() > 1e9) {

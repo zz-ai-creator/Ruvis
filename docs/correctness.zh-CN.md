@@ -23,7 +23,7 @@ Scene 保留布局、滚动和语义状态。绘制阶段读取同一几何和�
 
 图层允许包含溢出的子项。背景取样时将像素逆变换到自身边框盒。混合圆角的描边沿圆弧中心线细分，外侧连接采用斜切，内侧计算偏移线交点，再用设备空间三角形求覆盖率。对未变换、透明底、等宽描边且半径为不超过 128 设备像素的整数角区，GPU 缓存 CPU 生成的角区贴图。其余 GPU 边框保留解析着色器。Windows 编辑器先平均三通道原始条纹覆盖率，再应用灰度传递函数和提示文字透明度。
 
-运行 `cargo test --locked -p ruvis --features desktop,gles --test correctness`。Windows 下将可信 ANGLE 动态库放到测试程序旁，给测试程序传入 `--ignored --nocapture`，逐帧对照三次 GPU 读回与软件输出。该硬件检查独立执行，覆盖范围不含 WebGL2 和其他字体光栅器。
+运行 `cargo test --locked -p ruvis --features skia-gpu --test correctness`。Windows 下追加 `skia_gpu_box_composition -- --ignored --nocapture --test-threads=1` 单独对照 [Vulkan](skia-gpu.zh-CN.md) 读回。浏览器与其他字体环境需独立基线。
 
 ## Ruvue 联合验收
 
