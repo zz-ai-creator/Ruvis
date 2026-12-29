@@ -4,12 +4,18 @@ use super::*;
 use ruvis_dwrite::{Face, Mask, Rasterizer};
 use std::rc::Rc;
 
+type StrikeSample = (i16, i16, [u8; 3]);
 #[derive(Default)]
 pub(super) struct Cache {
     rasterizer: Option<Rasterizer>,
     faces: HashMap<usize, Option<Face>>,
     masks: HashMap<CacheKey, Rc<Mask>>,
     bytes: usize,
+    strikes: HashMap<(CacheKey, u32), Vec<StrikeSample>>,
+    strike_bytes: usize,
+    recycled: std::collections::VecDeque<(Visual, f32, Layer, usize)>,
+    pub(super) retained: usize,
+    pub(super) budget: Option<usize>,
 }
 
 pub(super) struct Glyph {
@@ -36,6 +42,56 @@ impl Coverage {
     }
 }
 impl Cache {
+    pub(super) fn trim(&mut self, limit: usize) {
+        if self.strike_bytes > limit {
+            self.strikes = Default::default();
+            self.retained -= self.strike_bytes;
+            self.strike_bytes = 0;
+        }
+        while self.retained > limit || self.recycled.len() > 128 {
+            self.retained -= self.recycled.pop_front().unwrap().3;
+        }
+    }
+    pub(super) fn retire(&mut self, visual: &Visual, scale: f32, layer: Layer) {
+        let Visual::Text(text, _, _, Ink::Rgb(_)) = visual else {
+            return;
+        };
+        let bytes = layer.bytes() + text.len() + std::mem::size_of::<(Visual, f32, Layer, usize)>();
+        let limit = self.budget.unwrap_or(512 * 1024);
+        if text.len() > 256 || bytes > limit {
+            return;
+        }
+        self.recycled
+            .push_back((visual.clone(), scale, layer, bytes));
+        self.retained += bytes;
+        self.trim(limit);
+    }
+    pub(super) fn reuse(
+        &mut self,
+        n: &Node,
+        scale: f32,
+        width: Option<f32>,
+        gray: bool,
+        offset: [f32; 2],
+    ) -> Option<Layer> {
+        if !n.plain_label() {
+            return None;
+        }
+        let i = self.recycled.iter().rposition(|(v, s, l, _)| {
+            *s == scale
+                && l.width == width
+                && l.grayscale == gray
+                && l.offset == offset
+                && *v == n.visual
+        })?;
+        let (_, _, layer, bytes) = self.recycled.swap_remove_front(i)?;
+        self.retained -= bytes;
+        Some(layer)
+    }
+
+    pub(super) fn extra_entries(&self) -> usize {
+        self.strikes.len() + self.recycled.len()
+    }
     pub fn len(&self) -> usize {
         self.masks.len()
     }
@@ -388,6 +444,22 @@ impl Layer {
                     }
                 }
                 let size = f32::from_bits(g.key.font_size_bits);
+                // Reuse color-corrected glyphs at their exact subpixel phase.
+                // Shaping, kerning and cluster advances remain font-defined.
+                let key = (g.key, color);
+                let cacheable =
+                    clip.is_none() && !grayscale && g.mask.width <= 64 && g.mask.height <= 64;
+                if cacheable && let Some(hit) = fonts.lcd.strikes.get(&key) {
+                    if samples.len() + hit.len() > 1_048_576 {
+                        return None;
+                    }
+                    samples.extend(
+                        hit.iter()
+                            .map(|&(x, y, rgb)| (g.x + i32::from(x), g.y + i32::from(y), rgb)),
+                    );
+                    continue;
+                }
+                let start = samples.len();
                 for (index, p) in g.mask.pixels.as_chunks::<3>().0.iter().enumerate() {
                     if *p == [0; 3] {
                         continue;
@@ -412,6 +484,25 @@ impl Layer {
                     samples.push((x, y, rgb));
                     if samples.len() > 1_048_576 {
                         return None;
+                    }
+                }
+                if cacheable && samples.len() > start {
+                    let bytes =
+                        (samples.len() - start) * std::mem::size_of::<(i16, i16, [u8; 3])>() + 64;
+                    let cache = &mut fonts.lcd;
+                    let limit = cache.budget.unwrap_or(512 * 1024);
+                    if cache.strike_bytes + bytes <= limit.min(128 * 1024)
+                        && cache.retained + bytes <= limit
+                    {
+                        cache.strikes.insert(
+                            key,
+                            samples[start..]
+                                .iter()
+                                .map(|&(x, y, rgb)| ((x - g.x) as i16, (y - g.y) as i16, rgb))
+                                .collect(),
+                        );
+                        cache.strike_bytes += bytes;
+                        cache.retained += bytes;
                     }
                 }
             }

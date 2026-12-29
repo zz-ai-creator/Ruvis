@@ -1046,7 +1046,7 @@ impl Color {
 }
 #[derive(Default)]
 pub(super) struct GlyphCache {
-    ctx: ScaleContext,
+    ctx: Option<ScaleContext>,
     pub(super) unhinted: bool,
     pub(super) stroke: Option<swash::zeno::Stroke<'static>>,
     pub image_cache: HashMap<CacheKey, Option<Image>>,
@@ -1298,6 +1298,7 @@ impl GlyphCache {
                 let face = system.faces.get(key.font_id)?;
                 let mut scaler = self
                     .ctx
+                    .get_or_insert_with(ScaleContext::default)
                     .builder(face.font())
                     .size(f32::from_bits(key.font_size_bits))
                     .hint(!self.unhinted)

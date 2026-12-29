@@ -2072,7 +2072,7 @@ impl Scene {
             && self
                 .nodes
                 .values()
-                .any(|n| matches!(n.visual, Visual::Text(..)) || n.has_editor())
+                .any(|n| matches!(&n.visual, Visual::Text(s,..) if !s.is_empty()) || n.has_editor())
         {
             std::thread_local! {
                 static ACTIVE:std::cell::RefCell<std::rc::Weak<std::cell::RefCell<Discovery>>>=const {std::cell::RefCell::new(std::rc::Weak::new())};
@@ -2091,6 +2091,24 @@ impl Scene {
             }));
         }
     }
+    /// Byte limit for retired plain label rasters. Zero disables recycling.
+    /// Only the Windows software LCD path retains these rasters.
+    pub fn set_label_reuse_budget(&mut self, bytes: usize) {
+        #[cfg(windows)]
+        {
+            self.fonts.lcd.budget = Some(bytes);
+            self.fonts.lcd.trim(bytes);
+        }
+        #[cfg(not(windows))]
+        let _ = bytes;
+    }
+    /// Estimated retained label payload including keys, excluding allocator overhead.
+    pub fn recycled_label_bytes(&self) -> usize {
+        #[cfg(windows)]
+        return self.fonts.lcd.retained;
+        #[cfg(not(windows))]
+        0
+    }
     /// Discard derived scene rasters, text metrics and glyph caches on memory pressure.
     /// Registered fonts, live images and GPU device resources are unaffected.
     pub fn trim_window_caches(&mut self) {
@@ -2104,6 +2122,8 @@ impl Scene {
     }
     pub(super) fn text_entries(&self) -> usize {
         let (layouts, glyphs) = self.text_cache_entries();
+        #[cfg(windows)]
+        let layouts = layouts + self.fonts.lcd.extra_entries();
         layouts + glyphs + self.fonts.metrics.len()
     }
     pub(super) fn trim_text_entries(&mut self, limit: usize) {
@@ -2124,7 +2144,9 @@ impl Scene {
         self.fonts.metric_order = Default::default();
         #[cfg(windows)]
         {
+            let budget = self.fonts.lcd.budget;
             self.fonts.lcd = Default::default();
+            self.fonts.lcd.budget = budget;
         }
     }
     /// Count of cached short text layouts and glyph images.
@@ -5308,16 +5330,23 @@ impl Scene {
                 if n.lcd_layer.as_ref().is_none_or(|cache| {
                     cache.grayscale != grayscale || cache.width != width || cache.offset != offset
                 }) {
-                    let layer = lcd::Layer::build(
-                        n,
-                        &mut self.fonts,
-                        self.scale,
-                        width,
-                        grayscale,
-                        offset,
-                        self.accent,
-                    );
-                    stats.rasterized += usize::from(layer.is_some());
+                    let layer = self
+                        .fonts
+                        .lcd
+                        .reuse(n, self.scale, width, grayscale, offset)
+                        .or_else(|| {
+                            let layer = lcd::Layer::build(
+                                n,
+                                &mut self.fonts,
+                                self.scale,
+                                width,
+                                grayscale,
+                                offset,
+                                self.accent,
+                            );
+                            stats.rasterized += usize::from(layer.is_some());
+                            layer
+                        });
                     self.nodes.get_mut(&cmd.node.1).unwrap().lcd_layer = layer;
                 }
                 if let Some(layer) = &self.nodes[&cmd.node.1].lcd_layer {

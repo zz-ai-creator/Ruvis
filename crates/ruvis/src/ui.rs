@@ -330,6 +330,10 @@ pub struct Stats {
     pub font_wait: std::time::Duration,
     /// Desktop time inside the successful present or swap call.
     pub swap_time: std::time::Duration,
+    /// Software buffer copy and damage preparation, included in swap_time.
+    pub copy_time: std::time::Duration,
+    /// Software presentation call, including any host wait, included in swap_time.
+    pub post_time: std::time::Duration,
     /// Software presentation while a Windows ANGLE device is being prepared.
     pub provisional: bool,
     /// Time spent opening desktop GPU contexts in this submitted frame, including retries.
@@ -581,6 +585,18 @@ struct Node {
     measures: usize,
 }
 impl Node {
+    fn plain_label(&self) -> bool {
+        matches!(&self.visual,Visual::Text(s,..) if !s.is_empty())
+            && self.prefix.is_none()
+            && self.runs.is_empty()
+            && self.flow.is_none()
+            && self.inline_flow.is_none()
+            && self.typography.is_none()
+            && self.text_style == TextStyle::default()
+            && self.grid_box.is_none()
+            && !self.has_editor()
+    }
+
     fn editor_password(&self) -> bool {
         #[cfg(feature = "text-input")]
         {
@@ -1424,6 +1440,26 @@ impl Scene {
                 Change::Accent(_) => {}
             }
         }
+        // Recycle only labels requested elsewhere in this validated batch.
+        // Bound the scan and avoid retaining constantly changing counters.
+        #[cfg(windows)]
+        if (2..=128).contains(&changes.len()) && self.fonts.lcd.budget != Some(0) {
+            for op in &changes {
+                if let Change::Visual(h, v) = op {
+                    let n = self.nodes.get_mut(&h.1).unwrap();
+                    if n.lcd_layer.is_some()
+                        && n.visual != *v
+                        && n.plain_label()
+                        && changes.iter().any(
+                            |other| matches!(other,Change::Visual(_,wanted) if *wanted==n.visual),
+                        )
+                        && let Some(layer) = n.lcd_layer.take()
+                    {
+                        self.fonts.lcd.retire(&n.visual, self.scale, layer);
+                    }
+                }
+            }
+        }
         for op in changes {
             match op {
                 Change::Layout(h, mut style) => {
@@ -1470,6 +1506,16 @@ impl Scene {
                         self.clear_text_selection();
                     }
                     let n = self.nodes.get_mut(&h.1).unwrap();
+                    let independent = self.paint_only_updates
+                        && n.plain_label()
+                        && matches!((&n.visual,&v),(Visual::Text(_,s,w,_),Visual::Text(b,t,q,_)) if !b.is_empty() && s==t && w==q)
+                        && taffy::TraversePartialTree::child_count(&self.layout, h.1) == 0
+                        && {
+                            let style = self.layout.style(h.1).unwrap();
+                            style.position == taffy::Position::Absolute
+                                && style.size.width.into_option().is_some()
+                                && style.size.height.into_option().is_some()
+                        };
                     let same_metrics = matches!((&n.visual,&v),(Visual::Text(a,s,w,_),Visual::Text(b,t,q,_)) if a==b&&s==t&&w==q);
                     if let Some(old) = n.draw {
                         self.damage.invalidate(old.clip)
@@ -1484,10 +1530,12 @@ impl Scene {
                         n.flow = None;
                         n.intrinsic = None;
                         // Absolute generated rows have no baseline contribution.
-                        if !fixed_row {
-                            self.layout.mark_dirty(h.1).unwrap();
+                        if !independent {
+                            if !fixed_row {
+                                self.layout.mark_dirty(h.1).unwrap();
+                            }
+                            self.dirty = true;
                         }
-                        self.dirty = true;
                     }
                     if !matches!((&n.visual, &v), (Visual::Text(a,..), Visual::Text(b,..)) if a == b)
                     {
@@ -1910,7 +1958,8 @@ impl Scene {
     }
     /// Number of bytes in the backing store and retained pixel layers, excluding resources.
     pub fn pixel_bytes(&self) -> usize {
-        self.pixels.capacity() * 4
+        self.recycled_label_bytes()
+            + self.pixels.capacity() * 4
             + self.software.bytes()
             + self.nodes.values().map(Node::layer_bytes).sum::<usize>()
     }

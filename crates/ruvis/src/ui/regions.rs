@@ -40,8 +40,24 @@ impl Regions {
             i = 0;
         }
         if self.parts.len() >= 16 {
-            self.parts.clear();
-            r = self.bounds.unwrap();
+            // Join the least expensive pair, then close any new intersections.
+            let area = |rect: Rect| {
+                let [l, t, x, y] = rect.edges();
+                i64::from(x - l) * i64::from(y - t)
+            };
+            self.parts.push(r);
+            let mut best = (i64::MAX, 0, 1);
+            for (i, &a) in self.parts.iter().enumerate() {
+                for (j, &b) in self.parts[..i].iter().enumerate() {
+                    best = best.min((area(a.bounding_box(b)) - area(a) - area(b), i, j));
+                }
+            }
+            let merged = self
+                .parts
+                .swap_remove(best.1)
+                .bounding_box(self.parts.swap_remove(best.2));
+            self.invalidate(merged);
+            return;
         }
         self.parts.push(r);
     }

@@ -176,3 +176,11 @@ Keep the registration stable while a drag is active. Calling `on_gesture` or `li
 ## Absolute flex sizing
 
 Absolute flex containers with automatic width and at least one automatic horizontal inset measure growing zero-basis children by content before distributing space. The available width uses the containing padding box minus the scrollbar gutter, resolved horizontal insets and margins. Explicit widths and boxes constrained on both sides keep their normal layout.
+
+## Software text and presentation
+
+Absolute plain leaf labels with explicit lengths on both axes can redraw changed text at the same size and weight without recomputing layout. Use `Scene::set_paint_only_updates(false)` for layout comparisons. Shaping still respects the active font and glyph positions.
+
+On Windows, `Scene::set_label_reuse_budget(bytes)` caps additional recycled label and colored glyph data. The default is 512 KiB per scene, including up to 128 KiB for glyphs. Zero disables both. `recycled_label_bytes()` estimates their payload and is included in `pixel_bytes()`. It excludes allocator overhead, live node layers, the original mask cache and font data. `trim_window_caches()` discards derived data and retains the configured budget. Other platforms report zero recycled bytes.
+
+For desktop software frames, `Stats::copy_time` includes damage preparation and buffer copying. `post_time` measures the host presentation call through return. Their sum is `swap_time`. These durations exclude client-side update handling and do not measure monitor scanout.
