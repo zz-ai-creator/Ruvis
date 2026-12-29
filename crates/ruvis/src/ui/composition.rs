@@ -115,26 +115,7 @@ pub(super) fn mapped(m: Transform, r: Rect) -> Option<Rect> {
     if m.is_identity() {
         return Some(r);
     }
-    let [l, t, r, b] = r.edges().map(|v| v as f32);
-    let mut points = [
-        Point::from_xy(l, t),
-        Point::from_xy(r, t),
-        Point::from_xy(r, b),
-        Point::from_xy(l, b),
-    ];
-    m.map_points(&mut points);
-    let [mut x, mut y, mut u, mut v] = [
-        f32::INFINITY,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-        f32::NEG_INFINITY,
-    ];
-    for p in points {
-        x = x.min(p.x);
-        y = y.min(p.y);
-        u = u.max(p.x);
-        v = v.max(p.y)
-    }
+    let [x, y, u, v] = m.map_bounds(r.edges().map(|v| v as f32));
     Rect::new(
         x.floor() as i32,
         y.floor() as i32,

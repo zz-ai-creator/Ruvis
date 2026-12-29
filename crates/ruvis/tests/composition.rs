@@ -5296,3 +5296,52 @@ fn subpixel_panel_tracks_contour_hit_and_damage_across_toggles() {
         }
     }
 }
+
+#[test]
+fn fractional_affine_damage_matches_fresh_frames() {
+    for dpi in [1., 1.25, 1.5, 2.] {
+        let build = || {
+            let mut s = Scene::new(400, 300, dpi).unwrap();
+            // Keep both frames on the compositing path. Switching away
+            // from the plain display list intentionally invalidates the viewport.
+            let bg = s
+                .append(s.root(), at(0., 0., 160., 130.), panel(0xbacabf))
+                .unwrap();
+            s.set_transform(
+                bg,
+                Affine {
+                    degrees: 1.,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let h = s
+                .append(s.root(), at(35., 30., 42., 23.), panel(0xc92457))
+                .unwrap();
+            (s, h)
+        };
+        let (mut local, h) = build();
+        local.render().unwrap();
+        for transform in [
+            Affine {
+                scale: [-1.25, 0.75],
+                degrees: 32.,
+                translate: [3.25, -1.75],
+            },
+            Affine {
+                scale: [0.875, 1.5],
+                degrees: -68.,
+                translate: [20.5, 18.25],
+            },
+            Affine::default(),
+        ] {
+            local.set_transform(h, transform).unwrap();
+            let damage = local.render().unwrap().damage.unwrap();
+            assert_ne!(damage.edges(), [0, 0, 400, 300]);
+            let (mut full, other) = build();
+            full.set_transform(other, transform).unwrap();
+            full.render().unwrap();
+            assert!(local.pixels() == full.pixels(), "{dpi} {transform:?}");
+        }
+    }
+}

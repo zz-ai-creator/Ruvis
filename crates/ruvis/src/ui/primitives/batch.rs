@@ -115,10 +115,10 @@ impl Budget {
         if let Some(boundary) = op.boundary {
             use primitives::Boundary::*;
             self.units += match boundary {
-                Triangle(_) => 17,
+                Triangle => 17,
                 Circle(..) => 19,
-                Box(..) => 7,
-                Quadratic(..) => 8,
+                Box => 7,
+                Quadratic => 8,
             };
         } else {
             self.geometry(&op.shape)?;

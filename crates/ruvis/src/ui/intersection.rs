@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::graphics::{Point, Transform};
+use crate::ui::graphics::Transform;
 
 /// Client-relative logical rectangles in [x, y, width, height] order.
 /// A present rectangle with a zero dimension represents edge contact.
@@ -22,21 +22,8 @@ struct Edges(f32, f32, f32, f32);
 impl Edges {
     fn mapped(self, m: Transform) -> Self {
         let Self(l, t, r, b) = self;
-        let mut pts = [
-            Point::from_xy(l, t),
-            Point::from_xy(r, t),
-            Point::from_xy(l, b),
-            Point::from_xy(r, b),
-        ];
-        m.map_points(&mut pts);
-        let mut out = Self(pts[0].x, pts[0].y, pts[0].x, pts[0].y);
-        for p in &pts[1..] {
-            out.0 = out.0.min(p.x);
-            out.1 = out.1.min(p.y);
-            out.2 = out.2.max(p.x);
-            out.3 = out.3.max(p.y);
-        }
-        out
+        let [x, y, u, v] = m.map_bounds([l, t, r, b]);
+        Self(x, y, u, v)
     }
     fn rect(self) -> [f32; 4] {
         [

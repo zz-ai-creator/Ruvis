@@ -53,7 +53,7 @@ target = os.getenv("CARGO_BUILD_TARGET")
 PROFILES = profiles("windows" in target if target else sys.platform == "win32")
 
 
-def check(features, expected):
+def check(features, expected, *, tree_only=False):
     flags = ["--locked", "-p", "ruvis", "--no-default-features", "--features", features]
     tree = subprocess.check_output(
         ["cargo", "tree", *flags, "-e", "normal", "--prefix", "none", "--format", "{p}|{f}"],
@@ -61,6 +61,8 @@ def check(features, expected):
     )
     check_tree(features, expected, tree)
     print(features, flush=True)
+    if tree_only:
+        return
     suites = ["texture"] if features == "texture" else ["media_profile", "contract"]
     if features in MEDIA_FEATURES:
         suites.append("media")
@@ -87,6 +89,13 @@ def check_tree(features, expected, tree):
             raise RuntimeError(f"{features}: {name} would embed Windows ICU data")
         check_package(name, active, features)
         enabled.setdefault(name, set()).update(active)
+    if "positions" in enabled.get("roxmltree", set()):
+        raise RuntimeError(f"{features}: SVG preflight does not use XML source ranges")
+    if "softbuffer" in enabled:
+        surface = enabled["softbuffer"]
+        required = {"x11", "x11-dlopen", "wayland", "wayland-dlopen"}
+        if not required <= surface or surface & {"kms", "drm"}:
+            raise RuntimeError(f"{features}: unexpected softbuffer backends {surface}")
     skia = enabled.get("skia-safe", set())
     if "textlayout" not in skia:
         raise RuntimeError(f"{features}: Skia textlayout is required")
@@ -132,8 +141,9 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", nargs="?", choices=PROFILES)
-    selected = parser.parse_args().profile
+    parser.add_argument("--tree-only", action="store_true", help="check resolved dependencies without running target binaries")
+    args = parser.parse_args()
     check_locked(ROOT)
     for profile, required in PROFILES.items():
-        if selected is None or selected == profile:
-            check(profile, required)
+        if args.profile is None or args.profile == profile:
+            check(profile, required, tree_only=args.tree_only)

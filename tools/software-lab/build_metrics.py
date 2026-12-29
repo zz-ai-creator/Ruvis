@@ -8,6 +8,18 @@ options={
  'slint':[('fluent-lab/slint','ui-slint-demo','slint'),('fluent-lab/slint','list','slintlist')],
  'pure':[('software-lab','dashboard','pure'),('software-lab','software-lab','list')],
  'fluent':[('fluent-lab','fluent-lab','fluent'),('fluent-list','fluent-list','rulist')]}
+
+def fluent_patch():
+    # A sibling Ruvue checkout may depend on a vendored path instead of Git.
+    # Both edges must resolve to the exact worktree being measured.
+    root = Path(__file__).resolve().parents[2]
+    vendor = root.parent / "Ruvue/vendor/ruvis/crates/ruvis"
+    if not (vendor / "Cargo.toml").is_file():
+        return []
+    local = json.dumps((root / "crates/ruvis").as_posix(), ensure_ascii=False)
+    return ["--config", f'patch."{vendor.as_uri()}".ruvis.path={local}']
+
+
 def collect(group,out):
     target=(out/('build-'+group)).resolve()
     target.mkdir(parents=True,exist_ok=False)
@@ -21,6 +33,8 @@ def collect(group,out):
     rows=[]
     for index,(path,binname,name) in enumerate(options[group]):
         args=['--release','--offline','--locked','-j','4','--bin',binname,'--manifest-path','tools/'+path+'/Cargo.toml']
+        if group == 'fluent':
+            args.extend(fluent_patch())
         if group!='slint':args+=['--features','skia-bundle']
         for kind,opt in [('cold' if index==0 else 'shared',[]),('warm',[]),('app',['--','-Cdebuginfo=0'])]:
             cmd=['cargo','rustc' if opt else 'build']+args+opt

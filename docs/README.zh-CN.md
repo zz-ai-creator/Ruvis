@@ -69,6 +69,7 @@
 - [性能分析与基准测试](profiling.zh-CN.md)
 - [示例截图与实测数据](showcase.zh-CN.md)
 - [未实现与未验证能力](limitations.zh-CN.md)
+- [库依赖与 Skia 分工](dependency-audit.zh-CN.md)
 - [Skia 路径验证与回退边界](skia-validation.zh-CN.md)
 
 [贡献指南](../CONTRIBUTING.md)

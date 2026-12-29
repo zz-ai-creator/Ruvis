@@ -112,7 +112,8 @@ class Planner(unittest.TestCase):
             bad = [tree.replace("textlayout", "textlayout,webp-decode")] if profile not in {"ui", "webp"} else [
                 tree.replace(",webp-encode", ""), tree.replace("|webp", "|ui").replace("|ui,webp", "|ui")]
             if profile in {"ui", "svg"}:
-                bad.extend([tree.replace(",svg", ""), tree.replace("roxmltree", "missing")])
+                bad.extend([tree.replace(",svg", ""), tree.replace("roxmltree", "missing"),
+                            tree.replace("|std", "|positions,std")])
             if profile in {"ui", "jpeg"}:
                 bad.append(tree.replace(",jpeg", ""))
             for invalid in bad:
@@ -148,6 +149,17 @@ class Planner(unittest.TestCase):
             for invalid in bad:
                 with self.subTest(profile=profile, tree=invalid), self.assertRaises(RuntimeError):
                     v.matrix.check_tree(profile, expected, invalid)
+
+    def test_window_uses_winit_backends_without_raw_drm(self):
+        tree = ("ruvis v0.2.6|window\nskia-safe v0.157.0|textlayout,jpeg\n"
+                "winit v0.30.13|x11,wayland,wayland-dlopen\n"
+                "softbuffer v0.4.8|x11,x11-dlopen,wayland,wayland-dlopen")
+        expected = v.matrix.PROFILES["window"]
+        v.matrix.check_tree("window", expected, tree)
+        for bad in [tree + ",kms,drm", tree.replace(",x11-dlopen", ""),
+                    tree.removesuffix(",wayland-dlopen")]:
+            with self.assertRaises(RuntimeError):
+                v.matrix.check_tree("window", expected, bad)
 
     def test_windows_clipboard_and_desktop_exclude_arboard_and_image(self):
         for windows in (True, False):

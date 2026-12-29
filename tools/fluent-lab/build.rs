@@ -32,9 +32,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         )?;
     }
-    let init = "let mut scene = Scene::new(size.0, size.1, 1.).unwrap();";
+    // Both emitters create one mutable scene before installing the frame hooks.
     let code = fs::read_to_string(&host)?;
-    assert_eq!(code.matches(init).count(), 1);
+    let initializers = [
+        "let mut scene = scene_for_template(size);",
+        "let mut scene = Scene::new(size.0, size.1, 1.).unwrap();",
+    ];
+    let mut matches = initializers
+        .into_iter()
+        .flat_map(|init| code.matches(init));
+    let init = matches.next().expect("missing scene initializer in generated host");
+    assert!(matches.next().is_none(), "ambiguous scene initializer in generated host");
     let code=code.replacen(init,&format!(r#"{init} #[cfg(feature="full")] scene.set_skia_renderer(true); if std::env::var_os("LAB_COUNT").is_some() || std::env::var_os("LAB_OWNED").is_some() {{scene.set_direct_present(false);}} if std::env::var_os("LAB_UNCACHED").is_some() {{scene.set_render_cache_budget(0);}}"#),1);
     let key = "move |s: &Scene, stats: &ui::Stats, w: &desktop::Wake| {";
     assert!(code.contains(key));

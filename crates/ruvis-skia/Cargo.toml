@@ -14,5 +14,5 @@ native = ["dep:bytemuck", "dep:ash", "dep:ash-window", "dep:winit", "dep:skia-sa
 bytemuck = { version = "1", optional = true }
 ash = { version = "0.38", optional = true }
 ash-window = { version = "0.13", optional = true }
-skia-safe = { version = "=0.157.0", default-features = false, features = ["binary-cache", "jpeg", "pdf", "ganesh", "vulkan"], optional = true }
+skia-safe = { version = "=0.157.0", default-features = false, features = ["binary-cache", "pdf", "ganesh", "vulkan"], optional = true }
 winit = { version = "0.30.13", optional = true, default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }

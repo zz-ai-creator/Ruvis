@@ -10,6 +10,20 @@ Ruvue and Rufluent inputs. Copy the same two Slint executables into both
 application directories and keep their original build receipts.
 See the [migration record](../../docs/skia-migration.zh-CN.md) for actual measurements.
 
+For Fluent samples, `build_metrics.py` redirects a sibling Ruvue checkout's
+vendored Ruvis dependency to the worktree under test. A direct Cargo
+invocation also needs that override when the vendor directory exists.
+From the Ruvis root, check both sample graphs with the same arguments.
+
+~~~powershell
+$vendor = (Resolve-Path ../Ruvue/vendor/ruvis/crates/ruvis).Path
+$local = (Resolve-Path crates/ruvis).Path.Replace('\', '/')
+$patch = 'patch."' + ([Uri]$vendor).AbsoluteUri + '".ruvis.path="' + $local + '"'
+foreach ($sample in 'fluent-lab', 'fluent-list') {
+    cargo tree --offline --locked --manifest-path "tools/$sample/Cargo.toml" --config $patch -p ruvis --depth 0
+}
+~~~
+
 Use a 125% Windows desktop with at least 1400 × 1000 usable pixels. The
 scripts move the pointer and activate windows. Keep the desktop unobstructed
 and close any competing test or build tasks before timing. From the root,

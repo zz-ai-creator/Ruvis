@@ -19,17 +19,7 @@ impl Box2 {
         [[x, y], [r, y], [r, b], [x, b]]
     }
     pub fn mapped(self, m: Matrix) -> Self {
-        let mut out = [
-            f32::INFINITY,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::NEG_INFINITY,
-        ];
-        for p in self.corners() {
-            let [x, y] = map(m, p);
-            out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)]
-        }
-        Self(out)
+        Self(m.map_bounds(self.0))
     }
     fn union(self, other: Self) -> Self {
         let [l, t, r, b] = self.0;

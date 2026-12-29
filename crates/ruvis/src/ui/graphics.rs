@@ -231,6 +231,11 @@ impl Transform {
     pub fn post_scale(self, x: f32, y: f32) -> Self {
         Self::from_scale(x, y).pre_concat(self)
     }
+    /// Axis-aligned physical or logical edges. Keep zero extents for edge contact.
+    pub(super) fn map_bounds(self, [l, t, r, b]: [f32; 4]) -> [f32; 4] {
+        let (rect, _) = self.native().map_rect(sk::Rect::new(l, t, r, b));
+        [rect.left, rect.top, rect.right, rect.bottom]
+    }
     /// Transform a point in place.
     pub fn map_point(self, p: &mut Point) {
         *p = self.native().map_point((p.x, p.y)).into()
@@ -533,6 +538,41 @@ impl Pixmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skia_bounds_match_transformed_corners_including_edge_contact() {
+        for m in [
+            Transform::identity(),
+            Transform::from_scale(-1.25, 0.),
+            Transform::from_translate(0.25, -1.75),
+            Transform::from_rotate(90.),
+            Transform::from_rotate(-31.75),
+            Transform::from_row(-1.25, 0.4, -0.6, 2., 3.25, -4.),
+        ] {
+            for [l, t, r, b] in [
+                [-17., 1., 250., 138.],
+                [0.125, -9.25, 0.125, 0.5],
+                [10., 7., 18., 7.],
+                [1.5, 0., 1.5, 0.],
+            ] {
+                for scale in [1., 1.25, 1.5, 2.] {
+                    let [l, t, r, b] = [l, t, r, b].map(|v| v * scale);
+                    let points = [(l, t), (r, t), (r, b), (l, b)].map(|(x, y)| {
+                        let mut p = Point::from_xy(x, y);
+                        m.map_point(&mut p);
+                        p
+                    });
+                    let first = points[0];
+                    let expected = points
+                        .iter()
+                        .fold([first.x, first.y, first.x, first.y], |[x, y, u, v], p| {
+                            [x.min(p.x), y.min(p.y), u.max(p.x), v.max(p.y)]
+                        });
+                    assert_eq!(m.map_bounds([l, t, r, b]), expected, "{m:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn reusable_paths_and_compositing_predicates() {
         fn shared<T: Send + Sync>() {}

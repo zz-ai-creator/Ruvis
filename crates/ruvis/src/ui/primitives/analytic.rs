@@ -3,9 +3,10 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::ui) enum Boundary {
     Circle([f32; 2], f32),
-    Triangle([[f32; 2]; 3]),
-    Box([f32; 2], [f32; 2], [f32; 2]),
-    Quadratic([f32; 2], [f32; 2], [f32; 2]),
+    // Skia replays the original path. Only the circle needs separate geometry.
+    Triangle,
+    Box,
+    Quadratic,
 }
 fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
     a[0] * b[0] + a[1] * b[1]
@@ -61,10 +62,7 @@ impl Boundary {
         if area.abs() <= 0.5 * perimeter {
             return None;
         }
-        if area < 0. {
-            points.swap(1, 2);
-        }
-        Some(Self::Triangle(points))
+        Some(Self::Triangle)
     }
     pub(in crate::ui) fn circle(m: Matrix, [x, y]: [f32; 2], radius: f32) -> Option<Self> {
         let scale = m.sx.hypot(m.ky);
@@ -93,19 +91,14 @@ impl Boundary {
         match it.next()? {
             QuadTo(b, c) if end(&mut it) => {
                 let (b, c) = (map(b), map(c));
-                // Map the quadratic to (t,t²). Its implicit function divided
-                // by the gradient magnitude gives a first-order edge distance.
+                // Keep the original device-space degeneracy threshold for damage.
                 let (x, y) = (2. * (b.x - a.x), 2. * (b.y - a.y));
                 let (u, v) = (c.x - a.x - x, c.y - a.y - y);
                 let det = x * v - y * u;
                 if det == 0. || !det.is_finite() || det.abs() < x.hypot(y).max(u.hypot(v)) {
                     return None;
                 }
-                Some(Self::Quadratic(
-                    [a.x, a.y],
-                    [v / det, -u / det],
-                    [-y / det, x / det],
-                ))
+                Some(Self::Quadratic)
             }
             LineTo(b) => {
                 let (LineTo(c), LineTo(d)) = (it.next()?, it.next()?) else {
@@ -130,7 +123,7 @@ impl Boundary {
                 {
                     return None;
                 }
-                Some(Self::Box([a.x, a.y], x, y))
+                Some(Self::Box)
             }
             _ => None,
         }

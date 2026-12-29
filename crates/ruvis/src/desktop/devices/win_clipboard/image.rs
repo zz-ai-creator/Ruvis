@@ -26,16 +26,21 @@ fn rgba_info(width: u32, height: u32) -> Result<sk::ImageInfo, String> {
     ))
 }
 
-fn encode_png(info: &sk::ImageInfo, rgba: std::sync::Arc<[u8]>) -> Result<Vec<u8>, String> {
+fn encode(
+    width: u32,
+    height: u32,
+    rgba: std::sync::Arc<[u8]>,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let info = rgba_info(width, height)?;
     let image =
-        sk::images::raster_from_data(info, sk::Data::new_with_owner(rgba), info.min_row_bytes())
+        sk::images::raster_from_data(&info, sk::Data::new_with_owner(rgba), info.min_row_bytes())
             .ok_or("invalid clipboard pixels")?;
     let pixels = image.peek_pixels().ok_or("unavailable clipboard pixels")?;
     let mut png = Vec::new();
     if !sk::png_encoder::encode(&pixels, &mut png, &Default::default()) || png.len() > MAX_BYTES {
         return Err("clipboard PNG encoding failed".into());
     }
-    Ok(png)
+    Ok((png, encode_dib(&pixels)?))
 }
 
 fn put(bytes: &mut [u8], offset: usize, value: u32) {
@@ -48,38 +53,41 @@ fn rgb_masks(dib: &mut [u8]) {
     put(dib, 48, 0xff);
 }
 
-fn encode_dib(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+fn encode_dib(pixels: &sk::Pixmap) -> Result<Vec<u8>, String> {
+    let (width, height) = (pixels.width() as u32, pixels.height() as u32);
+    let row = sk::ImageInfo::new(
+        (pixels.width(), 1),
+        sk::ColorType::BGRA8888,
+        sk::AlphaType::Unpremul,
+        None,
+    );
+    let stride = row.min_row_bytes();
+    let len = height as usize * stride;
     // Positive height (bottom-up) is required by some Windows paste targets.
-    let mut dib = std::vec![0; V5_HEADER + rgba.len()];
+    let mut dib = std::vec![0; V5_HEADER + len];
     put(&mut dib, 0, V5_HEADER as u32);
     put(&mut dib, 4, width);
     put(&mut dib, 8, height);
     dib[12] = 1;
     dib[14] = 32;
     put(&mut dib, 16, BITFIELDS);
-    put(&mut dib, 20, rgba.len() as u32);
+    put(&mut dib, 20, len as u32);
     rgb_masks(&mut dib);
     put(&mut dib, 52, 0xff000000);
     put(&mut dib, 56, 0x73524742); // LCS_sRGB
     put(&mut dib, 108, 4); // LCS_GM_IMAGES
-    let row = width as usize * 4;
-    for (dst, src) in dib[V5_HEADER..]
-        .chunks_exact_mut(row)
-        .zip(rgba.rchunks_exact(row))
-    {
-        dst.copy_from_slice(src);
-        for pixel in dst.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
+    // Let Skia convert straight RGBA to straight BGRA directly into reversed rows.
+    for (y, dst) in dib[V5_HEADER..].rchunks_exact_mut(stride).enumerate() {
+        if !pixels.read_pixels(&row, dst, stride, (0, y as i32)) {
+            return Err("clipboard DIB encoding failed".into());
         }
     }
-    dib
+    Ok(dib)
 }
 
 pub(super) fn write(width: u32, height: u32, rgba: std::sync::Arc<[u8]>) -> Result<(), String> {
     // Transfer::validate has already checked the exact byte count.
-    let info = rgba_info(width, height)?;
-    let png = encode_png(&info, rgba.clone())?;
-    let dib = encode_dib(width, height, &rgba);
+    let (png, dib) = encode(width, height, rgba)?;
     let id = win::register_format("PNG").ok_or("clipboard PNG format unavailable")?;
     let _guard = win::Clipboard::new_attempts(10).map_err(|e| e.to_string())?;
     // Windows synthesizes legacy CF_DIB and CF_BITMAP from CF_DIBV5.
@@ -208,15 +216,32 @@ mod tests {
     fn png_and_dib_preserve_straight_alpha_and_orientation() {
         let rgba = [3, 5, 7, 255, 9, 11, 13, 128, 15, 17, 19, 31, 21, 23, 25, 0];
         let expected = Transfer::Image(2, 2, rgba.into());
-        let png = encode_png(&rgba_info(2, 2).unwrap(), rgba.into()).unwrap();
+        let (png, mut dib) = encode(2, 2, rgba.into()).unwrap();
         assert_eq!(decode_png(png).unwrap(), expected);
 
-        let mut dib = encode_dib(2, 2, &rgba);
         assert_eq!(&dib[V5_HEADER..V5_HEADER + 4], [19, 17, 15, 31]);
         assert_eq!(decode_dib(packed(&dib)).unwrap(), expected);
         put(&mut dib, 16, 0);
         dib[40..52].fill(0);
         assert_eq!(decode_dib(packed(&dib)).unwrap(), expected);
+    }
+
+    #[test]
+    fn odd_width_dib_keeps_all_alpha_values_and_hidden_rgb() {
+        let mut rgba = Vec::new();
+        let mut expected = Vec::new();
+        for a in 0..=255u8 {
+            for r in [0, 37, 255] {
+                rgba.extend_from_slice(&[r, 17, 255 - a, a]);
+            }
+        }
+        for a in (0..=255u8).rev() {
+            for r in [0, 37, 255] {
+                expected.extend_from_slice(&[255 - a, 17, r, a]);
+            }
+        }
+        let (_, dib) = encode(3, 256, rgba.into()).unwrap();
+        assert_eq!(&dib[V5_HEADER..], expected);
     }
 
     #[test]
@@ -239,14 +264,14 @@ mod tests {
         assert_eq!(checked_size(MAX_BYTES, MAX_BYTES).unwrap(), MAX_BYTES);
         assert!(checked_size(MAX_BYTES + 1, MAX_BYTES).is_err());
         assert!(rgba_info(8000, 4000).is_ok());
-        let mut png = encode_png(&rgba_info(1, 1).unwrap(), [1, 2, 3, 4].into()).unwrap();
+        let (mut png, _) = encode(1, 1, [1, 2, 3, 4].into()).unwrap();
         png[16..20].copy_from_slice(&8000u32.to_be_bytes());
         png[20..24].copy_from_slice(&4001u32.to_be_bytes());
         assert_eq!(
             decode_png(png).unwrap_err(),
             "invalid clipboard image dimensions"
         );
-        let mut dib = encode_dib(1, 1, &[0; 4]);
+        let (_, mut dib) = encode(1, 1, [0; 4].into()).unwrap();
         put(&mut dib, 4, 8000);
         put(&mut dib, 8, (-4001i32) as u32);
         assert_eq!(
@@ -260,7 +285,7 @@ mod tests {
         assert!(rgba_info(0, 1).is_err());
         assert!(rgba_info(u32::MAX, u32::MAX).is_err());
         assert!(rgba_info(8000, 4001).is_err());
-        let mut dib = encode_dib(1, 1, &[0; 4]);
+        let (_, mut dib) = encode(1, 1, [0; 4].into()).unwrap();
         for end in [0, 3, 40, 123, V5_HEADER, V5_HEADER + 3] {
             assert!(decode_dib(packed(&dib[..end])).is_err());
         }

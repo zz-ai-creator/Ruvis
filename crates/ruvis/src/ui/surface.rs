@@ -207,18 +207,8 @@ impl Scene {
             // SurfaceLayout describes rectangular extents. Preserve the host-space
             // bounding boxes even when the scene rotates a composited layer.
             let bounds = |[x, y, w, h]: [f32; 4]| {
-                let mut l = f32::INFINITY;
-                let mut t = l;
-                let mut r = f32::NEG_INFINITY;
-                let mut b = r;
-                for (u, v) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-                    let mut p = crate::ui::graphics::Point::from_xy(u * self.scale, v * self.scale);
-                    node.world.map_point(&mut p);
-                    l = l.min(p.x);
-                    t = t.min(p.y);
-                    r = r.max(p.x);
-                    b = b.max(p.y);
-                }
+                let edges = [x, y, x + w, y + h].map(|v| v * self.scale);
+                let [l, t, r, b] = node.world.map_bounds(edges);
                 [l, t, r - l, b - t].map(|v| v / self.scale)
             };
             output.mapping = Some(SurfaceMapping {

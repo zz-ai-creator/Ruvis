@@ -2,6 +2,8 @@
 
 [能力边界](skia-capability-review.zh-CN.md) · [绘制迁移](skia-migration.zh-CN.md) · [图像](images.zh-CN.md)
 
+> 本页是历史快照。当时采用内嵌 ICU。当前 Windows 构建使用外置 `icudtl.dat`，现有依赖数量及迁移范围见[库依赖与 Skia 分工](dependency-audit.zh-CN.md)。
+
 本轮只比较 Ruvis 独立工作树在依赖精简前后的两份源码。两份都已经用 Skia 绘制。对照组是本轮开始时的工作区快照，包含此前尚未提交的绘制和文字迁移。分支名为 `research/skia-cpu`，不能直接用分支起点的提交来复现这组差值。Windows x64、MSVC、Release，未使用上层框架。
 
 ## 应用该选择哪些特性

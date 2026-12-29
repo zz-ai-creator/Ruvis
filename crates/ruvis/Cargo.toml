@@ -188,7 +188,7 @@ ui = ["text-input", "svg", "png", "jpeg", "webp"]
 ui-core = ["skia-renderer", "skia-safe/textlayout", "dep:skia-bindings", "dep:sha2", "dep:unicode-bidi", "dep:taffy", "dep:unicode-segmentation"]
 svg = ["ui-core", "dep:roxmltree", "skia-safe/svg", "skia-bindings?/svg"]
 skia-webp = ["webp"]
-skia-bundle = ["skia-webp", "svg", "skia-safe/ganesh", "skia-safe/vulkan", "skia-safe/textlayout", "skia-bindings?/ganesh", "skia-bindings?/vulkan"]
+skia-bundle = ["skia-webp", "svg", "skia-safe/ganesh", "skia-safe/vulkan", "skia-bindings?/ganesh", "skia-bindings?/vulkan"]
 png = ["ui-core"]
 jpeg = ["ui-core", "skia-safe/jpeg"]
 webp = ["ui-core", "skia-safe/webp", "skia-bindings?/webp-decode", "skia-bindings?/webp-encode"]
@@ -205,7 +205,7 @@ accesskit_winit = { version = "0.34.3", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 # Extract the same pinned SDK's data at build time only, without downloading a second SDK.
-skia-bindings = { version = "=0.157.0", default-features = false, optional = true, features = ["binary-cache", "textlayout", "pdf", "jpeg"] }
+skia-bindings = { version = "=0.157.0", default-features = false, optional = true, features = ["binary-cache", "textlayout", "pdf"] }
 sha2 = { version = "0.10", optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -216,17 +216,15 @@ accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 ruvis-skia = { path = "../ruvis-skia", version = "=0.1.0", optional = true }
 
-[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
-# Resolve system Fontconfig at runtime for cross builds without a host sysroot.
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = { version = "0.4", optional = true }
 
 [dependencies]
-skia-safe = { version = "=0.157.0", optional = true, default-features = false, features = ["binary-cache", "pdf", "jpeg"] }
+skia-safe = { version = "=0.157.0", optional = true, default-features = false, features = ["binary-cache", "pdf"] }
 bytemuck = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
-roxmltree = { version = "0.21", optional = true }
+# SVG preflight uses the DOM without retaining XML source ranges.
+roxmltree = { version = "0.21", optional = true, default-features = false, features = ["std"] }
 moxcms = { version = "0.8", optional = true }
 avif-rust = { version = "0.3", optional = true }
 image = { version = "0.25", default-features = false, optional = true }
@@ -235,7 +233,8 @@ accesskit = { version = "0.25.2", optional = true }
 taffy = { version = "0.16.1", optional = true, features = ["block_layout", "float_layout", "flexbox_balance"] }
 unicode-bidi = { version = "0.3.18", optional = true }
 winit = { version = "0.30.13", optional = true, default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
-softbuffer = { version = "0.4.8", optional = true }
+# Match the window handles supplied by winit. No raw DRM/KMS surfaces.
+softbuffer = { version = "0.4.8", optional = true, default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 
 [[example]]
 name = "paint_stress"
