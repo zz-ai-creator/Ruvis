@@ -4632,6 +4632,125 @@ fn positioned_slide_preserves_proven_text_without_a_compositing_hint() {
 }
 
 #[cfg(windows)]
+#[test]
+fn positioned_slide_keeps_the_inline_device_phase() {
+    use MotionProperty as P;
+    use MotionValue as V;
+    for scale in [1., 2.] {
+        for phase in [-0.5, -0.25, 0.25, 0.5] {
+            let dx = phase / scale;
+            let mut s = Scene::new(480, 360, scale).unwrap();
+            let start = Instant::now();
+            s.set_clock_time(Some(start));
+            s.render().unwrap();
+            let background = s.pixels().to_vec();
+            let owner = s.append(s.root(), at(8., 4., 24., 20.), panel(0)).unwrap();
+            let root = s
+                .anchored_overlay(owner, 192., 128., 0., Visual::Empty, false, false)
+                .unwrap();
+            let white = Visual::Panel(Ink::Rgb(0xffffff), 4.);
+            let host = s
+                .append(root, at(0., 0., 192., 128.), white.clone())
+                .unwrap();
+            s.set_box_shadows(
+                host,
+                &[Shadow {
+                    blur: 8.,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            s.set_compositor_opacity(host, true).unwrap();
+            let mut labels = Vec::new();
+            for (y, height) in [(4., 32.), (36., 64.)] {
+                let row = s
+                    .append(host, at(4., y, 184., height), white.clone())
+                    .unwrap();
+                s.set_positioned_paint(row, true).unwrap();
+                let label = s
+                    .append(
+                        row,
+                        at(8. + dx, 6., 96., 20.),
+                        Visual::Text("Text".into(), 14., 400, Ink::Rgb(0)),
+                    )
+                    .unwrap();
+                s.set_text_style(label, lcd_style()).unwrap();
+                labels.push(label);
+            }
+            // Compare the same physical glyph positions reached by layout
+            // and by translation, excluding the moving panel's perimeter.
+            s.render().unwrap();
+            let reference = s.pixels().to_vec();
+            for &label in &labels {
+                s.apply(vec![Change::Layout(label, Box::new(at(8., 6., 96., 20.)))])
+                    .unwrap();
+            }
+            let linear = |property, from, to| MotionTrack {
+                property,
+                frames: vec![
+                    MotionKey {
+                        offset: 0.,
+                        value: from,
+                        easing: Easing::Linear,
+                    },
+                    MotionKey {
+                        offset: 1.,
+                        value: to,
+                        easing: Easing::Linear,
+                    },
+                ],
+            };
+            let x = |v| V::Position([MotionLength::px(v), MotionLength::default()]);
+            s.set_motion_base(
+                host,
+                P::Transform,
+                V::Transform(vec![MotionTransform::Translate(
+                    [MotionLength::default(); 2],
+                )]),
+            )
+            .unwrap();
+            s.play_motion(
+                host,
+                &[
+                    linear(P::Opacity, V::Scalar(0.), V::Scalar(1.)),
+                    linear(P::Translate, x(2. * dx), x(0.)),
+                ],
+                MotionTiming {
+                    duration: Duration::from_millis(200),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.tick(start + Duration::from_millis(100));
+            s.render().unwrap();
+            for label in labels {
+                let [x, y, w, h] = s
+                    .layout_bounds(label)
+                    .unwrap()
+                    .unwrap()
+                    .map(|v| (v * scale) as usize);
+                for j in y..y + h {
+                    for i in x..x + w {
+                        let at = j * 480 + i;
+                        for bit in [0, 8, 16] {
+                            let ch = |p: u32| (p >> bit) & 255;
+                            let expected = (ch(reference[at]) * 127 + 127) / 255
+                                + (ch(background[at]) * 128 + 127) / 255;
+                            assert_eq!(
+                                expected,
+                                ch(s.pixels()[at]),
+                                "scale {scale}, phase {phase} at {i},{j}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
 fn check_animated_backing(placement: Option<MotionTransform>) {
     use MotionProperty as P;
     use MotionValue as V;

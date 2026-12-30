@@ -706,7 +706,8 @@ impl Key {
             && matches!(self.visual, Visual::Text(..))
             && uniform_shrink(m)
             && !n.has_editor();
-        if !shrinking_label || n.text_background.is_some() {
+        let translated_label = self.device_text && self.lcd && m.is_translate();
+        if (!shrinking_label && !translated_label) || n.text_background.is_some() {
             c.clip_rect(rect(self.clip), None, false);
         }
         if self.blur > 0. {

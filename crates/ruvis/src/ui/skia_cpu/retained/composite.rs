@@ -862,11 +862,11 @@ fn begin(
     plane.spatial(c, n);
     #[cfg(windows)]
     if key.lcd && plane.inverse().is_none() && s.layer_text.contains(&h) && n.world.is_translate() {
-        // The backing follows the snapped translation. Keep the label's
-        // fractional start relative to the outward-rounded local envelope.
+        // Snap the baseline, but let the font strike select its inline
+        // phase from the combined local origin and device translation.
         key.device_text = true;
         c.reset_matrix();
-        c.translate((n.world.tx.round() + n.shift_phase(), n.world.ty.round()));
+        c.translate((n.world.tx + n.shift_phase(), n.world.ty.round()));
     }
     if let Some(base) = n.surface_base.as_deref() {
         match base {
