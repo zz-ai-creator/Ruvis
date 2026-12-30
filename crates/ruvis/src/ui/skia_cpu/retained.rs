@@ -57,6 +57,8 @@ struct Key {
     text: Option<Box<TextKey>>,
     fit: ImageFit,
     position: [f32; 2],
+    #[cfg(feature = "svg")]
+    image_box: Option<Rc<ImageBox>>,
 }
 #[derive(Clone)]
 enum Recording {
@@ -155,7 +157,7 @@ impl Gradients {
 
 enum Body<'a> {
     Panel(Rect, [f32; 4]),
-    Label(&'a strikes::Strike, (i32, i32)),
+    Label(&'a strikes::Strike, (f32, f32)),
 }
 struct Primitive<'a> {
     clip: Rect,
@@ -198,8 +200,8 @@ impl Primitive<'_> {
                     c.draw_rrect(shape.with_offset((-origin.0, -origin.1)), &p);
                 }
             }
-            Body::Label(blob, (x, y)) => {
-                blob.draw(c, (x as f32, y as f32), self.color, false);
+            Body::Label(blob, origin) => {
+                blob.draw(c, origin, self.color, false);
             }
         }
         c.restore_to_count(mark);
@@ -207,16 +209,11 @@ impl Primitive<'_> {
 }
 
 impl Command {
-    fn origin(&self) -> (i32, i32) {
+    fn origin(&self) -> (f32, f32) {
         let [x, y, _, _] = self.key.bounds.edges();
-        let [l, t, _] = self
-            .key
-            .text
-            .as_ref()
-            .unwrap()
-            .insets
-            .map(|v| (v * self.key.scale).round() as i32);
-        (x + l, y + t)
+        let label = self.key.text.as_ref().unwrap();
+        let [l, t, _] = label.insets.map(|v| (v * self.key.scale).round());
+        (x as f32 + l + text::strike_x(label.offset[0]), y as f32 + t)
     }
     fn primitive(&self) -> Primitive<'_> {
         let (ink, body) = match (&self.recording, &self.key.visual) {
@@ -287,6 +284,18 @@ fn shader(g: GradientFill, r: sk::Rect, accent: u32) -> Option<sk::Shader> {
         ),
     }
 }
+// Use the same fitted viewport in retained and scoped replay. The outer
+// clip, damage rectangle and hit geometry remain in integer device pixels.
+#[cfg(feature = "svg")]
+fn svg_viewport(r: sk::Rect, image_box: Option<&ImageBox>) -> sk::Rect {
+    let Some(b) = image_box else { return r };
+    if r.is_empty() {
+        return r;
+    }
+    let [l, t, right, bottom] = b.phase;
+    sk::Rect::new(r.left + l, r.top + t, r.right + right, r.bottom + bottom)
+}
+
 // Object-fit determines the image viewport independently of the ancestor
 // damage clip. Only the fitted box may clamp sampling at a source edge.
 #[cfg(feature = "svg")]
@@ -570,7 +579,16 @@ impl Key {
         if runs.len() != 1 || runs[0].2 != ink {
             return None;
         }
-        let (id, size, _, ids, positions) = runs.pop()?;
+        let (id, size, _, ids, mut positions) = runs.pop()?;
+        // Keep the shared quarter-pixel translation in the replay origin,
+        // not the glyph cache key. Positions have already been quantized;
+        // subtracting the same strike leaves the per-glyph residual intact.
+        let shift = text::strike_x(self.text.as_ref()?.offset[0]);
+        if shift != 0. {
+            for p in &mut positions {
+                p.x -= shift;
+            }
+        }
         let count = ids.len();
         let blob = fonts.sk_runs.blob(
             fonts.system.as_ref()?.faces.get(id)?,
@@ -594,10 +612,10 @@ impl Key {
         let (x, y) = op.origin();
 
         if let Some(ink) = Rect::new(
-            (x as f32 + b.left).floor() as i32,
-            (y as f32 + b.top).floor() as i32,
-            (x as f32 + b.right).ceil() as i32,
-            (y as f32 + b.bottom).ceil() as i32,
+            (x + b.left).floor() as i32,
+            (y + b.top).floor() as i32,
+            (x + b.right).ceil() as i32,
+            (y + b.bottom).ceil() as i32,
         )
         .and_then(|r| op.area.intersection(r))
         {
@@ -804,6 +822,7 @@ impl Key {
                 #[cfg(feature = "svg")]
                 if let Source::Vector(..) = src.0.as_ref() {
                     c.clip_rrect(shape, None, true);
+                    let r = svg_viewport(r, self.image_box.as_deref());
                     draw_svg(c, src, r, self.fit, self.position, self.scale, true)?;
                     let picture = recorder.finish_recording_as_picture(None)?;
                     return Some(Command {
@@ -888,7 +907,9 @@ fn compile(
             || !matches!(n.surface_base.as_deref(), None | Some(Visual::Empty))
             || (n.surface_base.is_some() && n.surface_size.is_some())
             || n.image_background.is_some()
-            || n.image_box.is_some()
+            || n.image_box
+                .as_ref()
+                .is_some_and(|b| b.insets != [[0.; 4]; 2])
             || !n.inset_shadows.is_empty()
             || n.text_background.is_some()
             || n.prefix.is_some()
@@ -968,6 +989,8 @@ fn compile(
                 text,
                 fit: n.fit,
                 position: n.image_position,
+                #[cfg(feature = "svg")]
+                image_box: n.image_box.clone(),
             };
             let mut op = if let Some(hit) = old.get(list.len()).filter(|x| x.key == key) {
                 Command {
@@ -1109,13 +1132,24 @@ fn cost(list: &[Command]) -> usize {
         })
         .sum()
 }
-// CPU partial frames must start these filtered layers on the same
-// scanline origin as a fresh frame. A wider strip can uncover another
-// effect, so include its footprint before clearing or presenting pixels.
-fn filtered_damage(s: &Scene, frame: &Frame<'_>, viewport: Rect) -> Option<Vec<Rect>> {
-    if frame.regions == [viewport] || s.effects.is_empty() {
+// Start row filters on the same scanline as a fresh frame. As in flat
+// replay, a hard damage clip across an SVG path can change Skia's edge
+// coverage. Expand both together since they can expose one another.
+fn scoped_damage(s: &Scene, frame: &Frame<'_>, viewport: Rect) -> Option<Vec<Rect>> {
+    if frame.regions == [viewport] || (!cfg!(feature = "svg") && s.effects.is_empty()) {
         return None;
     }
+    let vector = |d: &Draw| -> Option<Rect> {
+        #[cfg(feature = "svg")]
+        if let Visual::Picture(img) = &s.nodes[&d.node.1].visual
+            && matches!(img.0.as_ref(), Source::Vector(_))
+        {
+            return d.bounds.intersection(d.clip);
+        }
+        #[cfg(not(feature = "svg"))]
+        let _ = d;
+        None
+    };
     let leaf = |i: usize, d: &Draw| {
         let n = &s.nodes[&d.node.1];
         n.end <= i + 1
@@ -1126,11 +1160,12 @@ fn filtered_damage(s: &Scene, frame: &Frame<'_>, viewport: Rect) -> Option<Vec<R
     // Scene has already expanded a touched effect to cover its source.
     // An edit elsewhere on the same row must not turn into a band.
     if !frame.commands.iter().enumerate().any(|(i, d)| {
-        leaf(i, d)
-            && frame
-                .regions
-                .iter()
-                .any(|part| part.intersection(d.clip).is_some())
+        frame.regions.iter().any(|part| {
+            part.intersection(d.clip).is_some()
+                && (leaf(i, d)
+                    || vector(d)
+                        .is_some_and(|area| part.intersection(area).is_some_and(|r| r != area)))
+        })
     }) {
         return None;
     }
@@ -1148,7 +1183,7 @@ fn filtered_damage(s: &Scene, frame: &Frame<'_>, viewport: Rect) -> Option<Vec<R
                 && !s.has_fields(d.node)
                 && n.inset_shadows.is_empty()
             {
-                return None;
+                return vector(d);
             }
             let area = s.paint_region(frame.commands, i);
             if leaf(i, d) {
@@ -1379,7 +1414,7 @@ impl Retained {
             let bands = if full {
                 None
             } else {
-                filtered_damage(s, &frame, viewport)
+                scoped_damage(s, &frame, viewport)
             };
             let parts = if full {
                 &all[..]

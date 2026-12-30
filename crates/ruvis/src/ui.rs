@@ -213,8 +213,8 @@ impl Image {
     }
     /// Parse an SVG for web presentation, with external resources disabled.
     ///
-    /// This uses device-space conic coverage for supported small, opaque
-    /// convex paths. Other shapes keep the same SVG picture as [`Self::svg`].
+    /// Pictures retain the CSS viewport phase between device pixels. Small,
+    /// opaque convex paths also support device-space conic coverage.
     pub fn svg_for_web(data: &[u8]) -> Result<Self, Error> {
         #[cfg(feature = "svg")]
         {
@@ -489,6 +489,13 @@ enum PrefixSource {
     Density([Image; 2]),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ImageBox {
+    insets: [[f32; 4]; 2],
+    #[cfg(feature = "svg")]
+    phase: [f32; 4],
+}
+
 struct Node {
     grid_box: Option<Box<grid::GridBox>>,
     pointer_excluded: bool,
@@ -499,7 +506,7 @@ struct Node {
     tracks: Option<Box<[Option<ClockId>; 6]>>,
     layer_density: u32,
     fit: ImageFit,
-    image_box: Option<Box<[[f32; 4]; 2]>>,
+    image_box: Option<std::rc::Rc<ImageBox>>,
     image_background: Option<Ink>,
     image_position: [f32; 2],
     clip_ratio: Option<f32>,
@@ -557,6 +564,8 @@ struct Node {
     visible_axes: [bool; 2],
     selected_text: Option<std::ops::Range<usize>>,
     text_insets: [f32; 3],
+    text_top: f32,
+    device_metrics: bool,
     text_background: Option<Ink>,
     visibility: Option<bool>,
     visible: bool,
@@ -936,6 +945,8 @@ impl Node {
             visible_axes: [false; 2],
             selected_text: None,
             text_insets: [0.; 3],
+            text_top: 0.,
+            device_metrics: false,
             text_background: None,
             visibility: None,
             visible: true,
@@ -1074,6 +1085,7 @@ pub struct Scene {
     height: u32,
     layout_scale: f32,
     scale: f32,
+    device_grid: bool,
     render_timing: bool,
     paint_only_updates: bool,
     prune_clipped: bool,
@@ -1131,6 +1143,17 @@ impl Scene {
     /// Create an empty, opaque white viewport. Pass physical dimensions.
     pub fn new(width: u32, height: u32, scale: f32) -> Result<Self, Error> {
         Self::with_capacity(width, height, scale, 0)
+    }
+
+    /// Create a scene that snaps viewport edges and painted label metrics
+    /// directly on the device grid. Use this when the scale represents a
+    /// display DPI, rather than magnification of a logical-pixel page.
+    /// Logical measurements and editor metrics keep their own contracts.
+    /// The choice persists through resizes, including a change of DPI.
+    pub fn with_device_grid(width: u32, height: u32, scale: f32) -> Result<Self, Error> {
+        let mut scene = Self::new(width, height, scale)?;
+        scene.device_grid = true;
+        Ok(scene)
     }
 
     /// Create a viewport like [`Scene::new`], reserving both layout and scene
@@ -1219,6 +1242,7 @@ impl Scene {
             height: 0,
             layout_scale: 1.,
             scale: 1.,
+            device_grid: false,
             render_timing: false,
             paint_only_updates: true,
             prune_clipped: true,
@@ -2315,6 +2339,13 @@ impl Scene {
                 .editor
                 .as_ref()
                 .is_some_and(|e| e.web_rows.is_some());
+        let project = |v: f32, origin: f32| {
+            if self.device_grid {
+                (v * s + 0.5).floor()
+            } else {
+                ((v - origin + 0.5).floor() + origin) * s
+            }
+        };
         let edges = |start: f32, size: f32, origin: f32| {
             if continuous {
                 return (
@@ -2340,7 +2371,7 @@ impl Scene {
                     let snap = |v: f32| (v * s + 0.5).floor() as i32;
                     return (snap(start), snap(end));
                 }
-                let snap = |v: f32| (((v - origin + 0.5).floor() + origin) * s).round() as i32;
+                let snap = |v: f32| project(v, origin).round() as i32;
                 let pair = (snap(start), snap(end));
                 if pair.0 < pair.1 {
                     return pair;
@@ -2497,13 +2528,23 @@ impl Scene {
         if matches!(n.visual, Visual::Text(..)) {
             let insets = l.padding + l.border;
             let next = [insets.left, insets.top, insets.right];
+            // Snap block starts on the same logical grid as their containing
+            // box. A pixel-snapped overlay can have a fractional grid origin.
+            let text_top = if self.device_grid {
+                y
+            } else {
+                (y - snap_origin[1] + 0.5).floor() + snap_origin[1]
+            };
+            n.device_metrics = self.device_grid;
             if n.text_insets != next
+                || n.text_top != text_top
                 || (cfg!(windows)
                     && (n.layout_bounds[0] != x || n.layout_bounds[1] != y)
                     && n.local == bounds)
                 || (n.text_style != TextStyle::default() && n.layout_bounds[2] != l.size.width)
             {
                 n.text_insets = next;
+                n.text_top = text_top;
                 n.clear_layer();
                 if let Some(d) = draw {
                     self.damage.invalidate(d.clip);
@@ -2549,12 +2590,52 @@ impl Scene {
         n.world = world;
         n.inverse = inverse.unwrap_or_default();
         if matches!(n.visual, Visual::Picture(_)) {
-            let next = [
-                paint::widths(l.border, 1.),
-                paint::widths(l.border + l.padding, 1.),
-            ];
+            // Retain both CSS-snapped edges before the integer scissor. An
+            // anchored overlay can supply its own grid, so deriving the
+            // subpixel phase from the final device rectangle is ambiguous.
+            #[cfg(feature = "svg")]
+            let phase = if !transformed
+                && key != self.root
+                && l.size.width >= 1.
+                && l.size.height >= 1.
+                && let Visual::Picture(img) = &n.visual
+                && let Source::Vector(image) = img.0.as_ref()
+                && image.web
+            {
+                let [ox, oy] = snap_origin;
+                let edges = [
+                    project(x, ox),
+                    project(y, oy),
+                    project(x + l.size.width, ox),
+                    project(y + l.size.height, oy),
+                ];
+                let [a, b, c, d] = edges.map(f32::round);
+                if a < c && b < d && !self.device_grid {
+                    // Align the origin but preserve the authored viewport
+                    // extent, including fractional CSS widths and heights.
+                    let [left, top, ..] = edges;
+                    [
+                        left - a,
+                        top - b,
+                        left + l.size.width * s - c,
+                        top + l.size.height * s - d,
+                    ]
+                } else {
+                    [0.; 4]
+                }
+            } else {
+                [0.; 4]
+            };
+            let next = ImageBox {
+                insets: [
+                    paint::widths(l.border, 1.),
+                    paint::widths(l.border + l.padding, 1.),
+                ],
+                #[cfg(feature = "svg")]
+                phase,
+            };
             if n.image_box.as_deref().copied().unwrap_or_default() != next {
-                n.image_box = Some(Box::new(next));
+                n.image_box = (next != ImageBox::default()).then(|| std::rc::Rc::new(next));
                 n.clear_layer();
                 if let Some(d) = draw {
                     self.damage.invalidate(d.clip);
@@ -3481,16 +3562,15 @@ impl Scene {
 
 impl Node {
     pub(super) fn lcd_offset(&self, scale: f32) -> [f32; 2] {
-        // Resolve the inline start on the same 1/64 logical grid as intrinsic widths.
+        // Keep the continuous inline start until the font strike selects a
+        // device phase. The snapped box and inset are already in the canvas
+        // origin, including any rounding across a fractional device grid.
         let start = self.layout_bounds[0] + self.text_insets[0];
-        // The layer already follows its snapped box. Only the logical fraction
-        // within that box belongs to the glyph phase, independent of device DPI.
         let box_start = (self.layout_bounds[0] + 0.5).floor();
-        let x = ((start * 64.).floor() / 64. - box_start) * scale
-            - (self.text_insets[0] * scale).round();
+        let x = start * scale - (box_start * scale).round() - (self.text_insets[0] * scale).round();
         // Retain the vertical device-pixel phase until the combined baseline
         // is snapped. A cached layer must follow both axes when moved.
-        let top = (self.layout_bounds[1] + 0.5).floor() * scale;
+        let top = self.text_top * scale;
         let inset = self.text_insets[1] * scale;
         // A pixel-snapped overlay can have a different raster origin than
         // the window grid. Keep the glyph at its logical device coordinate.

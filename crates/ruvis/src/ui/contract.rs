@@ -6,6 +6,7 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     ("scene-capacity", 1),
+    ("device-pixel-grid", 1),
     #[cfg(feature = "skia-renderer")]
     ("skia-renderer", 3),
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]

@@ -11,6 +11,7 @@ mod convex;
 pub(super) struct VectorImage {
     pub size: [f32; 2],
     pub viewport: Option<SvgViewport>,
+    pub web: bool,
     picture: sk::Picture,
     fill: Option<convex::Fill>,
 }
@@ -406,6 +407,7 @@ pub(super) fn decode(data: &[u8], web: bool) -> Result<VectorImage, Error> {
     Ok(VectorImage {
         size,
         viewport,
+        web,
         picture,
         fill,
     })

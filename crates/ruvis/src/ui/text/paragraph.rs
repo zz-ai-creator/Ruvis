@@ -177,6 +177,10 @@ impl Styles<'_> {
         let language = local
             .and_then(|s| s.language.as_deref())
             .or_else(|| t?.language.as_ref().map(|l| l.as_str()));
+        // DirectWrite needs a locale to disambiguate shared Han characters.
+        // Keep the requested family cascade and explicit span/paragraph tags.
+        #[cfg(windows)]
+        let language = language.or(self.context.ui_language);
         if let Some(p) = local.and_then(|s| s.paragraph).or_else(|| t?.paragraph) {
             use crate::ui::LineBreak;
             let lb = match p.line_break {
@@ -340,5 +344,42 @@ impl Styles<'_> {
         let layout =
             super::breaks::layout(&mut b, width.unwrap_or(f32::INFINITY), normal && !ellipsis);
         (layout, rtl)
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn fallback_locale_preserves_explicit_paragraph_and_run_languages() {
+    use super::super::{Language, LineBreak, ParagraphStyle, RunParagraph};
+    let mut fonts = super::FontSystem::new();
+    fonts.context.ui_language = Some("zh-CN");
+    let names = fonts.context.families(&[]);
+    let locale = |shape: &Shaping, index| {
+        Styles {
+            context: &fonts.context,
+            names: &names,
+            shape: Some(shape),
+            optical: false,
+            scale: 1.,
+        }
+        .style(14., 400, index, false)
+        .locale()
+        .to_owned()
+    };
+    let mut shape = Shaping::default();
+    assert_eq!(locale(&shape, None), "zh-CN");
+    shape.paragraph = Some(ParagraphStyle {
+        line_break: LineBreak::Normal,
+        ..Default::default()
+    });
+    assert_eq!(locale(&shape, None), "zh-CN-u-lb-normal");
+    shape.breaks.push(RunParagraph {
+        language: Some("ko".into()),
+        paragraph: None,
+    });
+    for tag in ["ja", "zh-Hant", "und"] {
+        shape.language = Some(Language::parse(tag).unwrap());
+        assert_eq!(locale(&shape, None), std::format!("{tag}-u-lb-normal"));
+        assert_eq!(locale(&shape, Some(0)), "ko-u-lb-normal");
     }
 }

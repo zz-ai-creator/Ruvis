@@ -4,6 +4,96 @@ use super::*;
 
 #[cfg(feature = "svg")]
 #[test]
+fn web_svg_uses_the_logical_viewport_in_flat_and_scoped_replay() {
+    use taffy::prelude::{Position, auto, length};
+    let at = |x: f32, y: f32, w: f32, h: f32| Style {
+        position: Position::Absolute,
+        inset: taffy::Rect {
+            left: length(x),
+            top: length(y),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: taffy::Size {
+            width: length(w),
+            height: length(h),
+        },
+        ..Default::default()
+    };
+    let xml = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M2 5L10 11L18 5V9L10 15L2 9Z"/></svg>"#;
+    let mut dom = sk::svg::Dom::from_str(xml, sk::FontMgr::new()).unwrap();
+    dom.set_container_size((20., 20.));
+    for scale in [1., 1.25, 1.5, 2.] {
+        for (w, h) in [(20., 20.), (17., 13.), (19.25, 14.5)] {
+            for web in [false, true] {
+                let image = if web {
+                    Image::svg_for_web(xml.as_bytes())
+                } else {
+                    Image::svg(xml.as_bytes())
+                }
+                .unwrap();
+                let mut s = Scene::new(128, 96, scale).unwrap();
+                let root = s.root();
+                let white = Ink::Rgb(0xffffff);
+                s.append(root, at(0., 0., 128., 96.), Visual::Panel(white, 0.))
+                    .unwrap();
+                let icon = s
+                    .append(root, at(31.2, 17.8, w, h), Visual::Picture(image))
+                    .unwrap();
+                // Direct Skia reference with xMidYMid meet. Native SVG uses
+                // the integer viewport, web SVG preserves fractional extents.
+                let [l, t, r, b] = if web {
+                    [31., 18., 31. + w, 18. + h].map(|v| v * scale)
+                } else {
+                    // Resolve both endpoints before snapping either one.
+                    [31.2, 17.8, 31.2 + w, 17.8 + h].map(|v| (v.round() * scale).round())
+                };
+                let side = (r - l).min(b - t);
+                let mut expected = vec![0xffffffff; 128 * 96];
+                let screen = Rect::new(0, 0, 128, 96).unwrap();
+                assert!(draw(&mut expected, 128, screen, |c| {
+                    c.translate(((l + r - side) / 2., (t + b - side) / 2.));
+                    c.scale((side / 20., side / 20.));
+                    dom.render(c);
+                }));
+                for scoped in [false, true] {
+                    if scoped {
+                        s.set_image_background(icon, Some(white)).unwrap();
+                    }
+                    s.render().unwrap();
+                    let initial = s.pixels().to_vec();
+                    let delta = initial
+                        .iter()
+                        .zip(&expected)
+                        .filter(|(a, b)| **a != (**b & 0xffffff))
+                        .count();
+                    assert_eq!(delta, 0, "{scale} {w}x{h} web={web} scoped={scoped}");
+                    let overlay = s
+                        .append(
+                            root,
+                            at(34., 21., 7., 8.),
+                            Visual::Panel(Ink::Rgb(0xff0033), 0.),
+                        )
+                        .unwrap();
+                    s.render().unwrap();
+                    assert_ne!(initial, s.pixels());
+                    s.remove(overlay).unwrap();
+                    let stats = s.render().unwrap();
+                    assert!(!stats.regions.is_empty() && !stats.regions.contains(&screen));
+                    let changed = initial
+                        .iter()
+                        .zip(s.pixels())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    assert_eq!(changed, 0, "{scale} {w}x{h} web={web} scoped={scoped}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
 fn vector_edge_replay_matches_initial_picture_under_partial_damage() {
     use taffy::prelude::{Position, auto, length};
     let at = |x: f32, y: f32, w: f32, h: f32| Style {

@@ -116,6 +116,7 @@ style-press = 1
 modal-restore-focus = 1
 alert-dialog = 1
 overlay-pixel-snap = 1
+device-pixel-grid = 1
 clip-polygon = 1
 empty-clip = 1
 overlay-manual = 1
@@ -189,7 +190,7 @@ vulkan = ["window", "ruvis-skia/native", "skia-bindings?/ganesh", "skia-bindings
 text-input = ["ui-core"]
 large-editor = ["text-input"]
 ui = ["text-input", "svg", "png", "jpeg", "webp"]
-ui-core = ["skia-renderer", "skia-safe/textlayout", "dep:skia-bindings", "dep:sha2", "dep:unicode-bidi", "dep:taffy", "dep:unicode-segmentation"]
+ui-core = ["skia-renderer", "skia-safe/textlayout", "dep:skia-bindings", "dep:sha2", "dep:unicode-bidi", "dep:taffy", "dep:unicode-segmentation", "dep:ruvis-surface-win"]
 svg = ["ui-core", "dep:roxmltree", "skia-safe/svg", "skia-bindings?/svg"]
 skia-webp = ["webp"]
 skia-bundle = ["skia-webp", "svg", "skia-safe/ganesh", "skia-safe/vulkan", "skia-bindings?/ganesh", "skia-bindings?/vulkan"]
@@ -197,7 +198,7 @@ png = ["ui-core"]
 jpeg = ["ui-core", "skia-safe/jpeg"]
 webp = ["ui-core", "skia-safe/webp", "skia-bindings?/webp-decode", "skia-bindings?/webp-encode"]
 desktop = ["window", "ui", "clipboard-files", "clipboard-image", "accessibility"]
-window = ["ui-core", "dep:ruvis-surface-win", "dep:winit", "dep:softbuffer"]
+window = ["ui-core", "ruvis-surface-win?/native", "dep:winit", "dep:softbuffer"]
 clipboard = ["window", "dep:arboard", "dep:clipboard-win"]
 clipboard-files = ["clipboard"]
 clipboard-image = ["clipboard", "arboard/image-data"]
@@ -215,7 +216,7 @@ sha2 = { version = "0.10", optional = true }
 [target.'cfg(windows)'.dependencies]
 sha2 = { version = "0.10", optional = true }
 clipboard-win = { version = "5.5", features = ["std"], optional = true }
-ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.2", optional = true }
+ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.2", optional = true, default-features = false }
 accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/accesskit_windows", version = "=0.35.3", optional = true }
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 ruvis-skia = { path = "../ruvis-skia", version = "=0.1.0", optional = true }

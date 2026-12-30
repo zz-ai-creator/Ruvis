@@ -108,7 +108,8 @@ fn label_runs(
         offset[0] += origin + Node::shift_pixels(n.paint_shift) - local.edges()[0] as f32;
     }
     let mut runs: Vec<LabelRun> = Vec::new();
-    for line in paint::aligned_runs(buf, device_scale) {
+    let grid = if n.device_metrics { 1. } else { device_scale };
+    for line in paint::aligned_runs(buf, grid) {
         let (x, y) = n.text_origin(line.line_i, scale, line.baseline);
         for glyph in &line.glyphs {
             let pos = glyph.physical((x + offset[0], (y + offset[1]).round()));
@@ -237,7 +238,8 @@ fn draw_label(
     if decorated {
         let save = canvas.save();
         canvas.translate(origin);
-        for line in paint::aligned_runs(&buf, device_scale) {
+        let grid = if n.device_metrics { 1. } else { device_scale };
+        for line in paint::aligned_runs(&buf, grid) {
             let (x, y) = n.text_origin(line.line_i, scale, line.baseline);
             for rule in &line.underlines {
                 let [l, t, r, b] = rule.bounds((x, y));

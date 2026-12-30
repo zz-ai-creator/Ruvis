@@ -402,7 +402,8 @@ impl Scene {
         Ok(self.nodes[&root.1].draw.and(p.candidates.geometry))
     }
     /// Snap the final client origin of an independent modeless overlay or
-    /// hint to the nearest physical pixel. Its layout size is unchanged.
+    /// hint to the nearest physical pixel. An axis that fits before snapping
+    /// stays inside the viewport. Its layout size is unchanged.
     pub fn set_overlay_pixel_snap(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         let popup = self
@@ -946,11 +947,18 @@ impl Scene {
                 |[x, y]| [x, y, x, y],
             );
             let gap = options.gap;
-            let snap = |v: f32| {
-                if p.pixel_snap {
-                    (v * self.scale).round() / self.scale
+            let snap = |v: f32, limit: f32| {
+                if !p.pixel_snap {
+                    return v;
+                }
+                let pixel = (v * self.scale).round();
+                let snapped = pixel / self.scale;
+                // Do not undo collision handling at a fractional far edge.
+                // Deliberate overflow (e.g. an unshifted main axis) stays legal.
+                if v >= 0. && v <= limit && snapped > limit {
+                    (pixel - 1.).max(0.) / self.scale
                 } else {
-                    v
+                    snapped
                 }
             };
             let finish = |state: &mut Candidates, side, x, y| {
@@ -959,7 +967,7 @@ impl Scene {
                     anchor: [l, t, r - l, b - t],
                     bounds: [x, y, width, height],
                 });
-                Some((snap(x), snap(y)))
+                Some((snap(x, w - width), snap(y, h - height)))
             };
             if let Some([x, y]) =
                 p.candidates

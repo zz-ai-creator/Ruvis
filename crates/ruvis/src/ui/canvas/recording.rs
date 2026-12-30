@@ -58,7 +58,7 @@ impl Canvas2D {
             && !n.has_editor()
             && !n.transformed
             && n.surface_base.is_none()
-            && n.image_box.as_deref().copied().unwrap_or_default() == [[0.; 4]; 2]
+            && n.image_box.is_none()
             && let Some(draw) = n.draw
             && let Some(local) = n.local
             && let Visual::Picture(a) = &mut n.visual

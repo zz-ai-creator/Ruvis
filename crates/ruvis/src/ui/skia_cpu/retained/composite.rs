@@ -800,6 +800,8 @@ fn begin(
         text: None,
         fit: n.fit,
         position: n.image_position,
+        #[cfg(feature = "svg")]
+        image_box: None,
     };
     let widths = key.widths;
     // A solid panel can share the same recording as flat scene replay.
@@ -932,6 +934,8 @@ fn begin(
                 natural,
             );
         } else {
+            #[cfg(feature = "svg")]
+            let dst = svg_viewport(dst, n.image_box.as_deref());
             picture(c, img, dst, n.fit, n.image_position, s.scale)?;
         }
     } else {

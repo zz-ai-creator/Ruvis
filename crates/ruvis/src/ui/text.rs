@@ -248,6 +248,8 @@ pub(super) struct FontContext {
     collection: tl::FontCollection,
     registered: Vec<(String, sk::Typeface)>,
     #[cfg(windows)]
+    ui_language: Option<&'static str>,
+    #[cfg(windows)]
     weights: std::cell::RefCell<WeightCache>,
 }
 #[cfg(windows)]
@@ -288,6 +290,8 @@ impl FontContext {
             manager,
             collection,
             registered: Vec::new(),
+            #[cfg(windows)]
+            ui_language: ruvis_surface_win::ui_language(),
             #[cfg(windows)]
             weights: Default::default(),
         }
@@ -1694,6 +1698,40 @@ mod tests {
         assert!(!names.is_empty());
         assert_eq!(fonts.rescue_stack(&missing), names);
         assert!(fonts.coverage[&'A'].is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_ui_language_uses_the_same_fallback_as_an_explicit_tag() {
+        let glyphs = |ui, tag: Option<&str>, text: &str| {
+            let mut fonts = FontSystem::new();
+            fonts.context.ui_language = ui;
+            let shape = Shaping {
+                language: tag.map(|t| super::super::Language::parse(t).unwrap()),
+                ..Default::default()
+            };
+            let style = TextStyle {
+                families: std::vec!["Arial".into(), "Segoe UI".into()],
+                ..Default::default()
+            };
+            let buffer = fonts.shape_runs(Some(&shape), text, 14., 400, &style, None, &[], 1.);
+            buffer.lines[0]
+                .glyphs
+                .iter()
+                .map(|g| (fonts.faces[g.font_id].typeface.family_name(), g.glyph_id))
+                .collect::<Vec<_>>()
+        };
+        let mixed = "Calendar 日文（言語） 한글 🐯";
+        for tag in ["zh-CN", "zh-Hant", "ja", "ko"] {
+            assert_eq!(
+                glyphs(Some(tag), None, mixed),
+                glyphs(None, Some(tag), mixed)
+            );
+        }
+        assert_eq!(
+            glyphs(Some("zh-CN"), None, "ABC 한글 🐯"),
+            glyphs(None, None, "ABC 한글 🐯")
+        );
     }
 
     #[cfg(windows)]

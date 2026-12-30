@@ -2737,6 +2737,88 @@ fn opaque_round_fill_overlaps_shadow_under_transparent_border() {
 
 #[cfg(windows)]
 #[test]
+fn label_device_phase_survives_a_one_pixel_move_across_logical_grid_lines() {
+    for scale in [1.25, 1.5, 1.75, 2.] {
+        let mut s = Scene::new(320, 96, scale).unwrap();
+        let root = s.root();
+        s.apply(vec![Change::Visual(root, panel(0xffffff))])
+            .unwrap();
+        let position = |step: f32| at(21. + step / scale, 12., 110., 30.);
+        let label = s
+            .append(
+                root,
+                position(0.),
+                Visual::Text("Metric".into(), 14., 400, Ink::Rgb(0x242424)),
+            )
+            .unwrap();
+        s.render().unwrap();
+        let first = s.pixels().to_vec();
+        assert!(first.iter().any(|&px| px != first[0]));
+        s.apply(vec![Change::Layout(label, Box::new(position(1.)))])
+            .unwrap();
+        s.render().unwrap();
+        let moved = s.pixels().to_vec();
+        for (before, after) in first.chunks_exact(320).zip(moved.chunks_exact(320)) {
+            assert_eq!(&before[..319], &after[1..], "scale={scale}");
+        }
+        s.apply(vec![Change::Layout(label, Box::new(position(0.)))])
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels(), first);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn overlay_line_tops_follow_the_snapped_origin_on_resize_and_reposition() {
+    let mut s = Scene::new(420, 310, 1.25).unwrap();
+    let root = s.root();
+    s.apply(vec![Change::Visual(root, panel(0xffffff))])
+        .unwrap();
+    let owner = s.append(root, at(5., 5., 20., 20.), Visual::Empty).unwrap();
+    s.render().unwrap();
+    let overlay = s
+        .anchored_overlay_with(
+            owner,
+            panel(0xffffff),
+            OverlayOptions {
+                width: Some(160.),
+                height: Some(80.),
+                placement: OverlayPlacement::BottomLeft,
+                gap: 0.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_overlay_pixel_snap(overlay, true).unwrap();
+    for y in [10., 44.] {
+        s.append(
+            overlay,
+            at(8., y, 120., 20.),
+            Visual::Text("Metrics".into(), 14., 400, Ink::Rgb(0x242424)),
+        )
+        .unwrap();
+    }
+    for scale in [1.25, 1.5, 1.75] {
+        s.resize(420, 310, scale).unwrap();
+        let mut reference = None;
+        for row in [101, 102, 103, 104, 101] {
+            s.set_overlay_point(overlay, Some([20., row as f32 / scale]))
+                .unwrap();
+            s.render().unwrap();
+            let start = row * 420;
+            let pixels = &s.pixels()[start..start + 420 * (80. * scale) as usize];
+            assert!(pixels.iter().any(|&px| px != 0xffffff));
+            assert!(
+                reference.get_or_insert_with(|| pixels.to_vec()).as_slice() == pixels,
+                "scale={scale} y={row}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn filtered_text_keeps_fractional_glyph_phase_on_both_mattes() {
     for scale in [1, 2] {
         let mut s = Scene::new(144 * scale, 64 * scale, scale as f32).unwrap();

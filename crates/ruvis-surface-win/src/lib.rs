@@ -1,7 +1,47 @@
 //! The event thread owns each child. Only the numeric identifier crosses threads.
 #![cfg(windows)]
+
+/// First language in the user's display preference list. Independent of
+/// number/date formatting and shared by offscreen and windowed text layout.
+pub fn ui_language() -> Option<&'static str> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+
+    static TAG: OnceLock<Option<String>> = OnceLock::new();
+    TAG.get_or_init(|| {
+        let (mut count, mut len) = (0, 0);
+        // SAFETY: the null-buffer call only writes the two output lengths.
+        let ok = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &mut count,
+                std::ptr::null_mut(),
+                &mut len,
+            )
+        };
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let mut names = vec![0; len as usize];
+        // SAFETY: len is the exact capacity in UTF-16 units. A preferences
+        // change that requires more space returns failure.
+        let ok = unsafe {
+            GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut len)
+        };
+        if ok == 0 || count == 0 {
+            return None;
+        }
+        let first = names.split(|&c| c == 0).next()?;
+        String::from_utf16(first).ok().filter(|s| !s.is_empty())
+    })
+    .as_deref()
+}
+
+#[cfg(feature = "native")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(feature = "native")]
 use std::{io, ptr::null_mut};
+#[cfg(feature = "native")]
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
@@ -10,10 +50,12 @@ use windows_sys::Win32::{
 };
 
 /// Native client surface. HWND is a raw pointer, keeping the owner thread-affine.
+#[cfg(feature = "native")]
 pub struct Child {
     raw: HWND,
     parent: HWND,
 }
+#[cfg(feature = "native")]
 impl Child {
     /// Create a hidden child on the thread owning the supplied parent.
     pub fn new(owner: &impl HasWindowHandle) -> io::Result<Self> {
@@ -116,6 +158,7 @@ impl Child {
         Ok(())
     }
 }
+#[cfg(feature = "native")]
 impl Drop for Child {
     fn drop(&mut self) {
         // SAFETY: the child is never moved off the creating event thread.
@@ -127,7 +170,7 @@ impl Drop for Child {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod tests {
     use super::*;
     use raw_window_handle::{HandleError, Win32WindowHandle, WindowHandle};
@@ -200,6 +243,7 @@ mod tests {
 }
 
 /// Read the system setting for client-area animations.
+#[cfg(feature = "native")]
 pub fn prefers_reduced_motion() -> bool {
     let mut enabled = 1i32;
     // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the supplied pointer.
@@ -215,6 +259,7 @@ pub fn prefers_reduced_motion() -> bool {
 }
 
 /// Current system double-click time and full rectangle dimensions in pixels.
+#[cfg(feature = "native")]
 pub fn double_click_metrics() -> (u32, [u32; 2]) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
     // SAFETY: All three queries take only scalar inputs and return values by copy.
@@ -229,13 +274,16 @@ pub fn double_click_metrics() -> (u32, [u32; 2]) {
     }
 }
 
+#[cfg(feature = "native")]
 static ENV_REV: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 /// Generation shared by all window observers.
+#[cfg(feature = "native")]
 pub fn environment_revision() -> usize {
     ENV_REV.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Monitor broadcasts on the owning thread without storing a pointer to Rust state.
+#[cfg(feature = "native")]
 pub fn watch_environment(window: &impl HasWindowHandle) -> bool {
     use windows_sys::Win32::{
         Graphics::Gdi::InvalidateRect,
@@ -279,6 +327,7 @@ pub fn watch_environment(window: &impl HasWindowHandle) -> bool {
 }
 
 /// High contrast, system RGB values, and optional mouse/touch pair.
+#[cfg(feature = "native")]
 pub fn environment() -> (Option<bool>, [u32; 9], Option<[bool; 2]>) {
     use windows_sys::Win32::{
         Graphics::Gdi::*,
@@ -344,7 +393,7 @@ pub fn environment() -> (Option<bool>, [u32; 9], Option<[bool; 2]>) {
     (active, colors, pointers)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 #[test]
 fn environment_broadcasts_reach_window() {
     use raw_window_handle::{Win32WindowHandle, WindowHandle};
@@ -380,10 +429,12 @@ fn environment_broadcasts_reach_window() {
 }
 
 /// Retains the owner while an asynchronous dialog is active.
+#[cfg(feature = "native")]
 pub struct PickerOwner<W> {
     _window: std::sync::Arc<W>,
     hwnd: isize,
 }
+#[cfg(feature = "native")]
 impl<W: HasWindowHandle> PickerOwner<W> {
     /// Obtain the window handle on its event thread.
     pub fn new(owner: std::sync::Arc<W>) -> io::Result<Self> {
@@ -437,6 +488,7 @@ impl<W: HasWindowHandle> PickerOwner<W> {
         selected_files(&buf, multiple).map(Some)
     }
 }
+#[cfg(feature = "native")]
 fn file_filter(ext: &[String]) -> io::Result<Vec<u16>> {
     if ext.len() > 256
         || ext.iter().any(|e| {
@@ -462,6 +514,7 @@ fn file_filter(ext: &[String]) -> io::Result<Vec<u16>> {
     Ok(filter.encode_utf16().collect())
 }
 
+#[cfg(feature = "native")]
 fn selected_files(buf: &[u16], multiple: bool) -> io::Result<Vec<std::path::PathBuf>> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
     let mut paths = buf
@@ -482,7 +535,7 @@ fn selected_files(buf: &[u16], multiple: bool) -> io::Result<Vec<std::path::Path
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 #[test]
 fn picker_filter_and_unicode_selection() {
     assert!(file_filter(&[".txt\0*.exe".into()]).is_err());

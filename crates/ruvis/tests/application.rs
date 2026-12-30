@@ -652,6 +652,47 @@ fn fractional_flex_edges_preserve_the_gap() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn device_grid_rounds_label_metrics_before_line_alignment() {
+    assert!(CAPABILITIES.contains(&("device-pixel-grid", 1)));
+    let mut s = Scene::with_device_grid(240, 120, 1.).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            at(0., 0., 100., 20.),
+            Visual::Text("H".into(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    s.set_text_style(
+        h,
+        TextStyle {
+            families: vec!["Segoe UI".into()],
+            line_height: Some(20.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (scale, baseline) in [
+        (1., 15),
+        (1.25, 20),
+        (1.5, 24),
+        (1.75, 27),
+        (2., 31),
+        (1., 15),
+    ] {
+        s.resize(240, 120, scale).unwrap();
+        s.render().unwrap();
+        let last = s
+            .pixels()
+            .chunks(240)
+            .rposition(|row| row.iter().any(|p| (*p & 255) < 200))
+            .unwrap();
+        assert_eq!(last + 1, baseline, "DPI scale {scale}");
+        assert_eq!(s.text_metrics(h, None).unwrap().baseline, 15.);
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn logical_and_painted_baselines_match_at_device_scale() {
     for (scale, top, bottom) in [(1., 5, 15), (1.25, 6, 19), (2., 10, 30)] {
         let mut s = Scene::new(200, 100, scale).unwrap();
@@ -2359,6 +2400,49 @@ fn ordered_overlay_candidates_track_resize_and_report_the_unshifted_choice() {
         assert!(s.dismiss());
         assert_eq!(s.selected_overlay_candidate(root), Err(Error::Stale));
     }
+}
+
+#[test]
+fn overlay_snapping_preserves_fit_but_not_at_the_expense_of_candidate_selection() {
+    let mut s = Scene::new(500, 300, 1.25).unwrap();
+    let owner = s
+        .append(s.root(), at(352., 180., 32., 20.), panel())
+        .unwrap();
+    s.render().unwrap();
+    let popup = s
+        .anchored_overlay_with(
+            owner,
+            panel(),
+            OverlayOptions {
+                width: Some(98.),
+                height: Some(74.),
+                placement: OverlayPlacement::BottomLeft,
+                gap: 0.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_overlay_pixel_snap(popup, true).unwrap();
+    s.render().unwrap();
+    let rect = |s: &Scene| s.layout_bounds(popup).unwrap().unwrap();
+    assert_eq!(s.overlay_geometry(popup).unwrap().unwrap().bounds[0], 302.);
+    assert_eq!(rect(&s)[0], 377. / 1.25);
+    let right = OverlayCandidate {
+        side: OverlaySide::Right,
+        align: OverlayAlign::Min,
+    };
+    s.set_overlay_candidates(popup, &[right], OverlayShift::CrossAxis)
+        .unwrap();
+    s.render().unwrap();
+    // Only the cross axis may shift. The overflowing primary axis stays put.
+    assert_eq!(rect(&s), [384., 207. / 1.25, 98., 74.]);
+    assert_eq!(
+        s.selected_overlay_candidate(popup).unwrap(),
+        Some((0, right))
+    );
+    s.resize(650, 350, 1.25).unwrap();
+    s.render().unwrap();
+    assert_eq!(rect(&s), [384., 180., 98., 74.]);
 }
 
 #[test]

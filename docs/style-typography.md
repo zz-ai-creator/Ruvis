@@ -4,6 +4,10 @@
 
 The host resolves selectors, inheritance, relative units and font settings. Ruvis consumes logical lengths, typed OpenType tags and final colors. The scene contract advertises `outline-offset`, `tab-boundary` and `typography` at revision 1.
 
+On Windows, the font resolver passes the user's preferred display language to Skia when a run and its paragraph both omit the language. It reads this preference once per process. Explicit language tags and the requested family order take priority. Glyph positions keep their device phase until rasterization. A pixel-snapped overlay establishes its own logical grid for line tops. Snapping preserves viewport containment on axes that fit before rounding.
+
+With `device-pixel-grid=1`, hosts can use `Scene::with_device_grid` for a display that rounds viewport edges and painted label metrics in physical pixels. `Scene::new` keeps the logical grid. Both use the same logical text measurements and editor metrics.
+
 ## Outline geometry and keyboard traversal
 
 `set_outer_outline` stores the stroke width and ink. `set_outline_offset` stores a signed gap independently. Reset the gap to zero when removing the style. The default is flush. An offset of minus the width places the stroke inside. The inward gap is limited to half the shorter side. The outer contour expands by the sum of gap and width, with square corners preserved and curved radii normalized. Software and Skia Vulkan use the same contour, ancestor clip and transformed damage bounds. Changing the gap repaints old and new extents without changing layout or hit areas.
