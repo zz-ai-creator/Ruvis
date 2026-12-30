@@ -1,6 +1,11 @@
 use super::*;
 
 type Pt = [f32; 2];
+#[derive(PartialEq)]
+pub(super) enum ClipPath {
+    Polygon(Vec<Pt>),
+    Inset([MotionLength; 4]),
+}
 fn sub(a: Pt, b: Pt) -> Pt {
     [a[0] - b[0], a[1] - b[1]]
 }
@@ -18,7 +23,23 @@ pub(super) fn contains(poly: &[Pt], p: Pt) -> bool {
 
 /// Resolve a rectangular clip against the layout box, before integer scissoring.
 /// The caller has already validated convexity, winding and distinct points.
-pub(super) fn inset_edges(node: &Node, poly: &[Pt], scale: f32) -> Option<[f32; 4]> {
+pub(super) fn inset_edges(node: &Node, clip: &ClipPath, scale: f32) -> Option<[f32; 4]> {
+    let poly = match clip {
+        ClipPath::Inset([top, right, bottom, left]) => {
+            let [x, y, r, b] = node.panel_edges(scale);
+            let offset = |v: &MotionLength, size: f32| v.fraction.mul_add(size, v.px * scale);
+            let x0 = x + offset(left, r - x);
+            let y0 = y + offset(top, b - y);
+            let x1 = r - offset(right, r - x);
+            let y1 = b - offset(bottom, b - y);
+            return Some(if x0 < x1 && y0 < y1 {
+                [x0, y0, x1, y1]
+            } else {
+                [0.; 4]
+            });
+        }
+        ClipPath::Polygon(poly) => poly,
+    };
     if node.transformed
         || poly.len() != 4
         || !edges(poly).all(|(a, b)| a[0] == b[0] || a[1] == b[1])
@@ -69,7 +90,27 @@ impl Scene {
                 return Err(Error::Invalid);
             }
         }
-        self.replace_polygon_clip(h, points);
+        self.replace_polygon_clip(h, points.map(ClipPath::Polygon));
+        Ok(())
+    }
+
+    /// Clip this subtree to top, right, bottom and left offsets from the local
+    /// border box. Resolve percentages at layout size before applying transforms.
+    /// Negative values expand the clip. Crossing edges give an empty clip.
+    /// None clears the current clip, including a polygon.
+    pub fn set_clip_inset(
+        &mut self,
+        h: Handle,
+        sides: Option<[MotionLength; 4]>,
+    ) -> Result<(), Error> {
+        self.check(h)?;
+        if sides.is_some_and(|s| {
+            s.iter()
+                .any(|v| !v.px.is_finite() || !v.fraction.is_finite() || v.fraction.abs() > 4096.)
+        }) {
+            return Err(Error::Invalid);
+        }
+        self.replace_polygon_clip(h, sides.map(ClipPath::Inset));
         Ok(())
     }
 
@@ -79,11 +120,11 @@ impl Scene {
     pub fn set_empty_clip(&mut self, h: Handle) -> Result<(), Error> {
         self.check(h)?;
         // The public polygon API only accepts nondegenerate shapes.
-        self.replace_polygon_clip(h, Some(Vec::new()));
+        self.replace_polygon_clip(h, Some(ClipPath::Polygon(Vec::new())));
         Ok(())
     }
 
-    fn replace_polygon_clip(&mut self, h: Handle, points: Option<Vec<Pt>>) {
+    fn replace_polygon_clip(&mut self, h: Handle, points: Option<ClipPath>) {
         if self.polygons.get(&h) == points.as_ref() {
             return;
         }
@@ -102,6 +143,95 @@ impl Scene {
 mod tests {
     use super::*;
     use taffy::prelude::*;
+
+    #[test]
+    fn inset_resolves_each_axis_on_resize_before_transform_and_hit_test() {
+        assert!(CAPABILITIES.contains(&("clip-inset", 1)));
+        let mut s = Scene::new(160, 96, 1.).unwrap();
+        let style = Style {
+            position: Position::Absolute,
+            size: Size {
+                width: percent(0.5),
+                height: percent(0.5),
+            },
+            ..Default::default()
+        };
+        let h = s
+            .append(s.root(), style, Visual::Panel(Ink::Rgb(0), 0.))
+            .unwrap();
+        s.control(h, "target", Role::Button).unwrap();
+        let sides = [
+            MotionLength {
+                fraction: 1.,
+                px: -8.,
+            },
+            MotionLength::px(8.),
+            MotionLength::px(4.),
+            MotionLength {
+                fraction: 0.25,
+                px: 4.,
+            },
+        ];
+        s.set_clip_inset(h, Some(sides)).unwrap();
+        for (w, hgt, scale, tx) in [
+            (160, 96, 1., 0.),
+            (200, 120, 1.25, 0.),
+            (288, 192, 1.5, 8.),
+            (320, 192, 2., 4.),
+        ] {
+            s.resize(w, hgt, scale).unwrap();
+            s.set_transform(
+                h,
+                Affine {
+                    translate: [tx, 0.],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            let sx = (tx * scale) as i32;
+            let end = hgt as i32 / 2;
+            let left = sx + w as i32 / 8 + (4. * scale) as i32;
+            let right = sx + w as i32 / 2 - (8. * scale) as i32;
+            let top = end - (8. * scale) as i32;
+            let bottom = end - (4. * scale) as i32;
+            for y in top - 1..=bottom {
+                for x in left - 1..=right {
+                    let visible = (left..right).contains(&x) && (top..bottom).contains(&y);
+                    assert_eq!(
+                        s.hit_test(x, y) == Some(h),
+                        visible,
+                        "hit {x},{y} at {scale}"
+                    );
+                    assert_eq!(
+                        s.pixels()[y as usize * w as usize + x as usize],
+                        if visible { 0 } else { 0xffffff },
+                        "pixel {x},{y} at {scale}"
+                    );
+                }
+            }
+        }
+        s.set_clip_inset(h, Some([MotionLength::fraction(0.5); 4]))
+            .unwrap();
+        assert!(matches!(
+            s.set_clip_inset(h, Some([MotionLength::px(f32::NAN); 4])),
+            Err(Error::Invalid)
+        ));
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&px| px == 0xffffff));
+        assert_ne!(s.hit_test(40, 40), Some(h));
+        s.set_clip_inset(h, Some([MotionLength::px(-1.); 4]))
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hit_test(40, 40), Some(h));
+        assert_eq!(s.pixels()[40 * 320 + 40], 0);
+        s.set_empty_clip(h).unwrap();
+        s.render().unwrap();
+        assert_ne!(s.hit_test(40, 40), Some(h));
+        s.set_clip_inset(h, None).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hit_test(40, 40), Some(h));
+    }
 
     #[test]
     fn empty_clip_is_distinct_from_clear_and_invalid_polygons() {
@@ -128,7 +258,7 @@ mod tests {
                 s.set_clip_polygon(h, Some(invalid)),
                 Err(Error::Invalid)
             ));
-            assert!(s.polygons[&h].is_empty());
+            assert!(matches!(&s.polygons[&h], ClipPath::Polygon(p) if p.is_empty()));
         }
         s.render().unwrap();
         assert!(s.pixels().iter().all(|&v| v == 0xffffff));

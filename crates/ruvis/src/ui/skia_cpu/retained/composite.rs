@@ -552,7 +552,10 @@ fn begin(
             true,
         );
     }
-    let clipped_face = s.polygons.get(&h).is_some_and(|poly| {
+    let clipped_face = s.polygons.get(&h).is_some_and(|clip| {
+        let polygon::ClipPath::Polygon(poly) = clip else {
+            return false;
+        };
         let [_, _, w, h] = n.layout_bounds;
         n.transformed
             && n.world.kx != 0.
@@ -568,15 +571,19 @@ fn begin(
             && n.surface_base.is_none()
             && contour::clip_triangle(c, poly, (r.left, r.top).into(), [w * s.scale, h * s.scale])
     });
-    if !clipped_face
-        && let Some(poly) = s.polygons.get(&h)
-        && !polygon::inset_edges(n, poly, s.scale).is_some_and(|b| contour::clip_inset(c, b))
-    {
-        let points: Vec<sk::Point> = poly
-            .iter()
-            .map(|[x, y]| sk::Point::new(r.left + x * r.width(), r.top + y * r.height()))
-            .collect();
-        c.clip_path(&sk::Path::polygon(&points, true, None, None), None, true);
+    if !clipped_face && let Some(clip) = s.polygons.get(&h) {
+        if let Some(bounds) = polygon::inset_edges(n, clip, s.scale) {
+            if !contour::clip_inset(c, bounds) {
+                let [l, t, r, b] = bounds;
+                c.clip_rect(sk::Rect::new(l, t, r, b), None, true);
+            }
+        } else if let polygon::ClipPath::Polygon(poly) = clip {
+            let points: Vec<sk::Point> = poly
+                .iter()
+                .map(|[x, y]| sk::Point::new(r.left + x * r.width(), r.top + y * r.height()))
+                .collect();
+            c.clip_path(&sk::Path::polygon(&points, true, None, None), None, true);
+        }
     }
     let fx = s.effects.get(&h);
     let masked = n.radial_mask.is_some()

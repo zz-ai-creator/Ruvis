@@ -124,6 +124,7 @@ device-pixel-grid = 1
 page-pixel-grid = 1
 clip-polygon = 1
 empty-clip = 1
+clip-inset = 1
 overlay-manual = 1
 keyboard-escape = 1
 scroll-chain-axes = 1

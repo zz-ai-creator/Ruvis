@@ -312,10 +312,12 @@ impl Scene {
                 let [l, t, r, b] = local.edges().map(|v| v as f32);
                 let p = self.unmap_pixel(Handle(self.id, k), x, y);
                 if let Some([x0, y0, x1, y1]) = polygon::inset_edges(n, poly, self.scale) {
-                    if p.x < x0 || p.y < y0 || p.x > x1 || p.y > y1 {
+                    if x0 >= x1 || y0 >= y1 || p.x < x0 || p.y < y0 || p.x > x1 || p.y > y1 {
                         return false;
                     }
-                } else if !polygon::contains(poly, [(p.x - l) / (r - l), (p.y - t) / (b - t)]) {
+                } else if let polygon::ClipPath::Polygon(points) = poly
+                    && !polygon::contains(points, [(p.x - l) / (r - l), (p.y - t) / (b - t)])
+                {
                     return false;
                 }
             }

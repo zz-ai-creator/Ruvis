@@ -1050,7 +1050,7 @@ pub struct Scene {
     live: Option<Box<live::Live>>,
     trace: contract::Trace,
     effects: HashMap<Handle, Arc<LayerStyle>>,
-    polygons: HashMap<Handle, Vec<[f32; 2]>>,
+    polygons: HashMap<Handle, polygon::ClipPath>,
     mask_stacks: HashMap<Handle, Vec<(MaskComposite, PreciseFill)>>,
     precise: HashMap<Handle, PreciseLayers>,
     relative: HashMap<Handle, RelativeFill>,
