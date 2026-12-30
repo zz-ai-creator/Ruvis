@@ -122,7 +122,14 @@ impl Plane {
         Ok(Self::Scaled(inv))
     }
 
-    fn for_motion(self, s: &Scene, draws: &[Draw], c: &sk::Canvas, r: sk::Rect) -> ResultAt<Self> {
+    fn for_motion(
+        self,
+        s: &Scene,
+        draws: &[Draw],
+        c: &sk::Canvas,
+        r: sk::Rect,
+        resolve_mask: bool,
+    ) -> ResultAt<Self> {
         let h = draws[0].node;
         let n = &s.nodes[&h.1];
         let m = n.world;
@@ -274,6 +281,9 @@ impl Plane {
             .ok_or("motion sampling")?;
         let mut paint = sk::Paint::default();
         paint.set_image_filter(filter);
+        if resolve_mask {
+            masked_over(&mut paint)?;
+        }
         c.reset_matrix();
         c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&paint));
         Ok(Self::Filtered {
@@ -675,6 +685,20 @@ fn bare_strip(s: &Scene, h: Handle, rr: sk::RRect) -> Option<sk::Rect> {
         .and_then(|layout| single_strip(*rr.rect(), paint::widths(layout.border, s.scale)))
 }
 
+// Restoring a raster layer can use different integer source-over paths
+// for a bitmap and a filtered bitmap. Keep the same premultiplied blend
+// until the destination write, including at identity animation endpoints.
+fn masked_over(p: &mut sk::Paint) -> ResultAt {
+    std::thread_local! {
+        static OVER: Option<sk::Blender> = sk::RuntimeEffect::make_for_blender(
+            "half4 main(half4 src, half4 dst) { return src + dst * (1. - src.a); }",
+            None,
+        ).ok().and_then(|effect| effect.make_blender(sk::Data::new_empty(), None));
+    }
+    p.set_blender(OVER.with(Clone::clone).ok_or("masked source-over")?);
+    Ok(())
+}
+
 fn begin(
     _index: usize,
     parent: Option<&Scope>,
@@ -709,10 +733,22 @@ fn begin(
     } else {
         None
     };
+    let fx = s.effects.get(&h);
+    let masked = n.radial_mask.is_some()
+        || s.mask_stacks.contains_key(&h)
+        || s.relative_masks.contains_key(&h)
+        || s.precise.get(&h).is_some_and(|v| v.mask.is_some())
+        || fx.is_some_and(|v| v.mask.is_some());
+    // Composite the mask once, on the outermost layer that restores it
+    // onto the destination. A moving layer already includes its mask.
+    let resolve_mask = masked
+        && matches!(plane, Plane::Device)
+        && !parent.is_some_and(|p| p.isolated)
+        && fx.is_none_or(|f| f.blend == BlendMode::SourceOver);
     let plane = if phased.is_some() {
         plane
     } else {
-        plane.for_motion(s, draws, c, r)?
+        plane.for_motion(s, draws, c, r, resolve_mask)?
     };
     plane.spatial(c, n);
     // Explicit clip-radius applies to the whole subtree, independently of
@@ -775,12 +811,6 @@ fn begin(
             c.clip_path(&sk::Path::polygon(&points, true, None, None), None, true);
         }
     }
-    let fx = s.effects.get(&h);
-    let masked = n.radial_mask.is_some()
-        || s.mask_stacks.contains_key(&h)
-        || s.relative_masks.contains_key(&h)
-        || s.precise.get(&h).is_some_and(|v| v.mask.is_some())
-        || fx.is_some_and(|v| v.mask.is_some());
     let mut p = sk::Paint::default();
     if let Some(f) = fx {
         p.set_blend_mode(blend(f.blend));
@@ -858,6 +888,9 @@ fn begin(
     // write between coverage and the destination blend.
     let opacity_on_restore = high_precision
         || (n.opacity < 1. && !masked && phased.as_ref().is_some_and(|(_, fading)| *fading));
+    if resolve_mask && plane.inverse().is_none() {
+        masked_over(&mut p)?;
+    }
     let mut scope_bytes = parent.map_or(0, |scope| scope.scope_bytes);
     if isolate {
         if opacity_on_restore {

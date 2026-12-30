@@ -2729,6 +2729,76 @@ fn hard_conic_stops_keep_their_side_at_diagonal_sample_centres() {
 }
 
 #[test]
+fn mask_ramp_uses_premultiplied_source_over_at_rest_and_in_motion() {
+    for bg in [0x292929, 0x0f6cbd, 0xffffff, 0x000000] {
+        let mut s = Scene::new(260, 260, 1.).unwrap();
+        let root = s
+            .append(s.root(), at(0., 0., 260., 260.), panel(bg))
+            .unwrap();
+        let h = s
+            .append(root, at(2., 2., 256., 256.), panel(0xffffff))
+            .unwrap();
+        s.set_precise_layers(
+            h,
+            Some(PreciseLayers {
+                backgrounds: vec![],
+                mask: Some(PreciseFill {
+                    field: Field::Linear {
+                        start: [0., 0.],
+                        end: [1., 0.],
+                    },
+                    stops: vec![(0., [0.; 4]), (1., [1.; 4])],
+                    repeat: false,
+                }),
+            }),
+        )
+        .unwrap();
+        let now = Instant::now();
+        s.set_clock_time(Some(now));
+        s.play_motion(
+            h,
+            &[MotionTrack {
+                property: MotionProperty::Rotate,
+                frames: [0., std::f32::consts::PI]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, r)| MotionKey {
+                        offset: i as f64,
+                        value: MotionValue::Scalar(r),
+                        easing: Easing::Linear,
+                    })
+                    .collect(),
+            }],
+            MotionTiming {
+                duration: Duration::from_millis(200),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for ms in [0, 100] {
+            let frame = now + Duration::from_millis(ms);
+            s.set_clock_time(Some(frame));
+            s.tick(frame);
+            s.render().unwrap();
+            // At pixel centres the 256-wide ramp rounds to every N32 alpha exactly once.
+            let pixels = s.pixels();
+            for i in 0..256u32 {
+                let (x, y) = if ms == 0 { (i + 2, 130) } else { (130, i + 2) };
+                let rgb = pixels[(y * 260 + x) as usize];
+                for shift in [0, 8, 16] {
+                    let expected = i + (((bg >> shift) & 255) * (255 - i) + 127) / 255;
+                    let actual = (rgb >> shift) & 255;
+                    assert_eq!(
+                        actual, expected,
+                        "bg={bg:06x} ms={ms} alpha={i} shift={shift}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn animated_rotation_samples_the_mask_for_both_transform_syntaxes() {
     use MotionProperty as P;
     use MotionValue as V;
