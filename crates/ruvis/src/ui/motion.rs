@@ -358,7 +358,8 @@ fn valid(p: P, v: &V, first: &V) -> bool {
         _ => false,
     }
 }
-fn mix(a: &V, b: &V, t: f32, accent: u32) -> V {
+fn mix(a: &V, b: &V, progress: f64, accent: u32) -> V {
+    let t = progress as f32;
     if t == 0. {
         return a.clone();
     }
@@ -366,9 +367,11 @@ fn mix(a: &V, b: &V, t: f32, accent: u32) -> V {
         return b.clone();
     }
     let f = |a: f32, b: f32| a + (b - a) * t;
+    let distance =
+        |a: f32, b: f32| (f64::from(a) + (f64::from(b) - f64::from(a)) * progress) as f32;
     let len = |a: MotionLength, b: MotionLength| MotionLength {
-        px: f(a.px, b.px),
-        fraction: f(a.fraction, b.fraction),
+        px: distance(a.px, b.px),
+        fraction: distance(a.fraction, b.fraction),
     };
     let pos =
         |a: &[MotionLength; 2], b: &[MotionLength; 2]| core::array::from_fn(|i| len(a[i], b[i]));
@@ -550,6 +553,8 @@ impl Player {
                 let linear = (x - a.offset) / (b.offset - a.offset);
                 let eased = if matches!(a.easing, Easing::Linear) {
                     linear
+                } else if matches!(track.property, P::Transform | P::Translate) {
+                    a.easing.sample_curve(linear)
                 } else {
                     a.easing.sample(linear as f32) as f64
                 };
@@ -560,7 +565,7 @@ impl Player {
                     (P::Opacity, V::Scalar(l), V::Scalar(r)) => {
                         V::Scalar((f64::from(*l) + (f64::from(*r) - f64::from(*l)) * eased) as f32)
                     }
-                    _ => mix(&a.value, &b.value, eased as f32, accent),
+                    _ => mix(&a.value, &b.value, eased, accent),
                 };
                 if let V::Scalar(n) = &mut value {
                     match track.property {
@@ -1411,9 +1416,14 @@ pub(super) fn compose(
     } else {
         [size.width * s * 0.5, size.height * s * 0.5]
     };
-    let out = m
-        .pre_translate(-x - ox, -y - oy)
-        .post_translate(x + ox, y + oy);
+    // A translation is independent of the pivot. Avoid rounding the
+    // sampled distance twice on the way to and from the pivot.
+    let out = if m.is_translate() {
+        m
+    } else {
+        m.pre_translate(-x - ox, -y - oy)
+            .post_translate(x + ox, y + oy)
+    };
     if g.contains_key(&P::Transform) {
         out
     } else {

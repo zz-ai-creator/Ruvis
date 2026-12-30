@@ -84,6 +84,98 @@ fn text() -> Visual {
 }
 
 #[test]
+fn translated_surface_keeps_subpixel_fill_and_padding_clip() {
+    // A shadow expands the surface independently of the child's local bounds.
+    // The first three placements cover a clipped sliver, a clip whose inverse
+    // grows by one ulp, and an exactly contained clip.
+    for z in [1, 2] {
+        let mut s = Scene::new(320 * z, 80 * z, z as f32).unwrap();
+        let start = Instant::now();
+        s.set_clock_time(Some(start));
+        let white = Ink::Rgb(0xffffff);
+        let panel = s
+            .append(s.root(), at(0., 0., 320., 80.), Visual::Panel(white, 0.))
+            .unwrap();
+        let mut style = at(24., 24., 96., 32.);
+        style.border = taffy::Rect::length(1.);
+        let solid = s
+            .append(panel, style.clone(), Visual::Panel(Ink::Rgb(0), 4.))
+            .unwrap();
+        s.set_decoration(
+            solid,
+            Decoration {
+                border: Some(Ink::Rgba(0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        style.inset.left = length(207.);
+        let edge = s.append(panel, style, Visual::Panel(white, 4.)).unwrap();
+        s.set_decoration(
+            edge,
+            Decoration {
+                border: Some(Ink::Rgb(0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_inset_shadow(edge, Some((1., Ink::Rgb(0)))).unwrap();
+        s.append(panel, at(140., 10., 48., 24.), text()).unwrap();
+        let pos = |x| {
+            MotionValue::Transform(std::vec![MotionTransform::Translate3d([
+                MotionLength::px(x),
+                MotionLength::default()
+            ])])
+        };
+        let mut motion = track(MotionProperty::Transform, pos(-320.), pos(0.));
+        motion.frames[0].easing = Easing::CubicBezier(0., 0., 0., 1.);
+        s.play_motion(
+            panel,
+            &[motion],
+            MotionTiming {
+                duration: Duration::from_millis(250),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (ms, expanded) in [(50, true), (125, true), (200, false)] {
+            let t = ms as f64 / 250.;
+            let amount = 3. * t.powf(2. / 3.) - 2. * t;
+            let dx = ((-320. + 320. * amount) as f32) * z as f32;
+            s.set_box_shadows(
+                panel,
+                &[Shadow {
+                    blur: 64. * amount as f32,
+                    color: Ink::Rgba(0x00000012),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            s.tick(start + Duration::from_millis(ms));
+            s.render().unwrap();
+            let get = |x: u32| (s.pixels()[(40 * z * 320 * z + x) as usize] & 255) as f32;
+            if ms == 50 {
+                let cov = 120. * z as f32 + dx;
+                assert!((get(0) - 255. * (1. - cov)).abs() <= 2., "{z} {}", get(0));
+            }
+            let inside = 208. * z as f32 + dx;
+            let phase = inside.fract();
+            let uncovered = if expanded {
+                1. - (1. - phase).powi(2)
+            } else {
+                phase
+            };
+            let expected = 255. * (1. - phase) * uncovered;
+            assert!(
+                (get(inside as u32) - expected).abs() <= 3.,
+                "{z} {ms} {} {expected}",
+                get(inside as u32)
+            );
+        }
+    }
+}
+
+#[test]
 fn opacity_timeline_keeps_the_static_depth_backing_decision() {
     for z in [1, 2] {
         let mut scene = Scene::new(180 * z, 120 * z, z as f32).unwrap();

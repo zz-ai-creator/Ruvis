@@ -11,7 +11,7 @@ enum Plane {
     #[default]
     Device,
     Filtered(Matrix),
-    Repaint(Matrix),
+    Repaint(Matrix, [f32; 2]),
 }
 
 impl Plane {
@@ -81,7 +81,21 @@ impl Plane {
                     && matches!(&child.visual, Visual::Text(t, ..) if !t.trim().is_empty())
             })
         {
-            return Ok(Self::Repaint(m));
+            // Record the translation into the shadow-expanded raster surface.
+            // Its integral placement on the device is applied at composition.
+            let [x, y, ..] = n.local.unwrap_or(draws[0].bounds).edges();
+            let mut origin = [x as f32, y as f32];
+            for sh in n.shadows() {
+                let extent = sh.blur * 1.5 + sh.spread;
+                for (i, offset) in [sh.x, sh.y].iter().enumerate() {
+                    origin[i] =
+                        origin[i].min([x, y][i] as f32 - (extent - offset).ceil() * s.scale);
+                }
+            }
+            let shift = [m.tx, m.ty];
+            let offset =
+                core::array::from_fn(|i| (origin[i] + shift[i]).rem_euclid(1.) - origin[i]);
+            return Ok(Self::Repaint(m, offset));
         }
         // A text surface with a proven backing paints at the destination
         // phase. Resampling its resolved LCD texels would blend the channels
@@ -780,7 +794,7 @@ fn begin(
     #[cfg(not(windows))]
     let allow_text = !isolated;
     let mut key = Key {
-        device_text: matches!(plane, Plane::Repaint(m) if m == n.world) && !allow_text,
+        device_text: matches!(plane, Plane::Repaint(m, _) if m == n.world) && !allow_text,
         lcd: label_lcd(n) && allow_text && (n.world.is_identity() || n.world.is_translate()),
         bounds: local,
         fill_edges: n.side_frame.as_deref().copied(),
@@ -914,6 +928,18 @@ fn begin(
             c.draw_rect(r, &brush(ink, s.accent));
         }
         c.restore_to_count(mark);
+    } else if matches!(plane, Plane::Repaint(m, _) if m == n.world)
+        && shared_border
+        && key.decoration.border.is_some_and(|v| paint::alpha(v) == 0)
+        && key.gradient.is_none()
+        && !rr.is_rect()
+        && let Visual::Panel(ink, _) = n.visual
+    {
+        // The device scissor already bounds this fill. A second integer clip
+        // in local space would drop the partially visible leading/trailing pixel.
+        if !contour::fill(c, rr, color(ink, s.accent)) {
+            c.draw_rrect(rr, &brush(ink, s.accent));
+        }
     } else if n.side_frame.is_some()
         && let Visual::Panel(ink, _) = n.visual
     {
@@ -969,7 +995,7 @@ fn begin(
     }
     c.restore_to_count(visual_save);
     if !shared_border && phased.is_none() {
-        decorate(s, d, c, r, rr, widths, st)?;
+        decorate(s, d, c, plane, rr, widths, st)?;
     }
     if let Some((prefix, [w, h])) = n.prefix.as_deref() {
         let img = match prefix {
@@ -1202,12 +1228,13 @@ fn decorate(
     s: &Scene,
     d: &Draw,
     c: &sk::Canvas,
-    r: sk::Rect,
+    plane: Plane,
     rr: sk::RRect,
     w: [f32; 4],
     st: &mut Stats,
 ) -> ResultAt {
     let n = &s.nodes[&d.node.1];
+    let r = *rr.rect();
     let [l, t, right, b] = w;
     if let Some(padding) = inner_border(&rr, w)
         && (n.background_image.is_some() || !n.inset_shadows.is_empty())
@@ -1229,6 +1256,25 @@ fn decorate(
         }
         if !n.inset_shadows.is_empty() {
             let inside = c.save();
+            // Only elide the rounded inner shadow clip when its bounds
+            // still contain the raster footprint mapped back to local space.
+            if let Plane::Repaint(m, [x, y]) = plane
+                && m == n.world
+                && !padding.is_rect()
+                && n.inset_shadows
+                    .iter()
+                    .all(|sh| sh.blur == 0. && sh.x == 0. && sh.y == 0.)
+            {
+                let edge = padding.rect();
+                let footprint = edge.with_offset((x, y)).with_offset((-x, -y));
+                if footprint.left < edge.left
+                    || footprint.top < edge.top
+                    || footprint.right > edge.right
+                    || footprint.bottom > edge.bottom
+                {
+                    contour::clip(c, padding);
+                }
+            }
             shadows::inset(c, padding, &n.inset_shadows, s.scale, s.accent)
                 .ok_or("inset shadow")?;
             c.restore_to_count(inside);

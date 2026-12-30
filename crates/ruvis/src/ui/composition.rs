@@ -630,6 +630,12 @@ impl Easing {
             Self::In => t * t,
             Self::Out => t * (2. - t),
             Self::Smooth => t * t * (3. - 2. * t),
+            Self::CubicBezier(..) => self.sample_curve(f64::from(t)) as f32,
+        }
+    }
+
+    pub(super) fn sample_curve(self, t: f64) -> f64 {
+        match self {
             Self::CubicBezier(x1, y1, x2, y2) => {
                 if t == 0. || t == 1. || !self.valid() {
                     return t;
@@ -643,17 +649,18 @@ impl Easing {
                 for _ in 0..32 {
                     let u = (lo + hi) * 0.5;
                     let x = cubic(u, x1, x2);
-                    if x == f64::from(t) {
-                        return cubic(u, y1, y2) as f32;
+                    if x == t {
+                        return cubic(u, y1, y2);
                     }
-                    if x < f64::from(t) {
+                    if x < t {
                         lo = u;
                     } else {
                         hi = u;
                     }
                 }
-                cubic((lo + hi) * 0.5, y1, y2) as f32
+                cubic((lo + hi) * 0.5, y1, y2)
             }
+            _ => f64::from(self.sample(t as f32)),
         }
     }
 }
