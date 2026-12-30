@@ -896,6 +896,7 @@ fn compile(
             || n.clip_ratio.is_some()
             || n.clip_radius != 0.
             || n.radial_mask.is_some()
+            || n.side_frame.is_some()
             || n.border_colors.is_some()
             || n.indicator.is_some()
             || n.inset_outline.is_some()

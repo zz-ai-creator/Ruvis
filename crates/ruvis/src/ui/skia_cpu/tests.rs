@@ -90,6 +90,66 @@ fn rectangular_inset_coverage_is_independent_of_the_painted_edge() {
 }
 
 #[test]
+fn uniform_rounded_rim_keeps_half_pixel_origin_and_damage() {
+    use taffy::prelude::{Position, auto, length};
+    let at = |x: f32, y: f32, w: f32, h: f32| Style {
+        position: Position::Absolute,
+        inset: taffy::Rect {
+            left: length(x),
+            top: length(y),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: taffy::Size {
+            width: length(w),
+            height: length(h),
+        },
+        ..Default::default()
+    };
+    let mut s = Scene::new(160, 96, 1.25).unwrap();
+    let root = s.root();
+    let mut panel = at(22., 14., 80., 36.);
+    panel.border = taffy::Rect::length(2.);
+    for visual in [
+        Visual::Panel(Ink::Rgba(0), 4.),
+        Visual::Text(String::new(), 14., 400, Ink::Rgb(0)),
+    ] {
+        let h = s.append(root, panel.clone(), visual).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0)),
+                radii: [4.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let initial = s.pixels().to_vec();
+        let channel = |x: usize, y: usize| (initial[y * 160 + x] & 255) as u8;
+        for i in 0..5 {
+            let wanted = [255u8, 127, 0, 0, 255][i];
+            for actual in [
+                channel(26 + i, 42),
+                channel(75, 16 + i),
+                channel(75, 63 - i),
+            ] {
+                assert!(actual.abs_diff(wanted) <= 1, "sample {i}: {actual}");
+            }
+        }
+        let over = s
+            .append(root, at(19., 29., 6., 10.), Visual::Panel(Ink::Rgb(0), 0.))
+            .unwrap();
+        s.render().unwrap();
+        assert_ne!(s.pixels(), initial);
+        s.remove(over).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == initial);
+        s.remove(h).unwrap();
+    }
+}
+
+#[test]
 fn fractional_side_colors_preserve_the_css_grid_and_repaint_fringe() {
     use taffy::prelude::{Position, auto, length};
     let at = |x: f32, y: f32, width: f32, height: f32| Style {

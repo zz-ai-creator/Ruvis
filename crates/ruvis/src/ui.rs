@@ -2583,18 +2583,35 @@ impl Scene {
             }
         }
         let shifted = n.paint_shift != paint_shift;
+        // The integer scissor bounds the damage. A solid rounded rim (including
+        // a uniform stroke) and the face casting a shadow must still share
+        // their unrounded logical contour in device space.
+        let rounded = match &n.visual {
+            Visual::Panel(_, radius) if *radius > 0. => true,
+            Visual::Panel(..) | Visual::Text(..) | Visual::Empty => {
+                n.decoration.radii.iter().any(|&r| r > 0.)
+            }
+            _ => false,
+        };
+        let solid = if l.border.top > 0. {
+            n.border_colors
+                .or_else(|| n.decoration.border.map(|ink| [ink; 4]))
+                .is_some_and(|colors| colors.iter().all(|&ink| paint::alpha(ink) == 255))
+        } else {
+            matches!(n.visual, Visual::Panel(..)) && !n.shadows().is_empty()
+        };
         let frame = if !self.device_grid
             && !transformed
             && !n.native
+            && !n.has_editor()
             && paint_shift == 0.
             && n.border_pattern == OutlinePattern::Solid
-            && n.border_colors.is_some_and(|colors| {
-                colors != [colors[0]; 4] && colors.iter().all(|&ink| paint::alpha(ink) == 255)
-            })
-            && matches!(n.visual, Visual::Panel(_, r) if r > 0. || n.decoration.radii.iter().any(|&r| r > 0.))
+            && rounded
+            && solid
             && n.gradient.is_none()
             && n.surface_base.is_none()
-            && l.border.top > 0.
+            && n.background_image.is_none()
+            && n.inset_shadows.is_empty()
             && paint::widths(l.border, s) == [l.border.top * s; 4]
         {
             let [ox, oy] = snap_origin;
