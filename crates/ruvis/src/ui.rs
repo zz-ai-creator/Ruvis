@@ -2663,7 +2663,10 @@ impl Scene {
         // A face and any rim or shadow share one logical contour.
         // Even without decoration its straight edges can land inside a
         // physical pixel. Keep the integer scissor for damage only.
-        let frame = if !self.device_grid
+        // The viewport already has physical dimensions. Projecting its
+        // logical size a second time can leave the last row partly unpainted.
+        let frame = if key != self.root
+            && !self.device_grid
             && !transformed
             && !n.native
             && !n.has_editor()

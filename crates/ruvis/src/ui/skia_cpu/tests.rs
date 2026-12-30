@@ -317,6 +317,20 @@ fn sharp_inset_retains_the_fractional_edge_of_the_rounded_fill() {
 }
 
 #[test]
+fn physical_viewport_fills_the_last_row_and_column_on_a_logical_grid() {
+    let mut scene = Scene::with_page_grid(88, 88, 1.25).unwrap();
+    let root = scene.root();
+    scene
+        .apply(vec![Change::Visual(
+            root,
+            Visual::Panel(Ink::Rgb(0x202020), 0.),
+        )])
+        .unwrap();
+    scene.render().unwrap();
+    assert!(scene.pixels().iter().all(|&p| p == 0x202020));
+}
+
+#[test]
 fn page_grid_shares_rectangular_edge_coverage_between_fills_and_isolated_sides() {
     use taffy::prelude::{Position, auto, length};
     for (scale, first, edge) in [(1.25, 18, 191u8), (1.5, 22, 127)] {
@@ -394,6 +408,17 @@ fn page_grid_shares_rectangular_edge_coverage_between_fills_and_isolated_sides()
                         }
                     }
                 }
+                // A text leaf keeps the same CSS box even with no glyphs.
+                s.apply(vec![Change::Visual(
+                    node,
+                    Visual::Text(String::new(), 12., 400, Ink::Rgb(0)),
+                )])
+                .unwrap();
+                if side.is_none() {
+                    s.set_text_background(node, Some(ink)).unwrap();
+                }
+                s.render().unwrap();
+                assert!(s.pixels() == expected, "text {scale} {vertical} {side:?}");
             }
         }
     }

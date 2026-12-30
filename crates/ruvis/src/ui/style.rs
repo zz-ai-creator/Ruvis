@@ -19,13 +19,18 @@ impl Node {
             if !self.inset_shadows.is_empty() || !self.shadows().is_empty() {
                 return false;
             }
+            let fill = match self.visual {
+                Visual::Panel(ink, _) => Some(ink),
+                Visual::Text(..) => self.text_background,
+                Visual::Empty => None,
+                _ => return false,
+            };
+            let painted = fill.is_some_and(|ink| paint::alpha(ink) != 0);
             let widths = paint::widths(border, 1.);
             if widths == [0.; 4] {
-                return matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink) != 0);
+                return painted;
             }
-            return widths.iter().filter(|w| **w > 0.).count() == 1
-                && (matches!(self.visual, Visual::Empty)
-                    || matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 0));
+            return !painted && widths.iter().filter(|w| **w > 0.).count() == 1;
         }
         if paint::widths(border, 1.) != [border.top; 4] {
             return false;
