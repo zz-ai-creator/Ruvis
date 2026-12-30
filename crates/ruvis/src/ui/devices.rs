@@ -1159,8 +1159,12 @@ impl Scene {
         let p = [x.clamp(l, r - 1), y.clamp(t, b - 1)];
         if self.grid_select_owner() == Some(h) {
             self.grid_motion(p[0], p[1])
-        } else if self.selecting_text() {
-            self.selection_motion(p)
+        } else if let Some((anchor, _)) = self.devices.selection.anchor {
+            // A document drag can cross the scroller's boundary. Reproject
+            // from the real pointer after layout, just as on pointer motion.
+            // Local native ranges retain their clamped auto-scroll endpoint.
+            let document = self.nodes[&anchor.1].document_text.is_some();
+            self.selection_motion(if document { [x, y] } else { p })
         }
     }
     pub(super) fn edge_deadline(&self) -> Option<clock::Instant> {

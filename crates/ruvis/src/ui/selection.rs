@@ -1,6 +1,7 @@
 //! Selection on opt-in text leaves. Offsets address UTF-8 grapheme boundaries.
 use super::*;
 use std::{collections::HashSet, ops::Range};
+use taffy::TraversePartialTree;
 use unicode_segmentation::UnicodeSegmentation;
 /// How a selectable leaf participates in document range selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,30 +130,47 @@ impl Scene {
             caret: b,
             composing: false,
         };
-        let order: Vec<_> = self
-            .list
-            .iter()
-            .map(|d| d.node)
-            .filter(|&h| self.selectable_text(h).is_some())
-            .collect();
-        let index = |h| order.iter().position(|&k| k == h).ok_or(Error::Invalid);
+        let index = |h| {
+            self.list
+                .iter()
+                .position(|d| d.node == h)
+                .ok_or(Error::Invalid)
+        };
         let (mut i, mut j) = (index(a.0)?, index(b.0)?);
         if (i, a.1) > (j, b.1) {
             std::mem::swap(&mut i, &mut j);
             std::mem::swap(&mut a, &mut b)
         }
         self.reset_ranges();
-        for &h in &order[i..=j] {
-            let start = if h == a.0 { a.1 } else { 0 };
-            let end = if h == b.0 {
-                b.1
-            } else {
-                self.selectable_text(h).unwrap().len()
+        // A range ending at offset zero has no ink in its final leaf.
+        // Paint a trailing separator only when the range continues through
+        // more content. A visible replaced box counts, an empty wrapper does not.
+        let last = if b.1 == 0 {
+            (i..j)
+                .rfind(|&k| {
+                    let h = self.list[k].node;
+                    self.selectable_text(h).is_some_and(|s| !s.is_empty())
+                        || matches!(
+                            self.nodes[&h.1].visual,
+                            Visual::Picture(_) | Visual::Vector(_)
+                        ) && !self.hidden(h)
+                            && self.input_scope(h)
+                })
+                .unwrap_or(i)
+        } else {
+            j
+        };
+        for k in i..=j {
+            let h = self.list[k].node;
+            let Some(text) = self.selectable_text(h) else {
+                continue;
             };
+            let start = if h == a.0 { a.1 } else { 0 };
+            let end = if h == b.0 { b.1 } else { text.len() };
             if start < end {
                 let n = self.nodes.get_mut(&h.1).unwrap();
                 n.selected_text = Some(start..end);
-                n.selected_break = n.document_text.is_some() && h != b.0;
+                n.selected_break = n.document_text.is_some() && k < last;
                 self.dirty |= n.selected_break;
                 self.devices.selection.selected.push(h);
                 self.invalidate_paint(h);
@@ -211,7 +229,6 @@ impl Scene {
     /// Resolve the selection default for a primary press, including blank space
     /// beside an in-flow text child. Does not change the original event target.
     pub fn document_selection_target(&self, hit: Handle, p: [i32; 2]) -> Option<Handle> {
-        use taffy::TraversePartialTree;
         let n = self.nodes.get(&hit.1)?;
         if hit.0 != self.id
             || n.disabled
@@ -276,7 +293,17 @@ impl Scene {
             self.clear_text_selection();
             return;
         };
-        if hit != Some(h) && self.nodes[&h.1].document_text == Some(DocumentText::Anonymous) {
+        // In a row with a leading item the fallback caret belongs to the
+        // start of the anonymous run. A solitary text item uses its own hit.
+        if hit.is_some_and(|owner| {
+            owner != h
+                && self.nodes[&h.1].document_text == Some(DocumentText::Anonymous)
+                && self
+                    .layout
+                    .child_ids(owner.1)
+                    .take_while(|&id| id != h.1)
+                    .any(|id| self.nodes[&id].draw.is_some())
+        }) {
             i = line.start;
         }
         let count = self
@@ -571,6 +598,74 @@ mod tests {
     }
 
     #[test]
+    fn zero_offset_end_includes_only_visible_replaced_content() {
+        for picture in [false, true] {
+            let mut s = Scene::new(300, 160, 1.).unwrap();
+            let label = |v: &str| Visual::Text(v.into(), 14., 400, Ink::Rgb(0x242424));
+            let a = s
+                .append(s.root(), at(10., 5., 100., 20.), label("First"))
+                .unwrap();
+            let visual = if picture {
+                Visual::Picture(Image::from_rgba8(1, 1, &[25, 25, 25, 255]).unwrap())
+            } else {
+                Visual::Empty
+            };
+            s.append(s.root(), at(10., 30., 16., 16.), visual).unwrap();
+            let b = s
+                .append(s.root(), at(30., 30., 80., 20.), label("Second"))
+                .unwrap();
+            for h in [a, b] {
+                s.set_document_text(h, Some(DocumentText::Anonymous))
+                    .unwrap();
+            }
+            s.render().unwrap();
+            s.select_text((b, 0), (a, 0)).unwrap();
+            assert_eq!(s.nodes[&a.1].selected_break, picture);
+            s.select_text((a, 0), (b, 1)).unwrap();
+            assert!(s.nodes[&a.1].selected_break);
+        }
+    }
+
+    #[test]
+    fn document_drag_leaves_a_scroll_box_during_layout() {
+        for z in [1, 2] {
+            let mut s = Scene::new(300 * z, 160 * z, z as f32).unwrap();
+            let label = |v: &str| Visual::Text(v.into(), 14., 400, Ink::Rgb(0x242424));
+            let first = s
+                .append(s.root(), at(20., 12., 100., 20.), label("Start"))
+                .unwrap();
+            s.set_document_text(first, Some(DocumentText::Control))
+                .unwrap();
+            let scroller = s
+                .append(s.root(), at(16., 48., 220., 84.), Visual::Empty)
+                .unwrap();
+            s.set_scroll_axes(scroller, false, true, false).unwrap();
+            for (i, v) in ["Middle", "End"].into_iter().enumerate() {
+                let row = s
+                    .append(
+                        scroller,
+                        at(4., 4. + 36. * i as f32, 200., 32.),
+                        Visual::Empty,
+                    )
+                    .unwrap();
+                s.append(row, at(0., 4., 4., 16.), Visual::Empty).unwrap();
+                let text = s.append(row, at(4., 6., 80., 20.), label(v)).unwrap();
+                s.set_document_text(text, Some(DocumentText::Anonymous))
+                    .unwrap();
+            }
+            s.render().unwrap();
+            let a = z as i32;
+            s.dispatch(Input::Down(160 * a, 104 * a));
+            s.pointer_move(4 * a, 4 * a);
+            assert_eq!(s.selected_text("|"), "Start|Middle");
+            s.render().unwrap();
+            assert_eq!(s.selected_text("|"), "Start|Middle");
+            s.dispatch(Input::Up(4 * a, 4 * a));
+            assert_eq!(s.text_selection().unwrap().caret, (first, 0));
+        }
+    }
+
+    #[test]
     fn drag_from_flex_whitespace_across_lines() {
         for z in [1, 2] {
             for anonymous in [true, false] {
@@ -591,6 +686,9 @@ mod tests {
                             Visual::Empty,
                         )
                         .unwrap();
+                    if anonymous {
+                        s.append(row, at(0., 6., 8., 16.), Visual::Empty).unwrap();
+                    }
                     let h = s
                         .append(
                             row,
