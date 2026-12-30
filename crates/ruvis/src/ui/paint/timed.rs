@@ -22,8 +22,12 @@ impl Scene {
         if timelines.is_empty() {
             return;
         }
+        // A depth layer already has a per-chunk backing decision, including
+        // the currently visible rows. Its opacity track does not replace it.
+        let depth: HashSet<_> = self.motions.static_depth_layers().collect();
         let independent = |h: Handle| {
-            self.has_compositing_hint(h)
+            depth.contains(&h)
+                || self.has_compositing_hint(h)
                 || self.effects.contains_key(&h)
                 || self.motions.translates_depth_layer(h)
                 || self.nodes[&h.1].radial_mask.is_some()

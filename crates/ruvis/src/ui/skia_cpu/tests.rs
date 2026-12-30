@@ -2,6 +2,64 @@
 //! No software edge evaluator or synthetic glyph cache lives in these tests.
 use super::*;
 
+#[cfg(feature = "svg")]
+#[test]
+fn vector_edge_replay_matches_initial_picture_under_partial_damage() {
+    use taffy::prelude::{Position, auto, length};
+    let at = |x: f32, y: f32, w: f32, h: f32| Style {
+        position: Position::Absolute,
+        inset: taffy::Rect {
+            left: length(x),
+            top: length(y),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: taffy::Size {
+            width: length(w),
+            height: length(h),
+        },
+        ..Default::default()
+    };
+    let xml = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="#ffffff" d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16"/></svg>"##;
+    for z in [1, 2] {
+        for image in [Image::svg(xml).unwrap(), Image::svg_for_web(xml).unwrap()] {
+            let mut s = Scene::new(80 * z, 60 * z, z as f32).unwrap();
+            let root = s.root();
+            s.append(root, at(0., 0., 80., 60.), Visual::Panel(Ink::Rgb(0), 0.))
+                .unwrap();
+            s.append(root, at(33., 17., 18., 18.), Visual::Picture(image))
+                .unwrap();
+            s.render().unwrap();
+            let initial = s.pixels().to_vec();
+            let overlay = s
+                .append(
+                    root,
+                    at(32., 16., 7., 6.),
+                    Visual::Panel(Ink::Rgb(0xff0033), 0.),
+                )
+                .unwrap();
+            s.render().unwrap();
+            assert_ne!(initial, s.pixels());
+            s.remove(overlay).unwrap();
+            let stats = s.render().unwrap();
+            assert!(
+                stats
+                    .regions
+                    .iter()
+                    .all(|r| r.edges()[2] - r.edges()[0] < 80 * z as i32)
+            );
+            assert_eq!(
+                s.pixels()
+                    .iter()
+                    .zip(initial)
+                    .filter(|(a, b)| **a != *b)
+                    .count(),
+                0
+            );
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn highlighted_and_translucent_runs_replay_across_dirty_edges() {

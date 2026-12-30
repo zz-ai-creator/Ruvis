@@ -98,7 +98,7 @@ impl Regions {
     // number of scans independent of scene size, retaining full coverage.
     pub(super) fn include_shapes(
         &mut self,
-        shapes: impl Iterator<Item = (Rect, Rect, i32)> + Clone,
+        shapes: impl Iterator<Item = (Rect, Rect, Option<i32>)> + Clone,
     ) {
         let Some(surface) = self.surface else { return };
         if self.parts.is_empty() || self.parts == [surface] {
@@ -119,9 +119,13 @@ impl Regions {
                         return false;
                     };
                     let [l, t, r, b] = shared.edges();
+                    // A vector may curve anywhere in the visible viewport.
+                    // For a rounded panel we only need the corners.
                     shared != shape
-                        && (l < x0.saturating_add(radius) || r > x1.saturating_sub(radius))
-                        && (t < y0.saturating_add(radius) || b > y1.saturating_sub(radius))
+                        && radius.is_none_or(|radius| {
+                            (l < x0.saturating_add(radius) || r > x1.saturating_sub(radius))
+                                && (t < y0.saturating_add(radius) || b > y1.saturating_sub(radius))
+                        })
                 }) {
                     self.invalidate(shape);
                     expanded = true;

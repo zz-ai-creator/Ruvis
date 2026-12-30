@@ -100,6 +100,7 @@ key-value-request = 1
 key-value-requests = 1
 scroll-navigation = 1
 scroll-width = 1
+scroll-height = 1
 client-size = 1
 input-columns = 1
 editor-metrics = 1

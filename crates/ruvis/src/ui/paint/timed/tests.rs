@@ -45,8 +45,101 @@ fn opacity() -> MotionTrack {
     )
 }
 
+#[test]
+fn complementary_linear_fades_reach_the_same_alpha_boundary() {
+    let mut scene = Scene::new(80, 40, 1.).unwrap();
+    let start = Instant::now();
+    scene.set_clock_time(Some(start));
+    for (a, b, ms) in [(0., 1., 100), (1., 0., 150)] {
+        let h = scene
+            .append(scene.root(), at(0., 0., 50., 30.), Visual::Empty)
+            .unwrap();
+        let fade = track(
+            MotionProperty::Opacity,
+            MotionValue::Scalar(a),
+            MotionValue::Scalar(b),
+        );
+        let id = scene
+            .play_motion(
+                h,
+                &[fade],
+                MotionTiming {
+                    duration: Duration::from_millis(250),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.tick(start + Duration::from_millis(ms));
+        let value = scene.sample_motion(id).unwrap().tracks[0].value.clone();
+        let MotionValue::Scalar(alpha) = value else {
+            std::panic!()
+        };
+        assert_eq!((alpha * 255.).floor(), 102.);
+        scene.set_clock_time(Some(start));
+    }
+}
+
 fn text() -> Visual {
     Visual::Text("Alignment test".into(), 14., 400, Ink::Rgb(0x242424))
+}
+
+#[test]
+fn opacity_timeline_keeps_the_static_depth_backing_decision() {
+    for z in [1, 2] {
+        let mut scene = Scene::new(180 * z, 120 * z, z as f32).unwrap();
+        let start = Instant::now();
+        scene.set_clock_time(Some(start));
+        let mut style = at(0., 0., 180., 60.);
+        style.overflow.x = taffy::Overflow::Hidden;
+        style.overflow.y = taffy::Overflow::Hidden;
+        let group = scene.append(scene.root(), style, Visual::Empty).unwrap();
+        scene.set_overflow_visible(group, false, false).unwrap();
+        let op = MotionTransform::Translate3d([MotionLength::default(); 2]);
+        scene
+            .set_motion_base(
+                group,
+                MotionProperty::Transform,
+                MotionValue::Transform(std::vec![op]),
+            )
+            .unwrap();
+        for y in [0., 30., 60.] {
+            let row = scene
+                .append(
+                    group,
+                    at(0., y, 180., 30.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                )
+                .unwrap();
+            scene.set_positioned_paint(row, true).unwrap();
+            scene.append(row, at(12., 5., 130., 20.), text()).unwrap();
+        }
+        let read = |s: &mut Scene| {
+            s.render().unwrap();
+            [0, 1].map(|i| {
+                s.pixels()
+                    .chunks_exact(180 * z as usize)
+                    .skip((i * 30 + 5) * z as usize)
+                    .take(20 * z as usize)
+                    .flatten()
+                    .any(|p| p & 255 != (p >> 16) & 255)
+            })
+        };
+        assert_eq!(read(&mut scene), [true, true]);
+        let id = scene
+            .play_motion(
+                group,
+                &[opacity()],
+                MotionTiming {
+                    duration: Duration::from_millis(200),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for ms in [100, 200] {
+            scene.tick(start + Duration::from_millis(ms));
+            assert_eq!(read(&mut scene), [true, true], "z={z} ms={ms} {id:?}");
+        }
+    }
 }
 
 #[test]

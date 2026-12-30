@@ -1456,13 +1456,19 @@ impl Retained {
                 }
                 let radius = match op.key.visual {
                     Visual::Panel(_, r) => r,
+                    #[cfg(feature = "svg")]
+                    Visual::Picture(ref image)
+                        if matches!(image.0.as_ref(), Source::Vector(..)) =>
+                    {
+                        return Some((op.key.bounds, op.key.clip, None));
+                    }
                     _ => 0.,
                 };
                 let radius = op.key.decoration.radii.into_iter().fold(radius, f32::max);
                 (radius > 0.).then_some((
                     op.key.bounds,
                     op.key.clip,
-                    (radius * op.key.scale).ceil() as i32,
+                    Some((radius * op.key.scale).ceil() as i32),
                 ))
             }));
             st.regions = changed.take();

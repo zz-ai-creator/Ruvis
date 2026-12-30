@@ -1789,6 +1789,21 @@ impl Scene {
         }
         Ok(Some(client.max(extent)))
     }
+    /// Height of the last layout's vertical scrolling area in logical pixels.
+    /// Includes padding, excluding borders and the horizontal scrollbar. Does not
+    /// register scrolling or force layout. Missing layout boxes return None.
+    pub fn scroll_height(&self, h: Handle) -> Result<Option<f32>, Error> {
+        let Some([_, client]) = self.client_size(h)? else {
+            return Ok(None);
+        };
+        let overflow = self.layout.layout(h.1).unwrap().scrollable_overflow_rect;
+        let extent = if overflow.is_reversed().y {
+            client - overflow.top()
+        } else {
+            overflow.bottom()
+        };
+        Ok(Some(client.max(extent)))
+    }
     /// Read the last layout without forcing a pass. Returns None before first
     /// layout or under display:none. A zero-sized or clipped box remains observable.
     /// Walks ancestors for the unscrolled pixel phase, ignoring paint transforms.

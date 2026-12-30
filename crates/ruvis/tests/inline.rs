@@ -663,6 +663,84 @@ fn scroll_width_matches_border_box_reflow_without_registration() {
 }
 
 #[test]
+fn scroll_height_uses_vertical_overflow_without_scroll_registration() {
+    for scale in [1., 1.25, 2.] {
+        for direction in [taffy::Direction::Ltr, taffy::Direction::Rtl] {
+            for overflow in [
+                taffy::Overflow::Visible,
+                taffy::Overflow::Clip,
+                taffy::Overflow::Hidden,
+                taffy::Overflow::Scroll,
+            ] {
+                let mut s = Scene::new(640, 640, scale).unwrap();
+                let mut style = fixed(60., 120.);
+                style.direction = direction;
+                style.flex_direction = FlexDirection::Column;
+                style.padding.top = length(8.);
+                style.padding.bottom = length(12.);
+                style.border.top = length(2.);
+                style.border.bottom = length(2.);
+                style.overflow.y = overflow;
+                let h = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+                s.append(h, fixed(10., 160.), Visual::Empty).unwrap();
+                assert_eq!(s.scroll_height(h).unwrap(), None);
+                s.render().unwrap();
+                let expected = match overflow {
+                    taffy::Overflow::Visible | taffy::Overflow::Clip => 168.,
+                    _ => 180.,
+                };
+                assert_eq!(s.scroll_height(h).unwrap(), Some(expected));
+                assert_eq!(s.scroll_width(h).unwrap(), Some(60.));
+                assert!(s.scroll_range(h).is_none());
+                style.size.height = length(220.);
+                s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+                s.render().unwrap();
+                assert_eq!(s.scroll_height(h).unwrap(), Some(216.));
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_height_tracks_zero_clips_reverse_and_detached_boxes() {
+    let mut s = Scene::new(400, 360, 1.25).unwrap();
+    let mut style = fixed(120., 0.);
+    style.flex_direction = FlexDirection::Column;
+    style.overflow.y = taffy::Overflow::Hidden;
+    let h = s.append(s.root(), style.clone(), Visual::Empty).unwrap();
+    s.append(h, fixed(20., 40.), Visual::Empty).unwrap();
+    s.append(h, fixed(20., 36.), Visual::Empty).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.client_size(h).unwrap(), Some([120., 0.]));
+    assert_eq!(s.scroll_height(h).unwrap(), Some(76.));
+    style.size.height = length(40.);
+    style.flex_direction = FlexDirection::ColumnReverse;
+    s.apply(vec![Change::Layout(h, Box::new(style.clone()))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_height(h).unwrap(), Some(76.));
+    style.flex_direction = FlexDirection::Column;
+    style.size.height = length(120.5);
+    style.overflow.x = taffy::Overflow::Scroll;
+    style.scrollbar_width = 8.;
+    style.border.top = length(2.);
+    style.border.bottom = length(2.);
+    s.apply(vec![Change::Layout(h, Box::new(style.clone()))])
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_height(h).unwrap(), Some(108.5));
+    s.set_visibility(h, Some(false)).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_height(h).unwrap(), Some(108.5));
+    style.display = Display::None;
+    s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.scroll_height(h).unwrap(), None);
+    s.remove(h).unwrap();
+    assert!(s.scroll_height(h).is_err());
+}
+
+#[test]
 fn client_dimensions_keep_padding_and_exclude_both_gutters() {
     let mut s = Scene::new(400, 180, 1.25).unwrap();
     let mut style = fixed(120.5, 60.25);

@@ -553,7 +553,15 @@ impl Player {
                 } else {
                     a.easing.sample(linear as f32) as f64
                 };
-                let mut value = mix(&a.value, &b.value, eased as f32, accent);
+                // Keep timeline precision through the subtraction in a fade
+                // out. Rounding progress first can move an exact 8-bit alpha
+                // below its quantisation boundary.
+                let mut value = match (track.property, &a.value, &b.value) {
+                    (P::Opacity, V::Scalar(l), V::Scalar(r)) => {
+                        V::Scalar((f64::from(*l) + (f64::from(*r) - f64::from(*l)) * eased) as f32)
+                    }
+                    _ => mix(&a.value, &b.value, eased as f32, accent),
+                };
                 if let V::Scalar(n) = &mut value {
                     match track.property {
                         P::Opacity => *n = n.clamp(0., 1.),

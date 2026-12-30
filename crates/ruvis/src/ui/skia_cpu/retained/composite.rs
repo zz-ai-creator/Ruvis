@@ -79,7 +79,8 @@ impl Plane {
         // quad, while an inherited transform cannot create one here.
         if m.is_translate()
             && ((filtered && !s.has_compositing_hint(h) && s.motions.translates_depth_layer(h))
-                || (!filtered && s.hinted_transform_active(h)))
+                || (!filtered
+                    && (s.hinted_transform_active(h) || s.motions.independent_translation(h))))
             && draws[1..].iter().any(|d| {
                 let child = &s.nodes[&d.node.1];
                 child.opacity > 0.
