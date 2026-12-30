@@ -11,14 +11,17 @@ enum Plane {
     #[default]
     Device,
     Scaled(Matrix),
-    Filtered(Matrix),
+    Filtered {
+        inverse: Matrix,
+        world: Matrix,
+    },
     Repaint(Matrix, [f32; 2]),
 }
 
 impl Plane {
     fn inverse(self) -> Option<Matrix> {
         match self {
-            Self::Filtered(m) | Self::Scaled(m) => Some(m),
+            Self::Filtered { inverse: m, .. } | Self::Scaled(m) => Some(m),
             _ => None,
         }
     }
@@ -32,10 +35,14 @@ impl Plane {
 
     fn spatial(self, c: &sk::Canvas, n: &Node) {
         c.reset_matrix();
-        c.concat(&matrix(
-            self.inverse()
-                .map_or(n.world, |inv| inv.pre_concat(n.world)),
-        ));
+        // Preserve exact identity for a shared transform. Even a small
+        // inversion residual can move a hard stop across a sample centre.
+        if !matches!(self, Self::Filtered { world, .. } if world == n.world) {
+            c.concat(&matrix(
+                self.inverse()
+                    .map_or(n.world, |inv| inv.pre_concat(n.world)),
+            ));
+        }
         c.translate((n.shift_phase(), 0.));
     }
 
@@ -122,17 +129,34 @@ impl Plane {
         if matches!(self, Self::Device)
             && draws.len() == 1
             && n.transformed
+            && m.kx == 0.
+            && m.ky == 0.
             && (m.sx != 1. || m.sy != 1.)
             && s.motions.scales_layer(h)
         {
             return Self::scaled_face(s, &draws[0], c, r);
         }
-        // Other scales paint at the destination resolution. Never sample
-        // another moving layer twice or sample a backdrop against clear.
-        if self.inverse().is_some()
-            || !n.transformed
-            || m.is_identity()
-            || !s.motions.samples_rigid_transform(h)
+        if !s.motions.samples_rigid_transform(h) {
+            return Ok(self);
+        }
+        // An independently animated gradient in a rotating surface is
+        // sampled in that surface's coordinates. The inverse for drawing
+        // the contents remains absolute, like the display-list transforms.
+        let m = match self {
+            Self::Filtered {
+                inverse: inv,
+                world,
+            } if world != m && s.has_field_viewport(h) => {
+                let local = inv.pre_concat(m);
+                if local.kx == 0. && local.ky == 0. {
+                    return Ok(self);
+                }
+                local
+            }
+            Self::Filtered { .. } | Self::Scaled(_) => return Ok(self),
+            _ => m,
+        };
+        if m.is_identity()
             || (m.sx.hypot(m.ky) - 1.).abs() > f32::EPSILON
             || (m.sy.hypot(m.kx) - 1.).abs() > f32::EPSILON
             || (m.sx * m.kx + m.sy * m.ky).abs() > f32::EPSILON
@@ -145,7 +169,7 @@ impl Plane {
         {
             return Ok(self);
         }
-        let Some(inverse) = m.invert() else {
+        let Some(inverse) = n.world.invert() else {
             return Ok(self);
         };
         let filtered = s.effects.get(&h).is_some_and(|f| !f.filters.is_empty());
@@ -252,7 +276,10 @@ impl Plane {
         paint.set_image_filter(filter);
         c.reset_matrix();
         c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&paint));
-        Ok(Self::Filtered(inverse))
+        Ok(Self::Filtered {
+            inverse,
+            world: n.world,
+        })
     }
 }
 pub(in crate::ui::skia_cpu) fn shape(n: &Node, r: sk::Rect, scale: f32) -> sk::RRect {
@@ -348,15 +375,12 @@ fn ramp(
         Field::Conic { center, turns } => {
             let point = pt(center);
             let local = sk::Matrix::rotate_deg_pivot(turns * 360., point);
-            sk::gradient_shader::sweep(
-                point,
-                colors,
-                at,
-                mode,
-                Some((a * 360., b * 360.)),
-                flags,
-                Some(&local),
-            )
+            // Keep the angle and stop selection identical to the ordered
+            // canvas pipeline, including pixels exactly on a hard stop.
+            let ramp =
+                sk::gradient_shader::linear(((a, 0.), (b, 0.)), colors, at, mode, flags, None)
+                    .ok_or("conic ramp")?;
+            sampling::sweep(ramp, [point.0, point.1], &local)
         }
     }
     .ok_or("gradient")?;

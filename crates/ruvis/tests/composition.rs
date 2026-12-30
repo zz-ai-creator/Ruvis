@@ -2691,6 +2691,108 @@ fn disjoint_viewports_restart_opaque_backing_selection() {
     }
 }
 #[test]
+fn hard_conic_stops_keep_their_side_at_diagonal_sample_centres() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(80 * scale, 40 * scale, scale as f32).unwrap();
+        let layer = s
+            .append(s.root(), at(12., 8., 24., 24.), Visual::Empty)
+            .unwrap();
+        for (turns, left) in [(0.125, false), (0.375, true), (0.875, true)] {
+            s.set_precise_layers(
+                layer,
+                Some(PreciseLayers {
+                    backgrounds: vec![PreciseFill {
+                        field: Field::Conic {
+                            center: [0.5; 2],
+                            turns: -0.25,
+                        },
+                        stops: vec![(turns, [1., 0., 0., 1.]), (turns, [0., 0., 1., 1.])],
+                        repeat: false,
+                    }],
+                    mask: None,
+                }),
+            )
+            .unwrap();
+            s.render().unwrap();
+            let cx = 24 * scale;
+            let cy = 20 * scale;
+            for i in 0..10 * scale {
+                let x = if turns > 0.5 { cx - 1 - i } else { cx + i };
+                let y = if turns == 0.375 { cy + i } else { cy - 1 - i };
+                assert_eq!(
+                    s.pixels()[(y * 80 * scale + x) as usize],
+                    if left { 0xff0000 } else { 0x0000ff }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn animated_rotation_samples_the_mask_for_both_transform_syntaxes() {
+    use MotionProperty as P;
+    use MotionValue as V;
+
+    fn render(scale: u32, property: P) -> Vec<u32> {
+        let mut s = Scene::new(48 * scale, 48 * scale, scale as f32).unwrap();
+        let h = s
+            .append(s.root(), at(12., 12., 24., 24.), panel(0x0f6cbd))
+            .unwrap();
+        s.set_precise_layers(
+            h,
+            Some(PreciseLayers {
+                backgrounds: vec![],
+                mask: Some(PreciseFill {
+                    field: Field::Radial {
+                        center: [0.5; 2],
+                        radii: [0.5; 2],
+                    },
+                    stops: vec![(0.5, [1.; 4]), (1., [0.; 4])],
+                    repeat: false,
+                }),
+            }),
+        )
+        .unwrap();
+        let now = Instant::now();
+        s.set_clock_time(Some(now));
+        s.play_motion(
+            h,
+            &[MotionTrack {
+                property,
+                frames: [0., std::f32::consts::FRAC_PI_2]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, r)| MotionKey {
+                        offset: i as f64,
+                        value: if property == P::Rotate {
+                            V::Scalar(r)
+                        } else {
+                            V::Transform(vec![MotionTransform::Rotate(r)])
+                        },
+                        easing: Easing::Linear,
+                    })
+                    .collect(),
+            }],
+            MotionTiming {
+                duration: Duration::from_millis(200),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let half = now + Duration::from_millis(100);
+        s.set_clock_time(Some(half));
+        s.tick(half);
+        s.render().unwrap();
+        s.pixels().to_vec()
+    }
+    for scale in [1, 2] {
+        let a = render(scale, P::Rotate);
+        let b = render(scale, P::Transform);
+        assert_eq!(a.iter().zip(b).filter(|(x, y)| **x != *y).count(), 0);
+    }
+}
+
+#[test]
 fn rotating_panel_hits_and_paints_the_same_snapped_edges() {
     for scale in [1, 2] {
         let mut s = Scene::new(48 * scale, 48 * scale, scale as f32).unwrap();
