@@ -916,6 +916,9 @@ fn automatic_web_outline_tracks_the_border_and_retires_focus_ink() {
                 let (x, expected) = if scale == 1 { (2, 171) } else { (6, 165) };
                 let p = focused[(12 * scale * 96 * scale + 16 * scale + x) as usize];
                 assert!((p & 255).abs_diff(expected) <= 1, "{p:x}");
+                let white = focused[(11 * scale * 96 * scale + 15 * scale + x) as usize];
+                let expected = if scale == 1 { 90 } else { 96 };
+                assert!((white & 255).abs_diff(expected) <= 1, "{white:x}");
             }
             assert_eq!(s.hit_test((48 * scale) as i32, y as i32), None);
             s.set_focus_ring(h, false).unwrap();

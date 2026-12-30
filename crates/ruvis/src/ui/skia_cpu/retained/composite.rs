@@ -1473,6 +1473,9 @@ fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut St
         plane.device(c);
         c.clip_rect(rect(clip), None, false);
         c.concat(&matrix(n.world));
+        // Both strokes use the same corner radius. Their centres move
+        // with the stroke rectangles, including along the curved edges.
+        let corners = radii.map(|r| r.max(3.) * s.scale);
         for (extra, ink) in [(s.scale, 0xffffff), (0., 0x101010)] {
             let d = extra - inset;
             // Use a single distance field for both edges. The device
@@ -1480,17 +1483,13 @@ fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut St
             let outer = d + s.scale;
             let rim = Clip(
                 [l - outer, t - outer, r + outer, b + outer],
-                radii.map(|r| (r.max(2.) + 1.) * s.scale + extra),
+                corners.map(|r| r + s.scale),
             )
             .shape();
             if contour::stroke(c, rim, color(Ink::Rgb(ink), s.accent), 2. * s.scale) {
                 continue;
             }
-            let edge = Clip(
-                [l - d, t - d, r + d, b + d],
-                radii.map(|r| r.max(2.) * s.scale + extra),
-            )
-            .shape();
+            let edge = Clip([l - d, t - d, r + d, b + d], corners).shape();
             c.draw_rrect(
                 edge,
                 &stroke(
