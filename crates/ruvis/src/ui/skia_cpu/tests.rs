@@ -3,6 +3,137 @@
 use super::*;
 
 #[test]
+fn single_sided_borders_preserve_subpixel_coverage_at_coincident_insets() {
+    use taffy::prelude::{Position, auto, length};
+    for radius in [0., 2., 4.] {
+        for height in [2., 4.] {
+            for colors in [false, true] {
+                let mut s = Scene::with_page_grid(160, 96, 1.25).unwrap();
+                let style = Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: length(4.),
+                        top: length(24. - height),
+                        right: auto(),
+                        bottom: auto(),
+                    },
+                    size: taffy::Size {
+                        width: length(100.),
+                        height: length(height),
+                    },
+                    border: taffy::Rect {
+                        bottom: length(2.),
+                        ..taffy::Rect::length(0.)
+                    },
+                    ..Default::default()
+                };
+                let h = s
+                    .append(s.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+                    .unwrap();
+                s.set_decoration(
+                    h,
+                    Decoration {
+                        border: Some(Ink::Rgb(0)),
+                        radii: [0., 0., radius, radius],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                if colors {
+                    s.set_border_colors(
+                        h,
+                        Some([
+                            Ink::Rgb(0xff0000),
+                            Ink::Rgb(0),
+                            Ink::Rgb(0),
+                            Ink::Rgb(0xffffff),
+                        ]),
+                    )
+                    .unwrap();
+                }
+                for clipped in [false, true] {
+                    s.set_clip_inset(
+                        h,
+                        clipped.then_some([
+                            MotionLength {
+                                fraction: 1.,
+                                px: -2.,
+                            },
+                            MotionLength::px(0.),
+                            MotionLength::px(0.),
+                            MotionLength::px(0.),
+                        ]),
+                    )
+                    .unwrap();
+                    s.render().unwrap();
+                    let expected = if clipped && height > 2. && radius > 0. {
+                        191u8
+                    } else {
+                        127
+                    };
+                    let sample = |y: usize| (s.pixels()[y * 160 + 50] & 255) as u8;
+                    assert!(
+                        sample(27).abs_diff(expected) <= 1,
+                        "radius={radius} height={height} colors={colors} clipped={clipped}: {}",
+                        sample(27)
+                    );
+                    assert_eq!(
+                        [sample(26), sample(28), sample(29), sample(30)],
+                        [255, 0, 0, 255]
+                    );
+                    let first = s.pixels().to_vec();
+                    s.invalidate_paint(h);
+                    s.render().unwrap();
+                    assert!(first == s.pixels());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_matching_inset_still_clips_children_and_partially_covered_edges() {
+    use taffy::prelude::{Position, auto, length};
+    let mut s = Scene::with_page_grid(160, 96, 1.25).unwrap();
+    let style = |top| Style {
+        position: Position::Absolute,
+        inset: taffy::Rect {
+            left: length(4.),
+            top: length(top),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: taffy::Size {
+            width: length(100.),
+            height: length(8.),
+        },
+        ..Default::default()
+    };
+    let h = s
+        .append(s.root(), style(20.), Visual::Panel(Ink::Rgb(0), 0.))
+        .unwrap();
+    let mut clip = [MotionLength::px(0.); 4];
+    clip[0] = MotionLength::px(2.);
+    s.set_clip_inset(h, Some(clip)).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[26 * 160 + 50], 0xffffff);
+    assert!(((s.pixels()[27 * 160 + 50] & 255) as u8).abs_diff(127) <= 1);
+    clip[0] = MotionLength::px(0.);
+    // The parent must permit overflow for the explicit inset to be
+    // the only operation clipping the child.
+    s.set_overflow_visible(h, true, true).unwrap();
+    s.set_clip_inset(h, Some(clip)).unwrap();
+    s.append(h, style(-4.), Visual::Panel(Ink::Rgb(0x008080), 0.))
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[24 * 160 + 50], 0xffffff);
+    assert_eq!(s.pixels()[25 * 160 + 50], 0x008080);
+    s.set_clip_inset(h, None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[24 * 160 + 50], 0x008080);
+}
+
+#[test]
 fn inset_on_device_grid_clips_before_viewport_rounding() {
     use taffy::prelude::{Position, auto, length};
     for (scale, y, edge, gray) in [(1.25, 111.8, 144, 64u8), (1.5, 111.66667, 173, 127)] {

@@ -470,6 +470,17 @@ fn panel_clip(n: &Node, clip: Rect) -> Rect {
     clip
 }
 
+fn single_strip(mut strip: sk::Rect, widths: [f32; 4]) -> Option<sk::Rect> {
+    match widths {
+        [w, 0., 0., 0.] if w > 0. => strip.right = strip.left + w,
+        [0., w, 0., 0.] if w > 0. => strip.bottom = strip.top + w,
+        [0., 0., w, 0.] if w > 0. => strip.left = strip.right - w,
+        [0., 0., 0., w] if w > 0. => strip.top = strip.bottom - w,
+        _ => return None,
+    }
+    Some(strip)
+}
+
 fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, accent: u32) {
     if widths == [0.; 4] || paint::alpha(ink) == 0 {
         return;
@@ -504,25 +515,14 @@ fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, ac
         false,
     );
     c.concat(&matrix);
-    if widths.iter().filter(|w| **w > 0.).count() == 1 {
-        // A single side cannot occupy either adjoining side's corner.
-        let [l, t, r, b] = widths;
-        let mut strip = *bounds;
-        if l > 0. {
-            strip.right = strip.left + l;
-        }
-        if t > 0. {
-            strip.bottom = strip.top + t;
-        }
-        if r > 0. {
-            strip.left = strip.right - r;
-        }
-        if b > 0. {
-            strip.top = strip.bottom - b;
-        }
+    if let Some(mut strip) = single_strip(*bounds, widths) {
         // A rectangular strip already covers the exterior edge once.
         // A second AA clip there would square the fringe coverage.
-        if outer.is_rect() {
+        if strip == *bounds {
+            c.draw_rrect(outer, &p);
+            c.restore_to_count(mark);
+            return;
+        } else if outer.is_rect() {
             if !strip.intersect(bounds) {
                 c.restore_to_count(mark);
                 return;

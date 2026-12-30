@@ -13,7 +13,8 @@ impl Node {
             }
             _ => false,
         };
-        if !rounded {
+        let widths = paint::widths(border, 1.);
+        if !rounded || widths.iter().filter(|w| **w > 0.).count() == 1 {
             // A page-grid box is snapped in CSS space. Its projected
             // straight edges can still cover a fraction of a device pixel.
             if !self.inset_shadows.is_empty() || !self.shadows().is_empty() {
@@ -26,7 +27,6 @@ impl Node {
                 _ => return false,
             };
             let painted = fill.is_some_and(|ink| paint::alpha(ink) != 0);
-            let widths = paint::widths(border, 1.);
             if widths == [0.; 4] {
                 return painted;
             }

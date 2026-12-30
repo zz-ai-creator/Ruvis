@@ -500,6 +500,50 @@ fn disk_fringe(s: &Scene, draws: &[Draw], c: &sk::Canvas, mask: sk::RRect) {
     }
 }
 
+// A clip containing every source pixel of a leaf must not attenuate
+// its silhouette a second time. A rounded partial border, on the other
+// hand, has an independent curved join and still needs the clip.
+fn contains_leaf(s: &Scene, h: Handle, rr: sk::RRect, [x, y, r, b]: [f32; 4]) -> bool {
+    let n = &s.nodes[&h.1];
+    let Visual::Panel(ink, _) = n.visual else {
+        return false;
+    };
+    if n.transformed
+        || n.native
+        || n.has_editor()
+        || n.outer_outline.is_some()
+        || s.draws_focus_ring(h)
+        || !n.shadows().is_empty()
+        || s.effects.contains_key(&h)
+        || n.border_pattern != OutlinePattern::Solid
+    {
+        return false;
+    }
+    let contains = |a: &sk::Rect| x <= a.left && y <= a.top && r >= a.right && b >= a.bottom;
+    if contains(rr.rect()) {
+        return true;
+    }
+    if !rr.is_rect()
+        || paint::alpha(ink) != 0
+        || n.inset_outline.is_some()
+        || !n.inset_shadows.is_empty()
+        || n.gradient.is_some()
+        || n.background_image.is_some()
+        || n.image_background.is_some()
+        || n.surface_base.is_some()
+        || s.precise.contains_key(&h)
+        || s.relative.contains_key(&h)
+    {
+        return false;
+    }
+    s.layout
+        .layout(h.1)
+        .ok()
+        .and_then(|layout| single_strip(*rr.rect(), paint::widths(layout.border, s.scale)))
+        .as_ref()
+        .is_some_and(contains)
+}
+
 fn begin(
     _index: usize,
     parent: Option<&Scope>,
@@ -573,7 +617,9 @@ fn begin(
     });
     if !clipped_face && let Some(clip) = s.polygons.get(&h) {
         if let Some(bounds) = polygon::inset_edges(n, clip, s.scale) {
-            if !contour::clip_inset(c, bounds) {
+            if !(draws.len() == 1 && contains_leaf(s, h, rr, bounds))
+                && !contour::clip_inset(c, bounds)
+            {
                 let [l, t, r, b] = bounds;
                 c.clip_rect(sk::Rect::new(l, t, r, b), None, true);
             }
@@ -1304,8 +1350,16 @@ fn decorate(
         if w == [0.; 4] {
             return Ok(());
         }
-        if n.border_pattern == OutlinePattern::Solid && cols.iter().all(|ink| *ink == cols[0]) {
-            solid_border(c, rr, w, cols[0], s.accent);
+        // Unused sides do not contribute a color to a solid border.
+        let mut visible = [t, right, b, l]
+            .into_iter()
+            .zip(cols)
+            .filter_map(|(width, ink)| (width > 0.).then_some(ink));
+        if n.border_pattern == OutlinePattern::Solid
+            && let Some(ink) = visible.next()
+            && visible.all(|other| other == ink)
+        {
+            solid_border(c, rr, w, ink, s.accent);
             return Ok(());
         }
         if n.border_pattern == OutlinePattern::Solid
