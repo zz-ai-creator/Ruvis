@@ -87,6 +87,19 @@ pub(super) fn inset(
         let mut hole = padding;
         hole.inset((sh.spread * scale, sh.spread * scale));
         hole.offset((sh.x * scale, sh.y * scale));
+        // A sharp rounded inset shares the inner silhouette of a solid
+        // fill. Apply its complement within this shadow's own clip.
+        if sh.blur == 0.
+            && !hole.is_rect()
+            && c.local_to_device_as_3x3().is_identity()
+            && let Some(alpha) = contour::distance(hole)
+        {
+            let mark = c.save();
+            c.clip_shader(alpha, sk::ClipOp::Difference);
+            c.draw_paint(&p);
+            c.restore_to_count(mark);
+            continue;
+        }
         let mut path = sk::PathBuilder::new();
         // An inverse path has no finite mask bounds. Some Skia raster
         // backends blur the hole itself instead of its complement. Clip

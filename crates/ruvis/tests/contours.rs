@@ -18,6 +18,41 @@ fn at(x: f32, y: f32, w: f32, h: f32) -> Style {
     }
 }
 
+#[test]
+fn rounded_text_background_and_panel_share_their_silhouette() {
+    for k in [1., 1.25, 2.] {
+        let render = |as_text| {
+            let mut scene = Scene::new((32. * k) as u32, (32. * k) as u32, k).unwrap();
+            let ink = Ink::Rgb(0x0f6cbd);
+            let visual = if as_text {
+                Visual::Text(String::new(), 14., 400, ink)
+            } else {
+                Visual::Panel(ink, 10000.)
+            };
+            let item = scene
+                .append(scene.root(), at(8., 4., 4., 20.), visual)
+                .unwrap();
+            if as_text {
+                scene.set_text_background(item, Some(ink)).unwrap();
+            }
+            scene
+                .set_decoration(
+                    item,
+                    Decoration {
+                        radii: [10000.; 4],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            scene.render().unwrap();
+            scene.pixels().to_vec()
+        };
+        let panel = render(false);
+        assert!(panel.iter().any(|v| v & 0xffffff == 0x0f6cbd));
+        assert!(render(true) == panel);
+    }
+}
+
 fn frame(k: f32, colors: [u32; 4]) -> (Scene, Handle) {
     let mut scene = Scene::new((192. * k) as u32, (128. * k) as u32, k).unwrap();
     let mut style = at(20., 20., 92., 52.);

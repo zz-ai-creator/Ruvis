@@ -5382,6 +5382,18 @@ fn clipped_depth_layer_uses_visible_text_and_scroll_clip_boundaries() {
         let gray = [false; 3];
         s.set_opacity(clip, 0.5).unwrap();
         assert_eq!(read(&mut s), both);
+        // CSS emitters can provide uniform radii in both representations.
+        for (radii, expected) in [([4.; 4], both), ([4., 4., 0., 0.], gray), ([0.; 4], both)] {
+            s.set_decoration(
+                items[1],
+                Decoration {
+                    radii,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(read(&mut s), expected);
+        }
         let resize = |s: &mut Scene, h: f32, scrolling: bool| {
             let mut changed = style.clone();
             changed.size.height = length(h);

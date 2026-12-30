@@ -1061,9 +1061,16 @@ impl Scene {
                 && in_stack
                 && item.positioned_paint
                 && item.gradient.is_none()
-                && item.decoration.radii == [0.; 4]
+                && item.decoration.radii == [item.decoration.radii[0]; 4]
                 && alpha(ink) == 255
             {
+                // Equal explicit corners describe the same opaque interior
+                // as a uniform Panel radius. Use the same precedence as paint.
+                let radius = if item.decoration.radii[0] == 0. {
+                    radius
+                } else {
+                    item.decoration.radii[0]
+                };
                 let [l, t, r, b] = d.bounds.edges();
                 let shorter = r.abs_diff(l).min(b.abs_diff(t));
                 let radius = radius.max(0.).min(shorter as f32 * 0.5 / self.scale);

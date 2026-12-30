@@ -745,7 +745,9 @@ impl Key {
                 // of the lines' ink bounds, wrapping, or an empty run.
                 if let Some(bg) = n.text_background {
                     brush.set_color(color(bg, self.accent));
-                    c.draw_rrect(shape, &brush);
+                    if shape.is_rect() || !contour::fill(c, shape, brush.color()) {
+                        c.draw_rrect(shape, &brush);
+                    }
                 }
                 let [x, y, _, _] = self.bounds.edges();
                 // For uniform shrinking, shape and snap glyphs at the
