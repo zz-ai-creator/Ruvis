@@ -668,25 +668,37 @@ pub(super) fn blend(mode: BlendMode) -> sk::BlendMode {
 pub(super) fn matrix(m: Matrix) -> sk::Matrix {
     sk::Matrix::new_all(m.sx, m.kx, m.tx, m.ky, m.sy, m.ty, 0., 0., 1.)
 }
-// Keep the offset as a continuous transform. DropShadowOnly can snap its
-// translation to integer pixels before the kernel is evaluated.
+// Integer offsets need no second translation. Keep fractional sampling
+// explicit: a drop-shadow offset can snap when an image filter is merged
+// back over a rounded source in a cropped save layer.
 pub(super) fn shadow_filter(
     offset: [f32; 2],
     sigma: f32,
     tint: sk::Color,
     input: Option<sk::ImageFilter>,
 ) -> Option<sk::ImageFilter> {
-    let shadow =
-        sk::image_filters::drop_shadow_only((0., 0.), (sigma, sigma), tint, None, input, None)?;
+    let delta = (offset[0], offset[1]);
+    let integral = offset.iter().all(|v| v.fract() == 0.);
+    let shadow = sk::image_filters::drop_shadow_only(
+        if integral { delta } else { (0., 0.) },
+        (sigma, sigma),
+        tint,
+        None,
+        input,
+        None,
+    )?;
+    if integral {
+        return Some(shadow);
+    }
     let shifted = sk::image_filters::matrix_transform(
-        &sk::Matrix::translate((offset[0], offset[1])),
+        &sk::Matrix::translate(delta),
         sk::FilterMode::Linear,
         shadow,
     )?;
     // A hard shadow at a fractional origin has a sampled alpha mask.
     // Materialize its RGBA8 precision before source-over. Without this
     // boundary Ganesh may fuse the linear sample into the final blend.
-    if sigma == 0. && offset.iter().any(|x| x.fract() != 0.) {
+    if sigma == 0. {
         let identity = std::array::from_fn::<_, 256, _>(|i| i as u8);
         let rgba8 = sk::color_filters::table_argb(&identity, &identity, &identity, &identity)?;
         sk::image_filters::color_filter(rgba8, shifted, None)

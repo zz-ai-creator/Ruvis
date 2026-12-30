@@ -1102,6 +1102,61 @@ fn cost(list: &[Command]) -> usize {
         })
         .sum()
 }
+// CPU partial frames must start these filtered layers on the same
+// scanline origin as a fresh frame. A wider strip can uncover another
+// effect, so include its footprint before clearing or presenting pixels.
+fn filtered_damage(s: &Scene, frame: &Frame<'_>, viewport: Rect) -> Option<Vec<Rect>> {
+    if frame.regions == [viewport] || s.effects.is_empty() {
+        return None;
+    }
+    let leaf = |i: usize, d: &Draw| {
+        let n = &s.nodes[&d.node.1];
+        n.end <= i + 1
+            && s.effects
+                .get(&d.node)
+                .is_some_and(|fx| composite::row_filter(n, fx))
+    };
+    // Scene has already expanded a touched effect to cover its source.
+    // An edit elsewhere on the same row must not turn into a band.
+    if !frame.commands.iter().enumerate().any(|(i, d)| {
+        leaf(i, d)
+            && frame
+                .regions
+                .iter()
+                .any(|part| part.intersection(d.clip).is_some())
+    }) {
+        return None;
+    }
+    let mut damage = regions::Regions::empty(viewport);
+    for &part in frame.regions {
+        damage.invalidate(part);
+    }
+    let spans = frame
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| {
+            let n = &s.nodes[&d.node.1];
+            if !s.effects.contains_key(&d.node)
+                && !s.has_fields(d.node)
+                && n.inset_shadows.is_empty()
+            {
+                return None;
+            }
+            let area = s.paint_region(frame.commands, i);
+            if leaf(i, d) {
+                let [_, top, _, bottom] = area.edges();
+                Rect::new(0, top, s.width as i32, bottom)
+            } else {
+                Some(area)
+            }
+        })
+        .chain(s.disk_damage.iter().copied())
+        .collect();
+    damage.expand_effects(spans);
+    Some(damage.take())
+}
+
 pub(in crate::ui) fn clip_damage(c: &sk::Canvas, parts: &[Rect]) {
     let mut region = sk::Region::new();
     for r in parts {
@@ -1314,7 +1369,16 @@ impl Retained {
                 || !self.list.is_empty()
                 || s.effects.values().any(|f| f.backdrop_blur > 0.);
             let all = [viewport];
-            let parts = if full { &all[..] } else { frame.regions };
+            let bands = if full {
+                None
+            } else {
+                filtered_damage(s, &frame, viewport)
+            };
+            let parts = if full {
+                &all[..]
+            } else {
+                bands.as_deref().unwrap_or(frame.regions)
+            };
             let mut result = Err(Error::Surface);
             if !draw(pixels, stride, viewport, |c| {
                 clip_damage(c, parts);

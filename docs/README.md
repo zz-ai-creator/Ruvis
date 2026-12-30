@@ -70,6 +70,7 @@ Choose a guide by the part of the application you are building. Examples use the
 - [Gallery and measurements](showcase.md)
 - [Unsupported and unverified capabilities](limitations.md)
 - [Ruvis dependencies and Skia responsibilities (Chinese)](dependency-audit.zh-CN.md)
+- [Skia CPU filters, glyphs, corners and PDF measurements (Chinese)](skia-effects.zh-CN.md)
 - [Skia validation and fallback coverage (Chinese)](skia-validation.zh-CN.md)
 
 [Contributing](../CONTRIBUTING.md)

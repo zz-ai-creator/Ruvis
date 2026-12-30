@@ -309,6 +309,21 @@ fn radial_coordinates_preserve_stops_and_off_center_placement() {
     }
 }
 
+pub(in crate::ui) fn row_filter(n: &Node, fx: &LayerStyle) -> bool {
+    matches!(n.visual, Visual::Panel(..))
+        && !n.transformed
+        && n.shift_phase() == 0.
+        && n.outer_outline.is_none()
+        && n.shadows().is_empty()
+        && fx.blend == BlendMode::SourceOver
+        && fx.backdrop_blur == 0.
+        && match fx.filters.as_slice() {
+            [Effect::GaussianBlur(sigma)] => *sigma > 0.,
+            [Effect::Shadow(..)] => true,
+            _ => false,
+        }
+}
+
 fn mask(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane) -> ResultAt {
     let n = &s.nodes[&h.1];
     let Some(local) = n.local else { return Ok(()) };
@@ -541,6 +556,25 @@ fn begin(
             "group"
         };
         live.depth.isolation(h, kind, d.bounds);
+    }
+    // Bound the output before either saveLayer. Only an isolated leaf with
+    // a transparent exterior can be narrowed independently of its children.
+    // Keep the device scanline origin: moving it can change both Skia path
+    // coverage and the sampling phase of a fractional shadow.
+    #[cfg(not(feature = "vulkan"))]
+    let gpu = false;
+    if !gpu
+        && draws.len() == 1
+        && plane.0.is_none()
+        && !masked
+        && fx.is_some_and(|f| row_filter(n, f))
+    {
+        let area = rect(s.paint_region(draws, 0));
+        c.clip_rect(
+            sk::Rect::new(0., area.top, s.width as f32, area.bottom),
+            None,
+            false,
+        );
     }
     // Preserve the source precision of a single solid paint through opacity.
     // Groups, masks and filters must resolve their premultiplied input first.

@@ -788,3 +788,49 @@ fn sequential_shadow_filters_follow_child_alpha_and_clear_damage() {
         assert!(s.pixels().iter().all(|p| p & 0xffffff == 0xffffff));
     }
 }
+
+#[test]
+fn rounded_filter_leaf_matches_a_fresh_layer_through_partial_damage() {
+    for scale in [1., 1.25, 2.] {
+        let w = (192. * scale) as u32;
+        let h = (144. * scale) as u32;
+        let bounds = [108., 58., 70., 25.];
+        for effect in [
+            Effect::GaussianBlur(1.25),
+            Effect::Shadow([0.5, 1.25], 3., Ink::Rgba(0x28314d99)),
+            Effect::Shadow([-4., 2.], 3., Ink::Rgba(0x28314d99)),
+        ] {
+            let build = |ink| {
+                let mut scene = Scene::new(w, h, scale).unwrap();
+                scene.set_gpu_effects(true);
+                let root = scene.root();
+                add(&mut scene, panel(0xf3efdb), root, [0., 0., 192., 144.]);
+                let face = add(&mut scene, Visual::Panel(Ink::Rgb(ink), 9.5), root, bounds);
+                scene
+                    .set_layer_style(
+                        face,
+                        Some(LayerStyle {
+                            filters: vec![effect.clone()],
+                            ..Default::default()
+                        }),
+                    )
+                    .unwrap();
+                (scene, face)
+            };
+            let (mut scene, face) = build(0x245e92);
+            scene.render().unwrap();
+            let ink = 0x842c52;
+            scene
+                .apply(vec![Change::Visual(
+                    face,
+                    Visual::Panel(Ink::Rgb(ink), 9.5),
+                )])
+                .unwrap();
+            let stats = scene.render().unwrap();
+            assert_ne!(stats.damage.unwrap().edges(), [0, 0, w as i32, h as i32]);
+            let (mut fresh, _) = build(ink);
+            fresh.render().unwrap();
+            assert!(scene.pixels() == fresh.pixels(), "{effect:?} at {scale}");
+        }
+    }
+}
