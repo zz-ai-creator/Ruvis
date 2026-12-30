@@ -23,6 +23,102 @@ fn layout(s: &mut Scene, h: Handle, v: Style) {
     s.apply(vec![Change::Layout(h, Box::new(v))]).unwrap();
 }
 #[test]
+fn background_clip_changes_fill_only_and_tracks_padding() {
+    assert!(CAPABILITIES.contains(&("background-color-clip", 1)));
+    for scale in [1., 2.] {
+        let mut s = Scene::new(160, 120, scale).unwrap();
+        let mut style = at(8., 8., 40., 40.);
+        style.border = Rect {
+            left: length(2.),
+            right: length(2.),
+            top: length(2.),
+            bottom: length(2.),
+        };
+        style.padding = Rect {
+            left: length(4.),
+            right: length(4.),
+            top: length(4.),
+            bottom: length(4.),
+        };
+        let h = s
+            .append(
+                s.root(),
+                style.clone(),
+                Visual::Panel(Ink::Rgb(0x118844), 12.),
+            )
+            .unwrap();
+        s.control(h, "Panel", Role::Button).unwrap();
+        let pixel = |s: &Scene, x: usize, y: usize| s.pixels()[(y * 160 + x) * scale as usize];
+        s.render().unwrap();
+        let bounds = s.layout_bounds(h).unwrap();
+        let full = s.pixels().to_vec();
+        for (area, x) in [
+            (BackgroundClip::PaddingBox, 10),
+            (BackgroundClip::ContentBox, 14),
+            (BackgroundClip::BorderBox, 8),
+        ] {
+            s.set_background_clip(h, area).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(h).unwrap(), bounds);
+            assert_eq!(
+                s.hit_test((9. * scale) as i32, (28. * scale) as i32),
+                Some(h)
+            );
+            assert_eq!(pixel(&s, x - 1, 28), 0xffffff);
+            assert_eq!(pixel(&s, x, 28), 0x118844);
+            assert_eq!(pixel(&s, x, x), 0xffffff);
+        }
+        assert_eq!(s.pixels(), full);
+        s.set_background_clip(h, BackgroundClip::ContentBox)
+            .unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0x118844)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 9, 28), 0x118844);
+        assert_eq!(pixel(&s, 11, 28), 0xffffff);
+        style.padding.left = length(9.);
+        layout(&mut s, h, style.clone());
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 18, 28), 0xffffff);
+        assert_eq!(pixel(&s, 19, 28), 0x118844);
+        style.padding.right = length(27.);
+        layout(&mut s, h, style);
+        s.render().unwrap();
+        assert_eq!(pixel(&s, 20, 28), 0xffffff);
+        assert_eq!(pixel(&s, 46, 28), 0x118844);
+    }
+}
+
+#[test]
+fn content_clip_recomputes_on_parent_resize_and_preserves_children() {
+    let mut s = Scene::new(160, 120, 1.).unwrap();
+    let p = s
+        .append(s.root(), at(0., 0., 80., 60.), Visual::Empty)
+        .unwrap();
+    let mut style = at(0., 0., 40., 40.);
+    style.padding.left = percent(0.125);
+    let h = s.append(p, style, panel()).unwrap();
+    s.append(h, at(1., 1., 4., 4.), Visual::Panel(Ink::Rgb(0xbb0000), 0.))
+        .unwrap();
+    s.set_background_clip(h, BackgroundClip::ContentBox)
+        .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[2 * 160 + 2], 0xbb0000);
+    assert_eq!(s.pixels()[20 * 160 + 12], 0);
+    layout(&mut s, p, at(0., 0., 120., 60.));
+    s.render().unwrap();
+    assert_eq!(s.pixels()[2 * 160 + 2], 0xbb0000);
+    assert_eq!(s.pixels()[20 * 160 + 12], 0xffffff);
+    assert_eq!(s.pixels()[20 * 160 + 15], 0);
+}
+
+#[test]
 fn web_sizing_resolves_fixed_lengths_before_layout_on_the_logical_grid() {
     assert!(CAPABILITIES.contains(&("web-box-sizes", 1)));
     for scale in [1., 1.25, 2.] {

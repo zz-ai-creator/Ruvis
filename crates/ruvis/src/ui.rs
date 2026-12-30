@@ -561,6 +561,8 @@ struct Node {
     inset_shadows: Box<[Shadow]>,
     background_image: Option<Box<(Image, ImageFit, [f32; 2])>>,
     border_pattern: OutlinePattern,
+    background_clip: BackgroundClip,
+    fill_insets: Option<Box<[f32; 4]>>,
     outline_pattern: OutlinePattern,
     effect_clip: Option<Rect>,
     inset_outline: Option<(f32, Ink)>,
@@ -1001,6 +1003,8 @@ impl Node {
             inset_shadows: Box::default(),
             background_image: None,
             border_pattern: OutlinePattern::Solid,
+            background_clip: BackgroundClip::BorderBox,
+            fill_insets: None,
             outline_pattern: OutlinePattern::Solid,
             effect_clip: None,
             inset_outline: None,
@@ -2684,6 +2688,22 @@ impl Scene {
                 }
             }
             e.insets = insets;
+        }
+        // Percentage padding can change when the containing block resizes
+        // even if the border box and its style stay unchanged.
+        if n.background_clip != BackgroundClip::BorderBox || n.fill_insets.is_some() {
+            let next = match n.background_clip {
+                BackgroundClip::BorderBox => None,
+                BackgroundClip::PaddingBox => Some(paint::widths(l.border, s)),
+                BackgroundClip::ContentBox => Some(paint::widths(l.border + l.padding, s)),
+            };
+            if n.fill_insets.as_deref() != next.as_ref() {
+                n.fill_insets = next.map(Box::new);
+                n.clear_layer();
+                if let Some(d) = draw {
+                    self.damage.invalidate(d.clip);
+                }
+            }
         }
         if matches!(n.visual, Visual::Text(..)) {
             let insets = l.padding + l.border;
