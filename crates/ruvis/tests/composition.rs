@@ -6047,6 +6047,144 @@ fn subpixel_panel_tracks_contour_hit_and_damage_across_toggles() {
 
 #[cfg(windows)]
 #[test]
+fn animated_anisotropic_layers_keep_cross_axis_coverage() {
+    for vertical in [false, true] {
+        for z in [1, 2] {
+            let mut s = Scene::new(320 * z, 320 * z, z as f32).unwrap();
+            let start = Instant::now();
+            s.set_clock_time(Some(start));
+            let (width, height) = if vertical { (2., 320.) } else { (320., 2.) };
+            let h = s
+                .append(s.root(), at(0., 0., width, height), panel(0))
+                .unwrap();
+            let value = |n| {
+                MotionValue::Transform(vec![MotionTransform::Scale(if vertical {
+                    [1., n]
+                } else {
+                    [n, 1.]
+                })])
+            };
+            s.play_motion(
+                h,
+                &[MotionTrack {
+                    property: MotionProperty::Transform,
+                    frames: vec![
+                        MotionKey {
+                            offset: 0.,
+                            value: value(0.),
+                            easing: Easing::Linear,
+                        },
+                        MotionKey {
+                            offset: 1.,
+                            value: value(1.),
+                            easing: Easing::Linear,
+                        },
+                    ],
+                }],
+                MotionTiming {
+                    duration: Duration::from_secs(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut pixels = vec![0; (320 * z * 320 * z) as usize];
+            // The first frame uses a full buffer. Later ticks update only
+            // damage, including the previous quad's partially covered texel.
+            for (time, expected) in [
+                (0, 255),
+                (136888, if z == 1 { 85 } else { 60 }),
+                (197597, if z == 1 { 6 } else { 12 }),
+                (250000, 0),
+                (500000, 0),
+                (1000000, 0),
+            ] {
+                s.tick(start + Duration::from_micros(time));
+                s.render_into_xrgb(&mut pixels, time != 0).unwrap();
+                let mut fresh = vec![0; pixels.len()];
+                s.render_into_xrgb(&mut fresh, false).unwrap();
+                assert!(pixels == fresh, "damage {vertical} {z} {time}");
+                let (x, y) = if vertical {
+                    (2 * z - 1, 160 * z)
+                } else {
+                    (160 * z, 2 * z - 1)
+                };
+                let sample = (pixels[(y * 320 * z + x) as usize] & 255) as u8;
+                assert!(
+                    sample.abs_diff(expected) <= 1,
+                    "{vertical} {z} {time} {sample} vs {expected}"
+                );
+                if time == 136888 {
+                    let end = if vertical { 1 } else { 320 * z };
+                    assert_ne!(
+                        s.hit_test(
+                            (x + u32::from(vertical)) as i32,
+                            (y + u32::from(!vertical)) as i32
+                        ),
+                        Some(h)
+                    );
+                    let beyond = pixels[(y * 320 * z + x + end) as usize] as u8;
+                    assert!(
+                        beyond.abs_diff(if z == 1 { 168 } else { 183 }) <= 1,
+                        "{vertical} {z} fringe {beyond}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn animated_scale_cannot_escape_an_inset_or_ancestor() {
+    for from_parent in [true, false] {
+        let mut s = Scene::new(320, 48, 1.).unwrap();
+        let now = Instant::now();
+        s.set_clock_time(Some(now));
+        let mut row = at(0., 10., 320., 2.);
+        row.overflow.y = taffy::Overflow::Hidden;
+        let parent = if from_parent {
+            s.append(s.root(), row, Visual::Empty).unwrap()
+        } else {
+            s.root()
+        };
+        let h = s
+            .append(
+                parent,
+                at(0., if from_parent { 0. } else { 10. }, 320., 4.),
+                panel(0),
+            )
+            .unwrap();
+        if !from_parent {
+            let mut cut = [MotionLength::px(0.); 4];
+            cut[2] = MotionLength::px(2.);
+            s.set_clip_inset(h, Some(cut)).unwrap();
+        }
+        s.play_motion(
+            h,
+            &[MotionTrack {
+                property: MotionProperty::Scale,
+                frames: vec![0., 1.]
+                    .into_iter()
+                    .map(|t| MotionKey {
+                        offset: t,
+                        value: MotionValue::Pair([t as f32, 1.]),
+                        easing: Easing::Linear,
+                    })
+                    .collect(),
+            }],
+            MotionTiming {
+                duration: Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.tick(now + Duration::from_micros(136888));
+        s.render().unwrap();
+        assert!(s.pixels()[10 * 320 + 160] & 255 < 8);
+        assert!(s.pixels()[12 * 320..].iter().all(|c| c & 255 == 255));
+    }
+}
+
+#[test]
 fn clipped_depth_layer_uses_visible_text_and_scroll_clip_boundaries() {
     use MotionProperty::Transform;
     for z in [1, 2] {

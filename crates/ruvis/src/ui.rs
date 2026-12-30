@@ -780,6 +780,37 @@ impl Node {
         }
         Rect::new(x.saturating_sub(1), y.saturating_sub(1), u, v)
     }
+    // A strongly anisotropic animation uses a bounded aspect ratio for
+    // rasterization. A nonempty layer still needs at least one texel per axis.
+    fn raster_ratio(&self, width: f32, height: f32) -> Option<[f32; 2]> {
+        const MAX_RATIO: f32 = 5.;
+        let m = self.world;
+        let limit = MAX_RATIO * m.sx.min(m.sy);
+        if !self.transformed
+            || limit <= 0.
+            || limit >= m.sx.max(m.sy)
+            || m.kx != 0.
+            || m.ky != 0.
+            || !matches!(self.visual, Visual::Panel(..))
+        {
+            return None;
+        }
+        Some([
+            (limit.max(1. / width) / m.sx).min(1.),
+            (limit.max(1. / height) / m.sy).min(1.),
+        ])
+    }
+
+    fn raster_envelope(&self, clip: Rect) -> Option<Rect> {
+        let [x, y, r, b] = self.local?.edges().map(|p| p as f32);
+        let [sx, sy] = self.raster_ratio(r - x, b - y)?;
+        let m = self.world;
+        let right = x * m.sx + m.tx + ((r - x) * m.sx * sx).ceil() / sx;
+        let bottom = y * m.sy + m.ty + ((b - y) * m.sy * sy).ceil() / sy;
+        let [l, t, _, _] = clip.edges();
+        Rect::new(l, t, right.ceil() as i32, bottom.ceil() as i32)
+    }
+
     fn arc_bounds(&self) -> Option<Rect> {
         if let Some(&[l, t, r, b]) = self.side_frame.as_deref() {
             return Rect::new(
@@ -2789,7 +2820,7 @@ impl Scene {
         n.transformed = transformed;
         // Outer outlines share the ancestor-clipped overflow and damage path
         // with shadows. Neither expands the layout or pointer target.
-        let shadow_clip = draw.and_then(|_| {
+        let shadow_clip = draw.and_then(|d| {
             n.shadows()
                 .iter()
                 .filter_map(|sh| {
@@ -2819,6 +2850,17 @@ impl Scene {
                 .chain(
                     n.selection_overflow(s)
                         .and_then(|b| composition::mapped(world, b)?.intersection(parent?)),
+                )
+                .chain(
+                    if transformed
+                        && self.motions.scales_layer(d.node)
+                        && !self.polygons.contains_key(&d.node)
+                    {
+                        n.raster_envelope(d.clip)
+                            .and_then(|r| r.intersection(parent?))
+                    } else {
+                        None
+                    },
                 )
                 .chain(
                     n.disk_envelope()

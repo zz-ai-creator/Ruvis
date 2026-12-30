@@ -10,6 +10,7 @@ type ResultAt<T = ()> = Result<T, &'static str>;
 enum Plane {
     #[default]
     Device,
+    Scaled(Matrix),
     Filtered(Matrix),
     Repaint(Matrix, [f32; 2]),
 }
@@ -17,7 +18,7 @@ enum Plane {
 impl Plane {
     fn inverse(self) -> Option<Matrix> {
         match self {
-            Self::Filtered(m) => Some(m),
+            Self::Filtered(m) | Self::Scaled(m) => Some(m),
             _ => None,
         }
     }
@@ -38,11 +39,86 @@ impl Plane {
         c.translate((n.shift_phase(), 0.));
     }
 
-    fn for_motion(self, s: &Scene, draws: &[Draw], c: &sk::Canvas) -> ResultAt<Self> {
+    // The compositor limits the ratio of the two animated raster scales.
+    // Rasterize an isolated face in that grid, then stretch its premultiplied
+    // texels over the device quad. Anchor to the clipped layer,
+    // never the damage rectangle.
+    fn scaled_face(s: &Scene, d: &Draw, c: &sk::Canvas, mut r: sk::Rect) -> ResultAt<Self> {
+        let h = d.node;
+        let n = &s.nodes[&h.1];
+        let m = n.world;
+        if n.native
+            || n.has_editor()
+            || !n.shadows().is_empty()
+            || n.outer_outline.is_some()
+            || s.draws_focus_ring(h)
+            || s.effects.contains_key(&h)
+            || n.surface_base.is_some()
+            || n.background_image.is_some()
+        {
+            return Ok(Self::Device);
+        }
+        if let Some(clip) = s.polygons.get(&h) {
+            let Some([l, t, x, y]) = polygon::inset_edges(n, clip, s.scale) else {
+                return Ok(Self::Device);
+            };
+            if !r.intersect(sk::Rect::new(l, t, x, y)) {
+                return Ok(Self::Device);
+            }
+        }
+        let dst = sk::Rect::new(
+            m.sx * r.left + m.tx,
+            m.sy * r.top + m.ty,
+            m.sx * r.right + m.tx,
+            m.sy * r.bottom + m.ty,
+        );
+        let (x, y) = (dst.left.floor(), dst.top.floor());
+        let Some([sx, sy]) = n.raster_ratio(r.width(), r.height()) else {
+            return Ok(Self::Device);
+        };
+        let inv = Matrix::from_row(sx, 0., 0., sy, x - sx * dst.left, y - sy * dst.top);
+        let Some(restore) = inv.invert() else {
+            return Ok(Self::Device);
+        };
+        let tile = sk::Rect::from_xywh(x, y, (dst.width() * sx).ceil(), (dst.height() * sy).ceil());
+        let edge = sk::image_filters::crop(tile, sk::TileMode::Clamp, None)
+            .ok_or("scaled layer bounds")?;
+        let sample =
+            sk::image_filters::matrix_transform(&matrix(restore), sk::FilterMode::Linear, edge)
+                .ok_or("scaled layer sampling")?;
+        let mut paint = sk::Paint::default();
+        paint.set_image_filter(sample);
+        c.reset_matrix();
+        // An inset clips the resolved quad. Otherwise the final fractional
+        // texel can extend past the layout edge but not past an ancestor clip.
+        let (clip, quad) = if s.polygons.contains_key(&h) {
+            (d.clip, dst)
+        } else {
+            let extent =
+                sk::Rect::from_xywh(dst.left, dst.top, tile.width() / sx, tile.height() / sy);
+            (n.shadow_clip.unwrap_or(d.clip), extent)
+        };
+        c.clip_rect(rect(clip), None, false);
+        if !contour::clip_inset(c, [quad.left, quad.top, quad.right, quad.bottom]) {
+            c.clip_rect(quad, None, true);
+        }
+        c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&paint));
+        Ok(Self::Scaled(inv))
+    }
+
+    fn for_motion(self, s: &Scene, draws: &[Draw], c: &sk::Canvas, r: sk::Rect) -> ResultAt<Self> {
         let h = draws[0].node;
         let n = &s.nodes[&h.1];
         let m = n.world;
-        // Scaling is painted at the destination resolution. Never sample
+        if matches!(self, Self::Device)
+            && draws.len() == 1
+            && n.transformed
+            && (m.sx != 1. || m.sy != 1.)
+            && s.motions.scales_layer(h)
+        {
+            return Self::scaled_face(s, &draws[0], c, r);
+        }
+        // Other scales paint at the destination resolution. Never sample
         // another moving layer twice or sample a backdrop against clear.
         if self.inverse().is_some()
             || !n.transformed
@@ -508,8 +584,7 @@ fn contains_leaf(s: &Scene, h: Handle, rr: sk::RRect, [x, y, r, b]: [f32; 4]) ->
     let Visual::Panel(ink, _) = n.visual else {
         return false;
     };
-    if n.transformed
-        || n.native
+    if n.native
         || n.has_editor()
         || n.outer_outline.is_some()
         || s.draws_focus_ring(h)
@@ -581,7 +656,7 @@ fn begin(
     let plane = if phased.is_some() {
         plane
     } else {
-        plane.for_motion(s, draws, c)?
+        plane.for_motion(s, draws, c, r)?
     };
     plane.spatial(c, n);
     // Explicit clip-radius applies to the whole subtree, independently of
@@ -617,11 +692,24 @@ fn begin(
     });
     if !clipped_face && let Some(clip) = s.polygons.get(&h) {
         if let Some(bounds) = polygon::inset_edges(n, clip, s.scale) {
-            if !(draws.len() == 1 && contains_leaf(s, h, rr, bounds))
+            if !(draws.len() == 1
+                && (!n.transformed || matches!(plane, Plane::Scaled(_)))
+                && contains_leaf(s, h, rr, bounds))
                 && !contour::clip_inset(c, bounds)
             {
                 let [l, t, r, b] = bounds;
-                c.clip_rect(sk::Rect::new(l, t, r, b), None, true);
+                let area = sk::Rect::new(l, t, r, b);
+                if matches!(plane, Plane::Scaled(_)) {
+                    let m = c.local_to_device_as_3x3();
+                    let (box_, _) = m.map_rect(area);
+                    c.reset_matrix();
+                    if !contour::clip_inset(c, [box_.left, box_.top, box_.right, box_.bottom]) {
+                        c.clip_rect(box_, None, true);
+                    }
+                    c.concat(&m);
+                } else {
+                    c.clip_rect(area, None, true);
+                }
             }
         } else if let polygon::ClipPath::Polygon(poly) = clip {
             let points: Vec<sk::Point> = poly
@@ -793,7 +881,9 @@ fn begin(
     }
     let inside = c.save();
     plane.device(c);
-    c.clip_rect(rect(d.clip), None, false);
+    if !matches!(plane, Plane::Scaled(_)) {
+        c.clip_rect(rect(d.clip), None, false);
+    }
     plane.spatial(c, n);
     // Rectangular fields sample the shader at pixel centers. A second
     // antialiased boundary attenuates the edge of an analytic mask.
@@ -801,7 +891,17 @@ fn begin(
         if rr.is_rect() && matches!(n.visual, Visual::Empty) {
             paint.set_anti_alias(false);
         }
-        c.draw_rrect(rr, &paint);
+        if matches!(plane, Plane::Scaled(_))
+            && !rr.is_rect()
+            && let Some(clip) = contour::scaled(rr, c)
+        {
+            let mark = c.save();
+            c.clip_shader(clip, None);
+            c.draw_paint(&paint);
+            c.restore_to_count(mark);
+        } else {
+            c.draw_rrect(rr, &paint);
+        }
     };
     if let Some(f) = fx {
         let sigma = f.backdrop_blur * s.scale;
@@ -908,11 +1008,11 @@ fn begin(
     plane.device(c);
     let mut strips = Vec::new();
     let fill_clip = s.table_background_clip(h.1, panel_clip(n, d.clip), &mut strips);
-    if strips.is_empty() {
-        c.clip_rect(fill_clip.map(rect).unwrap_or_default(), None, false);
-    } else {
+    if !strips.is_empty() {
         strips.extend(fill_clip);
         clip_damage(c, &strips);
+    } else if !matches!(plane, Plane::Scaled(_)) || fill_clip != Some(d.clip) {
+        c.clip_rect(fill_clip.map(rect).unwrap_or_default(), None, false);
     }
     plane.spatial(c, n);
     #[cfg(windows)]
@@ -1003,6 +1103,12 @@ fn begin(
         if !contour::fill(c, rr, color(ink, s.accent)) {
             c.draw_rrect(rr, &brush(ink, s.accent));
         }
+    } else if matches!(plane, Plane::Scaled(_))
+        && let Visual::Panel(ink, _) = n.visual
+        && key.gradient.is_none()
+        && !shared_border
+    {
+        c.draw_rrect(rr, &brush(ink, s.accent));
     } else if n.side_frame.is_some()
         && let Visual::Panel(ink, _) = n.visual
     {

@@ -1354,6 +1354,12 @@ impl Motions {
             })
     }
 
+    pub(super) fn scales_layer(&self, h: Handle) -> bool {
+        self.nodes.get(&h).is_some_and(|node| {
+            node.active.contains_key(&P::Transform) || node.active.contains_key(&P::Scale)
+        })
+    }
+
     #[cfg(windows)]
     pub(super) fn static_depth_layers(&self) -> impl Iterator<Item = Handle> + '_ {
         self.nodes.iter().filter_map(|(&h, state)| {
