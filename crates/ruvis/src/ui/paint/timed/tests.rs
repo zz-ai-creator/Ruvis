@@ -289,11 +289,12 @@ fn horizontal_depth_backing_includes_clipped_siblings() {
                     )
                     .unwrap();
                 labels.push(
-                    s.append(fill, at((w - 118.) * 0.5, 38., 118., 20.), text())
+                    s.append(fill, at((w - 118.) * 0.5 + 0.75, 38., 118., 20.), text())
                         .unwrap(),
                 );
                 x += w + gap;
             }
+            let mut origin = Vec::new();
             for (depth, offset) in [
                 (false, 0.),
                 (true, 0.),
@@ -323,6 +324,20 @@ fn horizontal_depth_backing_includes_clipped_siblings() {
                     );
                 }
                 let pixels = s.pixels().to_vec();
+                if depth && offset == 0. {
+                    origin = pixels.clone();
+                } else if depth {
+                    let width = (360 * z) as usize;
+                    let dx = (72 * z) as usize;
+                    for (row, original) in
+                        pixels.chunks_exact(width).zip(origin.chunks_exact(width))
+                    {
+                        assert!(
+                            row[..width - dx] == original[dx..],
+                            "translation changed glyphs at {z}x"
+                        );
+                    }
+                }
                 assert!(pixels.iter().any(|p| p & 255 < 160));
                 assert_eq!(
                     pixels.iter().any(|p| p & 255 != (p >> 16) & 255),
@@ -352,6 +367,23 @@ fn horizontal_depth_backing_includes_clipped_siblings() {
                 s.render().unwrap();
                 assert!(partial == s.pixels());
             }
+            // The owner's border box has left the viewport, but the
+            // overflowing descendants are still on screen.
+            let shift = [MotionLength::px(-380.), MotionLength::default()];
+            s.set_motion_base(
+                track,
+                MotionProperty::Transform,
+                MotionValue::Transform(std::vec![MotionTransform::Translate3d(shift)]),
+            )
+            .unwrap();
+            s.render().unwrap();
+            assert!(s.bounds(track).unwrap().is_none());
+            assert!(s.bounds(labels[2]).unwrap().is_some());
+            assert_eq!(
+                s.nodes[&labels[2].1].gray_foreground,
+                gap > 0.,
+                "culled parent"
+            );
         }
     }
 }

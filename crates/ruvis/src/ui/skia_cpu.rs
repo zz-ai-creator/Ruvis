@@ -122,8 +122,14 @@ fn label_runs(
     // A transformed label has an outward-rounded local envelope, not
     // the snapped logical origin used by lcd_offset. Restore the actual
     // inline start before the canvas applies the device translation.
+    // A whole-pixel translation must preserve the same glyph positions
+    // as the untranslated label, including when drawn in grayscale.
+    let translated = n.transformed
+        && n.world.is_translate()
+        && n.world.tx.fract() == 0.
+        && n.world.ty.fract() == 0.;
     if !shrinking
-        && device_text
+        && (device_text || translated)
         && let Some(local) = n.local
     {
         let origin = ((n.layout_bounds[0] + 0.5).floor() * scale).round();
