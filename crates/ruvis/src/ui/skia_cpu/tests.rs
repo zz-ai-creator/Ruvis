@@ -3,6 +3,74 @@
 use super::*;
 
 #[test]
+fn sharp_rounded_shadow_matches_its_expanded_silhouette() {
+    use taffy::prelude::{Position, auto, length};
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut s = Scene::with_page_grid(320, 160, scale).unwrap();
+        let style = |x: f32, y: f32, size: f32| Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(x),
+                top: length(y),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: taffy::Size {
+                width: length(size),
+                height: length(size),
+            },
+            ..Default::default()
+        };
+        for (size, radius, spread) in [(16., 8., 2.), (32., 16., 4.), (40., 8., 4.), (56., 28., 1.)]
+        {
+            let panel = s
+                .append(
+                    s.root(),
+                    style(12., 12., size),
+                    Visual::Panel(Ink::Rgb(0), radius),
+                )
+                .unwrap();
+            s.set_box_shadows(
+                panel,
+                &[Shadow {
+                    spread,
+                    color: Ink::Rgb(0),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+            let solid = s
+                .append(
+                    s.root(),
+                    style(92. - spread, 12. - spread, size + 2. * spread),
+                    Visual::Panel(Ink::Rgb(0), radius + spread),
+                )
+                .unwrap();
+            s.render().unwrap();
+            let span = (80. * scale) as usize;
+            for (y, row) in s
+                .pixels()
+                .as_chunks::<320>()
+                .0
+                .iter()
+                .take(span)
+                .enumerate()
+            {
+                for x in 0..span {
+                    assert_eq!(
+                        row[x],
+                        row[x + span],
+                        "scale {scale} size {size} x {x} y {y}"
+                    );
+                }
+            }
+            s.remove(panel).unwrap();
+            s.remove(solid).unwrap();
+        }
+    }
+}
+
+#[test]
 fn single_sided_borders_preserve_subpixel_coverage_at_coincident_insets() {
     use taffy::prelude::{Position, auto, length};
     for radius in [0., 2., 4.] {

@@ -44,6 +44,11 @@ pub(super) fn outer(
         });
         let rr = sk::RRect::new_rect_radii(bounds, &corners);
         let ink = color(sh.color, accent);
+        // An unblurred shadow has the same edge as a filled, expanded
+        // silhouette. Use the panel coverage ramp for its curved perimeter.
+        if sh.blur == 0. && !rr.is_rect() && contour::fill(c, rr, ink) {
+            continue;
+        }
         let mut p = sk::Paint::default();
         if sh.blur > 0. {
             let sigma = sh.blur * scale * 0.5;
