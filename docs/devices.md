@@ -34,6 +34,16 @@ For independent hosts, clone `drag_offer()`, call `drag_leave` when crossing a w
 
 ## Text, scrolling and accessibility
 
+Document hosts can opt into `document-text` revision 1 instead. Call
+`set_document_text` with `Some(DocumentText::Element)` for an element's own
+text or `Some(DocumentText::Anonymous)` for a direct flex text item. A press
+in the row beside the latter starts at its line boundary. A `Control` label
+can be included in a drag from elsewhere but does not initiate a selection.
+Use `document_selection_target` to resolve the default before dispatching
+cancelable selection events. Passing `None` disables the leaf. Drag extension
+uses the nearest visible document text in gaps. Ranges follow the scene's
+display order and omit fully clipped leaves.
+
 Enable `set_selectable` on each participating plain text leaf. Double-click selects a Unicode word segment and triple-click a shaped line. `select_text` takes two pairs of handle and UTF-8 byte offset at grapheme boundaries, in either direction. `selected_text(separator)` joins visible participating leaves in display order. A recycled or removed leaf must not serve as persistent record identity. Selection uses shaped clusters and a cached transparent layer shared by software and GPU rendering. Editors use `set_editor_selection` and `selection_offsets` separately.
 
 Grid selection, text dragging and drag targets use the nearest scroll viewport. Edge zones span up to 24 logical pixels. Speed increases to 960 logical pixels per second per axis. The clock requests 16 ms steps and caps each elapsed step at 100 ms. Release, cancellation and exhaustion stop scheduling. Hosts can also call `auto_scroll` directly.

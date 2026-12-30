@@ -117,7 +117,7 @@ mod drag_effects;
 pub use drag_effects::*;
 #[cfg(feature = "text-input")]
 pub use edit::Editor;
-pub use selection::{SelectionChange, SelectionSnapshot};
+pub use selection::{DocumentText, SelectionChange, SelectionSnapshot};
 mod backend;
 mod flow;
 mod inline;
@@ -567,6 +567,8 @@ struct Node {
     outer_outline: Option<(f32, Ink)>,
     visible_axes: [bool; 2],
     selected_text: Option<std::ops::Range<usize>>,
+    document_text: Option<DocumentText>,
+    selected_break: bool,
     text_insets: [f32; 3],
     text_origin: [f32; 2],
     device_metrics: bool,
@@ -958,6 +960,8 @@ impl Node {
             outer_outline: None,
             visible_axes: [false; 2],
             selected_text: None,
+            document_text: None,
+            selected_break: false,
             text_insets: [0.; 3],
             text_origin: [0.; 2],
             device_metrics: false,
@@ -2811,6 +2815,10 @@ impl Scene {
                 .chain(
                     n.arc_bounds()
                         .and_then(|bounds| bounds.intersection(parent?)),
+                )
+                .chain(
+                    n.selection_overflow(s)
+                        .and_then(|b| composition::mapped(world, b)?.intersection(parent?)),
                 )
                 .chain(
                     n.disk_envelope()

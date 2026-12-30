@@ -178,6 +178,66 @@ fn label_runs(
     runs
 }
 
+// Select shaped clusters in visual order. The block separator is painted
+// with the label's own space advance, independent of the element width.
+fn document_highlight(
+    n: &Node,
+    fonts: &mut paint::Fonts,
+    buf: &text::Buffer,
+    scale: f32,
+    xy: [i32; 2],
+) -> Option<sk::Path> {
+    let range = n.selected_text.as_ref()?;
+    n.document_text?;
+    let Visual::Text(_, size, weight, _) = n.visual else {
+        return None;
+    };
+    let space = if n.selected_break {
+        let blank = fonts.styled_runs(
+            &n.typography,
+            " ",
+            size * scale,
+            weight,
+            &TextStyle::default(),
+            None,
+            &[],
+            scale,
+        );
+        blank
+            .lines
+            .first()
+            .map_or(0., |line| line.clusters.iter().map(|c| c.w).sum())
+    } else {
+        0.
+    };
+    let mut path = sk::PathBuilder::new();
+    let grid = if n.device_metrics { 1. } else { scale };
+    let edge = |v: f32| (((v / grid) + 0.5).floor() * grid).round();
+    for (i, line) in buf.lines.iter().enumerate() {
+        let start = n.source_line_start(line.line_i);
+        let (dx, dy) = n.text_origin(line.line_i, scale, line.line_top);
+        let x = xy[0] as f32 + dx + n.lcd_offset(scale)[0];
+        let y = xy[1] as f32 + dy;
+        let last = line.clusters.iter().map(|c| c.end).max();
+        for cl in &line.clusters {
+            if cl.start + start >= range.end || cl.end + start <= range.start {
+                continue;
+            }
+            let mut l = x + cl.x;
+            let mut r = l + cl.w;
+            if Some(cl.end) == last && i + 1 == buf.lines.len() {
+                if cl.rtl { l -= space } else { r += space }
+            }
+            path.add_rect(
+                sk::Rect::new(edge(l), edge(y), edge(r), edge(y + line.line_height)),
+                None,
+                None,
+            );
+        }
+    }
+    Some(path.detach())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_label(
     canvas: &sk::Canvas,
@@ -197,7 +257,10 @@ fn draw_label(
     }
 
     let mut deco = sk::Paint::default();
-    if let Some(range) = &n.selected_text {
+    let selection = document_highlight(n, fonts, &buf, scale, xy);
+    if let Some(path) = &selection {
+        canvas.draw_path(path, deco.set_color(sk::Color::from_argb(204, 0, 65, 198)));
+    } else if let Some(range) = &n.selected_text {
         deco.set_color(color(Ink::Accent, accent)).set_alpha(88);
         for line in &buf.lines {
             let start = n.source_line_start(line.line_i);
@@ -255,6 +318,20 @@ fn draw_label(
             || n.typography
                 .as_ref()
                 .is_some_and(|t| t.spans.iter().any(|span| span.background.is_some())));
+    let draw = |blob: &strikes::Strike, tint| {
+        if let Some(path) = &selection {
+            let save = canvas.save();
+            canvas.clip_path(path, sk::ClipOp::Difference, false);
+            blob.draw(canvas, origin, color(tint, accent), lcd_backdrop);
+            canvas.restore_to_count(save);
+            let save = canvas.save();
+            canvas.clip_path(path, None, false);
+            blob.draw(canvas, origin, sk::Color::WHITE, lcd_backdrop);
+            canvas.restore_to_count(save);
+        } else {
+            blob.draw(canvas, origin, color(tint, accent), lcd_backdrop);
+        }
+    };
     for (id, size, tint, ids, positions) in runs {
         let Some(blob) = fonts.sk_runs.blob(
             &system.faces[id],
@@ -268,7 +345,7 @@ fn draw_label(
         if decorated {
             pending.push((blob, tint));
         } else {
-            blob.draw(canvas, origin, color(tint, accent), lcd_backdrop);
+            draw(&blob, tint);
         }
     }
     if decorated {
@@ -315,7 +392,7 @@ fn draw_label(
         }
         canvas.restore_to_count(save);
         for (blob, tint) in pending {
-            blob.draw(canvas, origin, color(tint, accent), lcd_backdrop);
+            draw(&blob, tint);
         }
     }
     canvas.restore_to_count(mark);

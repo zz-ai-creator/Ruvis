@@ -34,6 +34,14 @@ Windows 通过 `clipboard-win` 处理原生文本、UTF-16 文件列表和私有
 
 ## 文字、自动滚动与无障碍
 
+文档宿主可启用 `document-text` 修订 1。调用 `set_document_text`，
+元素文字传 `Some(DocumentText::Element)`，弹性容器直接包含的文字传
+`Some(DocumentText::Anonymous)`，后者从行内空白起拖时使用行首。
+`Control` 标签可以被跨越的选区包含，自身不能发起拖选。
+派发可取消的选择事件前可用 `document_selection_target` 查询默认目标。
+传 `None` 关闭该叶节点的选择。拖动经过空白时，选区延伸至最近的可见文档文字。
+范围沿用场景显示顺序，完全裁掉的叶节点不参与。
+
 普通文字叶节点通过 `set_selectable` 启用选择。双击选中 Unicode 分词片段，三击选择排版行。`select_text` 接收两组句柄及 UTF-8 字节偏移，端点必须位于字素边界，允许反向拖选。`selected_text(separator)` 按显示顺序连接参与的文字。回收或删除的节点不能充当持久记录标识。选区使用排版簇和软件、GPU 共用的透明缓存图层。编辑器独立使用 `set_editor_selection` 和 `selection_offsets`。
 
 表格拖选、文字拖选和拖放接收区使用最近的滚动视口。边缘区域最多 24 个逻辑像素，各轴速度上限为每秒 960 个逻辑像素。时钟以 16 ms 为步长请求唤醒，单步时间上限为 100 ms。释放、取消或到达滚动尽头时停止。宿主也可以主动调用 `auto_scroll`。

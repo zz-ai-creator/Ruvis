@@ -457,6 +457,11 @@ fn uniform_shrink(m: Matrix) -> bool {
 // The leading fringe is already part of the damage envelope. Clip only
 // to ancestors here, leaving the layout and input rectangles unchanged.
 fn panel_clip(n: &Node, clip: Rect) -> Rect {
+    if n.selected_break
+        && let Some(scissor) = n.shadow_clip
+    {
+        return clip.bounding_box(scissor);
+    }
     if let (Some(arc), Some(scissor)) = (n.arc_bounds(), n.shadow_clip)
         && let Some(fringe) = arc.intersection(scissor)
     {
@@ -726,7 +731,11 @@ impl Key {
             && uniform_shrink(m)
             && !n.has_editor();
         let translated_label = self.device_text && self.lcd && m.is_translate();
-        if (!shrinking_label && !translated_label) || n.text_background.is_some() {
+        if n.selected_break
+            && let Some(bounds) = n.selection_overflow(self.scale)
+        {
+            c.clip_rect(rect(bounds), None, false);
+        } else if (!shrinking_label && !translated_label) || n.text_background.is_some() {
             c.clip_rect(rect(self.clip), None, false);
         }
         if self.blur > 0. {

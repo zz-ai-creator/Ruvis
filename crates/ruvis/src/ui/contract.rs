@@ -125,6 +125,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("drag-effects", 1),
     ("drag-empty", 1),
     ("selection-events", 1),
+    ("document-text", 1),
     #[cfg(feature = "text-input")]
     ("edit-preview", 1),
     ("motion-events", 1),

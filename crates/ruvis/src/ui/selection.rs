@@ -2,6 +2,17 @@
 use super::*;
 use std::{collections::HashSet, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
+/// How a selectable leaf participates in document range selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentText {
+    /// Text in an element with a layout box.
+    Element,
+    /// A direct text child of a flex container has no element of its own.
+    Anonymous,
+    /// A control label participates in an extended range but cannot initiate it.
+    Control,
+}
+
 #[derive(Default)]
 pub(super) struct Selection {
     pub(super) enabled: HashSet<Handle>,
@@ -18,16 +29,37 @@ pub(super) fn boundary(s: &str, i: usize) -> bool {
             .unwrap_or(false)
 }
 impl Scene {
+    /// Enable document hit testing and selection colors for this text. Passing
+    /// `None` disables selection. Native opt-in leaves keep their original behavior.
+    pub fn set_document_text(
+        &mut self,
+        h: Handle,
+        mode: Option<DocumentText>,
+    ) -> Result<(), Error> {
+        self.configure_selection(h, mode.is_some(), mode)
+    }
     /// Whether a pointer is extending a plain-text selection.
     pub fn selecting_text(&self) -> bool {
         self.devices.selection.anchor.is_some()
     }
     /// Enable selection on a text leaf. Editing controls keep their independent selection.
     pub fn set_selectable(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.configure_selection(h, enabled, None)
+    }
+    fn configure_selection(
+        &mut self,
+        h: Handle,
+        enabled: bool,
+        mode: Option<DocumentText>,
+    ) -> Result<(), Error> {
         self.check(h)?;
         if enabled {
             if !matches!(self.nodes[&h.1].visual, Visual::Text(..)) || self.has_editor(h) {
                 return Err(Error::Invalid);
+            }
+            if self.nodes[&h.1].document_text != mode {
+                self.clear_text_owner(h);
+                self.nodes.get_mut(&h.1).unwrap().document_text = mode;
             }
             self.devices.selection.enabled.insert(h);
         } else {
@@ -36,6 +68,9 @@ impl Scene {
         Ok(())
     }
     pub(super) fn clear_text_owner(&mut self, h: Handle) {
+        if let Some(n) = self.nodes.get_mut(&h.1) {
+            n.document_text = None;
+        }
         self.devices.selection.enabled.remove(&h);
         if self.devices.selection.endpoint(h)
             || self.devices.selection.selected.contains(&h)
@@ -58,7 +93,9 @@ impl Scene {
             self.dirty = true
         }
         for h in std::mem::take(&mut self.devices.selection.selected) {
-            self.nodes.get_mut(&h.1).unwrap().selected_text = None;
+            let n = self.nodes.get_mut(&h.1).unwrap();
+            n.selected_text = None;
+            n.selected_break = false;
             self.invalidate_paint(h);
         }
     }
@@ -113,7 +150,10 @@ impl Scene {
                 self.selectable_text(h).unwrap().len()
             };
             if start < end {
-                self.nodes.get_mut(&h.1).unwrap().selected_text = Some(start..end);
+                let n = self.nodes.get_mut(&h.1).unwrap();
+                n.selected_text = Some(start..end);
+                n.selected_break = n.document_text.is_some() && h != b.0;
+                self.dirty |= n.selected_break;
                 self.devices.selection.selected.push(h);
                 self.invalidate_paint(h);
             }
@@ -135,7 +175,13 @@ impl Scene {
             .join(separator)
     }
     fn text_point(&mut self, h: Handle, p: [i32; 2]) -> Option<(usize, Range<usize>)> {
-        let [x, y] = self.local_point(h, p[0], p[1])?;
+        let [x, y] = self.local_point(h, p[0], p[1]).or_else(|| {
+            let n = &self.nodes[&h.1];
+            n.document_text?;
+            let [l, t, _, _] = n.local?.edges();
+            let q = self.unmap_pixel(h, p[0], p[1]);
+            Some([q.x - l as f32, q.y - t as f32])
+        })?;
         self.selectable_text(h)?;
         let n = &self.nodes[&h.1];
         let [left, top, _] = n.text_insets.map(|v| (v * self.scale).round());
@@ -162,21 +208,77 @@ impl Scene {
         let base = n.source_line_start(line.line_i);
         Some((base + i, base + start..base + end))
     }
+    /// Resolve the selection default for a primary press, including blank space
+    /// beside an in-flow text child. Does not change the original event target.
+    pub fn document_selection_target(&self, hit: Handle, p: [i32; 2]) -> Option<Handle> {
+        use taffy::TraversePartialTree;
+        let n = self.nodes.get(&hit.1)?;
+        if hit.0 != self.id
+            || n.disabled
+            || n.has_editor()
+            || n.document_text == Some(DocumentText::Control)
+        {
+            return None;
+        }
+        if self.selectable_text(hit).is_some() {
+            return Some(hit);
+        }
+        self.layout
+            .child_ids(hit.1)
+            .filter_map(|id| {
+                let h = Handle(self.id, id);
+                let n = &self.nodes[&id];
+                if n.document_text? == DocumentText::Control || self.selectable_text(h)?.is_empty()
+                {
+                    return None;
+                }
+                let [l, t, r, b] = n.draw?.clip.edges();
+                (p[1] >= t && p[1] < b).then_some((p[0].abs_diff(p[0].clamp(l, r - 1)), h))
+            })
+            .min_by_key(|a| a.0)
+            .map(|a| a.1)
+    }
+
+    // A drag can run through the whitespace outside text leaves. Project the
+    // pointer to the closest painted document text without changing hit testing.
+    fn drag_text(&self, p: [i32; 2]) -> Option<Handle> {
+        self.list
+            .iter()
+            .filter_map(|d| {
+                let h = d.node;
+                self.nodes[&h.1].document_text?;
+                if self.selectable_text(h)?.is_empty() {
+                    return None;
+                }
+                let [l, t, r, b] = d.clip.edges();
+                let x = p[0].abs_diff(p[0].clamp(l, r - 1)) as u64;
+                let y = p[1].abs_diff(p[1].clamp(t, b - 1)) as u64;
+                Some(((x * x).saturating_add(y * y), h))
+            })
+            .min_by_key(|a| a.0)
+            .map(|a| a.1)
+    }
     pub(super) fn selection_press(
         &mut self,
         hit: Option<Handle>,
         p: [i32; 2],
         now: clock::Instant,
     ) {
-        let Some(h) = hit.filter(|&h| self.devices.selection.enabled.contains(&h)) else {
+        let Some(h) = hit.and_then(|h| self.document_selection_target(h, p)) else {
             self.devices.selection.last = None;
+            if hit.is_some_and(|h| self.nodes[&h.1].document_text == Some(DocumentText::Control)) {
+                return;
+            }
             self.clear_text_selection();
             return;
         };
-        let Some((i, line)) = self.text_point(h, p) else {
+        let Some((mut i, line)) = self.text_point(h, p) else {
             self.clear_text_selection();
             return;
         };
+        if hit != Some(h) && self.nodes[&h.1].document_text == Some(DocumentText::Anonymous) {
+            i = line.start;
+        }
         let count = self
             .devices
             .selection
@@ -202,12 +304,35 @@ impl Scene {
         let _ = self.select_text((h, r.start), (h, r.end));
     }
     pub(super) fn selection_motion(&mut self, p: [i32; 2]) {
-        if let Some(anchor) = self.devices.selection.anchor
-            && let Some(h) = self.device_hit(p)
+        if let Some(anchor @ (leaf, _)) = self.devices.selection.anchor
+            && let Some(h) = self
+                .device_hit(p)
+                .filter(|&h| self.selectable_text(h).is_some())
+                .or_else(|| {
+                    self.nodes[&leaf.1]
+                        .document_text
+                        .and_then(|_| self.drag_text(p))
+                })
             && let Some((i, _)) = self.text_point(h, p)
         {
             let _ = self.select_text(anchor, (h, i));
         }
+    }
+}
+
+impl Node {
+    // The selected line separator can extend by a space advance beyond
+    // the leaf. Keep one em in the damage envelope, never in hit testing.
+    pub(super) fn selection_overflow(&self, scale: f32) -> Option<Rect> {
+        if !self.selected_break {
+            return None;
+        }
+        let Visual::Text(_, size, ..) = self.visual else {
+            return None;
+        };
+        let [l, t, r, b] = self.local?.edges();
+        let pad = (size * scale).ceil() as i32;
+        Rect::new(l.saturating_sub(pad), t, r.saturating_add(pad), b)
     }
 }
 
@@ -315,6 +440,198 @@ impl Scene {
         if let Some(mut o) = self.devices.selection.observer.take() {
             (o.callback)(self, SelectionChange::Text(next));
             self.devices.selection.observer = Some(o);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taffy::prelude::{Position, Size, auto, length};
+
+    fn at(x: f32, y: f32, w: f32, h: f32) -> Style {
+        Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(x),
+                top: length(y),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: Size {
+                width: length(w),
+                height: length(h),
+            },
+            ..Default::default()
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn document_break_uses_space_advance_and_ancestor_clip() {
+        // Chrome 159, Segoe UI at 14px. "Planning" spans 53.765625 CSS px,
+        // and the selected block separator adds one space before snapping.
+        for z in [1, 2] {
+            for clipped in [false, true] {
+                let mut s = Scene::new(180 * z, 90 * z, z as f32).unwrap();
+                let body = s
+                    .append(
+                        s.root(),
+                        at(0., 0., 180., 90.),
+                        Visual::Panel(Ink::Rgb(0xfff8f0), 0.),
+                    )
+                    .unwrap();
+                let parent = s
+                    .append(body, at(12., 8., 55., 32.), Visual::Empty)
+                    .unwrap();
+                s.set_overflow_visible(parent, !clipped, !clipped).unwrap();
+                let mut label = |h, x, y, t: &str| {
+                    let a = s
+                        .append(
+                            h,
+                            at(x, y, 53.765625, 20.),
+                            Visual::Text(t.into(), 14., 400, Ink::Rgb(0x502800)),
+                        )
+                        .unwrap();
+                    s.set_document_text(a, Some(DocumentText::Element)).unwrap();
+                    s.set_text_style(
+                        a,
+                        TextStyle {
+                            line_height: Some(20.),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    a
+                };
+                let a = label(parent, 0., 6., "Planning");
+                let b = label(body, 12., 52., "Review");
+                s.render().unwrap();
+                let before = s.pixels().to_vec();
+                s.select_text((a, 0), (b, 2)).unwrap();
+                s.render().unwrap();
+                let expected = (if clipped { 55 } else { 58 }) * z;
+                let pos = ((14 * z * 180 * z) + 12 * z) as usize;
+                assert_eq!(
+                    s.pixels()[pos..]
+                        .iter()
+                        .take_while(|v| **v & 0xffffff == 0x3366ce)
+                        .count(),
+                    expected as usize,
+                    "scale {z} clip {clipped} first {:x}",
+                    s.pixels()[pos]
+                );
+                let painted = s.pixels().to_vec();
+                s.damage
+                    .invalidate(Rect::new(0, 0, (180 * z) as i32, (90 * z) as i32).unwrap());
+                s.render().unwrap();
+                assert!(painted == s.pixels());
+                s.clear_text_selection();
+                s.render().unwrap();
+                assert!(before == s.pixels());
+            }
+        }
+    }
+
+    #[test]
+    fn controls_are_passive_and_native_selection_stays_opt_in() {
+        let mut s = Scene::new(220, 128, 1.).unwrap();
+        let group = s
+            .append(s.root(), at(5., 8., 200., 90.), Visual::Empty)
+            .unwrap();
+        let mut label = |top| {
+            s.append(
+                group,
+                at(4., top, 70., 20.),
+                Visual::Text("Start".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap()
+        };
+        let control = label(2.);
+        let text = label(35.);
+        let native = label(64.);
+        s.set_document_text(control, Some(DocumentText::Control))
+            .unwrap();
+        s.set_document_text(text, Some(DocumentText::Element))
+            .unwrap();
+        s.set_selectable(native, true).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.document_selection_target(control, [20, 14]), None);
+        assert_eq!(s.document_selection_target(group, [170, 14]), None);
+        assert_eq!(s.document_selection_target(group, [170, 80]), None);
+        assert_eq!(s.document_selection_target(group, [170, 50]), Some(text));
+        s.select_text((control, 0), (text, 2)).unwrap();
+        s.dispatch(Input::Down(18, 14));
+        s.dispatch(Input::Up(18, 14));
+        assert_eq!(s.selected_text("|"), "Start|St");
+        s.set_document_text(text, None).unwrap();
+        assert!(s.text_selection().is_none());
+        assert_eq!(s.document_selection_target(group, [170, 50]), None);
+        assert_eq!(s.document_selection_target(native, [20, 80]), Some(native));
+    }
+
+    #[test]
+    fn drag_from_flex_whitespace_across_lines() {
+        for z in [1, 2] {
+            for anonymous in [true, false] {
+                let mut s = Scene::new(300 * z, 160 * z, z as f32).unwrap();
+                let body = s
+                    .append(
+                        s.root(),
+                        at(0., 0., 300., 160.),
+                        Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                    )
+                    .unwrap();
+                let mut leaves = Vec::new();
+                for (i, t) in ["Start", "Middle", "End"].into_iter().enumerate() {
+                    let row = s
+                        .append(
+                            body,
+                            at(15., 15. + i as f32 * 40., 230., 32.),
+                            Visual::Empty,
+                        )
+                        .unwrap();
+                    let h = s
+                        .append(
+                            row,
+                            at(8., 6., 64., 20.),
+                            Visual::Text(t.into(), 14., 400, Ink::Rgb(0x242424)),
+                        )
+                        .unwrap();
+                    s.set_document_text(
+                        h,
+                        Some(if anonymous {
+                            DocumentText::Anonymous
+                        } else {
+                            DocumentText::Element
+                        }),
+                    )
+                    .unwrap();
+                    leaves.push(h);
+                }
+                s.render().unwrap();
+                let before = s.pixels().to_vec();
+                let a = z as i32;
+                s.dispatch(Input::Down(165 * a, 110 * a));
+                s.pointer_move(3 * a, 3 * a);
+                s.dispatch(Input::Up(3 * a, 3 * a));
+                assert_eq!(
+                    s.selected_text("|"),
+                    if anonymous {
+                        "Start|Middle"
+                    } else {
+                        "Start|Middle|End"
+                    }
+                );
+                let selected = s.text_selection().unwrap();
+                assert_eq!(selected.caret, (leaves[0], 0));
+                assert_eq!(selected.anchor, (leaves[2], if anonymous { 0 } else { 3 }));
+                s.render().unwrap();
+                assert!(s.pixels() != before);
+                s.clear_text_selection();
+                s.render().unwrap();
+                assert!(s.pixels() == before);
+            }
         }
     }
 }
