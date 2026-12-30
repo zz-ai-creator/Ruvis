@@ -683,7 +683,12 @@ impl Key {
             c.clip_rrect(clip.shape(), None, true);
         }
         let radii = self.resolved_radii();
-        let shape = Clip([r.left, r.top, r.right, r.bottom], radii).shape();
+        let shape = Clip(
+            self.fill_edges
+                .unwrap_or([r.left, r.top, r.right, r.bottom]),
+            radii,
+        )
+        .shape();
         if let Some(sc) = self.shadow_clip {
             area = area.bounding_box(sc);
             let mark = c.save();

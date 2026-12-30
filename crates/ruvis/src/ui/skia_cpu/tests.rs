@@ -90,6 +90,104 @@ fn rectangular_inset_coverage_is_independent_of_the_painted_edge() {
 }
 
 #[test]
+fn empty_text_background_uses_the_same_contour_as_a_filled_panel() {
+    use taffy::prelude::*;
+    let mut s = Scene::with_page_grid(160, 96, 1.25).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                position: Position::Absolute,
+                inset: taffy::Rect {
+                    top: length(9.),
+                    ..taffy::Rect::auto()
+                },
+                size: Size {
+                    width: length(80.),
+                    height: length(3.),
+                },
+                ..Default::default()
+            },
+            Visual::Text(String::new(), 14., 400, Ink::Rgb(0)),
+        )
+        .unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            radii: [100.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[11 * 160 + 60], 0xffffff);
+    s.set_text_background(h, Some(Ink::Rgb(0))).unwrap();
+    s.render().unwrap();
+    let first = (s.pixels()[11 * 160 + 60] & 255) as u8;
+    assert!(first.abs_diff(64) <= 1, "{first}");
+    assert_eq!(s.pixels()[12 * 160 + 60], 0);
+    s.set_render_timing(true);
+    s.set_text_background(h, Some(Ink::Rgb(0x404040))).unwrap();
+    assert_eq!(s.render().unwrap().collected, 0);
+    assert_eq!(s.pixels()[12 * 160 + 60], 0x404040);
+    s.set_text_background(h, None).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[11 * 160 + 60], 0xffffff);
+}
+
+#[test]
+fn sharp_inset_retains_the_fractional_edge_of_the_rounded_fill() {
+    use taffy::prelude::*;
+    let mut s = Scene::with_page_grid(160, 96, 1.25).unwrap();
+    let h = s
+        .append(
+            s.root(),
+            Style {
+                position: Position::Absolute,
+                inset: taffy::Rect {
+                    top: length(14.),
+                    ..taffy::Rect::auto()
+                },
+                size: Size {
+                    width: length(80.),
+                    height: length(20.),
+                },
+                ..Default::default()
+            },
+            Visual::Panel(Ink::Rgb(0), 8.),
+        )
+        .unwrap();
+    s.set_inset_shadows(h, &[(3.2, Ink::Rgb(0xffffff))])
+        .unwrap();
+    s.render().unwrap();
+    let edge = (s.pixels()[21 * 160 + 60] & 255) as u8;
+    assert!(edge.abs_diff(127) <= 1, "{edge}");
+    assert_eq!(s.pixels()[20 * 160 + 60], 0xffffff);
+    assert_eq!(s.pixels()[22 * 160 + 60], 0);
+    let expected = s.pixels().to_vec();
+    s.set_inset_shadow_layers(
+        h,
+        &[Shadow {
+            spread: 3.2,
+            blur: 2.,
+            color: Ink::Rgb(0xffffff),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert!(s.nodes[&h.1].side_frame.is_none());
+    s.set_inset_shadows(h, &[]).unwrap();
+    s.render().unwrap();
+    assert!(s.nodes[&h.1].side_frame.is_some());
+    assert_eq!(s.pixels()[21 * 160 + 60], 0);
+    s.set_inset_shadows(h, &[(3.2, Ink::Rgb(0xffffff))])
+        .unwrap();
+    s.render().unwrap();
+    assert!(s.pixels() == expected);
+}
+
+#[test]
 fn rounded_fills_preserve_logical_coverage_on_both_axes() {
     use taffy::prelude::{Position, auto, length};
     for (scale, offset, thickness, first, expected) in [

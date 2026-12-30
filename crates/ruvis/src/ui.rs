@@ -2595,32 +2595,16 @@ impl Scene {
         // A rounded face and any rim or shadow share one logical contour.
         // Even without decoration its straight edges can land inside a
         // physical pixel. Keep the integer scissor for damage only.
-        let rounded = match &n.visual {
-            Visual::Panel(_, radius) if *radius > 0. => true,
-            Visual::Panel(..) | Visual::Text(..) | Visual::Empty => {
-                n.decoration.radii.iter().any(|&r| r > 0.)
-            }
-            _ => false,
-        };
-        let solid = if l.border.top > 0. {
-            n.border_colors
-                .or_else(|| n.decoration.border.map(|ink| [ink; 4]))
-                .is_some_and(|colors| colors.iter().all(|&ink| paint::alpha(ink) == 255))
-        } else {
-            matches!(n.visual, Visual::Panel(..))
-        };
         let frame = if !self.device_grid
             && !transformed
             && !n.native
             && !n.has_editor()
             && paint_shift == 0.
             && n.border_pattern == OutlinePattern::Solid
-            && rounded
-            && solid
+            && n.fractional_face(l.border.top)
             && n.gradient.is_none()
             && n.surface_base.is_none()
             && n.background_image.is_none()
-            && n.inset_shadows.is_empty()
             && paint::widths(l.border, s) == [l.border.top * s; 4]
         {
             let [ox, oy] = snap_origin;

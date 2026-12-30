@@ -5,6 +5,29 @@ pub(super) const FOCUS_WIDTH: f32 = 2.;
 pub(super) const FOCUS_EXTENT: f32 = FOCUS_WIDTH + 1.;
 
 impl Node {
+    pub(super) fn fractional_face(&self, border: f32) -> bool {
+        let rounded = match &self.visual {
+            Visual::Panel(_, radius) if *radius > 0. => true,
+            Visual::Panel(..) | Visual::Text(..) | Visual::Empty => {
+                self.decoration.radii.iter().any(|&r| r > 0.)
+            }
+            _ => false,
+        };
+        if !rounded {
+            return false;
+        }
+        if border > 0. {
+            self.inset_shadows.is_empty()
+                && self
+                    .border_colors
+                    .or_else(|| self.decoration.border.map(|ink| [ink; 4]))
+                    .is_some_and(|colors| colors.iter().all(|&ink| paint::alpha(ink) == 255))
+        } else {
+            (matches!(self.visual, Visual::Panel(..)) || self.text_background.is_some())
+                && self.inset_shadows.iter().all(|layer| layer.blur == 0.)
+        }
+    }
+
     pub(super) fn rounded_fill(&self) -> bool {
         !self.native
             && (self.text_background.is_some() || matches!(self.visual, Visual::Panel(..)))
@@ -547,8 +570,7 @@ impl Scene {
             return Err(Error::Invalid);
         }
         if n.text_background != ink {
-            n.text_background = ink;
-            self.invalidate_paint(h);
+            self.update_face(h, |n| n.text_background = ink);
         }
         Ok(())
     }
@@ -593,6 +615,21 @@ impl Scene {
         self.dirty = true;
         self.invalidate_paint(h);
     }
+    // Collection caches the unsnapped contour. Only changing whether that
+    // contour is used needs a new collection, not a color-only repaint.
+    fn update_face(&mut self, h: Handle, update: impl FnOnce(&mut Node)) {
+        let n = self.nodes.get_mut(&h.1).unwrap();
+        let border = (!self.device_grid && !self.dirty && n.draw.is_some())
+            .then(|| self.layout.layout(h.1).unwrap().border.top);
+        let before = border.is_some_and(|b| n.fractional_face(b));
+        update(n);
+        if before != border.is_some_and(|b| n.fractional_face(b)) {
+            self.invalidate_style(h);
+        } else {
+            self.invalidate_paint(h);
+        }
+    }
+
     // Keep any pending layout work. The node's layout inputs, clip,
     // stacking order and effect extents must all be unchanged.
     pub(super) fn invalidate_paint(&mut self, h: Handle) {
@@ -675,8 +712,7 @@ impl Scene {
             .copied()
             .ne(visible.clone())
         {
-            self.nodes.get_mut(&h.1).unwrap().inset_shadows = visible.collect();
-            self.invalidate_paint(h);
+            self.update_face(h, |n| n.inset_shadows = visible.collect());
         }
         Ok(())
     }
@@ -688,8 +724,7 @@ impl Scene {
         }
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.inset_shadows.as_ref() != layers {
-            n.inset_shadows = layers.into();
-            self.invalidate_paint(h);
+            self.update_face(h, |n| n.inset_shadows = layers.into());
         }
         Ok(())
     }
@@ -960,8 +995,7 @@ impl Scene {
     pub fn set_border_colors(&mut self, h: Handle, colors: Option<[Ink; 4]>) -> Result<(), Error> {
         self.check(h)?;
         if self.nodes[&h.1].border_colors != colors {
-            self.nodes.get_mut(&h.1).unwrap().border_colors = colors;
-            self.invalidate_paint(h);
+            self.update_face(h, |n| n.border_colors = colors);
         }
         Ok(())
     }
@@ -1033,11 +1067,11 @@ impl Scene {
         let previous = &self.nodes[&h.1].decoration;
         if previous != &value {
             if previous.shadow == value.shadow && previous.radii == value.radii {
-                self.invalidate_paint(h);
+                self.update_face(h, |n| n.decoration = value);
             } else {
                 self.invalidate_style(h);
+                self.nodes.get_mut(&h.1).unwrap().decoration = value;
             }
-            self.nodes.get_mut(&h.1).unwrap().decoration = value;
         }
         Ok(())
     }
