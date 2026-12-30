@@ -876,6 +876,9 @@ impl Scene {
     #[cfg(all(windows, feature = "text-input"))]
     fn clipped_caret_labels(&mut self, start: usize, mut bounds: Rect, budget: f64) {
         let mut backing: Option<(Rect, u64)> = None;
+        let prefer_lcd = self.prefers_lcd();
+        let mut uncovered = false;
+        let first = self.overlay_labels.len();
         let mut skip = start;
         for (i, d) in self.list.iter().enumerate().skip(start) {
             if i < skip {
@@ -914,35 +917,54 @@ impl Scene {
             } else {
                 0
             };
-            if let Some((prev, largest)) = backing
-                && size <= largest
-                && prev.intersection(rect).is_none()
+            let covered = size > backing.map_or(0, |(_, largest)| largest);
+            if (!prefer_lcd || !covered)
+                && backing.is_none_or(|(prev, _)| prev.intersection(rect).is_none())
                 && n.clip_children
                 && (radius > 0. || n.decoration.radii.iter().any(|&r| r > 0.))
                 && let Some(children) = self.list.get(i + 1..n.end)
             {
-                for child in children {
+                // Empty flow wrappers have no paint of their own. Skip the
+                // entire subtree at a new clip, backing or layer boundary.
+                let mut next = i + 1;
+                for (index, child) in children.iter().enumerate() {
+                    if index + i + 1 < next {
+                        continue;
+                    }
                     let label = &self.nodes[&child.node.1];
+                    if label.has_editor()
+                        || label.transformed
+                        || label.opacity != 1.
+                        || label.z_index != 0
+                        || label.clip_children
+                        || label.positioned_paint
+                        || self.compositing_hints.contains(&child.node)
+                        || self.has_fields(child.node)
+                        || !matches!(label.visual, Visual::Empty | Visual::Text(..))
+                    {
+                        next = label.end;
+                        continue;
+                    }
                     if matches!(&label.visual, Visual::Text(t, ..) if !t.is_empty())
-                        && self.layout.parent(child.node.1) == Some(d.node.1)
-                        && !label.has_editor()
-                        && !label.transformed
-                        && label.opacity == 1.
-                        && label.z_index == 0
-                        && !self.compositing_hints.contains(&child.node)
                         && child.bounds.intersection(child.clip) == Some(child.bounds)
                     {
                         self.overlay_labels.push(child.node);
+                        uncovered |= !covered;
                     }
                 }
             }
-            if size > backing.map_or(0, |(_, largest)| largest) {
+            if covered {
                 backing = Some((rect, size));
             }
             // A positioned panel's own contents share its paint sequence.
             if alpha(c) == 255 {
                 skip = n.end;
             }
+        }
+        // When compositing takes priority all the clipped runs remain in
+        // one layer. One uncovered glyph run rules out LCD for the layer.
+        if !uncovered {
+            self.overlay_labels.truncate(first);
         }
     }
 

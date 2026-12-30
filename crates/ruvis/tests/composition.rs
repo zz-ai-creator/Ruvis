@@ -2025,6 +2025,62 @@ fn caret_foreground_compares_clipped_label_backings_in_paint_order() {
 
 #[cfg(windows)]
 #[test]
+fn clipped_caret_runs_share_the_pending_layer_only_when_compositing_wins() {
+    for z in [1, 2] {
+        for (height, ink) in [(32., true), (40., true), (32., false)] {
+            let mut s = Scene::new(364 * z, 200 * z, z as f32).unwrap();
+            let field = s
+                .append(s.root(), at(24., 24., 320., 32.), panel(0xffffff))
+                .unwrap();
+            let editor = s
+                .append(field, at(12., 1., 290., 30.), Visual::Empty)
+                .unwrap();
+            s.text_field(editor, "Field", "").unwrap();
+            s.set_outer_outline(field, Some((2., Ink::Rgba(0))))
+                .unwrap();
+            s.focus_preserving_modality(editor).unwrap();
+            for (i, h) in [32., height].into_iter().enumerate() {
+                let row = s
+                    .append(
+                        s.root(),
+                        at(24., 76. + 52. * i as f32, 320., h),
+                        Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                    )
+                    .unwrap();
+                s.set_positioned_paint(row, true).unwrap();
+                s.set_clip_children(row, true).unwrap();
+                if i == 0 || ink {
+                    let wrapper = s.append(row, at(13., 6., 90., 20.), Visual::Empty).unwrap();
+                    lcd_label(
+                        &mut s,
+                        wrapper,
+                        at(0., 0., 90., 20.),
+                        Visual::Text("Alpha".into(), 14., 400, Ink::Rgb(0x242424)),
+                    );
+                }
+            }
+            s.render().unwrap();
+            let colored = |top: usize| {
+                let k = z as usize;
+                let px = s
+                    .pixels()
+                    .chunks_exact(364 * k)
+                    .skip(top * k)
+                    .take(24 * k)
+                    .flat_map(|r| &r[32 * k..110 * k]);
+                assert!(px.clone().any(|p| p & 255 < 128));
+                px.into_iter().any(|p| p & 255 != (p >> 8) & 255)
+            };
+            assert_eq!(colored(80), z == 1 || height > 32. || !ink);
+            if ink {
+                assert_eq!(colored(132), height > 32.);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn caret_groups_preserve_first_opaque_backing_at_low_density() {
     // Chrome, four equal white panels and transparent single-line fields.
     for (z, expected) in [
