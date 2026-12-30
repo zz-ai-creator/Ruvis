@@ -23,6 +23,36 @@ fn layout(s: &mut Scene, h: Handle, v: Style) {
     s.apply(vec![Change::Layout(h, Box::new(v))]).unwrap();
 }
 #[test]
+fn web_sizing_resolves_fixed_lengths_before_layout_on_the_logical_grid() {
+    assert!(CAPABILITIES.contains(&("web-box-sizes", 1)));
+    for scale in [1., 1.25, 2.] {
+        let mut scene = Scene::new(240, 180, scale).unwrap();
+        let mut style = at(5., 6., 17.51, 26.273);
+        style.box_sizing = BoxSizing::ContentBox;
+        style.padding = Rect::length(1.);
+        style.border = Rect::length(1.);
+        let native = scene.append(scene.root(), style.clone(), panel()).unwrap();
+        let relative = LengthPercentageAuto::percent(0.5);
+        style.min_size.width = length(19.999);
+        style.min_size.height = auto();
+        style.max_size.width = relative;
+        style.max_size.height = length(23.508);
+        resolve_web_box_sizes(&mut style);
+        assert_eq!(style.size.width, length(17.5));
+        assert_eq!(style.size.height, length(26.265625));
+        assert_eq!(style.max_size.width, relative);
+        assert_eq!(style.min_size.height, auto());
+        let web = scene.append(scene.root(), style, panel()).unwrap();
+        scene.render().unwrap();
+        let original = scene.layout_boxes(native).unwrap().unwrap();
+        assert!((original.content_rect[2] - 17.51).abs() < 1e-5);
+        let resolved = scene.layout_boxes(web).unwrap().unwrap();
+        assert_eq!(resolved.content_rect, [1., 1., 19.984375, 23.5]);
+        assert_eq!(resolved.border_size, [23.984375, 27.5]);
+    }
+}
+
+#[test]
 fn zero_line_height_keeps_ink_separate_from_layout_and_hit_testing() {
     for scale in [1, 2] {
         let mut s = Scene::new(120 * scale, 60 * scale, scale as f32).unwrap();

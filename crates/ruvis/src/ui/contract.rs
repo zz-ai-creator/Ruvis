@@ -137,6 +137,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("clip-inset", 1),
     ("scroll-height", 1),
     ("layout-boxes", 1),
+    ("web-box-sizes", 1),
     ("intersection-geometry", 1),
     ("element-blur", 1),
     ("scroll-chain-axes", 1),

@@ -1,5 +1,27 @@
 use super::*;
 
+/// Resolve fixed web box sizes on the CSS layout grid before Taffy applies
+/// box sizing, constraints or transforms. Leave auto and relative lengths
+/// for the containing block. Native styles retain their original precision.
+pub fn resolve_web_box_sizes(style: &mut Style) {
+    fn resolve<T: Copy + Into<taffy::Dimension> + taffy::style_helpers::FromLength>(
+        size: &mut taffy::Size<T>,
+    ) {
+        for axis in [&mut size.width, &mut size.height] {
+            let value = (*axis).into();
+            if value.tag() == taffy::Dimension::length(0.).tag() {
+                let units = value.value() * 64.;
+                if units.is_finite() {
+                    *axis = taffy::style_helpers::length(units.trunc() / 64.);
+                }
+            }
+        }
+    }
+    resolve(&mut style.size);
+    resolve(&mut style.min_size);
+    resolve(&mut style.max_size);
+}
+
 // Reserve the outside stroke and its clear gap in the ancestor clip.
 pub(super) const FOCUS_WIDTH: f32 = 2.;
 pub(super) const FOCUS_EXTENT: f32 = FOCUS_WIDTH + 1.;
