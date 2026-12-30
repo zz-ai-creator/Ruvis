@@ -185,6 +185,7 @@ pub(super) fn draw_skia(
     scale: f32,
     dark: bool,
 ) {
+    use super::skia_cpu::indicator;
     use skia_safe as gs;
     let (w, h) = (bounds.width(), bounds.height());
     let paint = |rgb: u32| {
@@ -228,8 +229,19 @@ pub(super) fn draw_skia(
 
         let radius = bar.min(w) * 0.5;
         let outer = gs::Rect::from_xywh(0., (h - bar) * 0.5, w, bar);
-        c.draw_round_rect(outer, radius, radius, &paint(border));
         let stroke = scale.min(radius);
+        let loaded = gs::Rect::from_xywh(x, 0., len, h);
+        if indicator::face(
+            c,
+            outer,
+            radius,
+            stroke,
+            Some((loaded, 0.)),
+            [border, track, accent],
+        ) {
+            return;
+        }
+        c.draw_round_rect(outer, radius, radius, &paint(border));
         let inner = outer.with_inset((stroke, stroke));
         if !inner.is_empty() {
             let saved = c.save();
@@ -239,7 +251,7 @@ pub(super) fn draw_skia(
                 true,
             );
             c.draw_rect(inner, &paint(track));
-            c.draw_rect(gs::Rect::from_xywh(x, 0., len, h), &paint(accent));
+            c.draw_rect(loaded, &paint(accent));
             c.restore_to_count(saved);
         }
         return;
@@ -270,8 +282,13 @@ pub(super) fn draw_skia(
     let border: u32 = if checked { accent } else { edge };
 
     let bounds = gs::Rect::from_xywh(x, y, side, side);
-    c.draw_round_rect(bounds, radius, radius, &paint(border));
     if !filled {
+        let dot =
+            (radio && checked).then(|| (bounds.with_inset((side * 0.2, side * 0.2)), side * 0.3));
+        if indicator::face(c, bounds, radius, stroke, dot, [border, paper, accent]) {
+            return;
+        }
+        c.draw_round_rect(bounds, radius, radius, &paint(border));
         c.draw_round_rect(
             bounds.with_inset((stroke, stroke)),
             (radius - stroke).max(0.),
@@ -290,22 +307,34 @@ pub(super) fn draw_skia(
     } else {
         0xffffff
     };
-    if *role == Role::CheckboxMixed {
-        c.draw_round_rect(
+    let bar = (*role == Role::CheckboxMixed).then(|| {
+        (
             gs::Rect::from_xywh(x + 2.5 * unit, y + 5.5 * unit, 8. * unit, 2. * unit),
             unit,
-            unit,
-            &paint(mark),
-        );
-    } else {
-        let mut path = gs::PathBuilder::new();
-        path.move_to((x + side * 0.2, y + side * 0.5))
-            .line_to((x + side * 0.4, y + side * 0.7))
-            .line_to((x + side * 0.8, y + side * 0.2));
+        )
+    });
+    if !indicator::face(c, bounds, radius, 0., bar, [border, border, mark]) {
+        c.draw_round_rect(bounds, radius, radius, &paint(border));
+        if let Some((rect, radius)) = bar {
+            c.draw_round_rect(rect, radius, radius, &paint(mark));
+        }
+    }
+    if bar.is_none() {
+        let points = [
+            (x + side * 0.2, y + side * 0.5),
+            (x + side * 0.4, y + side * 0.7),
+            (x + side * 0.8, y + side * 0.2),
+        ];
         let mut p = paint(mark);
-        p.set_style(gs::PaintStyle::Stroke)
-            .set_stroke_width(side * 0.16);
-        c.draw_path(&path.detach(), &p);
+        let width = side * 0.16;
+        if !indicator::bend(c, points, width, p.color()) {
+            let mut path = gs::PathBuilder::new();
+            path.move_to(points[0])
+                .line_to(points[1])
+                .line_to(points[2]);
+            p.set_style(gs::PaintStyle::Stroke).set_stroke_width(width);
+            c.draw_path(&path.detach(), &p);
+        }
     }
 }
 impl Scene {

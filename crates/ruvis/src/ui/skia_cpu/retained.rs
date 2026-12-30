@@ -6,8 +6,11 @@ use backend::Frame;
 #[cfg(not(target_arch = "wasm32"))]
 mod bands;
 pub(in crate::ui) mod composite;
+mod fan;
 mod labels;
+pub(super) mod sampling;
 use labels::PreviousLabels;
+mod shadows;
 mod underlay;
 impl Scene {
     /// Node and operation that failed during the last Skia recording, if any.
@@ -162,7 +165,10 @@ impl Primitive<'_> {
     fn play(&self, c: &sk::Canvas) {
         let mark = c.save();
         for clip in self.clips {
-            c.clip_rrect(clip.shape(), None, true);
+            let shape = clip.shape();
+            if !contour::clip(c, shape) {
+                c.clip_rrect(shape, None, true);
+            }
         }
         // Preserve the recorded scissor for partial replay. Only a
         // fractional, unrounded rectangle can provide its own AA clip.
@@ -179,26 +185,19 @@ impl Primitive<'_> {
         match self.body {
             Body::Panel(bounds, radii) => {
                 let shape = Clip(bounds.edges().map(|v| v as f32), radii).shape();
-                // Use local geometry for identical primitives at different
-                // locations so the tessellator sees the same conic controls.
-                if shape.is_oval() && matrix.is_identity() {
-                    // CPU analytic AA can otherwise vary with absolute device X.
-                    // Isolate the oval at its own integral bounds.
-                    c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(shape.rect()));
-                }
                 if fractional_rect {
                     // The device clip already limits the plane. Apply the
                     // translated shape once, including the trailing span.
                     c.clip_rect(shape.rect(), None, true);
                     c.draw_paint(&p);
-                } else {
+                } else if shape.is_rect() || !rounded_fill(c, shape, self.color) {
                     let origin = (shape.rect().left, shape.rect().top);
                     c.translate(origin);
                     c.draw_rrect(shape.with_offset((-origin.0, -origin.1)), &p);
                 }
             }
             Body::Label(blob, (x, y)) => {
-                c.draw_text_blob(blob, (x as f32, y as f32), &p);
+                strikes::draw_run(c, blob, (x as f32, y as f32), self.color, false);
             }
         }
         c.restore_to_count(mark);
@@ -385,6 +384,12 @@ fn draw_bitmap(
         ((r.width() - x) * sx).min(size[0]),
         ((r.height() - y) * sy).min(size[1]),
     );
+    if (sx != 1. || sy != 1.)
+        && let Some(shader) = sampling::bitmap(img, [r.left + x, r.top + y, sx, sy], src)
+    {
+        c.draw_rect(dst, sk::Paint::default().set_shader(shader));
+        return;
+    }
     c.draw_image_rect_with_sampling_options(
         img,
         Some((&src, sk::canvas::SrcRectConstraint::Strict)),
@@ -415,12 +420,44 @@ fn inner_border(outer: &sk::RRect, [l, t, r, b]: [f32; 4]) -> Option<sk::RRect> 
     Some(sk::RRect::new_rect_radii(inner, &corners))
 }
 
+fn rounded_fill(c: &sk::Canvas, rr: sk::RRect, color: sk::Color) -> bool {
+    if rr.is_complex()
+        && c.local_to_device_as_3x3().is_translate()
+        && let Some(alpha) = contour::conic(rr)
+    {
+        contour::shade(c, rr.rect().with_outset((1., 1.)), color, alpha);
+        return true;
+    }
+    contour::fill(c, rr, color)
+}
+
+// The leading fringe is already part of the damage envelope. Clip only
+// to ancestors here, leaving the layout and input rectangles unchanged.
+fn panel_clip(n: &Node, clip: Rect) -> Rect {
+    if let (Some(arc), Some(scissor)) = (n.arc_bounds(), n.shadow_clip)
+        && let Some(fringe) = arc.intersection(scissor)
+    {
+        return clip.bounding_box(fringe);
+    }
+    clip
+}
+
 fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, accent: u32) {
     if widths == [0.; 4] || paint::alpha(ink) == 0 {
         return;
     }
     let mut p = sk::Paint::default();
     p.set_color(color(ink, accent)).set_anti_alias(true);
+    if !outer.is_rect()
+        && widths == [widths[0]; 4]
+        && if widths[0] <= 1. || outer.is_simple() || outer.is_oval() {
+            contour::stroke(c, outer, p.color(), widths[0])
+        } else {
+            chord::stroke(c, outer, p.color(), widths[0])
+        }
+    {
+        return;
+    }
     let bounds = outer.rect();
     let mark = c.save();
     // Use the same device-space scissor for an entire border on full
@@ -458,7 +495,14 @@ fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, ac
         c.clip_rrect(outer, None, true);
         c.draw_rect(strip, &p);
     } else if let Some(inner) = inner_border(&outer, widths) {
-        if widths.iter().all(|&w| w == widths[0]) || outer.is_rect() {
+        if !outer.is_rect()
+            && widths != [widths[0]; 4]
+            && matrix.is_translate()
+            && let (Some(a), Some(b)) = (contour::distance(outer), contour::distance(inner))
+        {
+            let rim = sk::shaders::blend(sk::BlendMode::DstOut, a, b);
+            contour::shade(c, bounds.with_outset((0.5, 0.5)), p.color(), rim);
+        } else if widths.iter().all(|&w| w == widths[0]) || outer.is_rect() {
             c.draw_drrect(outer, inner, &p);
         } else {
             // Unequal insets produce nonconcentric elliptical corners.
@@ -560,8 +604,22 @@ impl Key {
         op
     }
     fn record(self, n: &Node, fonts: &mut paint::Fonts, viewport: Rect) -> Option<Command> {
+        // An opaque frame covers the outside half of its centerline.
+        // Stop the background there so its AA cannot bleed past the rim.
+        // A merged fill and border still have just one outer silhouette.
+        let centerline = self.gradient.is_none()
+            && n.border_pattern == OutlinePattern::Solid
+            && self.widths.iter().any(|&v| v > 0.)
+            && (n
+                .border_colors
+                .is_some_and(|cs| cs.iter().all(|v| paint::alpha(*v) == 255))
+                || panel_decoration(n, self.accent)
+                    .border
+                    .is_some_and(|b| paint::alpha(b) == 255))
+            && self.resolved_radii() != [0.; 4];
         if matches!(self.visual, Visual::Panel(..))
             && self.decoration.border.is_none()
+            && !centerline
             && self.gradient.is_none()
             // The scene also tracks curved-edge overflow as shadow_clip.
             // Only actual shadows need a picture and a filtering layer.
@@ -602,38 +660,8 @@ impl Key {
             area = area.bounding_box(sc);
             let mark = c.save();
             c.clip_rect(rect(sc), None, false);
-            // An outer shadow is only visible outside the border box.
-            // Opaque fills cover it themselves, without a second AA edge.
-            if !matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink)==255 && self.gradient.is_none())
-            {
-                c.clip_rrect(shape, sk::ClipOp::Difference, true);
-            }
-            for sh in self.shadows.iter().rev() {
-                let x = sh.x * self.scale;
-                let y = sh.y * self.scale;
-                let spread = sh.spread * self.scale;
-                let rr = Clip(
-                    [
-                        r.left + x - spread,
-                        r.top + y - spread,
-                        r.right + x + spread,
-                        r.bottom + y + spread,
-                    ],
-                    radii.map(|v| if v == 0. { 0. } else { (v + spread).max(0.) }),
-                )
-                .shape();
-                let mut p = sk::Paint::default();
-                p.set_anti_alias(true)
-                    .set_color(color(sh.color, self.accent));
-                if sh.blur > 0. {
-                    p.set_mask_filter(sk::MaskFilter::blur(
-                        sk::BlurStyle::Normal,
-                        sh.blur * self.scale * 0.5,
-                        None,
-                    )?);
-                }
-                c.draw_rrect(rr, &p);
-            }
+            let opaque = matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 255 && self.gradient.is_none());
+            shadows::outer(c, shape, &self.shadows, self.scale, self.accent, opaque)?;
             c.restore_to_count(mark);
         }
         c.clip_rect(rect(self.clip), None, false);
@@ -655,39 +683,56 @@ impl Key {
                 {
                     // Only the group gets the outer AA clip. Blend the fill
                     // and the rim together before applying that coverage.
-                    let saved = c.save();
-                    c.clip_rrect(shape, None, true);
-                    c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&r));
-                    c.clear(color(*ink, self.accent));
-                    if let Some(inner) = inner_border(&shape, self.widths) {
-                        c.clip_rrect(inner, sk::ClipOp::Difference, true);
+                    let face = color(*ink, self.accent);
+                    let rim = color(edge, self.accent);
+                    let inset = inner_border(&shape, self.widths);
+                    if !inset.is_some_and(|inner| contour::translucent(c, shape, inner, face, rim))
+                    {
+                        let saved = c.save();
+                        if !contour::clip(c, shape) {
+                            c.clip_rrect(shape, None, true);
+                        }
+                        c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&r));
+                        c.clear(face);
+                        if let Some(inner) = inset {
+                            c.clip_rrect(inner, sk::ClipOp::Difference, true);
+                        }
+                        brush.set_color(rim);
+                        c.draw_paint(&brush);
+                        c.restore_to_count(saved);
                     }
-                    brush.set_color(color(edge, self.accent));
-                    c.draw_paint(&brush);
-                    c.restore_to_count(saved);
                 } else {
                     if !matches!(self.gradient, Some(GradientFill::Linear(_)))
                         && paint::alpha(*ink) != 0
                     {
                         brush.set_color(color(*ink, self.accent));
-                        if self.widths.iter().any(|&v| v > 0.)
-                            && self.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
-                        {
-                            let saved = c.save();
-                            c.clip_rrect(shape, None, true);
-                            c.draw_rect(r, &brush);
-                            c.restore_to_count(saved);
+                        let face = if centerline {
+                            inner_border(&shape, self.widths.map(|w| w * 0.5)).unwrap_or(shape)
                         } else {
-                            c.draw_rrect(shape, &brush);
+                            shape
+                        };
+                        let normalized =
+                            paint::normalize_corners(self.bounds.edges().map(|x| x as f32), radii);
+                        if shape.is_oval()
+                            && shape.width() == shape.height()
+                            && normalized == [shape.width() * 0.5; 4]
+                            && self.widths.iter().any(|&v| v > 0.)
+                            && self.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
+                            && let Some(alpha) = contour::conic(shape)
+                        {
+                            contour::shade(c, r, brush.color(), alpha);
+                        } else if face.is_rect() || !contour::fill(c, face, brush.color()) {
+                            c.draw_rrect(face, &brush);
                         }
                     }
                     if let Some(g) = self.gradient {
-                        brush
-                            .set_color(sk::Color::WHITE)
-                            .set_dither(
-                                self.gradient_dither && matches!(g, GradientFill::Background(_)),
-                            )
-                            .set_shader(shader(g, r, self.accent)?);
+                        let mut ramp = shader(g, r, self.accent)?;
+                        if self.gradient_dither
+                            && let GradientFill::Background(bg) = g
+                        {
+                            ramp = sampling::background(ramp, bg, r)?;
+                        }
+                        brush.set_color(sk::Color::WHITE).set_shader(ramp);
                         c.draw_rrect(shape, &brush);
                     }
                     if let Some(ink) = self.decoration.border {
@@ -816,6 +861,10 @@ fn compile(
         // The flat recording has only the snapped box. Its shader would
         // lose the phase that hit testing and scoped replay both preserve.
         if n.transformed
+            // A full opaque child can contribute the one-pixel conic
+            // fringe of a circular clip. Resolve it with both nodes in
+            // scope; it is not an independent flat child recording.
+            || (n.end == i + 2 && n.disk_envelope().is_some())
             || n.shift_phase() != 0.
             || n.has_editor()
             || n.native
@@ -887,7 +936,7 @@ fn compile(
             let key = Key {
                 lcd: text.is_some() && label_lcd(n),
                 bounds: d.bounds,
-                clip: d.clip,
+                clip: panel_clip(n, d.clip),
                 scale: s.scale,
                 // A plain fixed-color panel has no theme dependency.
                 accent: if !decorated

@@ -1,8 +1,12 @@
 //! Shared Skia recording and raster operations. Ruvis owns scheduling and damage.
 use super::*;
+mod chord;
+pub(in crate::ui) mod contour;
 mod extents;
+pub(super) mod indicator;
 pub(in crate::ui) mod retained;
 mod strikes;
+mod triangle;
 pub(super) use extents::{effect_margin, logical_coverage};
 #[cfg(test)]
 mod tests;
@@ -161,9 +165,6 @@ fn draw_label(
     let Some(system) = fonts.system.as_ref() else {
         return runs.is_empty();
     };
-    let mut fill = sk::Paint::default();
-    fill.set_color(color(ink, accent)).set_anti_alias(true);
-
     // Only decorations need access to all the blobs before painting.
     let decorated = buf.lines.iter().any(|line| !line.underlines.is_empty());
     let mut pending = Vec::new();
@@ -192,8 +193,13 @@ fn draw_label(
         canvas.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
     }
     let origin = (xy[0] as f32, xy[1] as f32);
+    let lcd_backdrop = lcd
+        && (n.selected_text.is_some()
+            || n.text_background.is_some()
+            || n.typography
+                .as_ref()
+                .is_some_and(|t| t.spans.iter().any(|span| span.background.is_some())));
     for (id, size, tint, ids, positions) in runs {
-        fill.set_color(color(tint, accent));
         let Some(blob) = fonts.sk_runs.blob(
             &system.faces[id],
             size,
@@ -206,7 +212,7 @@ fn draw_label(
         if decorated {
             pending.push((blob, tint));
         } else {
-            canvas.draw_text_blob(blob, origin, &fill);
+            strikes::draw_run(canvas, &blob, origin, color(tint, accent), lcd_backdrop);
         }
     }
     if decorated {
@@ -252,8 +258,7 @@ fn draw_label(
         }
         canvas.restore_to_count(save);
         for (blob, tint) in pending {
-            fill.set_color(color(tint, accent));
-            canvas.draw_text_blob(blob, origin, &fill);
+            strikes::draw_run(canvas, &blob, origin, color(tint, accent), lcd_backdrop);
         }
     }
     canvas.restore_to_count(mark);
@@ -539,12 +544,52 @@ fn shape_path(shape: &vector::Shape, transform: Matrix) -> sk::Path {
     device_path(&shape.path, shape.rule, transform)
 }
 
+// A complete arc and an ellipse primitive describe the same filled disk.
+// Keep its device-space coverage independent of the path construction API.
+fn solid_disk(c: &sk::Canvas, boundary: Option<primitives::Boundary>, p: &sk::Paint) -> bool {
+    let Some(primitives::Boundary::Circle([x, y], r)) = boundary else {
+        return false;
+    };
+    p.shader().is_none()
+        && contour::fill(
+            c,
+            sk::RRect::new_oval(sk::Rect::new(x - r, y - r, x + r, y + r)),
+            p.color(),
+        )
+}
+
 fn draw_vector(c: &sk::Canvas, v: &Vector, m: Matrix, accent: u32) {
     let mut brush = sk::Paint::default();
     brush.set_anti_alias(true);
     for (shape, local) in v.instances() {
         brush.set_color(color(shape.ink, accent));
-        c.draw_path(&shape_path(shape, m.pre_concat(local)), &brush);
+        let transform = m.pre_concat(local);
+        if let Some((center, radius)) = shape.circle
+            && solid_disk(
+                c,
+                primitives::Boundary::circle(transform, center, radius),
+                &brush,
+            )
+        {
+            continue;
+        }
+        if let Some(primitives::Boundary::Triangle(points)) = shape.device_boundary(transform)
+            && triangle::draw(c, points, brush.color())
+        {
+            continue;
+        }
+        let path = shape_path(shape, transform);
+        // Retain a single box through picture playback. A collinear
+        // polyline stroke can contain additional vertices on the sides;
+        // independently rasterizing the split edges introduces AA seams
+        // when a subsequent device transform exchanges the axes.
+        if path.count_points() > 5
+            && let Some((bounds, _, _)) = path.is_rect()
+        {
+            c.draw_rect(bounds, &brush);
+        } else {
+            c.draw_path(&path, &brush);
+        }
     }
 }
 
@@ -801,7 +846,11 @@ pub(super) fn field(
     c: &sk::Canvas,
     lcd: bool,
 ) -> Option<()> {
-    let mut batch = FieldBatch::default();
+    let mut batch = FieldBatch {
+        #[cfg(windows)]
+        subpixel: n.editor.as_ref()?.subpixel,
+        ..Default::default()
+    };
     fonts.field(n, scale, focused, accent, border, &mut |g, bounds, col| {
         batch.push(g, bounds, col)
     });
@@ -830,6 +879,8 @@ struct FieldOp {
 #[cfg(feature = "text-input")]
 #[derive(Default)]
 struct FieldBatch {
+    #[cfg(windows)]
+    subpixel: bool,
     ops: Vec<FieldOp>,
     ids: Vec<u16>,
     points: Vec<sk::Point>,
@@ -890,6 +941,14 @@ impl FieldBatch {
 
     fn draw(&self, fonts: &paint::Fonts, c: &sk::Canvas, lcd: bool) -> Option<()> {
         let mut paint = sk::Paint::default();
+        // Use the same coverage as a label when the whole glyph stream is
+        // opaque. A mixed stream must preserve the per-glyph Skia blending
+        // across changes in ink alpha, including overlapping glyphs.
+        let opaque_lcd = lcd
+            && self
+                .ops
+                .iter()
+                .all(|op| op.font.is_none() || op.color.a() == 255);
         for op in &self.ops {
             paint.set_color(op.color);
             if let Some(key) = op.font {
@@ -898,12 +957,25 @@ impl FieldBatch {
                     .set_edging(edging(lcd && op.color.a() == 255));
                 let mark = c.save();
                 c.clip_rect(op.clip, None, false);
+                let ids = &self.ids[op.glyphs.clone()];
+                let points = &self.points[op.glyphs.clone()];
+                #[cfg(windows)]
+                if lcd
+                    && self.subpixel
+                    && op.color.a() != 255
+                    && strikes::translucent_field_run(c, ids, points, &font, &paint)
+                {
+                    c.restore_to_count(mark);
+                    continue;
+                }
+                // Keep the shader local so it cannot affect carets or selections.
+                let strike = opaque_lcd.then(|| strikes::opaque_strike(op.color));
                 c.draw_glyphs_at(
-                    &self.ids[op.glyphs.clone()],
-                    &self.points[op.glyphs.clone()],
+                    ids,
+                    points,
                     (0., 0.),
                     &font,
-                    &paint,
+                    strike.as_ref().unwrap_or(&paint),
                 );
                 c.restore_to_count(mark);
             } else if op.color.a() != 255 {
@@ -1128,10 +1200,43 @@ fn canvas_brush(brush: &canvas::Brush, m: Matrix, smooth: bool) -> Option<sk::Pa
                 Geometry::Conic(center, radians) => {
                     let rot = sk::Matrix::rotate_deg_pivot(radians.to_degrees(), pt(center));
                     let tr = sk::Matrix::concat(&tr, &rot);
-                    sk::gradient_shader::sweep(pt(center), colors, at, tile, None, None, Some(&tr))
+                    if g.dither == canvas::GradientDither::Ordered {
+                        let ramp = sk::gradient_shader::linear(
+                            ((0., 0.), (1., 0.)),
+                            colors,
+                            at,
+                            tile,
+                            None,
+                            None,
+                        )?;
+                        retained::sampling::sweep(ramp, center, &tr)
+                    } else {
+                        sk::gradient_shader::sweep(
+                            pt(center),
+                            colors,
+                            at,
+                            tile,
+                            None,
+                            None,
+                            Some(&tr),
+                        )
+                    }
                 }
             }?;
-            p.set_shader(shader).set_dither(g.dither);
+            if g.dither == canvas::GradientDither::Ordered {
+                let delta = if let Geometry::Linear([x, y], [u, v]) = g.geometry {
+                    [
+                        m.sx * (u - x) + m.kx * (v - y),
+                        m.ky * (u - x) + m.sy * (v - y),
+                    ]
+                } else {
+                    [0.; 2]
+                };
+                p.set_shader(retained::sampling::canvas(shader, delta)?);
+            } else {
+                p.set_shader(shader)
+                    .set_dither(g.dither == canvas::GradientDither::Native);
+            }
         }
         Brush::Pattern(img, repeat, extra) => {
             let tile = |yes| {
@@ -1239,6 +1344,9 @@ fn issue_path(
             .is_none_or(|(_, _, ink)| paint::alpha(ink) == 0)
     {
         p.set_alpha_f(p.alpha_f() * state.alpha.clamp(0., 1.));
+        if solid_disk(c, boundary, &p) {
+            return;
+        }
         if boundary.is_none() && p.alpha_f() < 1. {
             if aligned_fill(c, path) {
                 p.set_anti_alias(false);
@@ -1271,7 +1379,9 @@ fn issue_path(
     }
     composition.set_image_filter(chain);
     c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&composition));
-    c.draw_path(&shape, &p);
+    if !solid_disk(c, boundary, &p) {
+        c.draw_path(&shape, &p);
+    }
     c.restore();
 }
 #[cfg(test)]

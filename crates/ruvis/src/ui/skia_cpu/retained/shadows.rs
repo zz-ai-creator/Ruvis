@@ -1,0 +1,169 @@
+//! Shadow shapes are local to the panel. Both recording paths apply the
+//! inherited overflow scissor before entering this module.
+use super::*;
+
+pub(super) fn outer(
+    c: &sk::Canvas,
+    shape: sk::RRect,
+    layers: &[Shadow],
+    scale: f32,
+    accent: u32,
+    opaque: bool,
+) -> Option<()> {
+    if layers.is_empty() {
+        return Some(());
+    }
+    // A translucent face exposes the inner edge of the shadow. Use the
+    // complement of the rounded face's coverage. An opaque fill already
+    // covers that edge and must not be antialiased against the hole twice.
+    if !opaque {
+        if !shape.is_rect()
+            && c.local_to_device_as_3x3().is_identity()
+            && let Some(mask) = contour::distance(shape)
+        {
+            c.clip_shader(mask, sk::ClipOp::Difference);
+        } else {
+            c.clip_rrect(shape, sk::ClipOp::Difference, true);
+        }
+    }
+    for sh in layers.iter().rev() {
+        let spread = sh.spread * scale;
+        let bounds = shape
+            .rect()
+            .with_offset((sh.x * scale, sh.y * scale))
+            .with_outset((spread, spread));
+        if bounds.is_empty() {
+            continue;
+        }
+        let corners = shape.radii_ref().map(|v| {
+            if v.x > 0. && v.y > 0. {
+                sk::Vector::new((v.x + spread).max(0.), (v.y + spread).max(0.))
+            } else {
+                v
+            }
+        });
+        let rr = sk::RRect::new_rect_radii(bounds, &corners);
+        let ink = color(sh.color, accent);
+        let mut p = sk::Paint::default();
+        if sh.blur > 0. {
+            let sigma = sh.blur * scale * 0.5;
+            if rr.is_oval()
+                && bounds.width() == bounds.height()
+                && c.local_to_device_as_3x3().is_translate()
+                && let Some(profile) = disk_profile(bounds, sigma, ink)
+            {
+                p.set_shader(profile);
+                c.draw_rect(bounds.with_outset((3. * sigma, 3. * sigma)), &p);
+                continue;
+            }
+            p.set_mask_filter(sk::MaskFilter::blur(sk::BlurStyle::Normal, sigma, None)?);
+        }
+        p.set_anti_alias(true).set_color(ink);
+        c.draw_rrect(rr, &p);
+    }
+    Some(())
+}
+
+pub(super) fn inset(
+    c: &sk::Canvas,
+    padding: sk::RRect,
+    layers: &[Shadow],
+    scale: f32,
+    accent: u32,
+) -> Option<()> {
+    // The rounded padding conic has a fractional fringe at its leading
+    // edges. Keep that fringe even when the border itself is transparent.
+    if !padding.is_rect()
+        && c.local_to_device_as_3x3().is_identity()
+        && let Some(mask) = contour::conic(padding)
+    {
+        c.clip_shader(mask, None);
+    } else {
+        c.clip_rrect(padding, None, true);
+    }
+    for sh in layers.iter().rev() {
+        let mut p = sk::Paint::default();
+        p.set_anti_alias(true).set_color(color(sh.color, accent));
+        let mut hole = padding;
+        hole.inset((sh.spread * scale, sh.spread * scale));
+        hole.offset((sh.x * scale, sh.y * scale));
+        let mut path = sk::PathBuilder::new();
+        // An inverse path has no finite mask bounds. Some Skia raster
+        // backends blur the hole itself instead of its complement. Clip
+        // the result at the padding edge, with the outer edge safely
+        // beyond the mask filter's sampling radius.
+        let pad = (sh.blur * scale * 1.5).ceil() + 2.;
+        path.add_rect(padding.rect().with_outset((pad, pad)), None, None);
+        if !hole.is_empty() {
+            path.add_rrect(hole, None, None);
+        }
+        path.set_fill_type(sk::PathFillType::EvenOdd);
+        if sh.blur > 0. {
+            p.set_mask_filter(sk::MaskFilter::blur(
+                sk::BlurStyle::Normal,
+                sh.blur * scale * 0.5,
+                None,
+            )?);
+        }
+        c.draw_path(&path.detach(), &p);
+    }
+    Some(())
+}
+
+// Skia Ganesh's MakeCircleBlur looks up a radial Gaussian profile at the
+// texel center (distance + 1/2). CPU MaskFilter instead convolves a
+// quantized 2D coverage mask. Describe the same profile to both backends
+// as a radial gradient. Skia interpolates and composites it directly.
+fn disk_profile(bounds: sk::Rect, sigma: f32, ink: sk::Color) -> Option<sk::Shader> {
+    let radius = bounds.width() * 0.5;
+    let end = radius + 3. * sigma - 0.5;
+    let start = (radius - 3. * sigma - 0.5).max(0.);
+    if !end.is_finite() || end <= start || sigma <= 0. {
+        return None;
+    }
+    // Integrate in polar coordinates. The mass of a Gaussian annulus
+    // [a,b] is exp(-a²/2) - exp(-b²/2) in sigma units. Its visible arc is
+    // the angle subtended by the intersection with the casting disk.
+    const STEPS: usize = 32;
+    let mut stops = [0.; STEPS + 1];
+    let mut colors = [ink; STEPS + 1];
+    let mut prev = 1.;
+    let rings: [(_, _); STEPS] = std::array::from_fn(|i| {
+        let b = 3. * (i + 1) as f32 / STEPS as f32;
+        let next = (-0.5 * b * b).exp();
+        let mass = prev - next;
+        prev = next;
+        ((b - 1.5 / STEPS as f32) * sigma, mass)
+    });
+    for i in 0..=STEPS {
+        let r = start + (end - start) * (i as f32 / STEPS as f32);
+        stops[i] = r / end;
+        let d = r + 0.5;
+        let mut sum = 0.;
+        for &(rho, mass) in &rings {
+            // The flat-edge limit follows Ganesh's half-plane criterion.
+            let cos = if sigma <= 0.1 * radius {
+                (d - radius) / rho
+            } else {
+                (d * d + rho * rho - radius * radius) / (2. * d * rho)
+            };
+            if cos <= -1. {
+                sum += mass * std::f32::consts::PI;
+            } else if cos < 1. {
+                sum += mass * cos.acos();
+            }
+        }
+        let coverage = sum / (std::f32::consts::PI * (1. - prev));
+        colors[i] = ink.with_a((coverage * f32::from(ink.a())).round() as u8);
+    }
+    #[allow(deprecated)]
+    sk::gradient_shader::radial(
+        bounds.center(),
+        end,
+        &colors[..],
+        Some(&stops[..]),
+        sk::TileMode::Clamp,
+        None,
+        None,
+    )
+}

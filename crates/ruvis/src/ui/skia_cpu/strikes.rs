@@ -146,6 +146,111 @@ impl GlyphRuns {
     }
 }
 
+/// Keep colour and subpixel coverage separate until Skia blends the strike.
+/// A constant shader goes through the raster pipeline on raster surfaces,
+/// avoiding the reduced-precision solid LCD blitter.
+pub(super) fn opaque_strike(ink: sk::Color) -> sk::Paint {
+    let mut fill = sk::Paint::default();
+    fill.set_anti_alias(true)
+        .set_shader(sk::shaders::color(ink.with_a(255)));
+    fill
+}
+
+pub(super) fn draw_run(
+    canvas: &sk::Canvas,
+    blob: &sk::TextBlob,
+    origin: (f32, f32),
+    ink: sk::Color,
+    local_lcd_backdrop: bool,
+) {
+    let fill = opaque_strike(ink);
+    if ink.a() == 255 {
+        if local_lcd_backdrop {
+            lcd_over_background(canvas, blob, origin, &fill);
+        } else {
+            canvas.draw_text_blob(blob, origin, &fill);
+        }
+    } else if ink.a() != 0 {
+        // Apply the run's opacity to the complete strike. This keeps the
+        // coverage mask independent of its ink alpha and avoids darkening
+        // intersections between adjacent glyphs in the same run.
+        let bounds = blob.bounds().with_offset(origin);
+        let mark = canvas.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&bounds));
+        canvas.draw_text_blob(blob, origin, &fill);
+        canvas.draw_color(ink, sk::BlendMode::DstIn);
+        canvas.restore_to_count(mark);
+    }
+}
+
+/// A selection or inline highlight can cut through a glyph. Keep the LCD
+/// coverage in the same 8-bit domain as the backing pixels on both devices.
+/// With the same strike on white and black, W - B is the transmittance
+/// per channel, and B is the premultiplied foreground. Skia can therefore
+/// composite D * (W - B) + B without collapsing subpixel coverage to A8.
+fn lcd_over_background(
+    canvas: &sk::Canvas,
+    blob: &sk::TextBlob,
+    origin: (f32, f32),
+    fill: &sk::Paint,
+) {
+    use sk::canvas::{SaveLayerFlags, SaveLayerRec};
+    let bounds = blob.bounds().with_offset(origin);
+    let strike = |matte, blend| {
+        let mut restore = sk::Paint::default();
+        restore.set_blend_mode(blend);
+        let mark = canvas.save_layer(
+            &SaveLayerRec::default()
+                .bounds(&bounds)
+                .paint(&restore)
+                .flags(SaveLayerFlags::PRESERVE_LCD_TEXT),
+        );
+        canvas.clear(matte);
+        canvas.draw_text_blob(blob, origin, fill);
+        mark
+    };
+    let mark = strike(sk::Color::WHITE, sk::BlendMode::Modulate);
+    strike(sk::Color::BLACK, sk::BlendMode::Difference);
+    canvas.restore_to_count(mark);
+    let mark = strike(sk::Color::TRANSPARENT, sk::BlendMode::Plus);
+    canvas.restore_to_count(mark);
+}
+
+/// On Windows a translucent subpixel field still needs the spatial samples
+/// of the LCD strike, but must not tint its backdrop. Unknown pixel geometry
+/// tells Skia to reduce the stripe samples to A8 *before* the sRGB transfer.
+/// Request the same maximum-contrast sRGB transfer as the web field contract.
+#[cfg(all(windows, feature = "text-input"))]
+pub(super) fn translucent_field_run(
+    canvas: &sk::Canvas,
+    ids: &[u16],
+    points: &[sk::Point],
+    font: &sk::Font,
+    paint: &sk::Paint,
+) -> bool {
+    let Some(clip) = canvas.local_clip_bounds() else {
+        return true;
+    };
+    let clip: sk::IRect = sk::RoundOut::round_out(&clip);
+    let props = sk::SurfaceProps::new_with_text_properties(
+        Default::default(),
+        sk::PixelGeometry::Unknown,
+        sk::SurfaceProps::MAX_CONTRAST_INCLUSIVE,
+        0.,
+    );
+    let info = sk::ImageInfo::new_n32_premul((clip.width(), clip.height()), None);
+    let Some(mut surface) = canvas.new_surface(&info, Some(&props)) else {
+        return false;
+    };
+    let (x, y) = (clip.left as f32, clip.top as f32);
+    let mut strike = font.clone();
+    strike.set_edging(edging(true));
+    let ink = surface.canvas();
+    ink.clear(sk::Color::TRANSPARENT);
+    ink.draw_glyphs_at(ids, points, (-x, -y), &strike, paint);
+    canvas.draw_image(surface.image_snapshot(), (x, y), None);
+    true
+}
+
 /// A device-space run for Canvas. Both recording and explicit bitmap text
 /// use these same positions, paints and Skia glyph strikes.
 #[derive(Clone)]

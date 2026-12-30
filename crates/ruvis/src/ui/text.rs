@@ -669,6 +669,18 @@ impl FontSystem {
                 };
                 let mut delta = 0.;
                 let mut leading = 0_f32;
+                // Backgrounds and solid decorations are per cluster. Keep
+                // them below the underline without splitting its continuous
+                // fractional coverage at every cluster boundary.
+                let mut bands = Vec::<Underline>::new();
+                let finish_edge = |rules: &mut [Underline], x: f32, extra: f32| {
+                    if extra == 0. {
+                        return;
+                    }
+                    for rule in rules.iter_mut().rev().take_while(|r| r.end == x) {
+                        rule.end += extra;
+                    }
+                };
                 for run in line.runs {
                     let font = &run.font;
                     let metrics = font.metrics().1;
@@ -753,11 +765,8 @@ impl FontSystem {
                         let segment = (index, rtl, if rtl { range.end } else { range.start });
                         if (anonymous || span.is_some()) && previous != Some(segment) {
                             let extra = adjustment(fragment, x, delta);
-                            if let Some(rule) = out.underlines.last_mut()
-                                && rule.end == x
-                            {
-                                rule.end += extra;
-                            }
+                            finish_edge(&mut out.underlines, x, extra);
+                            finish_edge(&mut bands, x, extra);
                             delta += extra;
                             x += extra;
                             fragment = x;
@@ -768,7 +777,7 @@ impl FontSystem {
                         }
                         if let (Some(span), Some(ext)) = (span, spans.get(index)) {
                             let mut band = |ink, offset, thickness| {
-                                out.underlines.push(Underline {
+                                bands.push(Underline {
                                     solid: true,
                                     ink,
                                     x,
@@ -797,7 +806,6 @@ impl FontSystem {
                                 .and_then(|v| v.underline_color)
                                 .unwrap_or(span.ink);
                             if let Some(rule) = out.underlines.last_mut()
-                                && !rule.solid
                                 && rule.ink == ink
                                 && rule.end == x
                                 && rule.offset == underline.unwrap_or(underline_offset)
@@ -862,12 +870,13 @@ impl FontSystem {
                 }
                 if previous.is_some() {
                     let extra = adjustment(fragment, x, delta);
-                    if let Some(rule) = out.underlines.last_mut()
-                        && rule.end == x
-                    {
-                        rule.end += extra;
-                    }
+                    finish_edge(&mut out.underlines, x, extra);
+                    finish_edge(&mut bands, x, extra);
                     out.line_w += delta + extra;
+                }
+                if !bands.is_empty() {
+                    bands.append(&mut out.underlines);
+                    out.underlines = bands;
                 }
                 out.leading = leading;
                 if style.line_height.is_none() {
@@ -968,6 +977,55 @@ impl FontSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_bands_do_not_split_a_continuous_underline() {
+        use super::super::{Ink, RunStyle, UnderlineStyle};
+        let mut fonts = FontSystem::new();
+        let run = TextRun {
+            text: "Central".into(),
+            size: 17.,
+            weight: 400,
+            italic: false,
+            underline: true,
+            ink: Ink::Rgb(0x214161),
+        };
+        let mut shape = |style: &Shaping| {
+            fonts.shape_runs(
+                Some(style),
+                &run.text,
+                run.size,
+                run.weight,
+                &TextStyle::default(),
+                None,
+                std::slice::from_ref(&run),
+                1.,
+            )
+        };
+        let plain = shape(&Shaping::default());
+        let marked = shape(&Shaping {
+            spans: std::vec![RunStyle {
+                background: Some(Ink::Rgb(0xededed)),
+                strike: true,
+                overline: true,
+                ..Default::default()
+            }],
+            underline_style: UnderlineStyle::Double,
+            ..Default::default()
+        });
+        let [base] = plain.lines[0].underlines.as_slice() else {
+            core::panic!("expected one continuous underline")
+        };
+        let rules = &marked.lines[0].underlines;
+        let split = rules.iter().take_while(|u| u.solid).count();
+        assert!(split > 0);
+        assert_eq!(rules.len() - split, 2);
+        for rule in &rules[split..] {
+            assert!(!rule.solid);
+            assert_eq!((rule.x, rule.end), (base.x, base.end));
+        }
+        assert_eq!(marked.lines[0].line_w, plain.lines[0].line_w);
+    }
 
     #[cfg(feature = "complex-scripts")]
     #[test]

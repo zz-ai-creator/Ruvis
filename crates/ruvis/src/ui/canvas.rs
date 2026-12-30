@@ -28,7 +28,7 @@ pub(super) mod program;
 mod recording;
 mod resources;
 pub use self::resources::{CanvasFallback, CanvasStats};
-pub use brush::{Brush, Gradient, Repeat};
+pub use brush::{Brush, Gradient, GradientDither, Repeat};
 pub use lettering::{Baseline, Font, Metrics};
 pub use recording::CanvasSubmission;
 type P = [f32; 2];

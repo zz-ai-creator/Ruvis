@@ -17,10 +17,21 @@ pub(in crate::ui) enum Geometry {
     Radial(P, f32, P, f32),
     Conic(P, f32),
 }
+/// RGB quantization for gradient stops interpolated into an 8-bit canvas.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum GradientDither {
+    /// Quantize directly, without dithering.
+    #[default]
+    Off,
+    /// Use a fixed 8 by 8 threshold texture in backing coordinates.
+    Ordered,
+    /// Use the drawing backend's own dither pattern and quantization.
+    Native,
+}
 /// Ordered straight RGBA8 stops. Equal offsets form hard edges.
 #[derive(Clone)]
 pub struct Gradient {
-    pub(in crate::ui) dither: bool,
+    pub(in crate::ui) dither: GradientDither,
     pub(in crate::ui) geometry: Geometry,
     pub(in crate::ui) stops: Vec<(f32, Rgba)>,
 }
@@ -28,14 +39,22 @@ impl Gradient {
     fn new(geometry: Geometry) -> Self {
         Self {
             geometry,
-            dither: false,
+            dither: GradientDither::Off,
             stops: Vec::new(),
         }
     }
     /// Enable ordered RGB dithering in backing coordinates. Disabled by
     /// default to preserve exact channel interpolation for pixel queries.
     pub fn set_dither(&mut self, enabled: bool) {
-        self.dither = enabled
+        self.dither = if enabled {
+            GradientDither::Ordered
+        } else {
+            GradientDither::Off
+        };
+    }
+    /// Select a dither policy. Native output can vary across devices.
+    pub fn set_dither_mode(&mut self, mode: GradientDither) {
+        self.dither = mode;
     }
     /// Gradient along a line segment.
     pub fn linear(start: P, end: P) -> Self {
@@ -146,6 +165,10 @@ mod tests {
 
     fn projected(mut gradient: Gradient) -> Canvas2D {
         gradient.set_dither(true);
+        draw_gradient(gradient)
+    }
+
+    fn draw_gradient(mut gradient: Gradient) -> Canvas2D {
         gradient.add_stop(0., [255, 0, 0, 255]).unwrap();
         gradient.add_stop(1., [0, 0, 255, 255]).unwrap();
         let mut canvas = Canvas2D::new(64, 64).unwrap();
@@ -195,7 +218,12 @@ mod tests {
                     .set_anti_alias(true);
                 c.draw_rect(sk::Rect::from_wh(64., 64.), &paint);
             }));
-            assert_eq!(projected(gradient).premultiplied_pixels(), expected.data());
+            let mut gradient = gradient;
+            gradient.set_dither_mode(GradientDither::Native);
+            assert_eq!(
+                draw_gradient(gradient).premultiplied_pixels(),
+                expected.data()
+            );
         }
     }
 

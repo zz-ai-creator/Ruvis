@@ -1,7 +1,7 @@
 //! Shared fixed tracks for grouped rows, with collapsed solid row separators.
 use super::*;
 use taffy::{
-    AlignContent, FlexDirection,
+    AlignContent, FlexDirection, TraversePartialTree,
     style_helpers::{auto, length, percent},
 };
 
@@ -225,6 +225,35 @@ impl Scene {
         children
     }
 
+    // Taffy includes padding in the absolute containing block. The half
+    // rules added for normal flow are outside the authored padding box.
+    // Project length insets from its edges without introducing a painted
+    // cell border. Percentage bases and auto insets stay with Taffy.
+    fn project_cell_insets(&mut self, cell: NodeId, p: &mut Projection, above: f32, below: f32) {
+        if above == 0. && below == 0. {
+            return;
+        }
+        for i in 0..self.layout.child_count(cell) {
+            let child = self.layout.child_at_index(cell, i).unwrap();
+            let style = self.layout.style(child).unwrap();
+            if style.position != Position::Absolute || style.display == Display::None {
+                continue;
+            }
+            let mut inset = style.inset;
+            for (edge, half) in [(&mut inset.top, above), (&mut inset.bottom, below)] {
+                let d = Dimension::from(*edge);
+                if half > 0. && d.tag() == Dimension::length(0.).tag() {
+                    *edge = length(d.value() + half);
+                }
+            }
+            if inset != style.inset {
+                let mut projected = style.clone();
+                projected.inset = inset;
+                self.projected_style(child, p, projected);
+            }
+        }
+    }
+
     pub(super) fn project_tables(&mut self, p: &mut Projection) {
         for (table, count) in self.formatting.tables.clone() {
             let mut root = self.layout.style(table).unwrap().clone();
@@ -278,6 +307,9 @@ impl Scene {
                         cs.min_size.height = length(height + above + below);
                         cs.size.height = auto();
                         cs.box_sizing = BoxSizing::BorderBox;
+                        if cs.position.is_positioned() {
+                            self.project_cell_insets(cell, p, above, below);
+                        }
                         self.projected_style(cell, p, cs);
                     }
                     tracks.rows.push((row, cells));

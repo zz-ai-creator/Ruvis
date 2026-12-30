@@ -3,8 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::ui) enum Boundary {
     Circle([f32; 2], f32),
-    // Skia replays the original path. Only the circle needs separate geometry.
-    Triangle,
+    Triangle([[f32; 2]; 3]),
     Box,
     Quadratic,
 }
@@ -62,7 +61,10 @@ impl Boundary {
         if area.abs() <= 0.5 * perimeter {
             return None;
         }
-        Some(Self::Triangle)
+        if area < 0. {
+            points.swap(1, 2);
+        }
+        Some(Self::Triangle(points))
     }
     pub(in crate::ui) fn circle(m: Matrix, [x, y]: [f32; 2], radius: f32) -> Option<Self> {
         let scale = m.sx.hypot(m.ky);

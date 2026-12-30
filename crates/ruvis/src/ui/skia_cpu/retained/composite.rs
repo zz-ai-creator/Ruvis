@@ -351,7 +351,15 @@ fn mask(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane) -> ResultAt {
                     MaskComposite::Exclude => sk::BlendMode::Xor,
                 }
             });
-            c.draw_rect(r, &p);
+            if let Some((bounds, edge)) = sampling::quad(c, r)
+                && let Some(source) = p.shader()
+            {
+                p.set_shader(sk::shaders::blend(sk::BlendMode::DstIn, source, edge))
+                    .set_anti_alias(false);
+                c.draw_rect(bounds, &p);
+            } else {
+                c.draw_rect(r, &p);
+            }
         }
         c.restore();
     }
@@ -371,6 +379,64 @@ struct Scope {
     children: usize,
     defer_outline: bool,
 }
+/// A fully covered disk on a clear backing has a single analytic clip.
+/// Reuse the conservative damage envelope for the leading conic fringe
+/// only. The ordinary child clip and hit rectangle stay unchanged.
+fn disk_fringe(s: &Scene, draws: &[Draw], c: &sk::Canvas, mask: sk::RRect) {
+    let [outer, fill] = draws else {
+        return;
+    };
+    let parent = &s.nodes[&outer.node.1];
+    let child = &s.nodes[&fill.node.1];
+    let Visual::Panel(ink, 0.) = child.visual else {
+        return;
+    };
+    let Some(area) = parent
+        .disk_envelope()
+        .and_then(|r| r.intersection(parent.shadow_clip?))
+    else {
+        return;
+    };
+    if !mask.is_oval()
+        || mask.width() != mask.height()
+        || Some(fill.clip) != parent.local
+        || *mask.rect() != rect(fill.clip)
+        || paint::alpha(ink) != 255
+        || child.decoration.radii != [0.; 4]
+        || !(matches!(parent.visual, Visual::Empty)
+            || matches!(parent.visual, Visual::Panel(v, _) if paint::alpha(v) == 0))
+        || [outer, fill].iter().any(|d| {
+            let n = &s.nodes[&d.node.1];
+            n.transformed
+                || n.native
+                || n.opacity != 1.
+                || n.shift_phase() != 0.
+                || n.gradient.is_some()
+                || n.decoration.border.is_some()
+                || n.border_colors.is_some()
+                || n.clip_radius != 0.
+                || n.clip_ratio.is_some()
+                || n.radial_mask.is_some()
+                || !n.shadows().is_empty()
+                || !n.inset_shadows.is_empty()
+                || n.outer_outline.is_some()
+                || n.inset_outline.is_some()
+                || n.background_image.is_some()
+                || n.surface_base.is_some()
+                || s.effects.contains_key(&d.node)
+                || s.has_fields(d.node)
+        })
+    {
+        return;
+    }
+    if let Some(alpha) = contour::conic(mask) {
+        let mark = c.save();
+        c.clip_rect(mask.rect(), sk::ClipOp::Difference, false);
+        contour::shade(c, rect(area), color(ink, s.accent), alpha);
+        c.restore_to_count(mark);
+    }
+}
+
 fn begin(
     _index: usize,
     parent: Option<&Scope>,
@@ -398,7 +464,16 @@ fn begin(
         plane.device(c);
         c.clip_rect(rect(clip), None, false);
     }
-    let plane = plane.for_motion(s, draws, c)?;
+    let phased = if plane.0.is_none() {
+        sampling::translated_panel(s, n, draws, rr)
+    } else {
+        None
+    };
+    let plane = if phased.is_some() {
+        plane
+    } else {
+        plane.for_motion(s, draws, c)?
+    };
     plane.spatial(c, n);
     // Explicit clip-radius applies to the whole subtree, independently of
     // overflow clipping (padding box) and the panel's own border radii.
@@ -412,7 +487,23 @@ fn begin(
             true,
         );
     }
-    if let Some(poly) = s.polygons.get(&h) {
+    let clipped_face = s.polygons.get(&h).is_some_and(|poly| {
+        let [_, _, w, h] = n.layout_bounds;
+        n.transformed
+            && n.world.kx != 0.
+            && !rr.is_rect()
+            && !n.native
+            && matches!(n.visual, Visual::Panel(..))
+            && n.decoration
+                .border
+                .is_some_and(|ink| paint::alpha(ink) == 0)
+            && n.border_colors.is_none()
+            && n.gradient.is_none()
+            && n.background_image.is_none()
+            && n.surface_base.is_none()
+            && contour::clip_triangle(c, poly, (r.left, r.top).into(), [w * s.scale, h * s.scale])
+    });
+    if !clipped_face && let Some(poly) = s.polygons.get(&h) {
         let points: Vec<sk::Point> = poly
             .iter()
             .map(|[x, y]| sk::Point::new(r.left + x * r.width(), r.top + y * r.height()))
@@ -540,6 +631,21 @@ fn begin(
         p.set_image_filter(chain);
         c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
     }
+    // The node's own scissor only encloses its face. Draw the shadow in
+    // the same effect group, but use the inherited, device-space overflow
+    // limit before restoring the local transform for the actual shape.
+    if !n.shadows().is_empty()
+        && let Some(clip) = n.shadow_clip
+    {
+        let save = c.save();
+        plane.device(c);
+        c.clip_rect(rect(clip), None, false);
+        plane.spatial(c, n);
+        let opaque = matches!(n.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 255 && n.gradient.is_none());
+        shadows::outer(c, rr, n.shadows(), s.scale, s.accent, opaque).ok_or("outer shadow")?;
+        c.restore_to_count(save);
+        st.skia_shadows += n.shadows().len();
+    }
     let inside = c.save();
     plane.device(c);
     c.clip_rect(rect(d.clip), None, false);
@@ -573,7 +679,11 @@ fn begin(
     }
     if let Some(f) = s.precise.get(&h) {
         for layer in &f.backgrounds {
-            field(precise(r, layer)?);
+            let mut p = precise(r, layer)?;
+            if let Some(sh) = p.shader().and_then(sampling::dither) {
+                p.set_shader(sh);
+            }
+            field(p);
         }
     }
     if let Some(f) = s.relative.get(&h) {
@@ -592,7 +702,11 @@ fn begin(
     let mut key = Key {
         lcd: label_lcd(n) && allow_text && (n.world.is_identity() || n.world.is_translate()),
         bounds: local,
-        clip: if n.transformed { local } else { d.clip },
+        clip: if n.transformed {
+            local
+        } else {
+            panel_clip(n, d.clip)
+        },
         scale: s.scale,
         accent: s.accent,
         visual: n.visual.clone(),
@@ -601,8 +715,8 @@ fn begin(
             s.layout.layout(h.1).map_err(|_| "border layout")?.border,
             s.scale,
         ),
-        shadows: n.shadows().to_vec(),
-        shadow_clip: n.shadow_clip,
+        shadows: Vec::new(),
+        shadow_clip: None,
         gradient: n.gradient.as_deref().copied(),
         gradient_dither: n.gradient_dither,
         blur: 0.,
@@ -636,7 +750,7 @@ fn begin(
     let visual_save = c.save();
     plane.device(c);
     let mut strips = Vec::new();
-    let fill_clip = s.table_background_clip(h.1, d.clip, &mut strips);
+    let fill_clip = s.table_background_clip(h.1, panel_clip(n, d.clip), &mut strips);
     if strips.is_empty() {
         c.clip_rect(fill_clip.map(rect).unwrap_or_default(), None, false);
     } else {
@@ -694,10 +808,34 @@ fn begin(
             s.appearance == Appearance::Dark,
         );
         c.restore_to_count(mark);
+    } else if let Some(sh) = phased.as_ref() {
+        c.draw_rect(
+            r.with_outset((1., 1.)),
+            sk::Paint::default().set_shader(sh.clone()),
+        );
+    } else if rr.is_rect()
+        && key.gradient.is_none()
+        && !shared_border
+        && let Visual::Panel(ink, _) = n.visual
+        && let Some((bounds, mask)) = sampling::quad(c, r)
+    {
+        contour::shade(c, bounds, color(ink, s.accent), mask);
+    } else if clipped_face && let Visual::Panel(ink, _) = n.visual {
+        // A transparent border separates the transformed rectangular
+        // background from its rounded AA clip. Both coverages are
+        // independent of the percentage clip already in effect.
+        let mark = c.save();
+        c.clip_rrect(rr, None, true);
+        if !contour::fill(c, sk::RRect::new_rect(r), color(ink, s.accent)) {
+            c.draw_rect(r, &brush(ink, s.accent));
+        }
+        c.restore_to_count(mark);
     } else if n.continuous_panel()
         && let Visual::Panel(ink, _) = n.visual
     {
-        c.draw_rrect(rr, &brush(ink, s.accent));
+        if !contour::fill(c, rr, color(ink, s.accent)) {
+            c.draw_rrect(rr, &brush(ink, s.accent));
+        }
     } else if let Visual::Picture(img) = &n.visual {
         if clip_radius == 0. {
             c.clip_rrect(rr, None, true);
@@ -737,7 +875,7 @@ fn begin(
         op.play(c, st);
     }
     c.restore_to_count(visual_save);
-    if !shared_border {
+    if !shared_border && phased.is_none() {
         decorate(s, d, c, r, rr, widths, st)?;
     }
     if let Some((prefix, [w, h])) = n.prefix.as_deref() {
@@ -792,7 +930,13 @@ fn begin(
     let n = &s.nodes[&h.1];
     let children = c.save();
     if let Some(m) = s.child_mask(h) {
-        c.clip_rrect(Clip(m.edges, m.radii).shape(), None, true);
+        let mask = Clip(m.edges, m.radii).shape();
+        if !isolated {
+            disk_fringe(s, draws, c, mask);
+        }
+        if !contour::clip(c, mask) {
+            c.clip_rrect(mask, None, true);
+        }
     } else if n.visible_axes == [false; 2]
         && n.clip_radius == 0.
         && n.clip_ratio.is_none()
@@ -975,10 +1119,9 @@ fn decorate(
     if let Some(padding) = inner_border(&rr, w)
         && (n.background_image.is_some() || !n.inset_shadows.is_empty())
     {
-        let inside = c.save();
-        // Background images and inset shadows start at the padding edge.
-        c.clip_rrect(padding, None, true);
         if let Some((image, fit, pos)) = n.background_image.as_deref() {
+            let inside = c.save();
+            c.clip_rrect(padding, None, true);
             let dest = sk::Rect::new(r.left + l, r.top + t, r.right - right, r.bottom - b);
             // The padding box clips the background, but does not quantize
             // the intrinsic SVG aspect ratio at the offscreen end of a tile.
@@ -989,32 +1132,14 @@ fn decorate(
                 }
                 Source::Bitmap(_) => picture(c, image, dest, *fit, *pos, s.scale)?,
             }
+            c.restore_to_count(inside);
         }
-        for sh in n.inset_shadows.iter().rev() {
-            let mut p = brush(sh.color, s.accent);
-            let mut hole = padding;
-            hole.inset((sh.spread * s.scale, sh.spread * s.scale));
-            hole.offset((sh.x * s.scale, sh.y * s.scale));
-            let mut path = sk::PathBuilder::new();
-            // An inverse path has no finite mask bounds. Some Skia raster
-            // backends blur the hole itself instead of its complement. Clip
-            // the result at the padding edge, with the outer edge safely
-            // beyond the mask filter's sampling radius.
-            let pad = (sh.blur * s.scale * 1.5).ceil() + 2.;
-            path.add_rect(padding.rect().with_outset((pad, pad)), None, None);
-            if !hole.is_empty() {
-                path.add_rrect(hole, None, None);
-            }
-            path.set_fill_type(sk::PathFillType::EvenOdd);
-            if sh.blur > 0. {
-                p.set_mask_filter(
-                    sk::MaskFilter::blur(sk::BlurStyle::Normal, sh.blur * s.scale * 0.5, None)
-                        .ok_or("inset shadow")?,
-                );
-            }
-            c.draw_path(&path.detach(), &p);
+        if !n.inset_shadows.is_empty() {
+            let inside = c.save();
+            shadows::inset(c, padding, &n.inset_shadows, s.scale, s.accent)
+                .ok_or("inset shadow")?;
+            c.restore_to_count(inside);
         }
-        c.restore_to_count(inside);
     }
     if let Some(cols) = n
         .border_colors
@@ -1023,11 +1148,15 @@ fn decorate(
         if w == [0.; 4] {
             return Ok(());
         }
-        if n.border_pattern == OutlinePattern::Solid
-            && cols.iter().all(|ink| *ink == cols[0])
-            && (!n.separate_border_paint || rr.is_rect())
-        {
+        if n.border_pattern == OutlinePattern::Solid && cols.iter().all(|ink| *ink == cols[0]) {
             solid_border(c, rr, w, cols[0], s.accent);
+            return Ok(());
+        }
+        if n.border_pattern == OutlinePattern::Solid
+            && w == [w[0]; 4]
+            && cols.iter().all(|&ink| paint::alpha(ink) == 255)
+            && contour::sides(c, rr, w[0], cols.map(|ink| color(ink, s.accent)), s.scale)
+        {
             return Ok(());
         }
         // A rectangular dashed edge restarts its pattern at the origin
@@ -1070,6 +1199,13 @@ fn decorate(
                 .iter()
                 .all(|x| x.fract() == 0.)
             && c.local_to_device_as_3x3().is_identity();
+        if square_join
+            && w == [w[0]; 4]
+            && fan::draw(c, r, w[0], cols.map(|ink| color(ink, s.accent)))
+        {
+            c.restore_to_count(rim);
+            return Ok(());
+        }
         if solid {
             if let Some(hole) = inner_border(&rr, w) {
                 c.clip_rrect(hole, sk::ClipOp::Difference, true);
@@ -1206,15 +1342,18 @@ fn adorn(s: &Scene, h: Handle, c: &sk::Canvas, st: &mut Stats) {
     let rr = shape(n, rect(local), s.scale);
     if let Some((ink, x, y, side)) = s.indicator_geometry(h) {
         let unit = side as f32 / 12.;
-        let mut path = sk::PathBuilder::new();
         let pt = |x0: f32, y0: f32| (x as f32 + x0 * unit, y as f32 + y0 * unit);
-        path.move_to(pt(2., 4.))
-            .line_to(pt(6., 8.))
-            .line_to(pt(10., 4.));
-        c.draw_path(
-            &path.detach(),
-            &stroke(ink, 2. * unit, OutlinePattern::Solid, s.accent, c, st),
-        );
+        let points = [pt(2., 4.), pt(6., 8.), pt(10., 4.)];
+        if !indicator::bend(c, points, 2. * unit, color(ink, s.accent)) {
+            let mut path = sk::PathBuilder::new();
+            path.move_to(points[0])
+                .line_to(points[1])
+                .line_to(points[2]);
+            c.draw_path(
+                &path.detach(),
+                &stroke(ink, 2. * unit, OutlinePattern::Solid, s.accent, c, st),
+            );
+        }
     }
     if let Some((w, ink, radii)) = s.inset_outline(h) {
         let r = rect(local);

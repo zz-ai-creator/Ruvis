@@ -115,7 +115,7 @@ impl Budget {
         if let Some(boundary) = op.boundary {
             use primitives::Boundary::*;
             self.units += match boundary {
-                Triangle => 17,
+                Triangle(_) => 17,
                 Circle(..) => 19,
                 Box => 7,
                 Quadratic => 8,

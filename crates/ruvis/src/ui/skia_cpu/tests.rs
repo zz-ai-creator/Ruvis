@@ -2,6 +2,89 @@
 //! No software edge evaluator or synthetic glyph cache lives in these tests.
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn highlighted_and_translucent_runs_replay_across_dirty_edges() {
+    let mut fonts = paint::Fonts::default();
+    let shape = fonts.shape("Highlight", 18., 400);
+    let key = shape.lines[0].glyphs[0].physical((0., 0.)).cache_key;
+    let mut font = glyph_font(&fonts, key).unwrap();
+    let mut pixels = vec![0xfffbfbfb; 128 * 32];
+    let mark = sk::Rect::new(19., 2., 63., 30.);
+    let mut backing = sk::Paint::default();
+    backing.set_color(sk::Color::from(0xffbbddcc));
+    for (lcd, ink) in [(true, 0xff002277), (false, 0x794411cc)] {
+        font.set_subpixel(true).set_edging(edging(lcd));
+        let blob = sk::TextBlob::from_str("Highlight", &font).unwrap();
+        let mut tiled = pixels.clone();
+        let paint = |c: &sk::Canvas| {
+            c.draw_rect(mark, &backing);
+            strikes::draw_run(c, &blob, (5.25, 22.), sk::Color::from(ink), lcd);
+        };
+        assert!(draw(
+            &mut pixels,
+            128,
+            Rect::new(0, 0, 128, 32).unwrap(),
+            paint
+        ));
+        for (l, r) in [(0, 21), (21, 47), (47, 128)] {
+            assert!(draw(
+                &mut tiled,
+                128,
+                Rect::new(l, 0, r, 32).unwrap(),
+                paint
+            ));
+        }
+        assert_eq!(tiled, pixels);
+        assert_eq!(pixels[0], 0xfffbfbfb);
+        assert!(
+            pixels[10 * 128..22 * 128]
+                .iter()
+                .any(|&p| p & 0xffffff != 0xbbddcc && p & 0xffffff != 0xfbfbfb)
+        );
+        pixels.fill(0xfffbfbfb);
+    }
+}
+
+#[cfg(all(windows, feature = "text-input"))]
+#[test]
+fn translucent_editor_strike_is_neutral_and_clipped_when_repainted() {
+    let mut fonts = paint::Fonts::default();
+    let shape = fonts.shape("Avery", 26., 600);
+    let mut batch = FieldBatch {
+        subpixel: true,
+        ..Default::default()
+    };
+    for g in &shape.lines[0].glyphs {
+        batch.push(
+            Some(g.physical((1.75, 25.))),
+            [7, 8, 52, 24],
+            text::Color::rgba(0, 0, 0, 151),
+        );
+    }
+    let mut pixels = vec![0xffffffff; 80 * 32];
+    let mut tiled = pixels.clone();
+    let paint = |c: &sk::Canvas| batch.draw(&fonts, c, true).unwrap();
+    assert!(draw(
+        &mut pixels,
+        80,
+        Rect::new(0, 0, 80, 32).unwrap(),
+        paint
+    ));
+    for (t, b) in [(0, 14), (14, 21), (21, 32)] {
+        assert!(draw(&mut tiled, 80, Rect::new(0, t, 80, b).unwrap(), paint));
+    }
+    assert_eq!(tiled, pixels);
+    assert!(pixels.iter().any(|&p| p != 0xffffffff));
+    for (i, &p) in pixels.iter().enumerate() {
+        if !(7..52).contains(&(i % 80)) || !(8..24).contains(&(i / 80)) {
+            assert_eq!(p, 0xffffffff);
+        }
+        let [_, r, g, b] = p.to_be_bytes();
+        assert_eq!((r, g), (g, b));
+    }
+}
+
 #[cfg(feature = "text-input")]
 #[test]
 fn field_batches_preserve_clip_color_phase_and_rectangle_order() {
