@@ -470,7 +470,7 @@ fn panel_clip(n: &Node, clip: Rect) -> Rect {
     clip
 }
 
-fn single_strip(mut strip: sk::Rect, widths: [f32; 4]) -> Option<sk::Rect> {
+pub(in crate::ui) fn single_strip(mut strip: sk::Rect, widths: [f32; 4]) -> Option<sk::Rect> {
     match widths {
         [w, 0., 0., 0.] if w > 0. => strip.right = strip.left + w,
         [0., w, 0., 0.] if w > 0. => strip.bottom = strip.top + w,

@@ -63,11 +63,15 @@ impl Plane {
         {
             return Ok(Self::Device);
         }
+        // An unfilled rectangular panel with only one edge records just that
+        // strip. It needs one texel even when the rest of the layer is empty.
+        // Keep the origin and the destination quad on the full clipped box.
+        let mut recorded = bare_strip(s, h, shape(n, r, s.scale)).unwrap_or(r);
         if let Some(clip) = s.polygons.get(&h) {
             let Some([l, t, x, y]) = polygon::inset_edges(n, clip, s.scale) else {
                 return Ok(Self::Device);
             };
-            if !r.intersect(sk::Rect::new(l, t, x, y)) {
+            if !r.intersect(sk::Rect::new(l, t, x, y)) || !recorded.intersect(r) {
                 return Ok(Self::Device);
             }
         }
@@ -78,7 +82,7 @@ impl Plane {
             m.sy * r.bottom + m.ty,
         );
         let (x, y) = (dst.left.floor(), dst.top.floor());
-        let Some([sx, sy]) = n.raster_ratio(r.width(), r.height()) else {
+        let Some([sx, sy]) = n.raster_ratio(recorded.width(), recorded.height()) else {
             return Ok(Self::Device);
         };
         let inv = Matrix::from_row(sx, 0., 0., sy, x - sx * dst.left, y - sy * dst.top);
@@ -586,7 +590,7 @@ fn disk_fringe(s: &Scene, draws: &[Draw], c: &sk::Canvas, mask: sk::RRect) {
 // hand, has an independent curved join and still needs the clip.
 fn contains_leaf(s: &Scene, h: Handle, rr: sk::RRect, [x, y, r, b]: [f32; 4]) -> bool {
     let n = &s.nodes[&h.1];
-    let Visual::Panel(ink, _) = n.visual else {
+    let Visual::Panel(..) = n.visual else {
         return false;
     };
     if n.native
@@ -600,28 +604,35 @@ fn contains_leaf(s: &Scene, h: Handle, rr: sk::RRect, [x, y, r, b]: [f32; 4]) ->
         return false;
     }
     let contains = |a: &sk::Rect| x <= a.left && y <= a.top && r >= a.right && b >= a.bottom;
-    if contains(rr.rect()) {
-        return true;
-    }
+    contains(rr.rect()) || bare_strip(s, h, rr).as_ref().is_some_and(contains)
+}
+
+fn bare_strip(s: &Scene, h: Handle, rr: sk::RRect) -> Option<sk::Rect> {
+    let n = &s.nodes[&h.1];
+    let Visual::Panel(ink, _) = n.visual else {
+        return None;
+    };
     if !rr.is_rect()
         || paint::alpha(ink) != 0
+        || n.border_pattern != OutlinePattern::Solid
         || n.inset_outline.is_some()
         || !n.inset_shadows.is_empty()
         || n.gradient.is_some()
         || n.background_image.is_some()
         || n.image_background.is_some()
         || n.surface_base.is_some()
+        || s.effects
+            .get(&h)
+            .is_some_and(|fx| !fx.backgrounds.is_empty())
         || s.precise.contains_key(&h)
         || s.relative.contains_key(&h)
     {
-        return false;
+        return None;
     }
     s.layout
         .layout(h.1)
         .ok()
         .and_then(|layout| single_strip(*rr.rect(), paint::widths(layout.border, s.scale)))
-        .as_ref()
-        .is_some_and(contains)
 }
 
 fn begin(

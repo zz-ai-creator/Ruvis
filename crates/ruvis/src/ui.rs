@@ -801,12 +801,27 @@ impl Node {
         ])
     }
 
-    fn raster_envelope(&self, clip: Rect) -> Option<Rect> {
+    fn raster_envelope(&self, clip: Rect, widths: [f32; 4]) -> Option<Rect> {
         let [x, y, r, b] = self.local?.edges().map(|p| p as f32);
         let [sx, sy] = self.raster_ratio(r - x, b - y)?;
         let m = self.world;
-        let right = x * m.sx + m.tx + ((r - x) * m.sx * sx).ceil() / sx;
-        let bottom = y * m.sy + m.ty + ((b - y) * m.sy * sy).ceil() / sy;
+        let extent = |[sx, sy]: [f32; 2]| {
+            [
+                x * m.sx + m.tx + ((r - x) * m.sx * sx).ceil() / sx,
+                y * m.sy + m.ty + ((b - y) * m.sy * sy).ceil() / sy,
+            ]
+        };
+        let [mut right, mut bottom] = extent([sx, sy]);
+        // Damage must cover both possible grids when a background appears
+        // or disappears behind a single border.
+        if let Some(strip) =
+            skia_cpu::retained::single_strip(skia_safe::Rect::new(x, y, r, b), widths)
+            && let Some(ratio) = self.raster_ratio(strip.width(), strip.height())
+        {
+            let [u, v] = extent(ratio);
+            right = right.max(u);
+            bottom = bottom.max(v);
+        }
         let [l, t, _, _] = clip.edges();
         Rect::new(l, t, right.ceil() as i32, bottom.ceil() as i32)
     }
@@ -2856,7 +2871,7 @@ impl Scene {
                         && self.motions.scales_layer(d.node)
                         && !self.polygons.contains_key(&d.node)
                     {
-                        n.raster_envelope(d.clip)
+                        n.raster_envelope(d.clip, paint::widths(l.border, s))
                             .and_then(|r| r.intersection(parent?))
                     } else {
                         None

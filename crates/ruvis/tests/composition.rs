@@ -6185,6 +6185,85 @@ fn animated_scale_cannot_escape_an_inset_or_ancestor() {
 }
 
 #[test]
+fn scaled_strip_uses_its_recorded_extent_without_moving_the_layer_origin() {
+    for vertical in [false, true] {
+        for (thickness, expected) in [
+            (1., [255, 255, 255, 0]),
+            (2., [255, 191, 64, 0]),
+            (3., [85, 85, 113, 142]),
+        ] {
+            let mut scene = Scene::new(128, 128, 1.).unwrap();
+            let start = Instant::now();
+            scene.set_clock_time(Some(start));
+            let mut style = if vertical {
+                at(20., 0., 4., 128.)
+            } else {
+                at(0., 20., 128., 4.)
+            };
+            if vertical {
+                style.border.right = length(thickness);
+            } else {
+                style.border.bottom = length(thickness);
+            }
+            let h = scene
+                .append(scene.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+                .unwrap();
+            scene
+                .set_decoration(
+                    h,
+                    Decoration {
+                        border: Some(Ink::Rgb(0)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            scene
+                .play_motion(
+                    h,
+                    &[MotionTrack {
+                        property: MotionProperty::Scale,
+                        frames: [0., 1.]
+                            .map(|t| MotionKey {
+                                offset: t,
+                                value: MotionValue::Pair(if vertical {
+                                    [1., t as f32]
+                                } else {
+                                    [t as f32, 1.]
+                                }),
+                                easing: Easing::Linear,
+                            })
+                            .to_vec(),
+                    }],
+                    MotionTiming {
+                        duration: Duration::from_secs(1),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let mut pixels = vec![0; 128 * 128];
+            for ms in [0, 50, 81, 170, 400] {
+                scene.tick(start + Duration::from_millis(ms));
+                scene.render_into_xrgb(&mut pixels, ms != 0).unwrap();
+                let mut fresh = vec![0; pixels.len()];
+                scene.render_into_xrgb(&mut fresh, false).unwrap();
+                assert!(pixels == fresh, "damage {vertical} {thickness} {ms}");
+                if ms == 50 {
+                    // Chrome 159, a transparent four-pixel panel with one solid edge.
+                    for (d, channel) in expected.into_iter().enumerate() {
+                        let (x, y) = if vertical { (20 + d, 64) } else { (64, 20 + d) };
+                        let sample = pixels[y * 128 + x] as u8;
+                        assert!(
+                            sample.abs_diff(channel) <= 1,
+                            "{vertical} {thickness} {d} {sample}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn scaled_face_ignores_empty_effects_and_unpainted_border_colors() {
     for z in [1, 2] {
         let mut s = Scene::new(128 * z, 48 * z, z as f32).unwrap();
