@@ -31,7 +31,7 @@ fn input() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     Ok(bytes)
 }
 
-fn publish(dir: &Path, data: &[u8]) -> io::Result<()> {
+fn publish(dir: &Path, data: &[u8], started: Option<std::time::SystemTime>) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let dest = dir.join(FILE);
     if dest.try_exists()? {
@@ -53,7 +53,16 @@ fn publish(dir: &Path, data: &[u8]) -> io::Result<()> {
         }
     }
     let tmp = dir.join(format!(".icudtl-{}.tmp", std::process::id()));
-    fs::write(&tmp, data)?;
+    // Cargo also watches these data files so a missing or replaced sidecar
+    // is repaired. A newly published output must not be newer than this
+    // invocation's fingerprint, or the next unchanged build relinks the host.
+    {
+        let mut file = fs::File::create(&tmp)?;
+        io::Write::write_all(&mut file, data)?;
+        if let Some(time) = started {
+            file.set_modified(time)?;
+        }
+    }
     if let Err(e) = fs::rename(&tmp, &dest) {
         let _ = fs::remove_file(&tmp);
         return Err(io::Error::new(e.kind(), format!("{}: {e}", dest.display())));
@@ -84,7 +93,14 @@ pub fn prepare() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = super::icu_filter::filter(&source, &profile, &tags)?;
     let hash: [u8; 32] = Sha256::digest(&bytes).into();
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?);
-    publish(&out, &bytes)?;
+    // Support both Cargo build directory layouts. Unknown layouts retain
+    // the normal filesystem timestamp and conservatively rerun if needed.
+    let started = out.parent().and_then(|parent| {
+        ["run/invoked.timestamp", "invoked.timestamp"]
+            .iter()
+            .find_map(|name| fs::metadata(parent.join(name)).ok()?.modified().ok())
+    });
+    publish(&out, &bytes, started)?;
     println!("cargo:rerun-if-changed={}", out.join(FILE).display());
     fs::write(out.join("icu.languages"), tags.join(","))?;
     fs::write(
@@ -101,7 +117,7 @@ pub fn prepare() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("unrecognized Cargo build layout")?;
     let dir = build.parent().ok_or("missing profile directory")?;
     for target in [dir.to_owned(), dir.join("examples"), dir.join("deps")] {
-        publish(&target, &bytes)?;
+        publish(&target, &bytes, started)?;
         println!("cargo:rerun-if-changed={}", target.join(FILE).display());
     }
     Ok(())

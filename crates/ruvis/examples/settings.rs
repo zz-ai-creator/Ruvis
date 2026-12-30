@@ -562,7 +562,14 @@ fn track_repainted(s: &Scene, track: Handle, stats: &ruvis::ui::Stats) -> bool {
     };
     // Direct fills can repaint without a raster cache miss. Check the actual
     // presentation region and sample the exposed track away from the thumb.
-    if stats.damage != Some(bounds) || stats.regions != [bounds] || stats.painted == 0 {
+    let Some(damage) = stats.damage else {
+        return false;
+    };
+    let [l, t, r, b] = bounds.edges();
+    let [dl, dt, dr, db] = damage.edges();
+    // Fractional edges can add one partially covered device pixel.
+    let fringe = [l - dl, t - dt, dr - r, db - b];
+    if stats.regions != [damage] || fringe.iter().any(|v| !(0..=1).contains(v)) {
         return false;
     }
     let [left, top, right, bottom] = bounds.edges();
@@ -713,7 +720,22 @@ fn smoke_checks_partial_track_repaint() {
         let before = scene.pixels().to_vec();
         scene.apply(smoke_update(track)).unwrap();
         let frame = scene.render().unwrap();
-        assert!(track_repainted(&scene, track, &frame));
+        assert!(
+            track_repainted(&scene, track, &frame),
+            "scale={scale} bounds={:?} damage={:?} regions={:?}",
+            scene.bounds(track),
+            frame.damage,
+            frame.regions
+        );
+        let (mut cold, other) = settings();
+        let [w, h] = scene.physical_size();
+        cold.resize(w, h, scale).unwrap();
+        cold.apply(smoke_update(other.switches[1])).unwrap();
+        cold.render().unwrap();
+        assert!(
+            scene.pixels() == cold.pixels(),
+            "partial redraw differs from cold frame at {scale}"
+        );
         let [l, t, r, b] = frame.damage.unwrap().edges();
         let width = scene.physical_size()[0] as usize;
         assert!(scene.pixels() != before);

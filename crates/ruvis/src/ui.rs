@@ -1796,6 +1796,10 @@ impl Scene {
                             style.breaks.clear();
                         }
                     }
+                    // Include partial pixels painted outside the rounded draw clip.
+                    if let Some(arc) = n.arc_bounds().and_then(|r| r.intersection(n.shadow_clip?)) {
+                        self.damage.invalidate(arc);
+                    }
                     let previous_fringe = n.vector_fringe().or_else(|| n.disk_envelope());
                     // Switching between a transparent border carrier and a
                     // painted face can change the fractional damage envelope.

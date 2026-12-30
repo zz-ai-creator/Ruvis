@@ -359,14 +359,48 @@ fn first_row_widths_are_shared_across_groups_and_resolved_after_resize() {
             }
             let [_, _, width, height] = s.layout_bounds(table).unwrap().unwrap();
             assert_eq!(height, 66.);
-            let stride = (width * scale).round() as usize;
+            let [w, h] = s.physical_size();
+            let stride = w as usize;
+            assert_eq!(stride, (width * scale).round() as usize);
             for edge in [33., 66.] {
                 let y = (edge * scale).round() as usize - 1;
+                if scale.fract() == 0. {
+                    assert!(
+                        s.pixels()[y * stride..(y + 1) * stride]
+                            .iter()
+                            .all(|v| v & 0xffffff == 0x123456)
+                    );
+                    continue;
+                }
+                // Compare both antialiased edges to an independent single
+                // panel. A fractional bottom pixel need not be opaque.
+                let mut reference = Scene::new(w, h, scale).unwrap();
+                let mut style = Style::default();
+                style.size = Size {
+                    width: length(width),
+                    height: length(edge),
+                };
+                style.border.bottom = length(1.);
+                let panel = reference
+                    .append(reference.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+                    .unwrap();
+                reference
+                    .set_decoration(
+                        panel,
+                        Decoration {
+                            border: Some(Ink::Rgb(0x123456)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                reference.render().unwrap();
+                let band = (y - 2) * stride..(y + 3) * stride;
                 assert!(
-                    s.pixels()[y * stride..(y + 1) * stride]
+                    reference.pixels()[band.clone()]
                         .iter()
-                        .all(|v| v & 0xffffff == 0x123456)
+                        .any(|p| *p != reference.pixels()[0])
                 );
+                assert_eq!(&s.pixels()[band.clone()], &reference.pixels()[band]);
             }
         };
         verify(&mut s, [44., 188., 188., 188.]);
