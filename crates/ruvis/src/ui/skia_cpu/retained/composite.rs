@@ -824,6 +824,11 @@ fn begin(
         image_box: None,
     };
     let widths = key.widths;
+    // Side colors override the base decoration, including during a transition.
+    // A uniform translucent rim must share the fill's outer coverage.
+    if let Some(colors) = n.border_colors {
+        key.decoration.border = colors.iter().all(|&v| v == colors[0]).then_some(colors[0]);
+    }
     // A solid panel can share the same recording as flat scene replay.
     // Keep a border separate when intervening images, insets or other
     // sources need to appear between the background and the border.
@@ -833,7 +838,6 @@ fn begin(
         && n.image_background.is_none()
         && n.background_image.is_none()
         && n.inset_shadows.is_empty()
-        && n.border_colors.is_none()
         && n.border_pattern == OutlinePattern::Solid
         && key
             .decoration

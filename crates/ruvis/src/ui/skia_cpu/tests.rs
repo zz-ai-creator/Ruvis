@@ -238,6 +238,65 @@ fn rounded_fills_preserve_logical_coverage_on_both_axes() {
 }
 
 #[test]
+fn uniform_side_overrides_replace_the_underlying_rounded_border() {
+    use taffy::prelude::length;
+    for scale in [1., 2.] {
+        let mut s = Scene::new(132, 72, scale).unwrap();
+        let h = s
+            .append(
+                s.root(),
+                Style {
+                    size: taffy::Size {
+                        width: length(48.),
+                        height: length(24.),
+                    },
+                    border: taffy::Rect::length(1.),
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgba(0x2080d0b0), 12.),
+            )
+            .unwrap();
+        let decoration = |ink| Decoration {
+            border: Some(ink),
+            ..Default::default()
+        };
+        for alpha in [0, 64, 128, 255] {
+            let frame = Ink::Rgba(0x60606000 | alpha);
+            s.set_border_colors(h, None).unwrap();
+            s.set_decoration(h, decoration(frame)).unwrap();
+            s.render().unwrap();
+            let expected = s.pixels().to_vec();
+            for base in [Ink::Rgb(0), Ink::Rgba(0)] {
+                s.set_decoration(h, decoration(base)).unwrap();
+                s.set_border_colors(h, Some([frame; 4])).unwrap();
+                s.render().unwrap();
+                let diff = expected
+                    .iter()
+                    .zip(s.pixels())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(diff, 0, "scale={scale}, alpha={alpha}, base={base:?}");
+            }
+        }
+        let plain = decoration(Ink::Rgb(0));
+        s.set_border_colors(h, None).unwrap();
+        s.set_decoration(h, plain).unwrap();
+        s.render().unwrap();
+        let initial = s.pixels().to_vec();
+        let sides = [Ink::Rgba(0), Ink::Rgb(0), Ink::Rgb(0xff0000), Ink::Rgb(0)];
+        s.set_border_colors(h, Some(sides)).unwrap();
+        s.render().unwrap();
+        let x = (24. * scale) as usize;
+        let y = (24. * scale) as usize - 1;
+        assert_ne!(s.pixels()[x], initial[x]);
+        assert_eq!(s.pixels()[y * 132 + x] & 0xffffff, 0xff0000);
+        s.set_border_colors(h, None).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == initial);
+    }
+}
+
+#[test]
 fn uniform_rounded_rim_keeps_half_pixel_origin_and_damage() {
     use taffy::prelude::{Position, auto, length};
     let at = |x: f32, y: f32, w: f32, h: f32| Style {

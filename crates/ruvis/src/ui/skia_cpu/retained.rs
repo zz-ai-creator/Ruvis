@@ -638,12 +638,9 @@ impl Key {
         let centerline = self.gradient.is_none()
             && n.border_pattern == OutlinePattern::Solid
             && self.widths.iter().any(|&v| v > 0.)
-            && (n
-                .border_colors
+            && n.border_colors
+                .or_else(|| panel_decoration(n, self.accent).border.map(|ink| [ink; 4]))
                 .is_some_and(|cs| cs.iter().all(|v| paint::alpha(*v) == 255))
-                || panel_decoration(n, self.accent)
-                    .border
-                    .is_some_and(|b| paint::alpha(b) == 255))
             && self.resolved_radii() != [0.; 4];
         if matches!(self.visual, Visual::Panel(..))
             && self.decoration.border.is_none()
