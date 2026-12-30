@@ -306,12 +306,106 @@ impl RelativeFill {
                 p.iter().all(|v| v.is_finite()) && c.iter().all(|v| (0.0..=1.).contains(v))
             })
     }
-    // Preserve the half-open intervals of CSS hard stops. Repeating a
-    // rounded period in a float shader can move a discontinuity across a
-    // pixel center. Resolve the visible periods before normalizing, keeping
-    // all drawing in one native Skia gradient. Smooth or very dense ramps
-    // use Skia's repeat tile mode directly.
-    pub(super) fn linear_stops(&self, local: Rect, scale: f32, aligned: bool) -> PreciseFill {
+    // A hard repeating field samples the continuous border box, even though
+    // its destination is the snapped viewport. Work along the source axis so
+    // reversed ramps use the same [start, end) convention as forward ramps.
+    fn hard_stops(&self, local: Rect, scale: f32, source: [f32; 4]) -> Option<PreciseFill> {
+        let Field::Linear { start, end } = self.field else {
+            return None;
+        };
+        let i = usize::from(start[0] == end[0]);
+        let reverse = end[i] < start[i];
+        let dst = local.edges().map(f64::from);
+        let extent = dst[i + 2] - dst[i];
+        let span = f64::from(source[i + 2]) - f64::from(source[i]);
+        let axis = span * (f64::from(end[i]) - f64::from(start[i])).abs();
+        let origin = f64::from(source[i]) + f64::from(start[i]) * span;
+        let phase = if reverse {
+            dst[i + 2] - origin
+        } else {
+            origin - dst[i]
+        };
+        let scale = f64::from(scale);
+        let position = |[px, part]: [f32; 2]| f64::from(px) * scale + f64::from(part) * axis;
+        let (first, mut ink) = self.stops[0];
+        let mut last = first;
+        for &(point, color) in &self.stops[1..] {
+            if position(point) > position(last) {
+                if color != ink {
+                    return None;
+                }
+                last = point;
+            }
+            ink = color;
+        }
+        let period = position(last) - position(first);
+        if !axis.is_finite() || axis <= 0. || period <= 0. {
+            return None;
+        }
+        let begin = phase + position(first);
+        let from = (-begin / period).floor();
+        let to = ((extent - begin) / period).ceil();
+        if from >= to
+            || from.abs().max(to.abs()) > 65536.
+            || (to - from) * self.stops.len() as f64 > 2048.
+        {
+            return None;
+        }
+        let step = [
+            f64::from(last[0]) - f64::from(first[0]),
+            f64::from(last[1]) - f64::from(first[1]),
+        ];
+        let mut stops = Vec::new();
+        let mut prior = 0.;
+        for tile in from as i32..to as i32 {
+            let n = f64::from(tile);
+            for &([px, part], color) in &self.stops {
+                let base = phase + n.mul_add(step[0], f64::from(px)) * scale;
+                let relative = n.mul_add(step[1], f64::from(part)) * axis;
+                let mut edge = base + relative;
+                // A percentage stored as f32 can put an exact sample tie just
+                // past the center. Accept the tie only when back-projecting
+                // that center preserves every contributing source fraction.
+                let center = edge.floor() + 0.5;
+                if edge > center && relative != 0. {
+                    let ratio = (center - base) / relative;
+                    let same = |p: f32| (f64::from(p) * ratio) as f32 == p;
+                    if same(part) && (tile == 0 || (same(first[1]) && same(last[1]))) {
+                        edge = center;
+                    }
+                }
+                prior = (edge - 0.5).ceil().clamp(prior, extent);
+                stops.push(((prior / extent) as f32, color));
+            }
+        }
+        let mut a = [0.; 2];
+        let mut b = [0.; 2];
+        if reverse {
+            a[i] = 1.;
+        } else {
+            b[i] = 1.;
+        }
+        Some(PreciseFill {
+            field: Field::Linear { start: a, end: b },
+            stops,
+            repeat: false,
+        })
+    }
+
+    pub(super) fn linear_stops(
+        &self,
+        local: Rect,
+        scale: f32,
+        aligned: Option<[f32; 4]>,
+    ) -> PreciseFill {
+        if self.repeat
+            && let Some(source) = aligned
+            && let Some(fill) = self.hard_stops(local, scale, source)
+        {
+            return fill;
+        }
+        // Preserve the shader's original repeat and interpolation for smooth,
+        // very dense or transformed fields.
         let mut fill = self.resolve(local, scale);
         let Field::Linear { start, end } = self.field else {
             unreachable!()
@@ -320,63 +414,7 @@ impl RelativeFill {
         let [l, t, r, b] = local.edges();
         let extent = [r - l, b - t][i] as f32;
         let axis = (end[i] - start[i]).abs() * extent;
-        let period = fill.stops.last().unwrap().0 - fill.stops[0].0;
-        let begin = if end[i] > start[i] {
-            -start[i]
-        } else {
-            start[i] - 1.
-        } * extent;
-        let from = ((begin - fill.stops[0].0) / period).floor();
-        let to = ((begin + extent - fill.stops[0].0) / period).ceil();
-        if aligned
-            && fill.repeat
-            && axis.is_finite()
-            && from < to
-            && from.abs().max(to.abs()) <= 65536.
-            && (to - from) * self.stops.len() as f32 <= 2048.
-            && fill
-                .stops
-                .windows(2)
-                .all(|w| w[0].0 == w[1].0 || w[0].1 == w[1].1)
-        {
-            let pos = |[px, part]: [f32; 2]| {
-                f64::from(px) * f64::from(scale) + f64::from(part) * f64::from(axis)
-            };
-            let first = self.stops[0].0;
-            let last = self
-                .stops
-                .iter()
-                .map(|s| s.0)
-                .max_by(|a, b| pos(*a).total_cmp(&pos(*b)))
-                .unwrap();
-            let step = [last[0] - first[0], last[1] - first[1]];
-            let mut stops = Vec::new();
-            let mut previous = 0.0_f32;
-            for tile in from as i32..to as i32 {
-                for &([px, fraction], color) in &self.stops {
-                    let offset = pos([
-                        (tile as f32).mul_add(step[0], px),
-                        (tile as f32).mul_add(step[1], fraction),
-                    ]) as f32;
-                    let edge = (offset - begin - 0.5).ceil().clamp(0., extent);
-                    previous = previous.max(edge / extent);
-                    stops.push((previous, color));
-                }
-            }
-            if previous > 0. && stops[0].0 == 0. {
-                let mut a = [0.; 2];
-                let mut b = [0.; 2];
-                if end[i] > start[i] {
-                    b[i] = 1.;
-                } else {
-                    a[i] = 1.;
-                }
-                fill.field = Field::Linear { start: a, end: b };
-                fill.stops = stops;
-                fill.repeat = false;
-                return fill;
-            }
-        }
+
         for (stop, _) in &mut fill.stops {
             *stop /= axis;
         }
@@ -535,4 +573,38 @@ impl Scene {
         self.invalidate_effect(h, old, had_viewport);
         Ok(())
     }
+}
+
+#[test]
+fn smooth_and_dense_ramps_keep_the_shader_path() {
+    let local = Rect::new(0, 0, 100, 10).unwrap();
+    let source = Some([0.25, 0., 100.25, 10.]);
+    let clear = [0.; 4];
+    let blue = [0., 0., 1., 1.];
+    let mut field = RelativeFill {
+        field: Field::Linear {
+            start: [0., 0.],
+            end: [1., 0.],
+        },
+        stops: vec![([0., 0.], clear), ([0., 0.5], blue)],
+        repeat: true,
+    };
+    for repeat in [true, false] {
+        field.repeat = repeat;
+        assert_eq!(
+            field.linear_stops(local, 1., source),
+            field.linear_stops(local, 1., None)
+        );
+    }
+    field.repeat = true;
+    field.stops = vec![
+        ([0., 0.], clear),
+        ([0.01, 0.], clear),
+        ([0.01, 0.], blue),
+        ([0.02, 0.], blue),
+    ];
+    assert_eq!(
+        field.linear_stops(local, 1., source),
+        field.linear_stops(local, 1., None)
+    );
 }

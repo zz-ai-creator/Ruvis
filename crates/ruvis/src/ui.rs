@@ -2510,6 +2510,18 @@ impl Scene {
                 }
             }
         }
+        // A stepped field can change phase without leaving its snapped
+        // viewport, even when its host has no other painted content.
+        if n.layout_bounds != [x, y, l.size.width, l.size.height]
+            && self
+                .relative
+                .get(&Handle(self.id, key))
+                .is_some_and(|f| f.repeat)
+        {
+            for d in [n.draw, draw].into_iter().flatten() {
+                self.damage.invalidate(d.clip);
+            }
+        }
         let shifted = n.paint_shift != paint_shift;
         // Native path vertices are quantized in device space before caching.
         if n.native

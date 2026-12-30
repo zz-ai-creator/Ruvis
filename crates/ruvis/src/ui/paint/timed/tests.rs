@@ -324,3 +324,98 @@ fn translated_text_rim_uses_the_motion_layer_without_a_static_hint() {
         assert_ne!(animated, plain);
     }
 }
+
+#[test]
+fn moving_shadow_text_uses_the_destination_glyph_phase() {
+    for z in [1, 2] {
+        let draw = |offset: f32, depth: bool, shadow: bool, hint: bool, text: &str| {
+            let mut s = Scene::new(192 * z, 80 * z, z as f32).unwrap();
+            let start = Instant::now();
+            s.set_clock_time(Some(start));
+            let layer = s
+                .append(
+                    s.root(),
+                    at(12., 8., 168., 64.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                )
+                .unwrap();
+            if shadow {
+                s.set_box_shadows(
+                    layer,
+                    &[Shadow {
+                        x: 0.,
+                        y: 2.,
+                        blur: 8.,
+                        spread: 0.,
+                        color: Ink::Rgba(0x00000044),
+                    }],
+                )
+                .unwrap();
+            }
+            s.set_compositing_hint(layer, hint).unwrap();
+            s.append(
+                layer,
+                at(8., 40., 142., 8.),
+                Visual::Panel(Ink::Rgb(0x333333), 0.),
+            )
+            .unwrap();
+            if !text.is_empty() {
+                s.append(
+                    layer,
+                    at(77.90625 + offset, 12., 72., 20.),
+                    Visual::Text(text.into(), 14., 600, Ink::Rgb(0x242424)),
+                )
+                .unwrap();
+            }
+            let op = |x| {
+                let lengths = [MotionLength::px(x), MotionLength::default()];
+                MotionValue::Transform(std::vec![if depth {
+                    MotionTransform::Translate3d(lengths)
+                } else {
+                    MotionTransform::Translate(lengths)
+                }])
+            };
+            let transform = track(MotionProperty::Transform, op(-9.375 - offset), op(-offset));
+            s.play_motion(
+                layer,
+                &[opacity(), transform],
+                MotionTiming {
+                    duration: Duration::from_millis(250),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.tick(start + Duration::from_millis(125));
+            s.render().unwrap();
+            let crop = |x, y, w, h| {
+                s.pixels()
+                    .chunks_exact((192 * z) as usize)
+                    .skip((y * z) as usize)
+                    .take((h * z) as usize)
+                    .flat_map(|row| {
+                        row[(x * z) as usize..((x + w) * z) as usize]
+                            .iter()
+                            .copied()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            (crop(72, 16, 88, 32), crop(10, 52, 11, 3))
+        };
+        for depth in [true, false] {
+            let a = draw(0., depth, true, false, "Time");
+            let b = draw(0.25, depth, true, false, "Time");
+            let no_text = draw(0., depth, true, false, "");
+            let space = draw(0., depth, true, false, " ");
+            let hint = draw(0., depth, true, true, "Time");
+            let flat = draw(0., depth, false, false, "Time");
+            // The label moves a quarter logical pixel within the group;
+            // the group's translation moves by the opposite amount.
+            assert!(a.0 == b.0, "scale {z}, depth {depth}");
+            assert!(a.0 != no_text.0);
+            assert!(space == no_text);
+            assert_eq!(hint.1, no_text.1);
+            assert!(hint.0 == flat.0);
+            assert!(flat.0 != a.0);
+        }
+    }
+}

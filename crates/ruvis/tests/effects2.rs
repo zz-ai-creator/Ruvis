@@ -605,6 +605,126 @@ fn relative_ticks(mut render: impl FnMut(&mut Scene)) {
         assert!(s.pixels().iter().all(|&v| v == 0xffffff));
     }
 }
+fn stepped_field(vertical: bool, reverse: bool, fraction: f32) -> RelativeFill {
+    let mut a = [0.; 2];
+    let mut b = [0.; 2];
+    if reverse {
+        a[usize::from(vertical)] = 1.;
+    } else {
+        b[usize::from(vertical)] = 1.;
+    }
+    let red = [1., 0., 0., 1.];
+    RelativeFill {
+        field: Field::Linear { start: a, end: b },
+        stops: vec![
+            ([0., 0.], [0.; 4]),
+            ([-1., fraction], [0.; 4]),
+            ([-1., fraction], red),
+            ([0., fraction], red),
+        ],
+        repeat: true,
+    }
+}
+
+#[test]
+fn hard_stops_follow_continuous_endpoints_in_both_directions() {
+    for quarters in [4, 5, 6, 8] {
+        for vertical in [false, true] {
+            for reverse in [false, true] {
+                let mut s = Scene::new(128, 128, quarters as f32 / 4.).unwrap();
+                let root = s.root();
+                let h = add(&mut s, Visual::Empty, root, [5., 5., 34., 34.]);
+                s.set_relative_background(h, Some(stepped_field(vertical, reverse, 0.3)))
+                    .unwrap();
+                s.render().unwrap();
+                // Units of 1/40 physical pixel give exact 30% intervals at
+                // all four scales, including ties on the first or last edge.
+                let w = 34 * quarters * 10;
+                for p in 0..128 {
+                    let coordinate = 40 * p + 20 - 5 * quarters * 10;
+                    let t = if reverse { w - coordinate } else { coordinate };
+                    let red = (1..=3).any(|n| {
+                        let end = n * 3 * w / 10;
+                        (end - 10 * quarters..end).contains(&t)
+                    });
+                    let i = if vertical { 128 * p + 16 } else { 128 * 16 + p };
+                    assert_eq!(
+                        s.pixels()[i as usize],
+                        if red { 0xff0000 } else { 0xffffff },
+                        "{quarters} {vertical} {reverse} {p}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adjacent_representable_stop_and_same_bounds_repaint() {
+    let render = |x, fraction| {
+        let mut s = Scene::new(64, 24, 1.).unwrap();
+        let root = s.root();
+        let h = add(&mut s, Visual::Empty, root, [x, 3., 35., 12.]);
+        s.set_relative_background(h, Some(stepped_field(false, false, fraction)))
+            .unwrap();
+        s.render().unwrap();
+        (s, h)
+    };
+    let (mut s, h) = render(5., 0.3);
+    let before = s.pixels().to_vec();
+    let first = 64 * 6 + 5;
+    assert_eq!(&before[first + 9..=first + 10], &[0xff0000, 0xffffff]);
+    let (next, _) = render(5., f32::from_bits(0.3_f32.to_bits() + 1));
+    assert_eq!(
+        &next.pixels()[first + 9..=first + 10],
+        &[0xffffff, 0xff0000]
+    );
+
+    let bounds = s.bounds(h).unwrap();
+    let mut style = s.properties(h).unwrap().1.clone();
+    style.inset.left = length(5.25);
+    s.apply(vec![Change::Layout(h, Box::new(style))]).unwrap();
+    s.render().unwrap();
+    assert_eq!(s.bounds(h).unwrap(), bounds);
+    assert_ne!(s.pixels(), before.as_slice());
+    assert_eq!(s.pixels(), render(5.25, 0.3).0.pixels());
+}
+
+#[test]
+fn relative_field_limits_and_empty_boxes() {
+    let mut s = Scene::new(96, 64, 1.25).unwrap();
+    let root = s.root();
+    let zero = add(&mut s, Visual::Empty, root, [4., 2., 0., 24.]);
+    let flat = add(&mut s, Visual::Empty, root, [4., 28., 60., 0.]);
+    for h in [zero, flat] {
+        s.set_relative_background(h, Some(stepped_field(false, false, 0.2)))
+            .unwrap();
+    }
+    s.render().unwrap();
+    assert!(s.pixels().iter().all(|&p| p == 0xffffff));
+    let h = add(&mut s, Visual::Empty, root, [4., 2., 60., 24.]);
+    for end in [[1., 1.], [0., 0.], [f32::MAX, 0.]] {
+        let mut invalid = stepped_field(false, false, 0.2);
+        invalid.field = Field::Linear {
+            start: [0.; 2],
+            end,
+        };
+        assert_eq!(
+            s.set_relative_background(h, Some(invalid)),
+            Err(Error::Invalid)
+        );
+    }
+    for fraction in [f32::MIN_POSITIVE, 0.0001, f32::MAX] {
+        s.set_relative_background(h, Some(stepped_field(false, false, fraction)))
+            .unwrap();
+        s.render().unwrap();
+        let pixels = s.pixels().to_vec();
+        assert_eq!(pixels[0], 0xffffff);
+        s.render().unwrap();
+        assert_eq!(s.pixels(), pixels.as_slice());
+    }
+}
+
 #[test]
 fn relative_ticks_follow_layout_and_scale() {
     relative_ticks(|s| {

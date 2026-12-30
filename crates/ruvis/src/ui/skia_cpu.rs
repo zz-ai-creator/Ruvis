@@ -97,8 +97,16 @@ fn label_runs(
     scale: f32,
     device_scale: f32,
     ink: Ink,
+    device_text: bool,
 ) -> Vec<LabelRun> {
-    let offset = n.lcd_offset(scale);
+    let mut offset = n.lcd_offset(scale);
+    // A transformed label has an outward-rounded local envelope, not
+    // the snapped logical origin used by lcd_offset. Restore the actual
+    // inline start before the canvas applies the device translation.
+    if device_text && let Some(local) = n.local {
+        let origin = ((n.layout_bounds[0] + 0.5).floor() * scale).round();
+        offset[0] += origin + Node::shift_pixels(n.paint_shift) - local.edges()[0] as f32;
+    }
     let mut runs: Vec<LabelRun> = Vec::new();
     for line in paint::aligned_runs(buf, device_scale) {
         let (x, y) = n.text_origin(line.line_i, scale, line.baseline);
@@ -119,7 +127,13 @@ fn label_runs(
             let row = runs.last_mut().unwrap();
             row.3.push(key.glyph_id);
             row.4.push(sk::Point::new(
-                pos.x as f32 + f32::from(key.phase) * 0.25,
+                // Keep glyph advances continuous until Skia chooses a
+                // strike for the final device position.
+                if device_text {
+                    x + offset[0] + glyph.x
+                } else {
+                    pos.x as f32 + f32::from(key.phase) * 0.25
+                },
                 pos.y as f32,
             ));
         }
@@ -138,6 +152,7 @@ fn draw_label(
     ink: Ink,
     accent: u32,
     lcd: bool,
+    device_text: bool,
 ) -> bool {
     let mut buf = n.label_buffer(fonts, scale, n.label_width(scale));
     if device_scale != scale && n.text_style.line_height.is_none() {
@@ -165,7 +180,7 @@ fn draw_label(
             }
         }
     }
-    let runs = label_runs(n, &buf, scale, device_scale, ink);
+    let runs = label_runs(n, &buf, scale, device_scale, ink, device_text);
     let Some(system) = fonts.system.as_ref() else {
         return runs.is_empty();
     };

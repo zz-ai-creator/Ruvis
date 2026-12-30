@@ -38,6 +38,8 @@ struct TextKey {
 }
 #[derive(Clone, PartialEq)]
 struct Key {
+    // The enclosing plane will position glyphs at the final device phase.
+    device_text: bool,
     lcd: bool,
     bounds: Rect,
     clip: Rect,
@@ -564,7 +566,7 @@ impl Key {
         if buf.lines.iter().any(|line| !line.underlines.is_empty()) {
             return None;
         }
-        let mut runs = label_runs(n, &buf, self.scale, self.scale, ink);
+        let mut runs = label_runs(n, &buf, self.scale, self.scale, ink, false);
         if runs.len() != 1 || runs[0].2 != ink {
             return None;
         }
@@ -780,6 +782,7 @@ impl Key {
                     *ink,
                     self.accent,
                     self.lcd,
+                    self.device_text,
                 ) {
                     return None;
                 }
@@ -936,6 +939,7 @@ fn compile(
                 return None;
             }
             let key = Key {
+                device_text: false,
                 lcd: text.is_some() && label_lcd(n),
                 bounds: d.bounds,
                 clip: panel_clip(n, d.clip),

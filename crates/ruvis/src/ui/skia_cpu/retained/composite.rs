@@ -7,12 +7,24 @@ type ResultAt<T = ()> = Result<T, &'static str>;
 /// once for descendant commands. The outer device clip remains in force
 /// when the filter is restored.
 #[derive(Clone, Copy, Default)]
-struct Plane(Option<Matrix>);
+enum Plane {
+    #[default]
+    Device,
+    Filtered(Matrix),
+    Repaint(Matrix),
+}
 
 impl Plane {
+    fn inverse(self) -> Option<Matrix> {
+        match self {
+            Self::Filtered(m) => Some(m),
+            _ => None,
+        }
+    }
+
     fn device(self, c: &sk::Canvas) {
         c.reset_matrix();
-        if let Some(inv) = self.0 {
+        if let Some(inv) = self.inverse() {
             c.concat(&matrix(inv));
         }
     }
@@ -20,7 +32,8 @@ impl Plane {
     fn spatial(self, c: &sk::Canvas, n: &Node) {
         c.reset_matrix();
         c.concat(&matrix(
-            self.0.map_or(n.world, |inv| inv.pre_concat(n.world)),
+            self.inverse()
+                .map_or(n.world, |inv| inv.pre_concat(n.world)),
         ));
         c.translate((n.shift_phase(), 0.));
     }
@@ -31,7 +44,7 @@ impl Plane {
         let m = n.world;
         // Scaling is painted at the destination resolution. Never sample
         // another moving layer twice or sample a backdrop against clear.
-        if self.0.is_some()
+        if self.inverse().is_some()
             || !n.transformed
             || m.is_identity()
             || !s.motions.samples_rigid_transform(h)
@@ -52,6 +65,24 @@ impl Plane {
             return Ok(self);
         };
         let filtered = s.effects.get(&h).is_some_and(|f| !f.filters.is_empty());
+        // A moving text surface with an exterior shadow paints through
+        // the destination clip. Filtering the entire resolved group again
+        // blurs its glyphs and samples clear pixels at the viewport edge.
+        // Hints and independent translate have separate compositing rules.
+        if !filtered
+            && m.is_translate()
+            && !s.has_compositing_hint(h)
+            && !s.motions.independent_translation(h)
+            && n.shadows().iter().any(|v| paint::alpha(v.color) != 0)
+            && draws[1..].iter().any(|d| {
+                let child = &s.nodes[&d.node.1];
+                child.world == m
+                    && child.opacity > 0.
+                    && matches!(&child.visual, Visual::Text(t, ..) if !t.trim().is_empty())
+            })
+        {
+            return Ok(Self::Repaint(m));
+        }
         // A text surface with a proven backing paints at the destination
         // phase. Resampling its resolved LCD texels would blend the channels
         // with neighbouring rows. Keep geometric edges continuous.
@@ -120,7 +151,7 @@ impl Plane {
         paint.set_image_filter(filter);
         c.reset_matrix();
         c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&paint));
-        Ok(Self(Some(inverse)))
+        Ok(Self::Filtered(inverse))
     }
 }
 pub(in crate::ui::skia_cpu) fn shape(n: &Node, r: sk::Rect, scale: f32) -> sk::RRect {
@@ -480,7 +511,7 @@ fn begin(
         plane.device(c);
         c.clip_rect(rect(clip), None, false);
     }
-    let phased = if plane.0.is_none() {
+    let phased = if plane.inverse().is_none() {
         sampling::translated_panel(s, n, draws, rr)
     } else {
         None
@@ -539,7 +570,7 @@ fn begin(
     let isolate = masked
         || n.opacity != 1.
         || fx.is_some_and(|v| v.blend != BlendMode::SourceOver || !v.filters.is_empty());
-    let isolated = parent.is_some_and(|p| p.isolated) || isolate || plane.0.is_some();
+    let isolated = parent.is_some_and(|p| p.isolated) || isolate || plane.inverse().is_some();
     #[cfg(feature = "vulkan")]
     let gpu =
         (isolate || fx.is_some_and(|v| v.backdrop_blur > 0.)) && c.recording_context().is_some();
@@ -566,7 +597,7 @@ fn begin(
     let gpu = false;
     if !gpu
         && draws.len() == 1
-        && plane.0.is_none()
+        && plane.inverse().is_none()
         && !masked
         && fx.is_some_and(|f| row_filter(n, f))
     {
@@ -726,7 +757,11 @@ fn begin(
         if c.recording_context().is_some() {
             st.gpu_effect_passes += 1;
         }
-        let resolved = f.linear_stops(local, s.scale, c.local_to_device_as_3x3().is_identity());
+        let source = c
+            .local_to_device_as_3x3()
+            .is_identity()
+            .then(|| n.panel_edges(s.scale));
+        let resolved = f.linear_stops(local, s.scale, source);
         c.draw_rrect(rr, &precise(r, &resolved)?);
     }
     c.restore_to_count(inside);
@@ -735,6 +770,7 @@ fn begin(
     #[cfg(not(windows))]
     let allow_text = !isolated;
     let mut key = Key {
+        device_text: matches!(plane, Plane::Repaint(m) if m == n.world) && !allow_text,
         lcd: label_lcd(n) && allow_text && (n.world.is_identity() || n.world.is_translate()),
         bounds: local,
         clip: if n.transformed {
@@ -794,7 +830,7 @@ fn begin(
     }
     plane.spatial(c, n);
     #[cfg(windows)]
-    if key.lcd && plane.0.is_none() && s.layer_text.contains(&h) && n.world.is_translate() {
+    if key.lcd && plane.inverse().is_none() && s.layer_text.contains(&h) && n.world.is_translate() {
         c.reset_matrix();
         c.translate((n.world.tx.round() + n.shift_phase(), n.world.ty.round()));
     }
