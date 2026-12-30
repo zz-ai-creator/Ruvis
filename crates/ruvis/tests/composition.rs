@@ -6187,10 +6187,14 @@ fn animated_scale_cannot_escape_an_inset_or_ancestor() {
 #[test]
 fn scaled_strip_uses_its_recorded_extent_without_moving_the_layer_origin() {
     for vertical in [false, true] {
-        for (thickness, expected) in [
-            (1., [255, 255, 255, 0]),
-            (2., [255, 191, 64, 0]),
-            (3., [85, 85, 113, 142]),
+        let clear = Ink::Rgba(0);
+        for (thickness, radius, background, expected) in [
+            (1., 0., clear, [255, 255, 255, 0]),
+            (2., 0., clear, [255, 191, 64, 0]),
+            (3., 0., clear, [85, 85, 113, 142]),
+            (2., 4., clear, [191; 4]),
+            (2., 0., Ink::Rgb(0xffffff), [159; 4]),
+            (2., 0., Ink::Rgba(0xffffff22), [159; 4]),
         ] {
             let mut scene = Scene::new(128, 128, 1.).unwrap();
             let start = Instant::now();
@@ -6206,7 +6210,7 @@ fn scaled_strip_uses_its_recorded_extent_without_moving_the_layer_origin() {
                 style.border.bottom = length(thickness);
             }
             let h = scene
-                .append(scene.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+                .append(scene.root(), style, Visual::Panel(background, radius))
                 .unwrap();
             scene
                 .set_decoration(
@@ -6248,19 +6252,67 @@ fn scaled_strip_uses_its_recorded_extent_without_moving_the_layer_origin() {
                 scene.render_into_xrgb(&mut fresh, false).unwrap();
                 assert!(pixels == fresh, "damage {vertical} {thickness} {ms}");
                 if ms == 50 {
-                    // Chrome 159, a transparent four-pixel panel with one solid edge.
+                    // Chrome 159, a four-pixel panel with one solid edge.
                     for (d, channel) in expected.into_iter().enumerate() {
                         let (x, y) = if vertical { (20 + d, 64) } else { (64, 20 + d) };
                         let sample = pixels[y * 128 + x] as u8;
                         assert!(
                             sample.abs_diff(channel) <= 1,
-                            "{vertical} {thickness} {d} {sample}"
+                            "{vertical} {thickness} {radius} {background:?} {d} {sample}"
                         );
                     }
                 }
             }
         }
     }
+}
+
+#[test]
+fn inset_inside_scaled_border_does_not_clip_its_texels_twice() {
+    let mut s = Scene::new(256, 64, 2.).unwrap();
+    let now = Instant::now();
+    s.set_clock_time(Some(now));
+    let mut style = at(0., 20., 128., 4.);
+    style.border.bottom = length(2.);
+    let h = s
+        .append(s.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+        .unwrap();
+    s.set_decoration(
+        h,
+        Decoration {
+            border: Some(Ink::Rgb(0)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut inset = [MotionLength::px(0.); 4];
+    inset[0] = MotionLength::px(3.);
+    s.set_clip_inset(h, Some(inset)).unwrap();
+    s.play_motion(
+        h,
+        &[MotionTrack {
+            property: MotionProperty::Scale,
+            frames: [0., 1.]
+                .map(|t| MotionKey {
+                    offset: t,
+                    value: MotionValue::Pair([t as f32, 1.]),
+                    easing: Easing::Linear,
+                })
+                .to_vec(),
+        }],
+        MotionTiming {
+            duration: Duration::from_secs(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.tick(now + Duration::from_millis(135));
+    s.render().unwrap();
+    let channel = |y: usize| s.pixels()[y * 256 + 128] as u8;
+    assert_eq!(channel(45), 255);
+    assert_eq!(channel(46), 0);
+    assert!(channel(47).abs_diff(84) <= 1);
+    assert_eq!(channel(48), 255);
 }
 
 #[test]

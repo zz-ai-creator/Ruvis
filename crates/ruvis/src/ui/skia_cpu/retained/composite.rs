@@ -588,7 +588,13 @@ fn disk_fringe(s: &Scene, draws: &[Draw], c: &sk::Canvas, mask: sk::RRect) {
 // A clip containing every source pixel of a leaf must not attenuate
 // its silhouette a second time. A rounded partial border, on the other
 // hand, has an independent curved join and still needs the clip.
-fn contains_leaf(s: &Scene, h: Handle, rr: sk::RRect, [x, y, r, b]: [f32; 4]) -> bool {
+fn contains_leaf(
+    s: &Scene,
+    h: Handle,
+    rr: sk::RRect,
+    [x, y, r, b]: [f32; 4],
+    scaled: bool,
+) -> bool {
     let n = &s.nodes[&h.1];
     let Visual::Panel(..) = n.visual else {
         return false;
@@ -604,7 +610,17 @@ fn contains_leaf(s: &Scene, h: Handle, rr: sk::RRect, [x, y, r, b]: [f32; 4]) ->
         return false;
     }
     let contains = |a: &sk::Rect| x <= a.left && y <= a.top && r >= a.right && b >= a.bottom;
-    contains(rr.rect()) || bare_strip(s, h, rr).as_ref().is_some_and(contains)
+    contains(rr.rect())
+        || bare_strip(s, h, rr).is_some_and(|side| {
+            // The scaled quad already clips a strip covering every source
+            // texel. Applying the same scissor in the tile would attenuate it twice.
+            contains(&side)
+                || (scaled
+                    && x >= side.left
+                    && y >= side.top
+                    && r <= side.right
+                    && b <= side.bottom)
+        })
 }
 
 fn bare_strip(s: &Scene, h: Handle, rr: sk::RRect) -> Option<sk::Rect> {
@@ -710,7 +726,7 @@ fn begin(
         if let Some(bounds) = polygon::inset_edges(n, clip, s.scale) {
             if !(draws.len() == 1
                 && (!n.transformed || matches!(plane, Plane::Scaled(_)))
-                && contains_leaf(s, h, rr, bounds))
+                && contains_leaf(s, h, rr, bounds, matches!(plane, Plane::Scaled(_))))
                 && !contour::clip_inset(c, bounds)
             {
                 let [l, t, r, b] = bounds;
@@ -1353,6 +1369,63 @@ pub(in crate::ui) fn render(
     Ok(())
 }
 
+// At less than one texel, integrate the strip as an AA hairline on
+// the raster grid. The two opposing edges share a single coverage ramp.
+fn scaled_strip(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, accent: u32) -> bool {
+    let Some(strip) = single_strip(*outer.rect(), widths) else {
+        return false;
+    };
+    if !outer.is_rect() {
+        // A curved inner contour cuts the panel independently of the
+        // side scissor. A square interior needs only the strip itself.
+        if let Some(inner) = inner_border(&outer, widths)
+            && !inner.is_rect()
+        {
+            let save = c.save();
+            c.clip_rrect(outer, None, true);
+            c.clip_rrect(inner, sk::ClipOp::Difference, true);
+            // The outer contour already covers the exterior edges. Only
+            // the inward edge of the side clip can further trim the rim.
+            let mut side = c.local_clip_bounds().unwrap_or(*outer.rect());
+            let [left, top, right, bottom] = widths;
+            if left > 0. {
+                side.right = strip.right;
+            }
+            if top > 0. {
+                side.bottom = strip.bottom;
+            }
+            if right > 0. {
+                side.left = strip.left;
+            }
+            if bottom > 0. {
+                side.top = strip.top;
+            }
+            c.clip_rect(side, None, true);
+            c.draw_rect(outer.rect(), &brush(ink, accent));
+            c.restore_to_count(save);
+            return true;
+        }
+        return false;
+    }
+    let (r, _) = c.local_to_device_as_3x3().map_rect(strip);
+    let width = r.width().min(r.height());
+    if width >= 1. || width <= 0. {
+        return false;
+    }
+    let (start, end) = if r.width() > r.height() {
+        ((r.left, r.center_y()), (r.right, r.center_y()))
+    } else {
+        ((r.center_x(), r.top), (r.center_x(), r.bottom))
+    };
+    let save = c.save();
+    c.reset_matrix();
+    let mut paint = brush(ink, accent);
+    paint.set_stroke_width(width);
+    c.draw_line(start, end, &paint);
+    c.restore_to_count(save);
+    true
+}
+
 fn stroke(
     ink: Ink,
     width: f32,
@@ -1482,6 +1555,9 @@ fn decorate(
                 .filter(|rect| rr.is_rect() || *rect == r || matches!(plane, Plane::Scaled(_)))
                 .and_then(|_| [t, right, b, l].into_iter().position(|width| width > 0.));
             if let Some(i) = strip {
+                if matches!(plane, Plane::Scaled(_)) && scaled_strip(c, rr, w, cols[i], s.accent) {
+                    return Ok(());
+                }
                 solid_border(c, rr, w, cols[i], s.accent);
                 return Ok(());
             }
