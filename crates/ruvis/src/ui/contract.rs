@@ -181,6 +181,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("native-style", 1),
     ("stacking", 1),
     ("positioned-stacking", 1),
+    ("navigation-order", 1),
     ("composition", 1),
     #[cfg(feature = "window")]
     ("frame-hook", 1),

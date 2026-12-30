@@ -1092,6 +1092,7 @@ pub struct Scene {
     disk_damage: Vec<Rect>,
     semantic_overflow: HashMap<Handle, Rect>,
     navigation: Vec<Handle>,
+    document_order: HashMap<Handle, usize>,
     scroll_navigation: bool,
     width: u32,
     height: u32,
@@ -1258,6 +1259,7 @@ impl Scene {
             disk_damage: Vec::new(),
             semantic_overflow: HashMap::new(),
             navigation: Vec::new(),
+            document_order: HashMap::new(),
             scroll_navigation: false,
             width: 0,
             height: 0,
@@ -1571,6 +1573,7 @@ impl Scene {
         self.formatting.remove(h.1);
         self.wrapped.remove(&h.1);
         let removed = self.nodes.remove(&h.1).unwrap();
+        self.document_order.remove(&h);
         if removed.has_editor() {
             self.sync_selection(h);
         }
@@ -2180,6 +2183,30 @@ impl Scene {
             + self.retained.underlay_bytes()
             + self.nodes.values().map(Node::layer_bytes).sum::<usize>()
     }
+    /// Preserve document traversal when layout attaches a box to another parent.
+    /// Unlisted nodes follow in layout order. Empty restores ordinary traversal.
+    /// This changes neither paint nor hit order. Overlay tab policies still apply.
+    pub fn set_navigation_order(&mut self, order: &[Handle]) -> Result<(), Error> {
+        if self.document_order.len() == order.len()
+            && order
+                .iter()
+                .enumerate()
+                .all(|(i, h)| self.document_order.get(h) == Some(&i))
+        {
+            return Ok(());
+        }
+        let mut ranks = HashMap::with_capacity(order.len());
+        for (i, &h) in order.iter().enumerate() {
+            self.check(h)?;
+            if ranks.insert(h, i).is_some() {
+                return Err(Error::Invalid);
+            }
+        }
+        self.document_order = ranks;
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Mounted views in navigation order, including empty structural grid
     /// cells with a layout box. Unlike the display list this is not a hit
     /// target list. Consumers still apply accessibility hiding and scope.
@@ -3441,6 +3468,10 @@ impl Scene {
                     None,
                 );
                 self.finish_stacking(previous);
+                if !self.document_order.is_empty() {
+                    self.navigation
+                        .sort_by_key(|h| self.document_order.get(h).copied().unwrap_or(usize::MAX));
+                }
                 self.order_overlay_navigation();
                 self.damage.motion = motion;
                 if let Some(t) = phase {

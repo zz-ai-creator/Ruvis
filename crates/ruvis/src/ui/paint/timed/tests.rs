@@ -139,6 +139,39 @@ fn negative_independent_layer_splits_overlapping_anchored_surface() {
 }
 
 #[test]
+fn document_order_survives_projection_and_preserves_paint() {
+    let mut s = Scene::new(200, 120, 1.).unwrap();
+    let root = s.root();
+    let group = s
+        .append(root, at(10., 10., 150., 100.), Visual::Empty)
+        .unwrap();
+    let item = s.append(group, at(20., 15., 90., 40.), text()).unwrap();
+    let pinned = s
+        .append(
+            root,
+            at(0., 0., 40., 40.),
+            Visual::Panel(Ink::Rgb(0xff0000), 0.),
+        )
+        .unwrap();
+    s.render().unwrap();
+    let paint = |s: &Scene| s.list.iter().map(|d| d.node).collect::<Vec<_>>();
+    let initial = paint(&s);
+    let order = s.navigation.clone();
+    s.set_navigation_order(&[root, group, pinned, item])
+        .unwrap();
+    assert!(matches!(
+        s.set_navigation_order(&[item, item]),
+        Err(Error::Invalid)
+    ));
+    s.render().unwrap();
+    assert!(s.navigation.ends_with(&[pinned, item]));
+    assert_eq!(initial, paint(&s));
+    s.set_navigation_order(&[]).unwrap();
+    s.render().unwrap();
+    assert_eq!(order, s.navigation);
+}
+
+#[test]
 fn translated_surface_keeps_subpixel_fill_and_padding_clip() {
     // A shadow expands the surface independently of the child's local bounds.
     // The first three placements cover a clipped sliver, a clip whose inverse
