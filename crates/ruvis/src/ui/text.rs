@@ -570,6 +570,28 @@ impl FontSystem {
         let underline = typography.and_then(|v| v.underline).map(|v| v * scale);
         let mut names = self.context.families(&style.families);
         names.extend_from_slice(extra);
+        // With explicit line-height the primary font contributes a zero-width
+        // strut even on lines shaped entirely with fallback faces. Preserve the
+        // unrounded extents so the caller can select the device or logical grid.
+        let strut = (0., 0.);
+        #[cfg(windows)]
+        let strut = if style.line_height.is_some() && !text.is_ascii() {
+            let font = paragraph::Styles {
+                context: &self.context,
+                names: &names,
+                shape: typography,
+                optical: self.optical_sizing,
+                scale,
+            }
+            .strut_font(size, weight);
+            font.and_then(|font| {
+                let id = self.face(&font);
+                self.faces[id].windows_extents(size)
+            })
+            .unwrap_or(strut)
+        } else {
+            strut
+        };
         let ends: Vec<_> = runs
             .iter()
             .scan(0, |end, r| {
@@ -646,8 +668,8 @@ impl FontSystem {
                         .line_height
                         .unwrap_or_else(|| (line.height / scale).round().max(1.) * scale),
                     line_w: advance,
-                    max_ascent: 0.,
-                    max_descent: 0.,
+                    max_ascent: strut.0,
+                    max_descent: strut.1,
                     leading: 0.,
                     glyphs: Vec::new(),
                     clusters: Vec::new(),
@@ -1593,6 +1615,39 @@ mod tests {
                 assert!(part.get(c.start..c.end).is_some());
                 assert_eq!(c.rtl, i == 2);
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_line_height_keeps_the_primary_strut_on_fallback_only_lines() {
+        let mut fonts = FontSystem::new();
+        let fallback = "Microsoft YaHei UI";
+        if fonts.context.family_by_name(fallback).is_none() {
+            return;
+        }
+        for scale in [1., 1.25, 1.5, 2.] {
+            let size = 14. * scale;
+            let mut style = TextStyle {
+                families: std::vec![UI_FONT.into(), fallback.into()],
+                line_height: Some(20. * scale),
+                ..Default::default()
+            };
+            let full = fonts.shape("中文", size, 400, &style, None);
+            let mixed = fonts.shape("中文…", size, 400, &style, None);
+            let extents = |b: &Buffer| (b.lines[0].max_ascent, b.lines[0].max_descent);
+            assert_eq!(extents(&full), extents(&mixed));
+            style.line_height = None;
+            let natural = fonts.shape("中文", size, 400, &style, None);
+            style.families.remove(0);
+            let direct = fonts.shape("中文", size, 400, &style, None);
+            assert_eq!(extents(&natural), extents(&direct));
+            assert_eq!(full.lines[0].line_w, natural.lines[0].line_w);
+            assert_eq!(
+                full.lines[0].glyphs[0].font_id,
+                natural.lines[0].glyphs[0].font_id
+            );
+            assert!(extents(&full).0 > extents(&natural).0);
         }
     }
 

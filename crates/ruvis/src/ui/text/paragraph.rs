@@ -149,6 +149,21 @@ pub(super) struct Styles<'a> {
     pub scale: f32,
 }
 impl Styles<'_> {
+    #[cfg(windows)]
+    pub(super) fn strut_font(&self, size: f32, weight: u16) -> Option<sk::Font> {
+        let style = self.style(size, weight, None, false);
+        self.context
+            .collection()
+            .find_typefaces_with_font_arguments(
+                self.names,
+                style.font_style(),
+                style.font_arguments(),
+            )
+            .into_iter()
+            .find(|face| face.unichar_to_glyph(' ' as i32) != 0)
+            .map(|face| sk::Font::new(face, size))
+    }
+
     fn style(&self, size: f32, weight: u16, span: Option<usize>, italic: bool) -> tl::TextStyle {
         use sk::font_style::{Slant, Width};
         let t = self.shape;

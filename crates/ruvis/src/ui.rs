@@ -507,6 +507,9 @@ struct Node {
     layer_density: u32,
     fit: ImageFit,
     image_box: Option<std::rc::Rc<ImageBox>>,
+    // The scissor encloses whole pixels. Side colors share a continuous
+    // frame whose CSS grid can land between two of those pixels.
+    side_frame: Option<Box<[f32; 4]>>,
     image_background: Option<Ink>,
     image_position: [f32; 2],
     clip_ratio: Option<f32>,
@@ -775,6 +778,14 @@ impl Node {
         Rect::new(x.saturating_sub(1), y.saturating_sub(1), u, v)
     }
     fn arc_bounds(&self) -> Option<Rect> {
+        if let Some(&[l, t, r, b]) = self.side_frame.as_deref() {
+            return Rect::new(
+                l.floor() as i32,
+                t.floor() as i32,
+                r.ceil() as i32,
+                b.ceil() as i32,
+            );
+        }
         if let Some(rect) = self.vector_fringe() {
             return Some(rect);
         }
@@ -886,6 +897,7 @@ impl Node {
             layer_density: 1,
             fit: Default::default(),
             image_box: None,
+            side_frame: None,
             image_background: None,
             image_position: [0.5; 2],
             clip_ratio: None,
@@ -2564,6 +2576,37 @@ impl Scene {
             }
         }
         let shifted = n.paint_shift != paint_shift;
+        let frame = if !self.device_grid
+            && !transformed
+            && !n.native
+            && paint_shift == 0.
+            && n.border_pattern == OutlinePattern::Solid
+            && n.border_colors.is_some_and(|colors| {
+                colors != [colors[0]; 4] && colors.iter().all(|&ink| paint::alpha(ink) == 255)
+            })
+            && matches!(n.visual, Visual::Panel(_, r) if r > 0. || n.decoration.radii.iter().any(|&r| r > 0.))
+            && n.gradient.is_none()
+            && n.surface_base.is_none()
+            && l.border.top > 0.
+            && paint::widths(l.border, s) == [l.border.top * s; 4]
+        {
+            let [ox, oy] = snap_origin;
+            let rect = [
+                project(x, ox),
+                project(y, oy),
+                project(x + l.size.width, ox),
+                project(y + l.size.height, oy),
+            ];
+            rect.iter().any(|v| v.fract() != 0.).then_some(rect)
+        } else {
+            None
+        };
+        if n.side_frame.as_deref() != frame.as_ref() {
+            n.side_frame = frame.map(Box::new);
+            for d in [n.draw, draw].into_iter().flatten() {
+                self.damage.invalidate(d.clip);
+            }
+        }
         // Native path vertices are quantized in device space before caching.
         if n.native
             && (n.local != bounds
@@ -2610,9 +2653,10 @@ impl Scene {
                     project(y + l.size.height, oy),
                 ];
                 let [a, b, c, d] = edges.map(f32::round);
-                if a < c && b < d && !self.device_grid {
-                    // Align the origin but preserve the authored viewport
-                    // extent, including fractional CSS widths and heights.
+                if a < c && b < d {
+                    // Both grids snap the origin, never the SVG source size.
+                    // Subtracting snapped device edges can lose a pixel even
+                    // for an integral span when the origin is a half-pixel.
                     let [left, top, ..] = edges;
                     [
                         left - a,

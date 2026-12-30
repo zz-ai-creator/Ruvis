@@ -2,6 +2,60 @@
 //! No software edge evaluator or synthetic glyph cache lives in these tests.
 use super::*;
 
+#[test]
+fn fractional_side_colors_preserve_the_css_grid_and_repaint_fringe() {
+    use taffy::prelude::{Position, auto, length};
+    let at = |x: f32, y: f32, width: f32, height: f32| Style {
+        position: Position::Absolute,
+        inset: taffy::Rect {
+            left: length(x),
+            top: length(y),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: taffy::Size {
+            width: length(width),
+            height: length(height),
+        },
+        ..Default::default()
+    };
+    let mut s = Scene::new(160, 96, 1.25).unwrap();
+    let root = s.root();
+    let mut panel = at(22., 20., 80., 32.);
+    panel.border = taffy::Rect::length(1.);
+    let h = s
+        .append(root, panel, Visual::Panel(Ink::Rgb(0xffffff), 4.))
+        .unwrap();
+    s.set_border_colors(
+        h,
+        Some([0xd1d1d1, 0xd1d1d1, 0x616161, 0xd1d1d1].map(Ink::Rgb)),
+    )
+    .unwrap();
+    s.render().unwrap();
+    let initial = s.pixels().to_vec();
+    let sample = |x: usize| (initial[45 * 160 + x] & 255) as u8;
+    let row = [27, 28, 29, 125, 126, 127].map(sample);
+    for (actual, expected) in row.into_iter().zip([249, 221, 255, 255, 221, 249]) {
+        assert!(actual.abs_diff(expected) <= 1, "{row:?}");
+    }
+    let over = s
+        .append(root, at(18., 32., 6., 10.), Visual::Panel(Ink::Rgb(0), 0.))
+        .unwrap();
+    s.render().unwrap();
+    assert_ne!(initial, s.pixels());
+    s.remove(over).unwrap();
+    let stats = s.render().unwrap();
+    assert!(!stats.regions.is_empty());
+    assert_eq!(
+        initial
+            .iter()
+            .zip(s.pixels())
+            .filter(|(a, b)| a != b)
+            .count(),
+        0
+    );
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn web_svg_uses_the_logical_viewport_in_flat_and_scoped_replay() {
@@ -25,24 +79,39 @@ fn web_svg_uses_the_logical_viewport_in_flat_and_scoped_replay() {
     dom.set_container_size((20., 20.));
     for scale in [1., 1.25, 1.5, 2.] {
         for (w, h) in [(20., 20.), (17., 13.), (19.25, 14.5)] {
-            for web in [false, true] {
+            // 53/3 CSS px places the top at 26.5 device px at 1.5x.
+            // Adding 20 before projecting rounds the far edge below 56.5.
+            for (web, device, y) in [
+                (false, false, 17.8),
+                (true, false, 17.8),
+                (true, true, 53. / 3.),
+            ] {
                 let image = if web {
                     Image::svg_for_web(xml.as_bytes())
                 } else {
                     Image::svg(xml.as_bytes())
                 }
                 .unwrap();
-                let mut s = Scene::new(128, 96, scale).unwrap();
+                let mut s = if device {
+                    Scene::with_device_grid(128, 96, scale)
+                } else {
+                    Scene::new(128, 96, scale)
+                }
+                .unwrap();
                 let root = s.root();
                 let white = Ink::Rgb(0xffffff);
                 s.append(root, at(0., 0., 128., 96.), Visual::Panel(white, 0.))
                     .unwrap();
                 let icon = s
-                    .append(root, at(31.2, 17.8, w, h), Visual::Picture(image))
+                    .append(root, at(31.2, y, w, h), Visual::Picture(image))
                     .unwrap();
                 // Direct Skia reference with xMidYMid meet. Native SVG uses
                 // the integer viewport, web SVG preserves fractional extents.
-                let [l, t, r, b] = if web {
+                let [l, t, r, b] = if device {
+                    let l = (31.2 * scale).round();
+                    let t = (y * scale).round();
+                    [l, t, l + w * scale, t + h * scale]
+                } else if web {
                     [31., 18., 31. + w, 18. + h].map(|v| v * scale)
                 } else {
                     // Resolve both endpoints before snapping either one.
@@ -67,7 +136,10 @@ fn web_svg_uses_the_logical_viewport_in_flat_and_scoped_replay() {
                         .zip(&expected)
                         .filter(|(a, b)| **a != (**b & 0xffffff))
                         .count();
-                    assert_eq!(delta, 0, "{scale} {w}x{h} web={web} scoped={scoped}");
+                    assert_eq!(
+                        delta, 0,
+                        "{scale} {w}x{h} web={web} device={device} scoped={scoped}"
+                    );
                     let overlay = s
                         .append(
                             root,
@@ -85,7 +157,10 @@ fn web_svg_uses_the_logical_viewport_in_flat_and_scoped_replay() {
                         .zip(s.pixels())
                         .filter(|(a, b)| a != b)
                         .count();
-                    assert_eq!(changed, 0, "{scale} {w}x{h} web={web} scoped={scoped}");
+                    assert_eq!(
+                        changed, 0,
+                        "{scale} {w}x{h} web={web} device={device} scoped={scoped}"
+                    );
                 }
             }
         }

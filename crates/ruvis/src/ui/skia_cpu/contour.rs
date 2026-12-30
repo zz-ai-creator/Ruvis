@@ -49,6 +49,21 @@ std::thread_local! {
             float3 h = margin.y < margin.w ? top : bottom;
             float3 v = margin.x < margin.z ? left : right;
             float cover = rim.eval(p).a;
+            // Independently colored sides are drawn through the outer
+            // rectangle and the rounded border clip. A miter contributes
+            // another AA edge. A shared join uses a hard side scissor.
+            // Do not attenuate the inner edge or the curved contour.
+            float edge = min(d.x, d.y);
+            if (edge < 0.5 && cover > 0) {
+                float outer = clamp(edge + 0.5, 0, 1);
+                bool horizontal = d.y < d.x;
+                float3 side = horizontal ? h : v;
+                float3 a = horizontal ? left : top;
+                float3 b = horizontal ? right : bottom;
+                if ((side == a || side == b) && edge < 0) return half4(0);
+                cover *= outer;
+                if (side != a || side != b) cover *= outer;
+            }
             if (h == v) return half4(float4(h, 1) * cover);
             // Blink's soft miter extends by a tenth of a CSS pixel at
             // a dissimilar join when the other end is a continuous side.

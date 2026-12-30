@@ -497,7 +497,9 @@ fn begin(
     let n = &s.nodes[&h.1];
     let mark = c.save();
     let local = n.local.unwrap_or(d.bounds);
-    let r = if n.continuous_panel() {
+    let r = if let Some(&[l, t, r, b]) = n.side_frame.as_deref() {
+        sk::Rect::new(l, t, r, b)
+    } else if n.continuous_panel() {
         let [l, t, r, b] = n.panel_edges(s.scale);
         sk::Rect::new(l, t, r, b)
     } else {
@@ -908,6 +910,13 @@ fn begin(
             c.draw_rect(r, &brush(ink, s.accent));
         }
         c.restore_to_count(mark);
+    } else if n.side_frame.is_some()
+        && let Visual::Panel(ink, _) = n.visual
+    {
+        let face = inner_border(&rr, widths.map(|w| w * 0.5)).unwrap_or(rr);
+        if !contour::fill(c, face, color(ink, s.accent)) {
+            c.draw_rrect(face, &brush(ink, s.accent));
+        }
     } else if n.continuous_panel()
         && let Visual::Panel(ink, _) = n.visual
     {
