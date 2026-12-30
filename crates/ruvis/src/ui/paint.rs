@@ -1191,6 +1191,53 @@ impl Scene {
             }
         }
         let mut promoted = HashSet::new();
+        // A separately composited negative layer splits the ordinary foreground
+        // from the viewport background. An anchored surface intersecting that
+        // foreground cannot borrow its opaque backing across the layer break.
+        // Use the actual overlapping sibling, not the whole viewport.
+        if !self.popup.is_empty() {
+            for &layer in &self.compositing_hints {
+                let Some(node) = self.nodes.get(&layer.1) else {
+                    continue;
+                };
+                if node.z_index >= 0 || self.top_layers.contains(&layer) {
+                    continue;
+                }
+                let Some(bounds) = node.draw.and_then(|d| d.bounds.intersection(d.clip)) else {
+                    continue;
+                };
+                let Some(parent) = self.layout.parent(layer.1) else {
+                    continue;
+                };
+                for sibling in self.layout.children(parent).unwrap() {
+                    let peer = &self.nodes[&sibling];
+                    if peer.z_index < 0 || self.top_layers.contains(&Handle(self.id, sibling)) {
+                        continue;
+                    }
+                    let Some(area) = peer
+                        .draw
+                        .and_then(|d| d.bounds.intersection(d.clip))
+                        .filter(|r| r.intersection(bounds).is_some())
+                    else {
+                        continue;
+                    };
+                    for popup in self.popup.iter().filter(|p| {
+                        !p.modal && self.popup_contains(Handle(self.id, sibling), p.owner)
+                    }) {
+                        for d in &self.list {
+                            let n = &self.nodes[&d.node.1];
+                            if n.shadows().iter().any(|sh| alpha(sh.color) != 0)
+                                && n.shadow_clip
+                                    .is_some_and(|clip| clip.intersection(area).is_some())
+                                && self.popup_contains(popup.root, d.node)
+                            {
+                                promoted.insert(d.node);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Even an invisible native control contributes focus ink to the
         // composited layer bounds. Keep hit testing and layout unchanged.
         if !self.compositing_hints.is_empty()

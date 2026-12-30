@@ -83,6 +83,61 @@ fn text() -> Visual {
     Visual::Text("Alignment test".into(), 14., 400, Ink::Rgb(0x242424))
 }
 
+#[cfg(feature = "text-input")]
+#[test]
+fn negative_independent_layer_splits_overlapping_anchored_surface() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(300 * scale, 240 * scale, scale as f32).unwrap();
+        let bg = || Visual::Panel(Ink::Rgb(0xffffff), 0.);
+        let page = s.append(s.root(), at(0., 0., 300., 140.), bg()).unwrap();
+        let anchor = s.append(page, at(20., 40., 100., 28.), bg()).unwrap();
+        let behind = s
+            .append(s.root(), at(3., 3., 4., 4.), Visual::Empty)
+            .unwrap();
+        s.set_positioned_z_index(behind, Some(-1)).unwrap();
+        let popup = s
+            .anchored_overlay_with(
+                anchor,
+                Visual::Empty,
+                OverlayOptions {
+                    width: Some(180.),
+                    height: Some(80.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let box_node = s.append(popup, at(0., 0., 180., 80.), bg()).unwrap();
+        let label = s.append(box_node, at(8., 8., 140., 20.), text()).unwrap();
+        let shadow = [Shadow {
+            spread: 3.,
+            color: Ink::Rgb(0),
+            ..Default::default()
+        }];
+        s.set_box_shadows(box_node, &shadow).unwrap();
+        for (z, y, independent, shadowed, expected) in [
+            (-1, 3., false, true, false),
+            (-1, 3., true, true, true),
+            (0, 3., true, true, false),
+            (-1, 140., true, true, false),
+            (-1, 139., true, false, false),
+            (-1, 139., true, true, true),
+            (-1, 139., false, true, false),
+        ] {
+            s.set_positioned_z_index(behind, Some(z)).unwrap();
+            s.set_compositing_hint(behind, independent).unwrap();
+            s.set_box_shadows(box_node, if shadowed { &shadow } else { &[] })
+                .unwrap();
+            s.apply(vec![Change::Layout(behind, Box::new(at(3., y, 4., 4.)))])
+                .unwrap();
+            s.render().unwrap();
+            assert_eq!(
+                s.nodes[&label.1].gray_foreground, expected,
+                "{scale} {z} {y} {independent} {shadowed}"
+            );
+        }
+    }
+}
+
 #[test]
 fn translated_surface_keeps_subpixel_fill_and_padding_clip() {
     // A shadow expands the surface independently of the child's local bounds.
