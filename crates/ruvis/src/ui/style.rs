@@ -904,19 +904,34 @@ impl Scene {
         Ok(())
     }
     /// Draw a solid outline immediately outside the border box, above descendants.
-    /// The logical width does not affect layout or hit testing. None or zero clears it.
+    /// Replaces any automatic outline. None or zero clears it.
+    /// The logical width does not affect layout or hit testing.
     pub fn set_outer_outline(&mut self, h: Handle, value: Option<(f32, Ink)>) -> Result<(), Error> {
         self.check(h)?;
         if value.is_some_and(|(w, _)| !w.is_finite() || w < 0.) {
             return Err(Error::Invalid);
         }
-        let value = value.filter(|(w, _)| *w > 0.);
+        self.update_outer_outline(h, value.filter(|(w, _)| *w > 0.), false);
+        Ok(())
+    }
+
+    /// Set the automatic two-tone outline after style resolution, replacing
+    /// any outer outline. The caller chooses when it applies and supplies the
+    /// foreground ink. None clears it. Its offset is independent of focus,
+    /// layout and hit testing. For keyboard-only behavior use [Self::set_web_focus_ring].
+    pub fn set_automatic_outline(&mut self, h: Handle, ink: Option<Ink>) -> Result<(), Error> {
+        self.check(h)?;
+        self.update_outer_outline(h, ink.map(|c| (2., c)), ink.is_some());
+        Ok(())
+    }
+
+    fn update_outer_outline(&mut self, h: Handle, value: Option<(f32, Ink)>, automatic: bool) {
         let n = self.nodes.get_mut(&h.1).unwrap();
-        if n.outer_outline != value {
+        if n.outer_outline != value || n.automatic_outline != automatic {
             n.outer_outline = value;
+            n.automatic_outline = automatic;
             self.invalidate_style(h);
         }
-        Ok(())
     }
     pub(super) fn native_focus(&self, h: Handle) -> bool {
         let n = &self.nodes[&h.1];

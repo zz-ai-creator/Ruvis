@@ -1715,11 +1715,19 @@ fn picture(
 }
 fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut Stats) {
     let n = &s.nodes[&h.1];
-    if n.web_focus_ring
+    let automatic = if n.automatic_outline {
+        n.outer_outline.map(|(_, ink)| (ink, n.outline_offset))
+    } else if n.web_focus_ring
         && !n.native
         && n.outer_outline.is_none()
         && n.inset_outline.is_none()
         && s.draws_focus_ring(h)
+    {
+        Some((Ink::Rgb(0x101010), 0.))
+    } else {
+        None
+    };
+    if let Some((foreground, offset)) = automatic
         && let Some(clip) = n.shadow_clip
         && let Ok(layout) = s.layout.layout(h.1)
     {
@@ -1751,8 +1759,8 @@ fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut St
         // Both strokes use the same corner radius. Their centres move
         // with the stroke rectangles, including along the curved edges.
         let corners = radii.map(|r| r.max(3.) * s.scale);
-        for (extra, ink) in [(s.scale, 0xffffff), (0., 0x101010)] {
-            let d = extra - inset;
+        for (extra, ink) in [(s.scale, Ink::Rgb(0xffffff)), (0., foreground)] {
+            let d = extra - inset + offset * s.scale;
             // Use a single distance field for both edges. The device
             // contour describes the outside of the stroke, not its centre.
             let outer = d + s.scale;
@@ -1761,20 +1769,13 @@ fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut St
                 corners.map(|r| r + s.scale),
             )
             .shape();
-            if contour::stroke(c, rim, color(Ink::Rgb(ink), s.accent), 2. * s.scale) {
+            if contour::stroke(c, rim, color(ink, s.accent), 2. * s.scale) {
                 continue;
             }
             let edge = Clip([l - d, t - d, r + d, b + d], corners).shape();
             c.draw_rrect(
                 edge,
-                &stroke(
-                    Ink::Rgb(ink),
-                    2. * s.scale,
-                    OutlinePattern::Solid,
-                    s.accent,
-                    c,
-                    st,
-                ),
+                &stroke(ink, 2. * s.scale, OutlinePattern::Solid, s.accent, c, st),
             );
         }
         c.restore_to_count(save);
@@ -1840,6 +1841,7 @@ fn adorn(s: &Scene, h: Handle, c: &sk::Canvas, st: &mut Stats) {
         solid_border(c, edge, [w; 4], ink, s.accent);
     }
     if s.draws_focus_ring(h)
+        && !n.automatic_outline
         && (!n.web_focus_ring || n.native)
         && !s.native_focus(h)
         && n.inset_outline.is_none()

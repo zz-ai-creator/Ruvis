@@ -52,6 +52,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | Each hook shares its legacy slot. The final source probe and end use the release window event snapshot. Cancellation retains the last source sample. |
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | Unclamped local coordinates and optional native client origin during input. |
 | layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [Layer effects](effects.md) |
+| automatic-outline | 1 | `set_automatic_outline` sets the foreground ink or clears the outer outline with `None`. | Applies independently of keyboard focus and honors `set_outline_offset`. |
 | gpu-effects | 1 | `Scene::set_gpu_effects` | `Stats::gpu_effect_passes` counts logical steps. Ganesh can combine or split them. |
 | gpu-startup | 2 | `SkiaGpuRenderer::prewarm`, `trim_effects` and Windows device preparation | Inspect `gpu_open_time`, `gpu_display_reused`, `gpu_retries` and `provisional`. |
 | skia-gpu | 1 | `Scene::prefer_skia_gpu`, `SkiaGpuRenderer` | [Vulkan presentation and readback](skia-gpu.md) |

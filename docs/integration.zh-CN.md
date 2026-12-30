@@ -49,6 +49,7 @@
 | drag-source-modifiers | 1 | `on_drag_start_with_modifiers`, `on_drag_move_with_modifiers`, `on_drag_end_with_modifiers` | 各回调与旧接口共用槽位。最终源端探测与结束使用收到释放事件的窗口修饰键快照。取消保留最近源端采样。 |
 | event-coordinates | 1 | Scene::padding_point, Scene::event_screen_origin | 目标内坐标不夹取，桌面输入期间可查询客户区屏幕原点。 |
 | layer-effects | 1 | `set_inset_shadow_layers`, `set_precise_layers`, `set_outline_pattern`, `set_layer_style` | [图层效果](effects.zh-CN.md) |
+| automatic-outline | 1 | `set_automatic_outline` 指定前景色，传入 `None` 清除外轮廓。 | 按已解析样式绘制，不依赖键盘焦点，支持 `set_outline_offset`。 |
 | gpu-effects | 1 | `Scene::set_gpu_effects` | `Stats::gpu_effect_passes` 统计逻辑步骤，Ganesh 可以合并或拆分执行。 |
 | gpu-startup | 2 | `SkiaGpuRenderer::prewarm`、`trim_effects` 与 Windows 设备预备 | 检查 `gpu_open_time`、`gpu_display_reused`、`gpu_retries` 及 `provisional`。 |
 | skia-gpu | 1 | `Scene::prefer_skia_gpu`、`SkiaGpuRenderer` | [Vulkan 呈现和读回](skia-gpu.zh-CN.md) |
