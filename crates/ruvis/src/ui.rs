@@ -2592,9 +2592,9 @@ impl Scene {
             }
         }
         let shifted = n.paint_shift != paint_shift;
-        // The integer scissor bounds the damage. A solid rounded rim (including
-        // a uniform stroke) and the face casting a shadow must still share
-        // their unrounded logical contour in device space.
+        // A rounded face and any rim or shadow share one logical contour.
+        // Even without decoration its straight edges can land inside a
+        // physical pixel. Keep the integer scissor for damage only.
         let rounded = match &n.visual {
             Visual::Panel(_, radius) if *radius > 0. => true,
             Visual::Panel(..) | Visual::Text(..) | Visual::Empty => {
@@ -2607,7 +2607,7 @@ impl Scene {
                 .or_else(|| n.decoration.border.map(|ink| [ink; 4]))
                 .is_some_and(|colors| colors.iter().all(|&ink| paint::alpha(ink) == 255))
         } else {
-            matches!(n.visual, Visual::Panel(..)) && !n.shadows().is_empty()
+            matches!(n.visual, Visual::Panel(..))
         };
         let frame = if !self.device_grid
             && !transformed

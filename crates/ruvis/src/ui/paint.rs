@@ -2797,8 +2797,16 @@ impl Fonts {
                     } else {
                         (pt + bottom - line) * 0.5
                     };
-                    let baseline = ((y / grid + ascent + leading) * 64.).round() / 64.;
-                    (baseline.round() * grid).round() - top - run.line_y
+                    // The padding already contains the residual between the
+                    // CSS origin and the snapped scissor. Snap the baseline
+                    // on the page grid before converting back to local pixels.
+                    let origin = if e.layout_padding && !node.transformed {
+                        (t as f32).rem_euclid(grid)
+                    } else {
+                        0.
+                    };
+                    let baseline = (((y + origin) / grid + ascent + leading) * 64.).round() / 64.;
+                    (baseline.round() * grid - origin).round() - top - run.line_y
                 })
         } else if e.multi {
             0.
@@ -2965,6 +2973,64 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(all(windows, feature = "text-input"))]
+    #[test]
+    fn page_grid_snaps_multiline_baseline_before_localizing() {
+        use super::{Ink, Scene, TextStyle, Visual};
+        use taffy::prelude::*;
+        let first = |y: f32| {
+            let mut scene = Scene::with_page_grid(360, 180, 1.5).unwrap();
+            let field = scene
+                .append(
+                    scene.root(),
+                    Style {
+                        position: Position::Absolute,
+                        inset: Rect {
+                            top: length(y),
+                            ..Rect::auto()
+                        },
+                        size: Size {
+                            width: length(222.),
+                            height: length(60.),
+                        },
+                        padding: Rect::length(6.),
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                )
+                .unwrap();
+            scene.text_area(field, "label", "Area").unwrap();
+            scene
+                .set_editor_metrics(field, Some(20), 2, false, false)
+                .unwrap();
+            scene.set_editor_layout_padding(field, true).unwrap();
+            scene.set_editor_font(field, 15., 400).unwrap();
+            scene.set_editor_subpixel(field, true).unwrap();
+            scene
+                .set_text_style(
+                    field,
+                    TextStyle {
+                        families: vec!["Arial".into()],
+                        line_height: Some(24.),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            scene.render().unwrap();
+            scene
+                .pixels()
+                .as_chunks::<360>()
+                .0
+                .iter()
+                .position(|row| row.iter().any(|&v| v != 0xffffff))
+                .unwrap()
+        };
+        // The baseline is 23 CSS pixels from the textarea's top. At 150%
+        // these two positions are 34.5 and 36 on the same device grid.
+        assert_eq!(first(1.) - first(0.), 1);
+        assert_eq!(first(2.) - first(0.), 3);
+    }
+
     #[cfg(all(windows, feature = "text-input"))]
     #[test]
     fn page_grid_preserves_field_metrics_and_pan_at_output_scale() {

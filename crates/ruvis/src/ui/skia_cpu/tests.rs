@@ -90,6 +90,56 @@ fn rectangular_inset_coverage_is_independent_of_the_painted_edge() {
 }
 
 #[test]
+fn rounded_fills_preserve_logical_coverage_on_both_axes() {
+    use taffy::prelude::{Position, auto, length};
+    for (scale, offset, thickness, first, expected) in [
+        (1.25, 30., 4., 37, 127u8),
+        (1.25, 67., 2., 83, 191),
+        (1.5, 67., 2., 100, 127),
+    ] {
+        for vertical in [false, true] {
+            let mut scene = Scene::with_page_grid(160, 160, scale).unwrap();
+            let axes = |a, b| if vertical { (b, a) } else { (a, b) };
+            let (x, y) = axes(8., offset);
+            let (w, h) = axes(88., thickness);
+            let style = Style {
+                position: Position::Absolute,
+                inset: taffy::Rect {
+                    left: length(x),
+                    top: length(y),
+                    right: auto(),
+                    bottom: auto(),
+                },
+                size: taffy::Size {
+                    width: length(w),
+                    height: length(h),
+                },
+                ..Default::default()
+            };
+            let root = scene.root();
+            let (a, b) = if vertical { (first, 60) } else { (60, first) };
+            let index = b * 160 + a;
+            let mut previous = None;
+            for _ in 0..2 {
+                let panel = scene
+                    .append(root, style.clone(), Visual::Panel(Ink::Rgb(0), 100.))
+                    .unwrap();
+                scene.render().unwrap();
+                let edge = (scene.pixels()[index] & 255) as u8;
+                assert!(edge.abs_diff(expected) <= 1, "{vertical} {scale}: {edge}");
+                if let Some(original) = previous.as_deref() {
+                    assert!(scene.pixels() == original);
+                }
+                previous = Some(scene.pixels().to_vec());
+                scene.remove(panel).unwrap();
+                scene.render().unwrap();
+                assert_eq!(scene.pixels()[index], 0xffffff);
+            }
+        }
+    }
+}
+
+#[test]
 fn uniform_rounded_rim_keeps_half_pixel_origin_and_damage() {
     use taffy::prelude::{Position, auto, length};
     let at = |x: f32, y: f32, w: f32, h: f32| Style {

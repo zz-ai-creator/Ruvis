@@ -783,6 +783,7 @@ fn begin(
         device_text: matches!(plane, Plane::Repaint(m) if m == n.world) && !allow_text,
         lcd: label_lcd(n) && allow_text && (n.world.is_identity() || n.world.is_translate()),
         bounds: local,
+        fill_edges: None,
         clip: if n.transformed {
             local
         } else {

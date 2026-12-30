@@ -177,7 +177,7 @@ mod tests {
                 clip: area,
                 clips: &[],
                 color: sk::Color::BLACK,
-                body: Body::Panel(area, [radius; 4]),
+                body: Body::Panel(area.edges().map(|v| v as f32), [radius; 4]),
             },
             area,
         }

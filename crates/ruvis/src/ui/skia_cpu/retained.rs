@@ -42,6 +42,9 @@ struct Key {
     device_text: bool,
     lcd: bool,
     bounds: Rect,
+    // A solid fill retains its logical edges separately from the scissor.
+    // Two contours can share the same integer bounds after a layout change.
+    fill_edges: Option<[f32; 4]>,
     clip: Rect,
     scale: f32,
     accent: u32,
@@ -156,7 +159,7 @@ impl Gradients {
 }
 
 enum Body<'a> {
-    Panel(Rect, [f32; 4]),
+    Panel([f32; 4], [f32; 4]),
     Label(&'a strikes::Strike, (f32, f32)),
 }
 struct Primitive<'a> {
@@ -178,7 +181,7 @@ impl Primitive<'_> {
         // fractional, unrounded rectangle can provide its own AA clip.
         let matrix = c.local_to_device_as_3x3();
         let fractional_rect = matches!(self.body, Body::Panel(bounds, radii)
-            if bounds == self.clip && radii == [0.; 4])
+            if radii == [0.; 4] && bounds == self.clip.edges().map(|v| v as f32))
             && matrix.is_translate()
             && (matrix.translate_x().fract() != 0. || matrix.translate_y().fract() != 0.);
         if !fractional_rect {
@@ -188,7 +191,7 @@ impl Primitive<'_> {
         p.set_anti_alias(true).set_color(self.color);
         match self.body {
             Body::Panel(bounds, radii) => {
-                let shape = Clip(bounds.edges().map(|v| v as f32), radii).shape();
+                let shape = Clip(bounds, radii).shape();
                 if fractional_rect {
                     // The device clip already limits the plane. Apply the
                     // translated shape once, including the trailing span.
@@ -219,7 +222,12 @@ impl Command {
         let (ink, body) = match (&self.recording, &self.key.visual) {
             (Recording::Solid, Visual::Panel(ink, _)) => (
                 *ink,
-                Body::Panel(self.key.bounds, self.key.resolved_radii()),
+                Body::Panel(
+                    self.key
+                        .fill_edges
+                        .unwrap_or_else(|| self.key.bounds.edges().map(|v| v as f32)),
+                    self.key.resolved_radii(),
+                ),
             ),
             (Recording::Label(blob, _), Visual::Text(_, _, _, ink)) => {
                 (*ink, Body::Label(blob, self.origin()))
@@ -896,7 +904,6 @@ fn compile(
             || n.clip_ratio.is_some()
             || n.clip_radius != 0.
             || n.radial_mask.is_some()
-            || n.side_frame.is_some()
             || n.border_colors.is_some()
             || n.indicator.is_some()
             || n.inset_outline.is_some()
@@ -946,6 +953,9 @@ fn compile(
             || n.decoration.border.is_some()
             || !n.shadows().is_empty()
             || blur > 0.;
+        if n.side_frame.is_some() && (decorated || !matches!(n.visual, Visual::Panel(..))) {
+            return None;
+        }
         if !matches!(n.visual, Visual::Empty) || decorated {
             let text = matches!(n.visual, Visual::Text(..)).then(|| {
                 Box::new(TextKey {
@@ -964,6 +974,7 @@ fn compile(
                 device_text: false,
                 lcd: text.is_some() && label_lcd(n),
                 bounds: d.bounds,
+                fill_edges: n.side_frame.as_deref().copied(),
                 clip: panel_clip(n, d.clip),
                 scale: s.scale,
                 // A plain fixed-color panel has no theme dependency.
@@ -1289,7 +1300,8 @@ impl Retained {
             let n = &s.nodes[&h.1];
             if s.draws_focus_ring(h)
                 || old.key.bounds != d.bounds
-                || old.key.clip != d.clip
+                || old.key.fill_edges.as_ref() != n.side_frame.as_deref()
+                || old.key.clip != panel_clip(n, d.clip)
                 || old.key.scale != s.scale
                 || old.key.gradient.is_some()
                 || !old.key.shadows.is_empty()
