@@ -36,6 +36,6 @@ assert!(!scene.unlisten(id));
 
 ## 控件默认行为
 
-按键先交给 `route_key`，未处理时交给 `button_key`。仅在返回 `Some(true)` 时派发 `Input::Activate`。复选和单选控件在空格释放时激活，通过 `control` 回写选中状态。宿主可组合 `Select(expanded)`、`Option(selected)`、`set_controls` 和锚定弹层，负责活动选项和跳过禁用项。选择器向无障碍树公开列表弹层。进度最大值必须是有限正数，有限进度值限制在有效范围内，传入 `None` 启用不确定进度动画。
+按键先交给 `route_key`，未处理时交给 `button_key`。仅在返回 `Some(true)` 时派发 `Input::Activate`。复选和单选控件在空格释放时激活，通过 `control` 回写选中状态。宿主可组合 `Select(expanded)`、`Option(selected)`、`set_controls` 和锚定弹层，负责活动选项和跳过禁用项。选择器和可编辑组合框默认向无障碍树公开列表框。调用 `set_has_popup(trigger, true)` 显式声明菜单，清除标记后恢复默认值。仅改变控件关联关系不会改变弹层类型。进度最大值必须是有限正数，有限进度值限制在有效范围内，传入 `None` 启用不确定进度动画。
 
 [文本编辑与输入法](editor.zh-CN.md) · [弹层、对话框与提示](overlays.zh-CN.md) · [无障碍与辅助技术](accessibility.zh-CN.md)

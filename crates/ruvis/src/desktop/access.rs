@@ -269,10 +269,10 @@ pub(super) fn tree(scene: &Scene, title: &str) -> TreeUpdate {
                 Mode::Both => n.set_auto_complete(accesskit::AutoComplete::Both),
             }
         }
-        if matches!(role, Role::Select(_) | Role::EditableComboBox) {
-            n.set_has_popup(accesskit::HasPopup::Listbox);
-        } else if scene.has_popup(h) {
+        if scene.has_popup(h) {
             n.set_has_popup(accesskit::HasPopup::Menu);
+        } else if matches!(role, Role::Select(_) | Role::EditableComboBox) {
+            n.set_has_popup(accesskit::HasPopup::Listbox);
         }
         if let Some(value) = scene.role_description(h) {
             n.set_role_description(value);
@@ -3622,10 +3622,15 @@ mod tests {
                     assert_eq!(view.controls, linked.then_some(target));
                     let t = tree(&s, "Test");
                     let n = &t.nodes.iter().find(|n| n.0 == owner.access_id()).unwrap().1;
-                    let expected = if combo {
+                    // An explicit aria-haspopup="menu" overrides the implicit
+                    // combobox popup even while the target is hidden. The
+                    // controls relationship alone never changes the type.
+                    let expected = if flag {
+                        Some(HasPopup::Menu)
+                    } else if combo {
                         Some(HasPopup::Listbox)
                     } else {
-                        flag.then_some(HasPopup::Menu)
+                        None
                     };
                     assert_eq!(n.has_popup(), expected);
                     assert_eq!(n.is_expanded(), Some(open));
