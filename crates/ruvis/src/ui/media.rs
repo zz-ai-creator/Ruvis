@@ -67,8 +67,13 @@ impl Animation {
 
     fn skia(data: &[u8], decoder: sk::codec::codecs::Decoder, cap: usize) -> Result<Self, Error> {
         // The codec must be able to rewind for dependent frames.
-        let mut codec = sk::Codec::from_data_with_decoders(sk::Data::new_copy(data), &[decoder])
-            .ok_or(Error::Image)?;
+        let mut stream = std::io::Cursor::new(data);
+        let mut codec = sk::Codec::from_stream(
+            &mut stream,
+            &[decoder],
+            sk::codec::SelectionPolicy::PreferAnimation,
+        )
+        .map_err(|_| Error::Image)?;
         let count = codec.get_frame_count();
         if count == 0 {
             return Err(Error::Image);

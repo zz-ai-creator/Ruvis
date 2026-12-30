@@ -11,7 +11,11 @@ keywords = ["gui", "ui", "rendering", "geometry", "no-std"]
 categories = ["gui", "no-std"]
 include = ["build.rs", "build_support/*.rs", "src/**/*.rs", "src/api.md", "examples/**", "tests/**", "LICENSE", "LICENSE-Skia", "Cargo.toml"]
 
+[package.metadata.ruvis]
+contract = 1
+
 [package.metadata.ruvis.capabilities]
+image-cache-lookup = 1
 positioned-paint = 1
 positioned-stacking = 1
 navigation-order = 1

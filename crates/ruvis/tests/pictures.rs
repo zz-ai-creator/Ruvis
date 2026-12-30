@@ -410,12 +410,13 @@ fn budget_reduction_keeps_live_images_and_recent_keys() {
     let png = Canvas2D::new(4, 4).unwrap().png().unwrap();
     let a = cache.load("a", &png).unwrap();
     cache.load("b", &png).unwrap();
-    cache.load("a", &[]).unwrap();
+    assert!(cache.get("a").is_some());
     cache.set_budget(64);
     assert_eq!(cache.bytes(), 64);
     assert!(cache.load("b", &[]).is_err());
     assert!(cache.load("a", &[]).is_ok());
     cache.set_budget(0);
     assert_eq!(cache.bytes(), 0);
+    assert!(cache.get("a").is_none());
     assert_eq!(a.intrinsic_size(), [4., 4.]);
 }

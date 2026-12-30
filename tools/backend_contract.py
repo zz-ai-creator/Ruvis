@@ -1,6 +1,7 @@
 """Reject retired renderer dependencies in Ruvis manifests, locks and resolved features."""
 from pathlib import Path
 import tomllib
+import re
 
 RETIRED = {
     "ruvis-gles", "gl", "glow", "glutin", "glutin-winit", "gles", "egl", "libegl",
@@ -58,7 +59,30 @@ def read(path):
         return tomllib.load(stream)
 
 
+def check_ui_contract(root):
+    """Build-time declarations are a different set from target-enabled UI capabilities."""
+    package = read(root / "Cargo.toml")
+    meta = package["package"]["metadata"]["ruvis"]
+    code = (root / "src/ui/contract.rs").read_text(encoding="utf8")
+    if f"pub const CONTRACT_VERSION: u16 = {meta['contract']};" not in code:
+        raise RuntimeError("Ruvis UI contract revision mismatch")
+    table = code.split("pub const CAPABILITIES:", 1)[1].split("];", 1)[0]
+    entries = re.findall(r'\("([\w-]+)", (\d+)\)', table)
+    versions = {key: int(value) for key, value in entries}
+    if len(entries) != len(versions) or len(entries) != table.count('("'):
+        raise RuntimeError("Duplicate or malformed UI capability")
+    for key, value in meta["capabilities"].items():
+        if type(value) is not int or not 0 < value <= 65535 or versions.get(key, value) != value:
+            raise RuntimeError(f"Invalid or inconsistent capability {key}")
+    for feature in re.findall(r'feature = "([^"]+)"', table):
+        if feature not in package["features"]:
+            raise RuntimeError(f"Unknown UI capability feature {feature}")
+    if versions.get("image-cache-lookup") != 1 or meta["capabilities"].get("image-cache-lookup") != 1:
+        raise RuntimeError("Missing immutable image lookup contract")
+
+
 def check_locked(root: Path):
+    check_ui_contract(root / "crates/ruvis")
     workspace = read(root / "Cargo.toml")
     check_manifest(workspace, "Cargo.toml")
     check_lock(read(root / "Cargo.lock"), "Cargo.lock")

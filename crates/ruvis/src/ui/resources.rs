@@ -372,8 +372,9 @@ impl ImageCache {
             self.used -= self.entries.pop_front().unwrap().2;
         }
     }
-    /// Return a shared image. Keys identify immutable resource versions.
-    pub fn load(&mut self, key: &str, data: &[u8]) -> Result<Image, Error> {
+    /// Look up an immutable version before opening its source. A hit refreshes
+    /// the LRU position. An expired weak vector entry is a miss.
+    pub fn get(&mut self, key: &str) -> Option<Image> {
         if let Some(i) = self.entries.iter().rposition(|e| e.0 == key) {
             let entry = self.entries.remove(i).unwrap();
             let existing = match &entry.1 {
@@ -383,9 +384,16 @@ impl ImageCache {
             };
             if let Some(img) = existing {
                 self.entries.push_back(entry);
-                return Ok(img);
+                return Some(img);
             }
             self.used -= entry.2;
+        }
+        None
+    }
+    /// Return a shared image. Keys identify immutable resource versions.
+    pub fn load(&mut self, key: &str, data: &[u8]) -> Result<Image, Error> {
+        if let Some(image) = self.get(key) {
+            return Ok(image);
         }
         let img = Image::decode(data)?;
         // SVG trees have no reliable heap-size metric. Share live trees without

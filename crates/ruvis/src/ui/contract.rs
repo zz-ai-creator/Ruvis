@@ -180,6 +180,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("gestures", 1),
     ("canvas", 1),
     ("image-cache", 1),
+    ("image-cache-lookup", 1),
     ("image-layout", 1),
     ("easing", 1),
     ("semantics", 1),

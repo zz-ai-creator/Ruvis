@@ -116,7 +116,10 @@ fn apng_budget_only_counts_retained_rgba() {
 #[test]
 fn skia_animation_first_frame_and_exact_budget() {
     for &data in SKIA_ANIMATIONS {
-        let animation = Animation::decode(data, 128).unwrap();
+        let animation = {
+            let encoded = data.to_vec();
+            Animation::decode(&encoded, 128).unwrap()
+        };
         assert_eq!(animation.count(), 2);
         let still = Image::decode(data).unwrap();
         assert_eq!(pixels(&still), pixels(animation.sample(Duration::ZERO).1));
