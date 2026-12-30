@@ -2426,7 +2426,12 @@ fn overlay_snapping_preserves_fit_but_not_at_the_expense_of_candidate_selection(
     s.render().unwrap();
     let rect = |s: &Scene| s.layout_bounds(popup).unwrap().unwrap();
     assert_eq!(s.overlay_geometry(popup).unwrap().unwrap().bounds[0], 302.);
-    assert_eq!(rect(&s)[0], 377. / 1.25);
+    // The last legal layout origin lies at physical 377.5. Rounding the
+    // origin inward to 377 would leave an unnecessary gap at the far edge.
+    assert_eq!(rect(&s)[0], 302.);
+    assert_eq!(rect(&s)[0] + rect(&s)[2], 400.);
+    let [left, _, right, _] = s.clip_bounds(popup).unwrap().unwrap().edges();
+    assert_eq!([left, right], [378, 500]);
     let right = OverlayCandidate {
         side: OverlaySide::Right,
         align: OverlayAlign::Min,
@@ -2435,7 +2440,9 @@ fn overlay_snapping_preserves_fit_but_not_at_the_expense_of_candidate_selection(
         .unwrap();
     s.render().unwrap();
     // Only the cross axis may shift. The overflowing primary axis stays put.
-    assert_eq!(rect(&s), [384., 207. / 1.25, 98., 74.]);
+    assert_eq!(rect(&s), [384., 166., 98., 74.]);
+    let [_, top, _, bottom] = s.clip_bounds(popup).unwrap().unwrap().edges();
+    assert_eq!([top, bottom], [208, 300]);
     assert_eq!(
         s.selected_overlay_candidate(popup).unwrap(),
         Some((0, right))

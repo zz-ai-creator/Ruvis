@@ -403,7 +403,9 @@ impl Scene {
     }
     /// Snap the final client origin of an independent modeless overlay or
     /// hint to the nearest physical pixel. An axis that fits before snapping
-    /// stays inside the viewport. Its layout size is unchanged.
+    /// stays inside the viewport. If snapping would cause overflow, layout
+    /// stops at the constraint and only the paint origin snaps. The logical
+    /// size and the outcome of candidate selection are unchanged.
     pub fn set_overlay_pixel_snap(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         let popup = self
@@ -956,7 +958,7 @@ impl Scene {
                 // Do not undo collision handling at a fractional far edge.
                 // Deliberate overflow (e.g. an unshifted main axis) stays legal.
                 if v >= 0. && v <= limit && snapped > limit {
-                    (pixel - 1.).max(0.) / self.scale
+                    limit
                 } else {
                     snapped
                 }

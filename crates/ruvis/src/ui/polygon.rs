@@ -16,6 +16,26 @@ pub(super) fn contains(poly: &[Pt], p: Pt) -> bool {
     !poly.is_empty() && edges(poly).all(|(a, b)| cross(sub(b, a), sub(p, a)) >= 0.)
 }
 
+/// Resolve a rectangular clip against the layout box, before integer scissoring.
+/// The caller has already validated convexity, winding and distinct points.
+pub(super) fn inset_edges(node: &Node, poly: &[Pt], scale: f32) -> Option<[f32; 4]> {
+    if node.transformed
+        || poly.len() != 4
+        || !edges(poly).all(|(a, b)| a[0] == b[0] || a[1] == b[1])
+    {
+        return None;
+    }
+    let [l, t, r, b] = node.panel_edges(scale);
+    let [x, y] = poly[0];
+    let [u, v] = poly[2];
+    Some([
+        l + x.min(u) * (r - l),
+        t + y.min(v) * (b - t),
+        l + x.max(u) * (r - l),
+        t + y.max(v) * (b - t),
+    ])
+}
+
 impl Scene {
     /// Clip the element and its descendants to a convex polygon in local border-box
     /// fractions. Both windings are accepted. Use 3 to 32 distinct vertices without

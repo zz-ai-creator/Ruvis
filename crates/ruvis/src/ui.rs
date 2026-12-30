@@ -567,7 +567,7 @@ struct Node {
     visible_axes: [bool; 2],
     selected_text: Option<std::ops::Range<usize>>,
     text_insets: [f32; 3],
-    text_top: f32,
+    text_origin: [f32; 2],
     device_metrics: bool,
     text_background: Option<Ink>,
     visibility: Option<bool>,
@@ -957,7 +957,7 @@ impl Node {
             visible_axes: [false; 2],
             selected_text: None,
             text_insets: [0.; 3],
-            text_top: 0.,
+            text_origin: [0.; 2],
             device_metrics: false,
             text_background: None,
             visibility: None,
@@ -2351,11 +2351,13 @@ impl Scene {
                 .editor
                 .as_ref()
                 .is_some_and(|e| e.web_rows.is_some());
+        // A constrained popup can meet a fractional viewport edge exactly.
+        // Use its nearest device origin as the grid for the entire surface.
         let project = |v: f32, origin: f32| {
             if self.device_grid {
-                (v * s + 0.5).floor()
+                ((v - origin) * s + 0.5).floor() + (origin * s).round()
             } else {
-                ((v - origin + 0.5).floor() + origin) * s
+                (v - origin + 0.5).floor() * s + (origin * s).round()
             }
         };
         let edges = |start: f32, size: f32, origin: f32| {
@@ -2380,7 +2382,8 @@ impl Scene {
                 // its coordinates to a second, logical grid before painting.
                 #[cfg(feature = "text-input")]
                 if web_snap {
-                    let snap = |v: f32| (v * s + 0.5).floor() as i32;
+                    let snap =
+                        |v: f32| (((v - origin) * s + 0.5).floor() + (origin * s).round()) as i32;
                     return (snap(start), snap(end));
                 }
                 let snap = |v: f32| project(v, origin).round() as i32;
@@ -2542,21 +2545,25 @@ impl Scene {
             let next = [insets.left, insets.top, insets.right];
             // Snap block starts on the same logical grid as their containing
             // box. A pixel-snapped overlay can have a fractional grid origin.
-            let text_top = if self.device_grid {
-                y
-            } else {
-                (y - snap_origin[1] + 0.5).floor() + snap_origin[1]
-            };
+            let [ox, oy] = snap_origin;
+            let text_origin = [
+                (ox * s).round() - ox * s,
+                if self.device_grid {
+                    (y - oy) * s + (oy * s).round()
+                } else {
+                    project(y, oy)
+                },
+            ];
             n.device_metrics = self.device_grid;
             if n.text_insets != next
-                || n.text_top != text_top
+                || n.text_origin != text_origin
                 || (cfg!(windows)
                     && (n.layout_bounds[0] != x || n.layout_bounds[1] != y)
                     && n.local == bounds)
                 || (n.text_style != TextStyle::default() && n.layout_bounds[2] != l.size.width)
             {
                 n.text_insets = next;
-                n.text_top = text_top;
+                n.text_origin = text_origin;
                 n.clear_layer();
                 if let Some(d) = draw {
                     self.damage.invalidate(d.clip);
@@ -3611,10 +3618,12 @@ impl Node {
         // origin, including any rounding across a fractional device grid.
         let start = self.layout_bounds[0] + self.text_insets[0];
         let box_start = (self.layout_bounds[0] + 0.5).floor();
-        let x = start * scale - (box_start * scale).round() - (self.text_insets[0] * scale).round();
+        let x = start * scale + self.text_origin[0]
+            - (box_start * scale).round()
+            - (self.text_insets[0] * scale).round();
         // Retain the vertical device-pixel phase until the combined baseline
         // is snapped. A cached layer must follow both axes when moved.
-        let top = self.text_top * scale;
+        let top = self.text_origin[1];
         let inset = self.text_insets[1] * scale;
         // A pixel-snapped overlay can have a different raster origin than
         // the window grid. Keep the glyph at its logical device coordinate.

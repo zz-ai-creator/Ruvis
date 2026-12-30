@@ -3,6 +3,93 @@
 use super::*;
 
 #[test]
+fn inset_on_device_grid_clips_before_viewport_rounding() {
+    use taffy::prelude::{Position, auto, length};
+    for (scale, y, edge, gray) in [(1.25, 111.8, 144, 64u8), (1.5, 111.66667, 173, 127)] {
+        let mut s = Scene::with_device_grid(200, 200, scale).unwrap();
+        let style = Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(4.),
+                top: length(y),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: taffy::Size {
+                width: length(100.),
+                height: length(4.),
+            },
+            ..Default::default()
+        };
+        let h = s
+            .append(s.root(), style, Visual::Panel(Ink::Rgb(0), 0.))
+            .unwrap();
+        s.set_clip_polygon(h, Some(std::vec![[0., 0.5], [1., 0.5], [1., 1.], [0., 1.]]))
+            .unwrap();
+        s.render().unwrap();
+        let actual = (s.pixels()[edge * 200usize + 50] & 255) as u8;
+        assert!(actual.abs_diff(gray) <= 1, "{scale}: {actual}");
+        assert_eq!(s.pixels()[(edge + 1) * 200usize + 50] & 255, 255);
+    }
+}
+
+#[test]
+fn rectangular_inset_coverage_is_independent_of_the_painted_edge() {
+    use taffy::prelude::{Position, auto, length};
+    for reverse in [false, true] {
+        let mut s = Scene::new(140, 80, 1.25).unwrap();
+        let style = Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(4.),
+                top: length(20.),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: taffy::Size {
+                width: length(100.),
+                height: length(4.),
+            },
+            border: taffy::Rect {
+                bottom: length(2.),
+                ..taffy::Rect::length(0.)
+            },
+            ..Default::default()
+        };
+        let h = s
+            .append(s.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+            .unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0)),
+                radii: [0., 0., 4., 4.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let sample =
+            |s: &Scene| [26, 27, 28, 29, 30].map(|y: usize| (s.pixels()[140 * y + 50] & 255) as u8);
+        s.render().unwrap();
+        let raw = sample(&s);
+        assert!(raw[1].abs_diff(127) <= 1, "{raw:?}");
+        let mut path = std::vec![[0., 0.5], [1., 0.5], [1., 1.], [0., 1.]];
+        if reverse {
+            path.reverse();
+        }
+        s.set_clip_polygon(h, Some(path)).unwrap();
+        s.render().unwrap();
+        let clipped = sample(&s);
+        for (a, b) in clipped.into_iter().zip([255, 191, 0, 0, 255]) {
+            assert!(a.abs_diff(b) <= 1, "{clipped:?}");
+        }
+        s.set_clip_polygon(h, None).unwrap();
+        s.render().unwrap();
+        assert_eq!(raw, sample(&s));
+    }
+}
+
+#[test]
 fn fractional_side_colors_preserve_the_css_grid_and_repaint_fringe() {
     use taffy::prelude::{Position, auto, length};
     let at = |x: f32, y: f32, width: f32, height: f32| Style {

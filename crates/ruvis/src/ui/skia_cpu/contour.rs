@@ -19,6 +19,14 @@ pub(in crate::ui) fn shader(
 }
 
 std::thread_local! {
+    static RECT_CLIP: Option<sk::RuntimeEffect> = sk::RuntimeEffect::make_for_shader(
+        r#"
+        uniform float4 box;
+        half4 main(float2 p) {
+            float2 covered = max(float2(0), min(p + 0.5, box.zw) - max(p - 0.5, box.xy));
+            return half4(covered.x * covered.y);
+        }
+        "#, None).ok();
     static TRIANGLE_CLIP: Option<sk::RuntimeEffect> = sk::RuntimeEffect::make_for_shader(
         r#"
         uniform float2 vertices[3];
@@ -197,6 +205,24 @@ pub(super) fn sides(
         sk::Paint::default().set_shader(shader),
     );
     true
+}
+
+// Keep an inset independent of the underlying stroke's coverage. Skia can
+// otherwise fold an axis-aligned path clip into that stroke's own scissor.
+pub(super) fn clip_inset(c: &sk::Canvas, bounds: [f32; 4]) -> bool {
+    if !c.local_to_device_as_3x3().is_translate() {
+        return false;
+    }
+    if bounds.iter().all(|v| v.fract() == 0.) {
+        let [x, y, r, b] = bounds;
+        c.clip_rect(sk::Rect::new(x, y, r, b), None, false);
+        return true;
+    }
+    if let Some(alpha) = shader(&RECT_CLIP, &bounds) {
+        c.clip_shader(alpha, None);
+        return true;
+    }
+    false
 }
 
 pub(super) fn clip(c: &sk::Canvas, shape: sk::RRect) -> bool {

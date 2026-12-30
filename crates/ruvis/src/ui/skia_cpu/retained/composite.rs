@@ -552,7 +552,10 @@ fn begin(
             && n.surface_base.is_none()
             && contour::clip_triangle(c, poly, (r.left, r.top).into(), [w * s.scale, h * s.scale])
     });
-    if !clipped_face && let Some(poly) = s.polygons.get(&h) {
+    if !clipped_face
+        && let Some(poly) = s.polygons.get(&h)
+        && !polygon::inset_edges(n, poly, s.scale).is_some_and(|b| contour::clip_inset(c, b))
+    {
         let points: Vec<sk::Point> = poly
             .iter()
             .map(|[x, y]| sk::Point::new(r.left + x * r.width(), r.top + y * r.height()))
