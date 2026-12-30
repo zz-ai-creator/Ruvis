@@ -759,7 +759,8 @@ impl Scene {
         }
         Ok(())
     }
-    /// Set a non-repeating panel background, positioned relative to the padding box.
+    /// Position a non-repeating background relative to the padding box.
+    /// The tile is clipped to the outer rounded border and painted below it.
     pub fn set_background_image(
         &mut self,
         h: Handle,

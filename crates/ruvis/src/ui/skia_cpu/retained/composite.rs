@@ -1499,17 +1499,19 @@ fn decorate(
     {
         if let Some((image, fit, pos)) = n.background_image.as_deref() {
             let inside = c.save();
-            c.clip_rrect(padding, None, true);
-            let dest = sk::Rect::new(r.left + l, r.top + t, r.right - right, r.bottom - b);
-            // The padding box clips the background, but does not quantize
-            // the intrinsic SVG aspect ratio at the offscreen end of a tile.
-            match image.0.as_ref() {
-                #[cfg(feature = "svg")]
-                Source::Vector(..) => {
-                    draw_svg(c, image, dest, *fit, *pos, s.scale, false).ok_or("SVG")?
-                }
-                Source::Bitmap(_) => picture(c, image, dest, *fit, *pos, s.scale)?,
-            }
+            // The padding box positions the tile. Its overhang remains
+            // visible under the border, clipped to the panel silhouette.
+            c.clip_rrect(rr, None, true);
+            let origin = padding.rect();
+            let size = image.intrinsic_size();
+            let tr = fit.mapping(origin.width(), origin.height(), size, s.scale, *pos);
+            let tile = sk::Rect::from_xywh(
+                origin.left + tr.tx,
+                origin.top + tr.ty,
+                size[0] * tr.sx,
+                size[1] * tr.sy,
+            );
+            picture(c, image, tile, ImageFit::Stretch, [0.; 2], s.scale)?;
             c.restore_to_count(inside);
         }
         if !n.inset_shadows.is_empty() {
@@ -1709,7 +1711,7 @@ fn picture(
             None,
         ),
         #[cfg(feature = "svg")]
-        Source::Vector(..) => draw_svg(c, img, dst, fit, pos, scale, true).ok_or("SVG")?,
+        Source::Vector(..) => draw_svg(c, img, dst, fit, pos, scale).ok_or("SVG")?,
     }
     Ok(())
 }

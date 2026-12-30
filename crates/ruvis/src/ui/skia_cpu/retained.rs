@@ -314,7 +314,6 @@ fn draw_svg(
     fit: ImageFit,
     pos: [f32; 2],
     scale: f32,
-    snap_viewport: bool,
 ) -> Option<()> {
     let Source::Vector(image) = img.0.as_ref() else {
         return None;
@@ -325,12 +324,10 @@ fn draw_svg(
         if let Some(viewport) = &image.viewport {
             tr = viewport.mapping(natural, [r.width(), r.height()]);
         }
-    } else if snap_viewport
-        && matches!(
-            fit,
-            ImageFit::Contain | ImageFit::ScaleDown | ImageFit::Cover
-        )
-    {
+    } else if matches!(
+        fit,
+        ImageFit::Contain | ImageFit::ScaleDown | ImageFit::Cover
+    ) {
         // Snap both edges locally before applying ancestor transforms.
         let edges = |offset: &mut f32, factor: &mut f32, size: f32, extent: f32| {
             let span = *factor * size;
@@ -868,7 +865,7 @@ impl Key {
                 if let Source::Vector(..) = src.0.as_ref() {
                     c.clip_rrect(shape, None, true);
                     let r = svg_viewport(r, self.image_box.as_deref());
-                    draw_svg(c, src, r, self.fit, self.position, self.scale, true)?;
+                    draw_svg(c, src, r, self.fit, self.position, self.scale)?;
                     let picture = recorder.finish_recording_as_picture(None)?;
                     return Some(Command {
                         source: 0,

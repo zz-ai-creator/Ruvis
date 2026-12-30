@@ -3227,6 +3227,78 @@ fn rounded_inset_keeps_square_hole_beyond_corner_radius() {
     assert_eq!(s.pixels()[5 * 28 + 5], 0xffffff);
 }
 
+#[test]
+fn panel_media_positions_in_padding_but_paints_through_transparent_borders() {
+    for z in [1, 2] {
+        for vertical in [false, true] {
+            let (w, h) = if vertical { (2, 4) } else { (4, 2) };
+            let bitmap = Image::from_rgba8(w, h, &[255, 0, 0, 255].repeat(8)).unwrap();
+            #[cfg(feature = "svg")]
+            let images = [
+                bitmap,
+                Image::svg(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="red"/></svg>"#).as_bytes()).unwrap(),
+            ];
+            #[cfg(not(feature = "svg"))]
+            let images = [bitmap];
+            for img in images {
+                let mut s = Scene::new(40 * z, 40 * z, z as f32).unwrap();
+                let mut style = at(6., 6., 28., 28.);
+                style.border = Rect::length(2.);
+                let target = s.append(s.root(), style, panel(0xf0f0f0)).unwrap();
+                let sample = |s: &Scene, x: u32, y: u32| {
+                    let (x, y) = if vertical { (y, x) } else { (x, y) };
+                    s.pixels()[((y * 40 * z + x) * z) as usize]
+                };
+                for pos in [0., 0.5, 1.] {
+                    s.set_background_image(target, Some(img.clone()), ImageFit::Cover, [pos; 2])
+                        .unwrap();
+                    s.render().unwrap();
+                    assert_eq!(
+                        sample(&s, 6, 20),
+                        if pos == 0. { 0xf0f0f0 } else { 0xff0000 }
+                    );
+                    assert_eq!(
+                        sample(&s, 33, 20),
+                        if pos == 1. { 0xf0f0f0 } else { 0xff0000 }
+                    );
+                    assert_eq!(sample(&s, 20, 6), 0xf0f0f0);
+                    assert_eq!(sample(&s, 20, 33), 0xf0f0f0);
+                    assert_eq!(sample(&s, 34, 20), 0xffffff);
+                }
+                s.set_decoration(
+                    target,
+                    Decoration {
+                        border: Some(Ink::Rgba(0x0000ff80)),
+                        radii: [10.; 4],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                s.render().unwrap();
+                assert_eq!(sample(&s, 6, 20), 0x7f0080);
+                assert_eq!(sample(&s, 7, 7), 0xffffff);
+                s.set_background_image(target, Some(img.clone()), ImageFit::Contain, [0.; 2])
+                    .unwrap();
+                s.render().unwrap();
+                assert_eq!(sample(&s, 6, 20), 0x7878f8);
+                s.set_decoration(
+                    target,
+                    Decoration {
+                        border: Some(Ink::Rgb(0x0000ff)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                s.set_background_image(target, Some(img), ImageFit::Cover, [0.5; 2])
+                    .unwrap();
+                s.render().unwrap();
+                assert_eq!(sample(&s, 6, 20), 0x0000ff);
+                assert_eq!(sample(&s, 20, 20), 0xff0000);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn panel_media_preserves_padding_origin_and_independent_border() {
