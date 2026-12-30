@@ -29,12 +29,18 @@ def check_contexts(log, reused):
 
 
 def check_platform(log, device):
-    rows = re.findall(r"^(window )?renderer=(.+)$", log, re.M)
-    if ([label for label, _ in rows] != ["", "window "]
-            or len(set(name for _, name in rows)) != 1
-            or log.splitlines().count("verified 15360 RGB pixels") != 2):
+    # Window exposure can deliver another frame before close takes effect.
+    # Require an independent full readback after every renderer announcement.
+    records = [line for line in log.splitlines()
+               if line.startswith(("renderer=", "window renderer=", "verified "))]
+    if len(records) < 4 or not records[0].startswith("renderer="):
         raise ValueError("Expected matching offscreen and window probes, both pixel-verified")
-    renderer = rows[0][1]
+    renderer = records[0].removeprefix("renderer=")
+    for i in range(0, len(records), 2):
+        if i and records[i] != f"window renderer={renderer}":
+            raise ValueError(f"Expected window on {renderer!r}, got {records[i]!r}")
+        if i + 1 == len(records) or records[i + 1] != "verified 15360 RGB pixels":
+            raise ValueError(f"Missing full readback for {records[i]!r}")
     if device == "lavapipe":
         if ("Skia Vulkan (" not in renderer or ", software)" not in renderer
                 or not re.search("llvmpipe|lavapipe", renderer, re.I)):

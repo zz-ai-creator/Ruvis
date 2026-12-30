@@ -41,6 +41,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev mesa-vulkan-drivers libvulkan1 vulkan-tools
       - if: matrix.backend == 'desktop'
         run: cargo check --locked -p ruvis --no-default-features
+      - if: runner.os == 'Windows'
+        name: Select pinned Windows Skia SDK
+        run: python .github/scripts/skia_sdk.py windows >> $env:GITHUB_ENV
       - run: cargo build --locked -p ruvis --features ${{ matrix.backend }} --example platform_probe
       - if: matrix.backend == 'skia-gpu' && runner.os == 'macOS'
         run: |
@@ -142,7 +145,12 @@ jobs:
           key: ${{ github.job }}-${{ matrix.backend }}-${{ matrix.device }}-${{ env.ImageVersion }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'crates/**', 'vendor/**', '.github/**', 'tools/**') }}
           env-vars: "CARGO CC CFLAGS CXX RUST RUVIS Image"
           cache-on-failure: false
+      - name: Select pinned Emscripten Skia SDK
+        id: sdk
+        run: python3 .github/scripts/skia_sdk.py web >> "$GITHUB_OUTPUT"
       - name: Install Emscripten for Skia
+        env:
+          SKIA_BINARIES_URL: ${{ steps.sdk.outputs.SKIA_BINARIES_URL }}
         run: |
           git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install 7.0.5

@@ -78,6 +78,55 @@ fn vector_replay_is_shared_and_external_sources_are_unavailable() {
 }
 
 #[test]
+fn hex_alpha_belongs_to_the_paint_and_combines_with_opacity() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="1">
+        <g fill="#0a7cD3ff">
+            <rect width="1" height="1"/>
+            <rect x="1" width="1" height="1" fill="#ff000000"/>
+        </g>
+        <g fill="#ff000080" fill-opacity=".5">
+            <rect x="2" width="1" height="1"/>
+            <rect x="3" width="1" height="1" fill="#00ff00"/>
+        </g>
+        <path d="M4 .5H5" stroke="#0000ff80" stroke-opacity=".5"/>
+        <rect x="5" width="1" height="1" style="fill:#ffff0080;fill-opacity:.5"/>
+    </svg>"##;
+    let image = Image::svg(svg).unwrap();
+    let mut canvas = ruvis::ui::canvas::Canvas2D::new(6, 1).unwrap();
+    canvas.draw_image_at(&image, [0., 0.]).unwrap();
+    assert_eq!(
+        canvas.get_image_data([0, 0], [6, 1]).unwrap(),
+        [
+            [10, 124, 211, 255],
+            [0; 4],
+            [255, 0, 0, 64],
+            [0, 255, 0, 128],
+            [0, 0, 255, 64],
+            [255, 255, 0, 64],
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn eight_hex_digits_in_references_still_identify_the_original_nodes() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1" height="1">
+        <defs>
+            <linearGradient id="00ff0080"><stop stop-color="#ff000080"/></linearGradient>
+            <rect id="ff000080" width="1" height="1" fill="url(#00ff0080)"/>
+        </defs>
+        <use xlink:href="#ff000080"/>
+    </svg>"##;
+    let image = Image::svg(svg).unwrap();
+    let mut canvas = ruvis::ui::canvas::Canvas2D::new(1, 1).unwrap();
+    canvas.draw_image_at(&image, [0., 0.]).unwrap();
+    assert_eq!(
+        canvas.get_image_data([0, 0], [1, 1]).unwrap(),
+        [255, 0, 0, 128]
+    );
+}
+
+#[test]
 fn inline_png_requires_the_codec_and_preserves_transparency() {
     // One red pixel with alpha 128.
     let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DQAAAEgQGALFXOsAAAAABJRU5ErkJggg==";

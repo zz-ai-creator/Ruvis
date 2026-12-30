@@ -43,7 +43,7 @@ impl<'a> Geometry<'a> {
 pub(super) struct PreviousLabels<'a> {
     list: &'a [Command],
     skip: usize,
-    index: Option<HashMap<Geometry<'a>, (&'a sk::TextBlob, usize)>>,
+    index: Option<HashMap<Geometry<'a>, (&'a strikes::Strike, usize)>>,
 }
 
 impl<'a> PreviousLabels<'a> {
@@ -60,7 +60,7 @@ impl<'a> PreviousLabels<'a> {
         }
     }
 
-    pub(super) fn find(&mut self, key: &Key) -> Option<(sk::TextBlob, usize)> {
+    pub(super) fn find(&mut self, key: &Key) -> Option<(strikes::Strike, usize)> {
         if self.list.is_empty() {
             return None;
         }

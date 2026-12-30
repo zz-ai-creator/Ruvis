@@ -29,14 +29,18 @@ fn draw(pixels: &mut [u32], stride: usize, clip: Rect, f: impl FnOnce(&sk::Canva
     );
     // Only this final, opaque framebuffer has a known display geometry.
     // Only layers with proven opaque text backings may preserve it.
-    let props = sk::SurfaceProps::new(
-        Default::default(),
-        if cfg!(windows) {
-            sk::PixelGeometry::RGBH
-        } else {
-            sk::PixelGeometry::Unknown
-        },
-    );
+    // Set the same Windows text transfer as the Ganesh target at creation.
+    // A cached glyph strike must not depend on which frame requested it first.
+    let props = if cfg!(windows) {
+        sk::SurfaceProps::new_with_text_properties(
+            Default::default(),
+            sk::PixelGeometry::RGBH,
+            sk::SurfaceProps::MAX_CONTRAST_INCLUSIVE,
+            0.,
+        )
+    } else {
+        sk::SurfaceProps::new(Default::default(), sk::PixelGeometry::Unknown)
+    };
     let Some(mut surface) = sk::surfaces::wrap_pixels(
         &info,
         bytemuck::cast_slice_mut(pixels),
@@ -212,7 +216,7 @@ fn draw_label(
         if decorated {
             pending.push((blob, tint));
         } else {
-            strikes::draw_run(canvas, &blob, origin, color(tint, accent), lcd_backdrop);
+            blob.draw(canvas, origin, color(tint, accent), lcd_backdrop);
         }
     }
     if decorated {
@@ -258,7 +262,7 @@ fn draw_label(
         }
         canvas.restore_to_count(save);
         for (blob, tint) in pending {
-            strikes::draw_run(canvas, &blob, origin, color(tint, accent), lcd_backdrop);
+            blob.draw(canvas, origin, color(tint, accent), lcd_backdrop);
         }
     }
     canvas.restore_to_count(mark);
@@ -971,6 +975,14 @@ impl FieldBatch {
                 c.clip_rect(op.clip, None, false);
                 let ids = &self.ids[op.glyphs.clone()];
                 let points = &self.points[op.glyphs.clone()];
+                if cfg!(windows)
+                    && opaque_lcd
+                    && let Some(layers) = strikes::lcd_layers(&font, ids, points)
+                {
+                    strikes::draw_layers(c, &layers, (0., 0.), op.color, false);
+                    c.restore_to_count(mark);
+                    continue;
+                }
                 #[cfg(windows)]
                 if lcd
                     && self.subpixel

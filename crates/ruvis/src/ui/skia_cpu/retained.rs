@@ -60,7 +60,7 @@ struct Key {
 enum Recording {
     Solid,
     Picture(sk::Picture),
-    Label(sk::TextBlob, usize),
+    Label(strikes::Strike, usize),
 }
 #[derive(Clone)]
 struct Command {
@@ -153,7 +153,7 @@ impl Gradients {
 
 enum Body<'a> {
     Panel(Rect, [f32; 4]),
-    Label(&'a sk::TextBlob, (i32, i32)),
+    Label(&'a strikes::Strike, (i32, i32)),
 }
 struct Primitive<'a> {
     clip: Rect,
@@ -197,7 +197,7 @@ impl Primitive<'_> {
                 }
             }
             Body::Label(blob, (x, y)) => {
-                strikes::draw_run(c, blob, (x as f32, y as f32), self.color, false);
+                blob.draw(c, (x as f32, y as f32), self.color, false);
             }
         }
         c.restore_to_count(mark);
@@ -559,7 +559,7 @@ impl Key {
         n: &Node,
         fonts: &mut paint::Fonts,
         ink: Ink,
-    ) -> Option<(sk::TextBlob, usize)> {
+    ) -> Option<(strikes::Strike, usize)> {
         let buf = n.label_buffer(fonts, self.scale, n.label_width(self.scale));
         if buf.lines.iter().any(|line| !line.underlines.is_empty()) {
             return None;
@@ -580,7 +580,7 @@ impl Key {
         Some((blob, count))
     }
     // Recompute the destination ink and damage bounds, even on a hit.
-    fn label(self, blob: sk::TextBlob, count: usize) -> Command {
+    fn label(self, blob: strikes::Strike, count: usize) -> Command {
         let b = *blob.bounds();
         let mut op = Command {
             source: 0,
@@ -1084,8 +1084,9 @@ fn cost(list: &[Command]) -> usize {
                 Recording::Solid => 0,
                 Recording::Picture(p) => p.approximate_bytes_used(),
                 // Budget glyph storage even if the strike cache evicts this run.
-                Recording::Label(_, count) => {
-                    std::mem::size_of::<sk::Font>()
+                Recording::Label(blob, count) => {
+                    blob.extra_bytes(*count)
+                        + std::mem::size_of::<sk::Font>()
                         + count * (std::mem::size_of::<sk::Point>() + std::mem::size_of::<u16>())
                 }
             }) + std::mem::size_of::<Command>()

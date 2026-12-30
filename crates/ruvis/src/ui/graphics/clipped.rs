@@ -7,7 +7,11 @@ fn tangent(a: sk::Point, b: sk::Point) -> Option<Unit> {
     let x = f64::from(b.x) - f64::from(a.x);
     let y = f64::from(b.y) - f64::from(a.y);
     let length = x.hypot(y);
-    (length > 0.).then(|| [x / length, y / length])
+    if length > 0. {
+        Some([x / length, y / length])
+    } else {
+        None
+    }
 }
 
 fn wedge(

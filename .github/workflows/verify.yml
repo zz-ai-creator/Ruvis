@@ -32,6 +32,8 @@ jobs:
           cache-on-failure: false
       - run: python tools/test_verify.py
       - run: python tools/platform/test_artifact.py
+      - name: Select pinned Windows Skia SDK for all feature profiles
+        run: python .github/scripts/skia_sdk.py windows >> $env:GITHUB_ENV
       - run: python tools/verify.py L3
       - run: cargo clippy --locked -p ruvis-inspector --all-targets -- -D warnings
       - run: cargo build --locked --release -p ruvis-inspector

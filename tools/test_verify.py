@@ -239,6 +239,14 @@ class Planner(unittest.TestCase):
         self.assertEqual(gpu_probe.check_platform(log, "default"), gpu)
         cpu = log.replace(gpu, software)
         self.assertEqual(gpu_probe.check_platform(cpu, "lavapipe"), software)
+        window = f"window renderer={gpu}\n"
+        repeated = log + window + expected
+        self.assertEqual(gpu_probe.check_platform(repeated, "default"), gpu)
+        for bad in (log + window, log + expected, log + window + "verified 15359 RGB pixels\n",
+                    log + log, log + window.replace(gpu, "Skia Vulkan (B)") + expected,
+                    repeated.replace(expected, "", 1) + expected):
+            with self.assertRaises(ValueError):
+                gpu_probe.check_platform(bad, "default")
         for bad in (cpu, log.replace(gpu, "Ruvis software"), log.replace(gpu, "Skia Vulkan (B)", 1),
                     log.replace(expected, "", 1), log.replace("window ", "")):
             with self.assertRaises(ValueError):

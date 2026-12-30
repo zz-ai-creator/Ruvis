@@ -7,13 +7,134 @@ use std::{
     vec::Vec,
 };
 
+const SHORT_RUN: usize = 256;
+const MAX_LCD_LAYERS: usize = 8;
+
+/// A run retains its full geometry for damage and decoration queries.
+/// Additional blobs only partition the draw when LCD masks can intersect.
+#[derive(Clone)]
+pub(super) struct Strike {
+    whole: sk::TextBlob,
+    layers: Option<std::sync::Arc<[sk::TextBlob]>>,
+}
+impl Strike {
+    pub(super) fn bounds(&self) -> &sk::Rect {
+        self.whole.bounds()
+    }
+    pub(super) fn get_intercepts(&self, bounds: [f32; 2], paint: Option<&sk::Paint>) -> Vec<f32> {
+        self.whole.get_intercepts(bounds, paint)
+    }
+    pub(super) fn extra_bytes(&self, count: usize) -> usize {
+        self.layers.as_ref().map_or(0, |b| {
+            b.len() * (std::mem::size_of::<sk::Font>() + std::mem::size_of::<sk::TextBlob>())
+                + count * (2 + std::mem::size_of::<sk::Point>())
+        })
+    }
+    pub(super) fn draw(
+        &self,
+        canvas: &sk::Canvas,
+        origin: (f32, f32),
+        ink: sk::Color,
+        local_lcd_backdrop: bool,
+    ) {
+        if ink.a() == 255
+            && let Some(layers) = &self.layers
+        {
+            draw_layers(canvas, layers, origin, ink, local_lcd_backdrop);
+        } else {
+            draw_run(canvas, &self.whole, origin, ink, local_lcd_backdrop);
+        }
+    }
+}
+
+pub(super) fn draw_layers(
+    canvas: &sk::Canvas,
+    layers: &[sk::TextBlob],
+    origin: (f32, f32),
+    ink: sk::Color,
+    local_lcd_backdrop: bool,
+) {
+    // An earlier strike can leave a different backdrop under every LCD
+    // sample. Reuse the same matte composition as for a partial selection.
+    for (i, blob) in layers.iter().enumerate() {
+        draw_run(canvas, blob, origin, ink, local_lcd_backdrop || i != 0);
+    }
+}
+
+// Resolve contacts in label-local device pixels after applying the glyph
+// phase. A later mask overlapping a prior one needs a separate source-over
+// step. Disjoint glyphs can share a draw. Keep the ordering at each pixel.
+pub(super) fn lcd_layers(
+    font: &sk::Font,
+    ids: &[u16],
+    pos: &[sk::Point],
+) -> Option<std::sync::Arc<[sk::TextBlob]>> {
+    // Only decompose short strikes. Bound both pair tests and the number
+    // of intermediate surfaces on heavily overprinted or untrusted runs.
+    if !(2..=SHORT_RUN).contains(&ids.len()) {
+        return None;
+    }
+    let mut bounds = std::vec![sk::Rect::default(); ids.len()];
+    font.get_bounds(ids, &mut bounds, None);
+    let mut levels = Vec::with_capacity(ids.len());
+    let mut layers: Vec<Vec<usize>> = Vec::new();
+    let mut active: Vec<usize> = Vec::new();
+    for (i, xy) in pos.iter().enumerate() {
+        let empty = bounds[i].is_empty();
+        let r = bounds[i].with_offset(*xy);
+        let r = sk::Rect::new(
+            r.left.floor(),
+            r.top.floor(),
+            r.right.ceil(),
+            r.bottom.ceil(),
+        );
+        bounds[i] = r;
+        let mut depth = 0;
+        if !empty {
+            for &j in &active {
+                let prev = bounds[j];
+                if prev.left < r.right
+                    && prev.right > r.left
+                    && prev.top < r.bottom
+                    && prev.bottom > r.top
+                {
+                    depth = depth.max(levels[j] + 1);
+                }
+            }
+            active.push(i);
+        }
+        if depth >= MAX_LCD_LAYERS {
+            return None;
+        }
+        levels.push(depth);
+        if layers.len() == depth {
+            layers.push(Vec::new());
+        }
+        layers[depth].push(i);
+    }
+    if layers.len() <= 1 {
+        return None;
+    }
+    let mut output = Vec::with_capacity(layers.len());
+    for group in layers {
+        let mut builder = sk::TextBlobBuilder::new();
+        let (glyphs, points) = builder.alloc_run_pos(font, group.len(), None);
+        for (i, j) in group.into_iter().enumerate() {
+            glyphs[i] = ids[j];
+            points[i] = pos[j];
+        }
+        output.push(builder.make()?);
+    }
+    Some(output.into())
+}
+
 struct Run {
     face: super::text::FontKey,
     size: u32,
     lcd: bool,
     glyphs: Vec<u16>,
     pos: Vec<sk::Point>,
-    blob: sk::TextBlob,
+    blob: Strike,
     cost: usize,
 }
 
@@ -79,14 +200,14 @@ impl GlyphRuns {
         lcd: bool,
         glyphs: Vec<u16>,
         pos: Vec<sk::Point>,
-    ) -> Option<sk::TextBlob> {
+    ) -> Option<Strike> {
         if glyphs.is_empty() || glyphs.len() != pos.len() || glyphs.len() > i32::MAX as usize {
             return None;
         }
         let id = face.key;
         // A miss must not walk every stored glyph vector. Verify the complete
         // geometry on a hit, including positions. A collision only skips caching.
-        let mut cacheable = self.limit != 0 && glyphs.len() <= 256;
+        let mut cacheable = self.limit != 0 && glyphs.len() <= SHORT_RUN;
         let mut key = 0;
         if cacheable {
             let mut hasher = DefaultHasher::new();
@@ -117,11 +238,19 @@ impl GlyphRuns {
         let (ids, xy) = builder.alloc_run_pos(&font, glyphs.len(), None);
         ids.copy_from_slice(&glyphs);
         xy.copy_from_slice(&pos);
-        let blob = builder.make()?;
+        let blob = Strike {
+            whole: builder.make()?,
+            layers: if cfg!(windows) && lcd {
+                lcd_layers(&font, &glyphs, &pos)
+            } else {
+                None
+            },
+        };
         self.builds = self.builds.wrapping_add(1);
         // Count key storage and the blob's copy of the positioned glyphs.
         // Skia's strike cache and shared typefaces are process-owned.
         let cost = std::mem::size_of::<Run>()
+            + blob.extra_bytes(glyphs.len())
             + 2 * std::mem::size_of::<u64>()
             + (glyphs.capacity() + glyphs.len()) * 2
             + (pos.capacity() + pos.len()) * std::mem::size_of::<sk::Point>();
@@ -163,7 +292,7 @@ pub(super) fn draw_run(
     ink: sk::Color,
     local_lcd_backdrop: bool,
 ) {
-    let fill = opaque_strike(ink);
+    let mut fill = opaque_strike(ink);
     if ink.a() == 255 {
         if local_lcd_backdrop {
             lcd_over_background(canvas, blob, origin, &fill);
@@ -174,12 +303,21 @@ pub(super) fn draw_run(
         // Apply the run's opacity to the complete strike. This keeps the
         // coverage mask independent of its ink alpha and avoids darkening
         // intersections between adjacent glyphs in the same run.
+        if cfg!(windows) {
+            full_precision(&mut fill);
+        }
         let bounds = blob.bounds().with_offset(origin);
         let mark = canvas.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&bounds));
         canvas.draw_text_blob(blob, origin, &fill);
         canvas.draw_color(ink, sk::BlendMode::DstIn);
         canvas.restore_to_count(mark);
     }
+}
+
+// The identity color matrix requests the floating-point pipeline before
+// Skia quantizes premultiplied channels. It does not alter the ink.
+fn full_precision(paint: &mut sk::Paint) {
+    paint.set_color_filter(sk::color_filters::matrix(&sk::ColorMatrix::default(), None));
 }
 
 /// A selection or inline highlight can cut through a glyph. Keep the LCD
@@ -198,6 +336,9 @@ fn lcd_over_background(
     let strike = |matte, blend| {
         let mut restore = sk::Paint::default();
         restore.set_blend_mode(blend);
+        if cfg!(windows) && blend == sk::BlendMode::Modulate {
+            full_precision(&mut restore);
+        }
         let mark = canvas.save_layer(
             &SaveLayerRec::default()
                 .bounds(&bounds)

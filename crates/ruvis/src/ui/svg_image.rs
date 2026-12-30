@@ -4,7 +4,7 @@ use skia_safe::{
     self as sk,
     svg::{Dom, Length, LengthUnit},
 };
-use std::vec::Vec;
+use std::{borrow::Cow, fmt::Write, string::String, vec::Vec};
 
 pub(super) struct VectorImage {
     pub size: [f32; 2],
@@ -62,11 +62,86 @@ impl sk::resources::ResourceProvider for Embedded {
 }
 
 const MAX_NODES: u32 = 1_000_000;
+const MAX_BYTES: usize = 256 << 20;
+
+// Skia's SVG parser accepts rgba() but drops #RRGGBBAA. Keep alpha on the
+// paint itself, so inherited paint and fill/stroke opacity remain independent.
+fn paint_colors<'a>(xml: &roxmltree::Document<'a>) -> Result<Cow<'a, str>, Error> {
+    let text = xml.input_text();
+    let mut converted = String::new();
+    let mut cursor = 0;
+    let mut paint = |name: &str, value: &str| -> Result<(), Error> {
+        let value = value.trim();
+        if matches!(
+            name,
+            "fill" | "stroke" | "color" | "stop-color" | "flood-color" | "lighting-color"
+        ) && let Some(hex) = value.strip_prefix('#')
+            && hex.len() == 8
+            && hex.as_bytes().iter().all(u8::is_ascii_hexdigit)
+            && let Ok(rgba) = u32::from_str_radix(hex, 16)
+        {
+            let start = (value.as_ptr() as usize)
+                .checked_sub(text.as_ptr() as usize)
+                .ok_or(Error::Image)?;
+            let [r, g, b, a] = rgba.to_be_bytes();
+            converted.push_str(text.get(cursor..start).ok_or(Error::Image)?);
+            write!(converted, "rgba({r},{g},{b},{})", f32::from(a) / 255.).unwrap();
+            cursor = start + value.len();
+            if converted.len() + text.get(cursor..).ok_or(Error::Image)?.len() > MAX_BYTES {
+                return Err(Error::Image);
+            }
+        }
+        Ok(())
+    };
+    let root = xml.root_element().tag_name().name().as_ptr();
+    for node in xml.descendants() {
+        if !matches!(
+            node.tag_name().namespace(),
+            None | Some("http://www.w3.org/2000/svg")
+        ) {
+            continue;
+        }
+        for attr in node.attributes() {
+            // Only splice literal attribute slices from the document body.
+            // Never edit a shared DTD entity, a reference, or text content.
+            let roxmltree::StringStorage::Borrowed(raw) = attr.value_storage() else {
+                continue;
+            };
+            if attr.namespace().is_some() || raw.as_ptr() < root || !raw.contains('#') {
+                continue;
+            }
+            if attr.name() == "style" && !raw.contains(['"', '\'', '\\', '/']) {
+                // Leave strings, escapes and comments to Skia. A local url()
+                // can contain semicolons without starting a new declaration.
+                let mut depth = 0usize;
+                for part in raw.split(|ch| {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    ch == ';' && depth == 0
+                }) {
+                    if let Some((name, value)) = part.split_once(':') {
+                        paint(name.trim(), value)?;
+                    }
+                }
+            } else {
+                paint(attr.name(), raw)?;
+            }
+        }
+    }
+    if cursor == 0 {
+        return Ok(Cow::Borrowed(text));
+    }
+    converted.push_str(&text[cursor..]);
+    Ok(Cow::Owned(converted))
+}
 
 // The DOM normalizes missing dimensions to 100%. The distinction matters
 // when only one side is specified. Check the expanded tree before recording
 // so repeated local references cannot evade the document budgets.
-fn dimensions(text: &str) -> Result<[bool; 2], Error> {
+fn prepare(text: &str) -> Result<([bool; 2], Cow<'_, str>), Error> {
     let xml = roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {
@@ -117,7 +192,8 @@ fn dimensions(text: &str) -> Result<[bool; 2], Error> {
             }
         }
     }
-    Ok([root.has_attribute("width"), root.has_attribute("height")])
+    let specified = [root.has_attribute("width"), root.has_attribute("height")];
+    Ok((specified, paint_colors(&xml)?))
 }
 
 // Intrinsic CSS pixels use 96 dpi. Skia's intrinsic_size() evaluates
@@ -253,11 +329,11 @@ fn record(dom: &mut Dom, [w, h]: [f32; 2], measure: bool) -> Result<sk::Picture,
 
 pub(super) fn decode(data: &[u8]) -> Result<VectorImage, Error> {
     // Bound parser input separately from the expanded reference graph.
-    if data.len() > 256 << 20 {
+    if data.len() > MAX_BYTES {
         return Err(Error::Image);
     }
     let text = std::str::from_utf8(data).map_err(|_| Error::Image)?;
-    let specified = dimensions(text)?;
+    let (specified, text) = prepare(text)?;
     let provider = Embedded {
         #[cfg(feature = "png")]
         pixels: std::cell::Cell::new(32_000_000),

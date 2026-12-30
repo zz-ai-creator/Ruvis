@@ -171,16 +171,25 @@ impl Driver {
         self.check()?;
         self.calls = 0;
         if self.size != size {
+            // Ganesh reuses glyph strikes within a context. Match the Windows
+            // raster target from the first surface, including after resize.
+            let props = if cfg!(windows) {
+                sk::SurfaceProps::new_with_text_properties(
+                    Default::default(),
+                    sk::PixelGeometry::RGBH,
+                    sk::SurfaceProps::MAX_CONTRAST_INCLUSIVE,
+                    0.,
+                )
+            } else {
+                sk::SurfaceProps::new(Default::default(), sk::PixelGeometry::RGBH)
+            };
             let target = gpu::surfaces::render_target(
                 &mut self.context,
                 gpu::Budgeted::No,
                 &rgba(size),
                 None,
                 gpu::SurfaceOrigin::TopLeft,
-                Some(&sk::SurfaceProps::new(
-                    Default::default(),
-                    sk::PixelGeometry::RGBH,
-                )),
+                Some(&props),
                 false,
                 false,
             )

@@ -458,3 +458,106 @@ fn rotated_labels_reuse_shaping_and_match_a_fresh_scene() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn lcd_partitions_respect_intersections_across_baselines_and_bound_work() {
+    let face = sk::FontMgr::new()
+        .match_family_style("Segoe UI", sk::FontStyle::normal())
+        .unwrap();
+    let mut font = sk::Font::from_typeface(face, 18.);
+    font.set_subpixel(true).set_edging(edging(true));
+    let id = font.unichar_to_glyph('R' as i32);
+    let layers = |xy: &[sk::Point]| {
+        strikes::lcd_layers(&font, &std::vec![id; xy.len()], xy).map_or(1, |b| b.len())
+    };
+    let p = sk::Point::new(0.25, 21.);
+    assert_eq!(layers(&[p, p, sk::Point::new(0., 22.)]), 3);
+    assert_eq!(layers(&[p, sk::Point::new(0., 60.)]), 1);
+    assert_eq!(layers(&[p; 8]), 8);
+    assert_eq!(layers(&[p; 9]), 1);
+    let mut long: Vec<_> = (0..257)
+        .map(|x| sk::Point::new(32. * x as f32, 21.))
+        .collect();
+    long[1] = long[0];
+    assert_eq!(layers(&long[..256]), 2);
+    assert_eq!(layers(&long), 1);
+}
+
+#[cfg(windows)]
+fn lcd_sample(size: f32) -> sk::TextBlob {
+    let face = sk::FontMgr::new()
+        .match_family_style("Segoe UI", sk::FontStyle::normal())
+        .unwrap();
+    let mut font = sk::Font::from_typeface(face, size);
+    font.set_subpixel(true).set_edging(edging(true));
+    sk::TextBlob::from_str("Coverage 09", &font).unwrap()
+}
+
+#[cfg(windows)]
+fn draw_lcd_sample(c: &sk::Canvas, blob: &sk::TextBlob) {
+    c.clear(sk::Color::WHITE);
+    strikes::draw_run(c, blob, (4.25, 31.), sk::Color::BLACK, false);
+}
+
+#[cfg(windows)]
+fn lcd_reference(blob: &sk::TextBlob, width: usize, contrast: f32) -> Vec<u32> {
+    let info = sk::ImageInfo::new(
+        (width as i32, 40),
+        sk::ColorType::BGRA8888,
+        sk::AlphaType::Opaque,
+        None,
+    );
+    let props = sk::SurfaceProps::new_with_text_properties(
+        Default::default(),
+        sk::PixelGeometry::RGBH,
+        contrast,
+        0.,
+    );
+    let mut pixels = vec![0; width * 40];
+    let mut surface = sk::surfaces::wrap_pixels(
+        &info,
+        bytemuck::cast_slice_mut(&mut pixels),
+        width * 4,
+        Some(&props),
+    )
+    .unwrap();
+    draw_lcd_sample(surface.canvas(), blob);
+    drop(surface);
+    pixels
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_framebuffer_uses_full_contrast_srgb_text() {
+    for size in [14., 28.] {
+        let blob = lcd_sample(size);
+        let expected = lcd_reference(&blob, 176, sk::SurfaceProps::MAX_CONTRAST_INCLUSIVE);
+        // Changing only the blitter cannot repair reduced mask contrast.
+        assert!(lcd_reference(&blob, 176, 0.5) != expected);
+        let mut pixels = vec![0; 176 * 40];
+        let area = Rect::new(0, 0, 176, 40).unwrap();
+        assert!(draw(&mut pixels, 176, area, |c| draw_lcd_sample(c, &blob)));
+        assert!(pixels == expected);
+    }
+}
+
+#[cfg(all(windows, feature = "skia-gpu"))]
+#[test]
+#[ignore = "Requires Windows Skia GPU and RUVIS_TEST_LUID"]
+fn windows_text_transfer_survives_target_and_context_recreation() {
+    let id = std::env::var("RUVIS_TEST_LUID").unwrap().parse().unwrap();
+    let blob = lcd_sample(14.);
+    for _ in 0..2 {
+        let mut driver = ruvis_skia::Driver::offscreen(Some(id)).unwrap();
+        std::eprintln!("{}", driver.renderer);
+        for width in [176, 184, 176] {
+            driver.begin([width as i32, 40]).unwrap();
+            driver.submit(|c| draw_lcd_sample(c, &blob)).unwrap();
+            let mut pixels = vec![0; width * 40];
+            driver.read_rgb(&mut pixels).unwrap();
+            let expected = lcd_reference(&blob, width, sk::SurfaceProps::MAX_CONTRAST_INCLUSIVE);
+            assert!(pixels.iter().zip(expected).all(|(&a, b)| a == b & 0xffffff));
+        }
+    }
+}

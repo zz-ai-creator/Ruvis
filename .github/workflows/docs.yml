@@ -27,6 +27,8 @@ jobs:
       - run: cargo test --locked -p ruvis --doc
       - run: cargo test --locked -p ruvis --all-features --doc
       - run: cargo doc --locked -p ruvis --no-deps --all-features
+      - name: Select pinned host and Emscripten SDKs for rustdoc
+        run: python .github/scripts/skia_sdk.py web-docs >> $env:GITHUB_ENV
       - run: cargo doc --locked -p ruvis --no-deps --features ui,skia-webp,skia-safe/textlayout --target wasm32-unknown-emscripten
       - shell: bash
         run: |
