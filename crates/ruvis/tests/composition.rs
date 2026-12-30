@@ -1943,6 +1943,88 @@ fn transparent_editor_recovers_lcd_after_caret_overlay() {
 
 #[cfg(windows)]
 #[test]
+fn caret_foreground_compares_clipped_label_backings_in_paint_order() {
+    // Chrome 159, a focused field, a positioned opaque panel and a clipped run.
+    // Equal inscribed areas keep the earlier backing. A larger one replaces it.
+    for scale in [1, 2] {
+        for (width, radius, gap, lcd) in [
+            (320., 4., 20., false),
+            (321., 4., 20., false),
+            (319., 4., 20., true),
+            (320., 12., 20., true),
+            (320., 0., 20., false),
+            (320., 4., 65., scale == 1),
+        ] {
+            let mut s = Scene::new(368 * scale, 280 * scale, scale as f32).unwrap();
+            let field = s
+                .append(s.root(), at(24., 24., 320., 32.), panel(0xffffff))
+                .unwrap();
+            let edit = s
+                .append(field, at(12., 1., 290., 30.), Visual::Empty)
+                .unwrap();
+            s.text_field(edit, "Field", "abc").unwrap();
+            s.set_outer_outline(field, Some((2., Ink::Rgba(0))))
+                .unwrap();
+            let previous = s
+                .append(
+                    s.root(),
+                    at(24., 56. + gap, width, 32.),
+                    Visual::Panel(Ink::Rgb(0xffffff), radius),
+                )
+                .unwrap();
+            let y = 88. + gap * 2.;
+            let current = s
+                .append(
+                    s.root(),
+                    at(24., y, 320., 32.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                )
+                .unwrap();
+            for h in [previous, current] {
+                s.set_positioned_paint(h, true).unwrap();
+            }
+            s.set_clip_children(current, true).unwrap();
+            lcd_label(
+                &mut s,
+                current,
+                at(13., 6., 96., 20.),
+                Visual::Text("Alpha".into(), 14., 400, Ink::Rgb(0x242424)),
+            );
+            let colored = |s: &mut Scene| {
+                s.render().unwrap();
+                let k = scale as usize;
+                let px = s
+                    .pixels()
+                    .chunks_exact(368 * k)
+                    .skip((y as usize + 4) * k)
+                    .take(24 * k)
+                    .flat_map(|r| &r[32 * k..110 * k]);
+                assert!(px.clone().any(|p| p & 255 < 128));
+                px.into_iter().any(|p| p & 255 != (p >> 8) & 255)
+            };
+            assert!(colored(&mut s));
+            s.focus_preserving_modality(edit).unwrap();
+            s.set_editor_selection(edit, 3, 3).unwrap();
+            assert_eq!(colored(&mut s), lcd, "{scale}x {width} {radius} {gap}");
+            s.set_editor_selection(edit, 0, 2).unwrap();
+            assert!(colored(&mut s));
+            s.set_editor_selection(edit, 3, 3).unwrap();
+            assert_eq!(colored(&mut s), lcd);
+            s.set_clip_children(current, false).unwrap();
+            assert!(colored(&mut s));
+            s.set_clip_children(current, true).unwrap();
+            s.set_positioned_paint(previous, false).unwrap();
+            assert!(colored(&mut s));
+            s.set_positioned_paint(previous, true).unwrap();
+            assert_eq!(colored(&mut s), lcd);
+            s.set_outer_outline(field, None).unwrap();
+            assert!(colored(&mut s));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn caret_groups_preserve_first_opaque_backing_at_low_density() {
     // Chrome, four equal white panels and transparent single-line fields.
     for (z, expected) in [

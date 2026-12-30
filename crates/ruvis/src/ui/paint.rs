@@ -843,6 +843,110 @@ impl Scene {
         (self.fonts.shapes.len(), count)
     }
     #[cfg(windows)]
+    fn opaque_insets(&self, node: &Node, radius: f32, edges: [f32; 4]) -> [f32; 4] {
+        let radii = if node.decoration.radii == [0.; 4] {
+            [radius; 4]
+        } else {
+            node.decoration.radii
+        };
+        let [a, b, c, d] = normalize_corners(edges, radii.map(|v| v * self.scale));
+        [a.max(d), a.max(b), b.max(c), c.max(d)].map(|r| r * (1. - std::f32::consts::FRAC_1_SQRT_2))
+    }
+
+    // Compare inscribed backgrounds after rounding each corner inset
+    // inward in logical units, before rasterization.
+    #[cfg(windows)]
+    fn opaque_area(&self, node: &Node, radius: f32, rect: Rect) -> u64 {
+        let [l, t, r, b] = rect.edges();
+        let [left, top, right, bottom] = self
+            .opaque_insets(node, radius, rect.edges().map(|v| v as f32))
+            .map(|v| ((v / self.scale).ceil() * self.scale).ceil() as u32);
+        u64::from(r.abs_diff(l).saturating_sub(left).saturating_sub(right))
+            * u64::from(b.abs_diff(t).saturating_sub(top).saturating_sub(bottom))
+    }
+    #[cfg(all(windows, feature = "text-input"))]
+    fn foreground_area(rect: Rect) -> f64 {
+        let [l, t, r, b] = rect.edges();
+        f64::from(r.abs_diff(l)) * f64::from(b.abs_diff(t))
+    }
+
+    // The focus outline paints after the composited caret. Later positioned
+    // backgrounds can join that foreground. A rounded overflow clip splits
+    // child ink from its fill, so it can only use the retained opaque backing.
+    #[cfg(all(windows, feature = "text-input"))]
+    fn clipped_caret_labels(&mut self, start: usize, mut bounds: Rect, budget: f64) {
+        let mut backing: Option<(Rect, u64)> = None;
+        let mut skip = start;
+        for (i, d) in self.list.iter().enumerate().skip(start) {
+            if i < skip {
+                continue;
+            }
+            let n = &self.nodes[&d.node.1];
+            if n.transformed
+                || n.opacity != 1.
+                || n.z_index != 0
+                || self.compositing_hints.contains(&d.node)
+                || self.has_fields(d.node)
+                || self.popup.iter().any(|p| p.root == d.node)
+            {
+                skip = n.end;
+                continue;
+            }
+            let Visual::Panel(c, radius) = n.visual else {
+                continue;
+            };
+            if !n.positioned_paint
+                || n.gradient.is_some()
+                || d.bounds.intersection(d.clip) != Some(d.bounds)
+            {
+                continue;
+            }
+            let rect = d.bounds;
+            let merged = bounds.bounding_box(rect);
+            let area = Self::foreground_area;
+            if area(merged) - area(bounds) - area(rect) > budget {
+                skip = n.end;
+                continue;
+            }
+            bounds = merged;
+            let size = if alpha(c) == 255 {
+                self.opaque_area(n, radius, rect)
+            } else {
+                0
+            };
+            if let Some((prev, largest)) = backing
+                && size <= largest
+                && prev.intersection(rect).is_none()
+                && n.clip_children
+                && (radius > 0. || n.decoration.radii.iter().any(|&r| r > 0.))
+                && let Some(children) = self.list.get(i + 1..n.end)
+            {
+                for child in children {
+                    let label = &self.nodes[&child.node.1];
+                    if matches!(&label.visual, Visual::Text(t, ..) if !t.is_empty())
+                        && self.layout.parent(child.node.1) == Some(d.node.1)
+                        && !label.has_editor()
+                        && !label.transformed
+                        && label.opacity == 1.
+                        && label.z_index == 0
+                        && !self.compositing_hints.contains(&child.node)
+                        && child.bounds.intersection(child.clip) == Some(child.bounds)
+                    {
+                        self.overlay_labels.push(child.node);
+                    }
+                }
+            }
+            if size > backing.map_or(0, |(_, largest)| largest) {
+                backing = Some((rect, size));
+            }
+            // A positioned panel's own contents share its paint sequence.
+            if alpha(c) == 255 {
+                skip = n.end;
+            }
+        }
+    }
+
+    #[cfg(windows)]
     fn prefers_lcd(&self) -> bool {
         // WidgetBase::ComputeLCDTextPreference prioritizes compositing at high DPI.
         self.scale < 1.5
@@ -1426,16 +1530,6 @@ impl Scene {
                 Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
                 _ => false,
             };
-            let opaque_insets = |node: &Node, radius: f32, edges| {
-                let radii = if node.decoration.radii == [0.; 4] {
-                    [radius; 4]
-                } else {
-                    node.decoration.radii
-                };
-                let [a, b, c, d] = normalize_corners(edges, radii.map(|v| v * self.scale));
-                [a.max(d), a.max(b), b.max(c), c.max(d)]
-                    .map(|r| r * (1. - std::f32::consts::FRAC_1_SQRT_2))
-            };
             // A shared fractional translation rounds both draw bounds outward.
             // Touching boxes then overlap by one pixel in the damage grid but
             // remain disjoint on the layer. Never compare different grids.
@@ -1658,7 +1752,8 @@ impl Scene {
                             // Use the inscribed opaque rectangle, reserving one logical
                             // pixel around text for raster overhang at curved corners.
                             let edges = draw.bounds.edges().map(|v| v as f32);
-                            let [a, b, c, d] = opaque_insets(parent, radius, edges)
+                            let [a, b, c, d] = self
+                                .opaque_insets(parent, radius, edges)
                                 .map(|v| if v > 0. { v + self.scale } else { 0. });
                             let [l, t, r, bottom] = cmd.bounds.edges().map(|v| v as f32);
                             l >= edges[0] + a
@@ -1798,25 +1893,17 @@ impl Scene {
                             pending.extend(self.layout.child_ids(child));
                         }
                         let [l, t, r, b] = rect.edges();
-                        let (mut width, mut height) = (r.abs_diff(l), b.abs_diff(t));
-                        if vector_row.is_none() {
-                            // Only prove an uninterrupted text chunk. Hidden viewports
-                            // and extra paint layers can split it.
+                        let area = if vector_row.is_none() {
                             if vectors != 0 || layers >= 2 {
                                 return None;
                             }
                             let Visual::Panel(_, radius) = row.visual else {
                                 return None;
                             };
-                            // Compare opaque areas in paint order. Round each curved
-                            // corner inset inward in logical units before rasterization.
-                            let [left, top, right, bottom] =
-                                opaque_insets(row, radius, rect.edges().map(|v| v as f32))
-                                    .map(|v| ((v / self.scale).ceil() * self.scale).ceil() as u32);
-                            width = width.saturating_sub(left).saturating_sub(right);
-                            height = height.saturating_sub(top).saturating_sub(bottom);
-                        }
-                        let area = u64::from(width) * u64::from(height);
+                            self.opaque_area(row, radius, rect)
+                        } else {
+                            u64::from(r.abs_diff(l)) * u64::from(b.abs_diff(t))
+                        };
                         rows.push(PositionedRow {
                             area,
                             subsequence: boundary || layers >= 2,
@@ -2090,10 +2177,7 @@ impl Scene {
                 lcd: None,
             });
         }
-        let area = |rect: Rect| {
-            let [l, t, r, b] = rect.edges();
-            (r as f64 - l as f64) * (b as f64 - t as f64)
-        };
+        let area = Self::foreground_area;
         // PendingLayer::CanMerge uses logical area and a DPR-squared
         // tolerance. The rectangles here are already in physical pixels.
         let budget = 10000. * f64::from(self.scale).powi(4);
@@ -2261,9 +2345,10 @@ impl Scene {
             }
         }
 
-        // A later positioned text run may share the transparent caret foreground.
-        // Only inspect trailing labels, so no editor's backing decision can change.
-        let Some((end, _)) = start else { return };
+        let Some((end, bounds)) = start else { return };
+        self.clipped_caret_labels(end, bounds, budget);
+        // A positioned text run after the last editor may share the foreground
+        // even if it has no backing of its own.
         let Some(focus) = self.focused() else { return };
         let Some(tail) = self.list.get(end..) else {
             return;
