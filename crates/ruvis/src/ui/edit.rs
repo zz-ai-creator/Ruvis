@@ -205,6 +205,8 @@ pub struct Editor {
     #[cfg(windows)]
     pub(super) grayscale_layer: bool,
     pub(super) layout_padding: bool,
+    /// Natural advance of the last displayed single line, in logical pixels.
+    pub(super) line_width: f32,
     pub(super) stretched: bool,
     pub(super) phase: [f32; 2],
     pub(super) insets: [f32; 4],

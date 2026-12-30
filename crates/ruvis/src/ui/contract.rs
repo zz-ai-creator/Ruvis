@@ -46,6 +46,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("native-accessibility", 1),
     #[cfg(feature = "svg")]
     ("image-svg", 1),
+    #[cfg(feature = "svg")]
+    ("web-svg", 1),
     #[cfg(feature = "png")]
     ("image-png", 1),
     #[cfg(feature = "jpeg")]
@@ -162,6 +164,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("overlay-point", 1),
     ("overlay-physical-placement", 1),
     ("overlay-candidates", 1),
+    ("overlay-geometry", 1),
     ("scroll-events", 1),
     ("frame-callbacks", 1),
     ("overlay-stack", 1),

@@ -1327,6 +1327,16 @@ impl Motions {
         })
     }
 
+    // Sampling keeps only the winning channels, including held endpoints.
+    // Static base values and cancelled or non-filling tracks must not promote a layer.
+    #[cfg(windows)]
+    pub(super) fn compositing_timelines(&self) -> impl Iterator<Item = Handle> + '_ {
+        self.nodes.iter().filter_map(|(&h, state)| {
+            (state.active.contains_key(&P::Opacity) || state.active.contains_key(&P::Translate))
+                .then_some(h)
+        })
+    }
+
     #[cfg(windows)]
     pub(super) fn sampled_opacity(&self, h: Handle) -> Option<f32> {
         match self.nodes.get(&h)?.active.get(&P::Opacity)? {

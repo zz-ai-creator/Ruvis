@@ -5618,3 +5618,144 @@ fn fractional_affine_damage_matches_fresh_frames() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn scroll_text_requires_actual_overflow_and_a_shared_backing() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut scene = Scene::new((384. * scale) as u32, (160. * scale) as u32, scale).unwrap();
+        let mut style = at(0., 0., 380., 144.);
+        style.overflow.y = taffy::Overflow::Scroll;
+        let port = scene.append(scene.root(), style, Visual::Empty).unwrap();
+        scene.set_scroll_axes(port, false, true, false).unwrap();
+        scene.set_overflow_visible(port, false, false).unwrap();
+        let row = scene
+            .append(port, at(0., 0., 380., 144.), Visual::Empty)
+            .unwrap();
+        for x in [16., 176.] {
+            let child = scene
+                .append(
+                    row,
+                    at(x, 52., 146., 32.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                )
+                .unwrap();
+            scene.set_positioned_paint(child, true).unwrap();
+            lcd_label(
+                &mut scene,
+                child,
+                at(10., 6., 114., 20.),
+                Visual::Text("Coverage".into(), 14., 400, Ink::Rgb(0x242424)),
+            );
+        }
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            s.pixels().iter().any(|p| p & 255 != (p >> 16) & 255)
+        };
+        assert!(lcd(&mut scene));
+        assert_eq!(scene.scroll_range(port), Some((0., 0.)));
+        scene
+            .apply(vec![Change::Layout(row, Box::new(at(0., 0., 380., 184.)))])
+            .unwrap();
+        assert_eq!(lcd(&mut scene), scale < 1.5);
+        assert_eq!(scene.scroll_range(port), Some((0., 40.)));
+        scene.scroll_to(port, 32.).unwrap();
+        assert_eq!(lcd(&mut scene), scale < 1.5);
+        scene
+            .apply(vec![Change::Visual(row, panel(0xffffff))])
+            .unwrap();
+        assert!(lcd(&mut scene));
+        scene
+            .apply(vec![
+                Change::Visual(row, Visual::Empty),
+                Change::Visual(port, panel(0xffffff)),
+            ])
+            .unwrap();
+        assert!(lcd(&mut scene));
+        scene
+            .apply(vec![Change::Visual(
+                port,
+                Visual::Panel(Ink::Rgba(0xfffffffe), 0.),
+            )])
+            .unwrap();
+        assert_eq!(lcd(&mut scene), scale < 1.5);
+        scene
+            .apply(vec![Change::Layout(row, Box::new(at(0., 0., 380., 144.)))])
+            .unwrap();
+        assert!(lcd(&mut scene));
+    }
+}
+#[cfg(windows)]
+#[test]
+fn static_depth_keeps_fully_backed_text_but_outer_shadow_extends_the_layer() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut scene = Scene::new((384. * scale) as u32, (220. * scale) as u32, scale).unwrap();
+        let anchor = scene
+            .append(scene.root(), at(24., 12., 100., 30.), panel(0xffffff))
+            .unwrap();
+        scene.render().unwrap();
+        let root = scene
+            .anchored_overlay(anchor, 250., 74., 2., Visual::Empty, false, false)
+            .unwrap();
+        scene.set_overflow_visible(root, true, true).unwrap();
+        let mut style = at(0., 0., 250., 74.);
+        style.overflow.y = taffy::Overflow::Scroll;
+        let layer = scene.append(root, style, panel(0xffffff)).unwrap();
+        scene.set_overflow_visible(layer, false, false).unwrap();
+        scene.set_scroll_axes(layer, false, true, false).unwrap();
+        for y in [4., 38.] {
+            let row = scene
+                .append(layer, at(4., y, 242., 32.), Visual::Empty)
+                .unwrap();
+            scene.set_positioned_paint(row, true).unwrap();
+            lcd_label(
+                &mut scene,
+                row,
+                at(10., 6., 114., 20.),
+                Visual::Text("Coverage".into(), 14., 400, Ink::Rgb(0x242424)),
+            );
+        }
+        let zero = [MotionLength::px(0.); 2];
+        let depth = MotionValue::Transform(vec![MotionTransform::Translate3d(zero)]);
+        let flat = MotionValue::Transform(vec![MotionTransform::Translate(zero)]);
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            s.pixels().iter().any(|p| p & 255 != (p >> 16) & 255)
+        };
+        scene
+            .set_motion_base(layer, MotionProperty::Transform, depth.clone())
+            .unwrap();
+        assert!(lcd(&mut scene));
+        scene
+            .set_box_shadows(
+                layer,
+                &[Shadow {
+                    y: 8.,
+                    blur: 16.,
+                    color: Ink::Rgba(0x24),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        assert!(!lcd(&mut scene));
+        scene
+            .set_motion_base(layer, MotionProperty::Transform, flat)
+            .unwrap();
+        assert!(lcd(&mut scene));
+        scene
+            .set_motion_base(layer, MotionProperty::Transform, depth)
+            .unwrap();
+        scene.set_box_shadows(layer, &[]).unwrap();
+        scene
+            .apply(vec![Change::Visual(
+                layer,
+                Visual::Panel(Ink::Rgb(0xffffff), 4.),
+            )])
+            .unwrap();
+        assert!(!lcd(&mut scene));
+        scene
+            .apply(vec![Change::Visual(layer, panel(0xffffff))])
+            .unwrap();
+        assert!(lcd(&mut scene));
+    }
+}

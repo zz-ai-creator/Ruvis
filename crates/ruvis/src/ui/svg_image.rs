@@ -6,10 +6,26 @@ use skia_safe::{
 };
 use std::{borrow::Cow, fmt::Write, string::String, vec::Vec};
 
+mod convex;
+
 pub(super) struct VectorImage {
     pub size: [f32; 2],
     pub viewport: Option<SvgViewport>,
-    pub picture: sk::Picture,
+    picture: sk::Picture,
+    fill: Option<convex::Fill>,
+}
+
+impl VectorImage {
+    pub(super) fn playback(&self, canvas: &sk::Canvas) {
+        if self
+            .fill
+            .as_ref()
+            .and_then(|fill| fill.draw(canvas, self.size, &self.picture))
+            .is_none()
+        {
+            self.picture.playback(canvas);
+        }
+    }
 }
 
 struct Embedded {
@@ -141,7 +157,7 @@ fn paint_colors<'a>(xml: &roxmltree::Document<'a>) -> Result<Cow<'a, str>, Error
 // The DOM normalizes missing dimensions to 100%. The distinction matters
 // when only one side is specified. Check the expanded tree before recording
 // so repeated local references cannot evade the document budgets.
-fn prepare(text: &str) -> Result<([bool; 2], Cow<'_, str>), Error> {
+fn prepare(text: &str) -> Result<([bool; 2], bool, Cow<'_, str>), Error> {
     let xml = roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {
@@ -193,7 +209,7 @@ fn prepare(text: &str) -> Result<([bool; 2], Cow<'_, str>), Error> {
         }
     }
     let specified = [root.has_attribute("width"), root.has_attribute("height")];
-    Ok((specified, paint_colors(&xml)?))
+    Ok((specified, convex::simple(root), paint_colors(&xml)?))
 }
 
 // Intrinsic CSS pixels use 96 dpi. Skia's intrinsic_size() evaluates
@@ -327,13 +343,13 @@ fn record(dom: &mut Dom, [w, h]: [f32; 2], measure: bool) -> Result<sk::Picture,
         .ok_or(Error::Image)
 }
 
-pub(super) fn decode(data: &[u8]) -> Result<VectorImage, Error> {
+pub(super) fn decode(data: &[u8], web: bool) -> Result<VectorImage, Error> {
     // Bound parser input separately from the expanded reference graph.
     if data.len() > MAX_BYTES {
         return Err(Error::Image);
     }
     let text = std::str::from_utf8(data).map_err(|_| Error::Image)?;
-    let (specified, text) = prepare(text)?;
+    let (specified, simple, text) = prepare(text)?;
     let provider = Embedded {
         #[cfg(feature = "png")]
         pixels: std::cell::Cell::new(32_000_000),
@@ -381,10 +397,117 @@ pub(super) fn decode(data: &[u8]) -> Result<VectorImage, Error> {
             size = content;
         }
     }
+    let fill = if web && simple {
+        convex::Fill::from_svg(&root, size)
+    } else {
+        None
+    };
     let picture = record(&mut dom, size, false)?;
     Ok(VectorImage {
         size,
         viewport,
         picture,
+        fill,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ROUND: &str = r#"<path fill="red" d="M18 10A8 8 0 0 1 2 10A8 8 0 0 1 18 10Z"/>"#;
+    const MIXED: &str = r#"<path fill="blue" d="M2 7 C2 5 3 4 5 4 H15 A3 3 0 0 1 18 7 V13 A3 3 0 0 1 15 16 H5 A3 3 0 0 1 2 13 Z"/>"#;
+
+    fn sample(body: &str) -> VectorImage {
+        let xml = std::format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">{body}</svg>"#
+        );
+        decode(xml.as_bytes(), true).unwrap()
+    }
+
+    fn render(image: &VectorImage, size: i32, tiles: i32, direct: bool) -> Vec<u8> {
+        let mut dst = sk::surfaces::raster_n32_premul((size, size)).unwrap();
+        let c = dst.canvas();
+        c.clear(sk::Color::TRANSPARENT);
+        for i in 0..tiles {
+            let save = c.save();
+            c.clip_rect(
+                sk::Rect::new(
+                    (i * size / tiles) as f32,
+                    0.,
+                    ((i + 1) * size / tiles) as f32,
+                    size as f32,
+                ),
+                None,
+                false,
+            );
+            let scale = size as f32 / 20.;
+            c.scale((scale, scale));
+            if direct {
+                image.picture.playback(c);
+            } else {
+                image.playback(c);
+            }
+            c.restore_to_count(save);
+        }
+        let info = sk::ImageInfo::new_n32_premul((size, size), None);
+        let mut rgba = std::vec![0;size as usize * size as usize *4];
+        assert!(dst.read_pixels(&info, &mut rgba, info.min_row_bytes(), (0, 0)));
+        rgba
+    }
+
+    #[test]
+    fn conic_coverage_survives_partial_damage_and_resizing() {
+        for body in [ROUND, MIXED] {
+            let image = sample(body);
+            assert!(image.fill.is_some());
+            for size in [18, 25, 30, 36] {
+                let full = render(&image, size, 1, false);
+                assert_ne!(full, render(&image, size, 1, true));
+                assert_eq!(full, render(&image, size, 4, false));
+            }
+        }
+        let image = sample(ROUND);
+        let full = render(&image, 18, 1, false);
+        let alpha = |x: usize, y: usize| full[(18 * y + x) * 4 + 3];
+        // Opposite octants share a single implicit boundary.
+        assert_eq!(alpha(4, 3), alpha(13, 14));
+        assert!(alpha(4, 3).abs_diff(151) <= 1);
+        let mixed = sample(MIXED);
+        let (full, dom) = (render(&mixed, 20, 1, false), render(&mixed, 20, 1, true));
+        for y in 4..7 {
+            let start = (y * 20 + 2) * 4;
+            assert_eq!(full[start..start + 12], dom[start..start + 12]);
+        }
+    }
+
+    #[test]
+    fn general_svg_compositing_and_nonconvex_paths_keep_dom() {
+        for body in [
+            std::format!("<g>{ROUND}</g>"),
+            std::format!("{ROUND}{MIXED}"),
+            ROUND.replace("red", "#80402080"),
+            ROUND.replace("red", "none"),
+            ROUND.replace("<path", r#"<path stroke="black""#),
+            ROUND.replace("<path", r#"<path opacity="0.5""#),
+            ROUND.replace("<path", r#"<path transform="translate(1 1)""#),
+            ROUND.replace("Z", " M5 5H15V15H5Z"),
+            std::string::String::from(r#"<path d="M2 10A8 8 0 0 1 18 10L10 6Z"/>"#),
+        ] {
+            let image = sample(&body);
+            assert!(image.fill.is_none());
+            assert_eq!(render(&image, 25, 1, false), render(&image, 25, 1, true));
+        }
+        let image = sample(ROUND);
+        let mut surface = sk::surfaces::raster_n32_premul((40, 40)).unwrap();
+        let canvas = surface.canvas();
+        canvas.rotate(45., None);
+        assert!(
+            image
+                .fill
+                .as_ref()
+                .unwrap()
+                .draw(canvas, image.size, &image.picture)
+                .is_none()
+        );
+    }
 }

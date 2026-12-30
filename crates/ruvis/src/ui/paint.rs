@@ -3,6 +3,10 @@ use super::text::Color;
 use super::text::{Buffer, FontSystem, Line};
 use super::*;
 use std::{collections::VecDeque, rc::Rc};
+#[cfg(windows)]
+mod scrolling;
+#[cfg(windows)]
+mod timed;
 pub(super) fn solid(ink: Ink, accent: u32) -> u32 {
     (match ink {
         Ink::Rgb(c) => c,
@@ -969,8 +973,17 @@ impl Scene {
         };
         let mut groups = Vec::<(Handle, Rect, u64, Vec<Handle>)>::new();
         let mut valid = true;
+        let shadow_extent = panel.local.is_some_and(|bounds| {
+            panel.shadows().iter().any(|sh| {
+                alpha(sh.color) != 0
+                    && sh
+                        .bounds(bounds, self.scale)
+                        .is_some_and(|outer| outer.intersection(bounds) != Some(outer))
+            })
+        });
         let mut whole = matches!(panel.visual, Visual::Panel(ink,0.) if alpha(ink)==255)
             && panel.decoration.radii == [0.; 4]
+            && !shadow_extent
             && panel.gradient.is_none();
         let clip = draw.clip;
         let scroll_clip = self.scrolls.contains_key(&owner)
@@ -981,7 +994,6 @@ impl Scene {
         if backing.is_none() && whole && panel.opacity == 1. {
             // An independent child group owns its own proof. Don't walk
             // its labels a second time as foreground of the outer surface.
-            let mut independent = false;
             for d in draws {
                 let n = &self.nodes[&d.node.1];
                 if n.compositor_opacity
@@ -989,18 +1001,16 @@ impl Scene {
                     && matches!(n.visual, Visual::Empty)
                     && n.visible_axes == [false; 2]
                     && draw.bounds.intersection(d.clip) == Some(d.clip)
+                    && !self.motions.static_depth_layers().any(|h| h == d.node)
                 {
-                    independent = true;
-                    if !self.motions.static_depth_layers().any(|h| h == d.node) {
-                        self.depth_text(d.node, Some(draw.bounds), next, supported);
-                    }
+                    self.depth_text(d.node, Some(draw.bounds), next, supported);
                 }
             }
-            if independent {
-                return;
-            }
+            // A rectangular opaque surface backs normal text in its clip,
+            // including positioned children that have no fill of their own.
+            return;
         }
-        if panel.visible_axes != [false; 2] {
+        if panel.visible_axes != [false; 2] && !shadow_extent {
             return;
         }
         // A transparent scroll clip without its own isolation can reuse
@@ -1267,8 +1277,12 @@ impl Scene {
         #[cfg(not(feature = "text-input"))]
         let caret_labels: &[Handle] = &[];
         let mut supported = std::collections::HashSet::new();
+        let mut next = HashSet::new();
+        self.scrolling_text(&mut next);
         if self.layer_text.is_empty()
+            && next.is_empty()
             && self.motions.static_depth_layers().next().is_none()
+            && self.motions.compositing_timelines().next().is_none()
             && caret_labels.is_empty()
             && sources.is_empty()
             && self.foreground_text.is_empty()
@@ -1277,7 +1291,6 @@ impl Scene {
         {
             return;
         }
-        let mut next = HashSet::new();
         let mut backed = HashSet::new();
         if !self.compositing_hints.is_empty() || !promoted.is_empty() {
             // At LCD-preferred scales a vector viewport splits the paint
@@ -1895,6 +1908,7 @@ impl Scene {
         for h in self.motions.static_depth_layers() {
             self.depth_text(h, None, &mut next, &mut supported);
         }
+        self.timed_text(&mut next);
         self.overlap_text(&mut next);
         next.extend(caret_labels.iter().copied());
         supported.retain(|h| !next.contains(h));
@@ -2682,6 +2696,9 @@ impl Fonts {
             (pl, pt - e.scroll)
         } else {
             let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
+            // Capture the shaped value (including masking and preedit) before
+            // positioning the caret or substituting a placeholder.
+            e.line_width = width / scale;
             let max = (width - avail).max(0.);
             e.scroll = e.scroll.min(max).min(cx).max(cx - avail).max(0.);
             (

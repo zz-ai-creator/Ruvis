@@ -2362,6 +2362,56 @@ fn ordered_overlay_candidates_track_resize_and_report_the_unshifted_choice() {
 }
 
 #[test]
+fn overlay_geometry_distinguishes_edge_shift_from_snap() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for left in [
+            1.25, 1.5, 1.75, 2., 2.25, 2.5, 25.25, 101.75, 102., 102.25, 102.5, 102.75,
+        ] {
+            let mut s = Scene::new((200. * scale) as u32, (160. * scale) as u32, scale).unwrap();
+            let owner = s
+                .append(s.root(), at(left, 80., 96., 32.), panel())
+                .unwrap();
+            s.render().unwrap();
+            let h = s
+                .anchored_hint(
+                    owner,
+                    panel(),
+                    HintOptions {
+                        width: Some(100.),
+                        height: Some(28.),
+                        gap: 10.,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            s.set_overlay_pixel_snap(h, true).unwrap();
+            assert_eq!(s.overlay_geometry(h).unwrap(), None);
+            s.render().unwrap();
+            let x = (left - 2.).clamp(0., 100.);
+            assert_eq!(
+                s.overlay_geometry(h).unwrap(),
+                Some(OverlayGeometry {
+                    side: OverlaySide::Top,
+                    anchor: [left, 80., 96., 32.],
+                    bounds: [x, 42., 100., 28.],
+                })
+            );
+            assert_eq!(
+                s.layout_bounds(h).unwrap().unwrap()[0],
+                (x * scale).round() / scale
+            );
+            assert_eq!(s.selected_overlay_candidate(h).unwrap(), None);
+            s.set_overlay_point(h, Some([40., 1.])).unwrap();
+            s.render().unwrap();
+            let flipped = s.overlay_geometry(h).unwrap().unwrap();
+            assert_eq!(flipped.side, OverlaySide::Bottom);
+            assert_eq!(flipped.anchor, [40., 1., 0., 0.]);
+            assert_eq!(flipped.bounds, [0., 11., 100., 28.]);
+        }
+    }
+}
+
+#[test]
 fn candidate_hint_resolves_before_snap_and_handles_coincident_origins() {
     use OverlayAlign::{Center, Min};
     use OverlaySide::{Bottom, Left, Right};
@@ -2391,6 +2441,10 @@ fn candidate_hint_resolves_before_snap_and_handles_coincident_origins() {
     s.set_overlay_point(h, Some([90.375, 40.375])).unwrap();
     s.render().unwrap();
     assert_eq!(s.layout_bounds(h).unwrap(), Some([53.5, 42.5, 80., 28.]));
+    assert_eq!(
+        s.overlay_geometry(h).unwrap().unwrap().bounds,
+        [53.375, 42.375, 80., 28.]
+    );
     assert_eq!(s.selected_overlay_candidate(h).unwrap(), Some((0, below)));
     s.set_overlay_point(h, Some([40., 40.])).unwrap();
     s.resize(160, 240, 2.).unwrap();
@@ -2405,14 +2459,19 @@ fn candidate_hint_resolves_before_snap_and_handles_coincident_origins() {
     for choices in [[left, right], [right, left]] {
         s.set_overlay_candidates(h, &choices, OverlayShift::Free)
             .unwrap();
+        assert_eq!(s.overlay_geometry(h).unwrap(), None);
         s.render().unwrap();
         assert_eq!(s.layout_bounds(h).unwrap(), Some([0., 43., 80., 28.]));
+        let geometry = s.overlay_geometry(h).unwrap().unwrap();
+        assert_eq!(geometry.side, choices[0].side);
+        assert_eq!(geometry.bounds, [0., 43., 80., 28.]);
         assert_eq!(
             s.selected_overlay_candidate(h).unwrap(),
             Some((0, choices[0]))
         );
     }
     assert!(s.dismiss_hint());
+    assert_eq!(s.overlay_geometry(h), Err(Error::Stale));
     assert_eq!(
         s.set_overlay_candidates(h, &[below], OverlayShift::Free),
         Err(Error::Stale)

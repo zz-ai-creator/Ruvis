@@ -53,7 +53,7 @@ fn svg(
     let mut layer = Pixmap::new(w, h)?;
     let ready = super::super::skia_cpu::on_pixmap(&mut layer, |c| {
         c.concat(&super::super::skia_cpu::matrix(transform));
-        vector.picture.playback(c);
+        vector.playback(c);
     });
     if !ready {
         return None;
@@ -94,7 +94,7 @@ pub(in crate::ui) fn draw_svg(image: &Image, transform: Transform, dst: &mut Pix
         if let Source::Vector(vector) = image.0.as_ref() {
             super::super::skia_cpu::on_pixmap(dst, |c| {
                 c.concat(&super::super::skia_cpu::matrix(transform));
-                vector.picture.playback(c);
+                vector.playback(c);
             });
         }
     } else if let Some(layer) = svg(image, [dst.width(), dst.height()], transform, true) {

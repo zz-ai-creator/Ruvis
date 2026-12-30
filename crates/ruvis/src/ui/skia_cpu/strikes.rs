@@ -16,6 +16,8 @@ const MAX_LCD_LAYERS: usize = 8;
 pub(super) struct Strike {
     whole: sk::TextBlob,
     layers: Option<std::sync::Arc<[sk::TextBlob]>>,
+    #[cfg(windows)]
+    gray: bool,
 }
 impl Strike {
     pub(super) fn bounds(&self) -> &sk::Rect {
@@ -37,6 +39,20 @@ impl Strike {
         ink: sk::Color,
         local_lcd_backdrop: bool,
     ) {
+        // A neutral layer drops display geometry, so Skia reduces the stripe
+        // samples to A8 before applying the Windows text transfer. Translucent
+        // runs already draw into such a layer in draw_run.
+        #[cfg(windows)]
+        if self.gray && ink.a() == 255 {
+            let bounds = self.whole.bounds().with_offset(origin);
+            let mark = canvas.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&bounds));
+            // Make the transparent backing explicit. A picture recorder can
+            // fold a single-draw layer away and reintroduce display stripes.
+            canvas.clear(sk::Color::TRANSPARENT);
+            draw_run(canvas, &self.whole, origin, ink, false);
+            canvas.restore_to_count(mark);
+            return;
+        }
         if ink.a() == 255
             && let Some(layers) = &self.layers
         {
@@ -233,13 +249,18 @@ impl GlyphRuns {
             }
         }
         let mut font = face.font(f32::from_bits(size));
-        font.set_subpixel(true).set_edging(edging(lcd));
+        // DirectWrite's native grayscale strike has a different contrast
+        // curve. Keep the spatial samples for both Windows label modes.
+        font.set_subpixel(true)
+            .set_edging(edging(lcd || cfg!(windows)));
         let mut builder = sk::TextBlobBuilder::new();
         let (ids, xy) = builder.alloc_run_pos(&font, glyphs.len(), None);
         ids.copy_from_slice(&glyphs);
         xy.copy_from_slice(&pos);
         let blob = Strike {
             whole: builder.make()?,
+            #[cfg(windows)]
+            gray: !lcd,
             layers: if cfg!(windows) && lcd {
                 lcd_layers(&font, &glyphs, &pos)
             } else {

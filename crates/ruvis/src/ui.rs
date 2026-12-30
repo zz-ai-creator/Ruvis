@@ -42,8 +42,8 @@ mod foundation;
 pub use foundation::*;
 mod popup;
 pub use popup::{
-    HintOptions, OverlayAlign, OverlayCandidate, OverlayOptions, OverlayPlacement, OverlayShift,
-    OverlaySide, PopupCloseReason,
+    HintOptions, OverlayAlign, OverlayCandidate, OverlayGeometry, OverlayOptions, OverlayPlacement,
+    OverlayShift, OverlaySide, PopupCloseReason,
 };
 #[cfg(feature = "authoring")]
 pub mod authoring;
@@ -208,8 +208,21 @@ impl Image {
     /// Parse an SVG with external resource resolution disabled.
     #[cfg(feature = "svg")]
     pub fn svg(data: &[u8]) -> Result<Self, Error> {
-        let image = svg_image::decode(data)?;
+        let image = svg_image::decode(data, false)?;
         Ok(Self(Arc::new(Source::Vector(image))))
+    }
+    /// Parse an SVG for web presentation, with external resources disabled.
+    ///
+    /// This uses device-space conic coverage for supported small, opaque
+    /// convex paths. Other shapes keep the same SVG picture as [`Self::svg`].
+    pub fn svg_for_web(data: &[u8]) -> Result<Self, Error> {
+        #[cfg(feature = "svg")]
+        {
+            let image = svg_image::decode(data, true)?;
+            Ok(Self(Arc::new(Source::Vector(image))))
+        }
+        #[cfg(not(feature = "svg"))]
+        Self::svg(data)
     }
     /// This build lacks the required image format.
     #[cfg(not(feature = "svg"))]
@@ -1760,6 +1773,20 @@ impl Scene {
         } else {
             overflow.right()
         };
+        // The editable line is painted inside a leaf and is absent from the
+        // layout engine's scrollable overflow. Ignore the caret's pan offset.
+        #[cfg(feature = "text-input")]
+        if let Some(e) = &self.nodes[&h.1].editor
+            && !e.multi
+        {
+            let padding = if e.layout_padding {
+                l.padding.left + l.padding.right
+            } else {
+                let [left, _, right, _] = e.padding(1.);
+                left + right
+            };
+            return Ok(Some(client.max(extent).max(e.line_width + padding)));
+        }
         Ok(Some(client.max(extent)))
     }
     /// Read the last layout without forcing a pass. Returns None before first

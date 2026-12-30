@@ -5,7 +5,7 @@
 use skia_safe as sk;
 use std::thread::LocalKey;
 
-pub(super) fn shader(
+pub(in crate::ui) fn shader(
     effect: &'static LocalKey<Option<sk::RuntimeEffect>>,
     uniforms: &[f32],
 ) -> Option<sk::Shader> {
@@ -223,7 +223,7 @@ pub(super) fn clip_triangle(
     true
 }
 
-pub(super) fn shade(c: &sk::Canvas, bounds: sk::Rect, color: sk::Color, alpha: sk::Shader) {
+pub(in crate::ui) fn shade(c: &sk::Canvas, bounds: sk::Rect, color: sk::Color, alpha: sk::Shader) {
     let mut p = sk::Paint::default();
     p.set_shader(sk::shaders::blend(
         sk::BlendMode::DstIn,

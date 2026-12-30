@@ -2,6 +2,48 @@
 use ruvis::ui::{Edit::*, Editor, Ink, Input, Scene, Visual, taffy::prelude::*};
 
 #[test]
+fn single_line_scroll_width_tracks_value_and_padding_but_not_hint_or_border() {
+    use ruvis::ui::taffy::Direction;
+    for z in [1., 1.25, 2.] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut s = Scene::new(480, 180, z).unwrap();
+            let mut widths = vec![];
+            for pad in [0., 3.] {
+                let h = s
+                    .append(
+                        s.root(),
+                        Style {
+                            direction,
+                            size: Size {
+                                width: length(60.),
+                                height: length(32.),
+                            },
+                            border: length(2.),
+                            padding: length(pad),
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                    )
+                    .unwrap();
+                let long = "Wide label for the single line input";
+                s.text_field(h, "Field", long).unwrap();
+                s.set_editor_layout_padding(h, true).unwrap();
+                s.render().unwrap();
+                let width = s.scroll_width(h).unwrap().unwrap();
+                assert!(width > 120., "{width}");
+                widths.push(width);
+                s.set_editor_value(h, "").unwrap();
+                s.set_editor_placeholder(h, Some(long.into()), Ink::Rgb(0x888888))
+                    .unwrap();
+                s.render().unwrap();
+                assert_eq!(s.scroll_width(h).unwrap(), Some(56.));
+            }
+            assert!((widths[1] - widths[0] - 6.).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
 fn controlled_correction_is_one_history_group_and_preserves_the_caret() {
     for multi in [false, true] {
         let mut s = Scene::new(320, 90, 1.).unwrap();

@@ -332,7 +332,7 @@ fn draw_svg(
     c.clip_rect(r, None, false);
     c.translate((r.left, r.top));
     c.concat(&matrix(tr));
-    image.picture.playback(c);
+    image.playback(c);
     c.restore_to_count(restore);
     Some(())
 }

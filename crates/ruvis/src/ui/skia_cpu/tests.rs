@@ -529,6 +529,65 @@ fn lcd_reference(blob: &sk::TextBlob, width: usize, contrast: f32) -> Vec<u32> {
 
 #[cfg(windows)]
 #[test]
+fn label_gray_uses_neutral_stripe_samples_and_keeps_lcd_cache_separate() {
+    let mut fonts = paint::Fonts::default();
+    let shape = fonts.shape("Label", 18., 400);
+    let key = shape.lines[0].glyphs[0].physical((0., 0.)).cache_key;
+    let mut font = glyph_font(&fonts, key).unwrap();
+    font.set_subpixel(true).set_edging(edging(true));
+    let ids = font.str_to_glyphs_vec("Label");
+    let points: Vec<_> = (0..ids.len())
+        .map(|i| sk::Point::new(i as f32 * 17.25, 0.))
+        .collect();
+    let origin = (5.25, 22.);
+    let face = &fonts.system.as_ref().unwrap().faces[key.font_id];
+    let area = Rect::new(0, 0, 100, 32).unwrap();
+    for (bg, ink) in [(0xffeeeeee, 0xff333333), (0xff111111, 0xffdddddd)] {
+        let ink = sk::Color::from(ink);
+        let mut reference = vec![bg; 100 * 32];
+        assert!(draw(&mut reference, 100, area, |c| {
+            let mark = c.save_layer(&sk::canvas::SaveLayerRec::default());
+            c.draw_glyphs_at(
+                &ids,
+                &points[..],
+                origin,
+                &font,
+                &strikes::opaque_strike(ink),
+            );
+            c.restore_to_count(mark);
+        }));
+        assert!(reference.iter().any(|&p| p != bg));
+        for lcd in [false, true, false] {
+            let run = fonts
+                .sk_runs
+                .blob(face, key.font_size_bits, lcd, ids.clone(), points.clone())
+                .unwrap();
+            let mut recorder = sk::PictureRecorder::new();
+            let canvas = recorder.begin_recording(rect(area), true);
+            run.draw(canvas, origin, ink, false);
+            let picture = recorder.finish_recording_as_picture(None).unwrap();
+            let mut tiled = vec![bg; 100 * 32];
+            for (left, right) in [(0, 9), (9, 46), (46, 100)] {
+                assert!(draw(
+                    &mut tiled,
+                    100,
+                    Rect::new(left, 0, right, 32).unwrap(),
+                    |c| {
+                        c.draw_picture(&picture, None, None);
+                    }
+                ));
+            }
+            assert_eq!(tiled.iter().any(|p| p & 0xffff != (p >> 8) & 0xffff), lcd);
+            if !lcd {
+                assert!(tiled == reference);
+            }
+        }
+    }
+    assert_eq!(fonts.sk_runs.builds, 2);
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_framebuffer_uses_full_contrast_srgb_text() {
     for size in [14., 28.] {
         let blob = lcd_sample(size);

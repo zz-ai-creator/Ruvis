@@ -69,6 +69,8 @@
 | pointer-group-drag | 1 | `set_pointer_click` 与 `listen_gesture` | 启用指针点击的组可在不获得键盘焦点时接管 Drag，随后收到 Drop 或 Cancel。接管拖动后释放不触发点击。 |
 | overlay-physical-placement | 1 | `OverlayPlacement` | LeftStart 优先向左展开，BottomLeft 和 BottomRight 在下方分别对齐物理左边和右边。三者均忽略局部文字方向，保留视口碰撞处理。BottomStart 仍跟随锚点方向。 |
 | overlay-candidates | 1 | `Scene::set_overlay_candidates`、`Scene::selected_overlay_candidate` | 非模态浮层和提示层在平移和像素对齐前按顺序尝试物理方向与对齐方式。优先取首个可容纳位置。若只有主轴能容纳，选交叉轴首边有符号溢出最小者。否则选三边正溢出总和最小者，同分保留原序。CrossAxis 只沿边移动，Tethered 允许重叠且保持锚定，Free 限制双轴。查询返回上次可见布局的零起始索引和候选。更换列表或策略清除结果，空列表恢复原单位置逻辑。视口尺寸上限不变。 |
+| web-svg | 1 | `Image::svg_for_web` | SVG 功能启用时按网页规则绘制受支持的小型凸轮廓，其余使用原始 Skia 图片。 |
+| overlay-geometry | 1 | `Scene::overlay_geometry` | 单位置和有序候选均可读取有效锚点、实际物理侧及移位后、设备像素吸附前的浮层框。坐标来自最近一次可见布局，以视口逻辑单位表示。查询不触发布局。 |
 | overlay-point | 1 | `set_overlay_point` | 独立尺寸弹层和提示可按客户区逻辑点定位。传入 None 恢复锚点定位，保留所属节点生命周期、焦点、翻转与视口限制。 |
 | scroll-events | 1 | `listen_scroll`、`unlisten` | 布局后绘制前合并两个轴的逻辑偏移变化。仅范围变化不通知，移除滚动范围后偏移归零。 |
 | frame-callbacks | 1 | `request_frame`、`cancel_frame`、`frame_pending` | 布局前执行一次，同批共享时间戳。嵌套请求延至下一次渲染，移除所属节点时取消。桌面可见窗口自动调度，自定义宿主需主动驱动。回调不保证已呈现。 |

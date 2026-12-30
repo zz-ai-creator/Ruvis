@@ -33,6 +33,17 @@ pub enum OverlaySide {
     Left,
 }
 
+/// Geometry used to place an anchored surface, in logical viewport coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayGeometry {
+    /// Physical side chosen before any viewport adjustment.
+    pub side: OverlaySide,
+    /// Effective anchor [x, y, width, height]. A point has zero extent.
+    pub anchor: [f32; 4],
+    /// Surface [x, y, width, height] after shifting and before pixel snapping.
+    pub bounds: [f32; 4],
+}
+
 /// Alignment along an anchor edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayAlign {
@@ -70,6 +81,7 @@ struct Candidates {
     order: Vec<OverlayCandidate>,
     shift: OverlayShift,
     selected: Option<usize>,
+    geometry: Option<OverlayGeometry>,
 }
 
 impl OverlaySide {
@@ -349,6 +361,7 @@ impl Scene {
             state.order.extend_from_slice(candidates);
             state.shift = shift;
             state.selected = None;
+            state.geometry = None;
             self.dirty = true;
         }
         Ok(())
@@ -374,6 +387,20 @@ impl Scene {
             .map(|index| (index, p.candidates.order[index])))
     }
 
+    /// Last visible placement of an independent modeless overlay or hint.
+    /// Works with a single preferred placement and with ordered candidates.
+    /// Reading does not trigger layout. Changing the candidate list clears
+    /// both the selection and geometry until layout has run again.
+    pub fn overlay_geometry(&self, root: Handle) -> Result<Option<OverlayGeometry>, Error> {
+        self.check(root)?;
+        let p = self
+            .popup
+            .iter()
+            .chain(&self.hint)
+            .find(|p| p.root == root && p.independent.is_some() && !p.modal)
+            .ok_or(Error::Invalid)?;
+        Ok(self.nodes[&root.1].draw.and(p.candidates.geometry))
+    }
     /// Snap the final client origin of an independent modeless overlay or
     /// hint to the nearest physical pixel. Its layout size is unchanged.
     pub fn set_overlay_pixel_snap(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
@@ -891,6 +918,7 @@ impl Scene {
             .chain(&mut self.hint)
             .find(|p| p.root.1 == key)?;
         p.candidates.selected = None;
+        p.candidates.geometry = None;
         if p.viewport {
             return Some((0., 0.));
         }
@@ -925,11 +953,20 @@ impl Scene {
                     v
                 }
             };
+            let finish = |state: &mut Candidates, side, x, y| {
+                state.geometry = Some(OverlayGeometry {
+                    side,
+                    anchor: [l, t, r - l, b - t],
+                    bounds: [x, y, width, height],
+                });
+                Some((snap(x), snap(y)))
+            };
             if let Some([x, y]) =
                 p.candidates
                     .resolve([l, t, r, b], [width, height], [w, h], gap, p.cross_offset)
             {
-                return Some((snap(x), snap(y)));
+                let side = p.candidates.order[p.candidates.selected?].side;
+                return finish(&mut p.candidates, side, x, y);
             }
             let place = |a: f32, b: f32, size: f32, limit: f32, prefer_before: bool| {
                 let after = limit - b - gap;
@@ -940,47 +977,60 @@ impl Scene {
                     after < size && before > after
                 };
                 let start = if use_before { before - size } else { b + gap };
-                start.clamp(0., (limit - size).max(0.))
+                (start.clamp(0., (limit - size).max(0.)), use_before)
             };
             let max_x = (w - width).max(0.);
-            let (x, y) = match options.placement {
-                OverlayPlacement::RightStart | OverlayPlacement::LeftStart => (
-                    place(
+            let (side, x, y) = match options.placement {
+                OverlayPlacement::RightStart | OverlayPlacement::LeftStart => {
+                    let (x, before) = place(
                         l,
                         r,
                         width,
                         w,
                         options.placement == OverlayPlacement::LeftStart,
-                    ),
-                    (t + p.cross_offset).clamp(0., (h - height).max(0.)),
-                ),
-                OverlayPlacement::TopCenter => (
-                    ((l + r - width) * 0.5 + p.cross_offset).clamp(0., max_x),
-                    place(t, b, height, h, true),
-                ),
-                OverlayPlacement::TopStart
+                    );
+                    let side = if before {
+                        OverlaySide::Left
+                    } else {
+                        OverlaySide::Right
+                    };
+                    (
+                        side,
+                        x,
+                        (t + p.cross_offset).clamp(0., (h - height).max(0.)),
+                    )
+                }
+                OverlayPlacement::TopCenter
+                | OverlayPlacement::TopStart
                 | OverlayPlacement::BottomStart
                 | OverlayPlacement::BottomLeft
                 | OverlayPlacement::BottomRight => {
-                    let align_right = match options.placement {
-                        OverlayPlacement::BottomLeft => false,
-                        OverlayPlacement::BottomRight => true,
-                        _ => self.layout.style(p.owner.1).ok()?.direction.is_rtl(),
+                    let x = match options.placement {
+                        OverlayPlacement::TopCenter => (l + r - width) * 0.5,
+                        OverlayPlacement::BottomLeft => l,
+                        OverlayPlacement::BottomRight => r - width,
+                        _ if self.layout.style(p.owner.1).ok()?.direction.is_rtl() => r - width,
+                        _ => l,
                     };
-                    (
-                        ((if align_right { r - width } else { l }) + p.cross_offset)
-                            .clamp(0., max_x),
-                        place(
-                            t,
-                            b,
-                            height,
-                            h,
-                            options.placement == OverlayPlacement::TopStart,
+                    let (y, before) = place(
+                        t,
+                        b,
+                        height,
+                        h,
+                        matches!(
+                            options.placement,
+                            OverlayPlacement::TopStart | OverlayPlacement::TopCenter
                         ),
-                    )
+                    );
+                    let side = if before {
+                        OverlaySide::Top
+                    } else {
+                        OverlaySide::Bottom
+                    };
+                    (side, (x + p.cross_offset).clamp(0., max_x), y)
                 }
             };
-            return Some((snap(x), snap(y)));
+            return finish(&mut p.candidates, side, x, y);
         }
         if p.side {
             let right = r as f32 / self.scale;
