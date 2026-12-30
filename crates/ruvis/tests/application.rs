@@ -4566,6 +4566,51 @@ fn overlay_tab_trap_is_local_and_preserves_outside_activation() {
 }
 
 #[test]
+fn blank_pointer_dismissal_does_not_establish_new_focus_visibility() {
+    for keyboard in [false, true] {
+        let mut s = Scene::new(320, 200, 1.).unwrap();
+        let owner = s.append(s.root(), at(0., 0., 80., 32.), panel()).unwrap();
+        let other = s.append(s.root(), at(120., 0., 80., 32.), panel()).unwrap();
+        s.control(owner, "Open", Role::Button).unwrap();
+        s.control(other, "Other", Role::Button).unwrap();
+        s.render().unwrap();
+        if keyboard {
+            s.dispatch(Input::Tab(false));
+        } else {
+            s.dispatch(Input::Down(8, 8));
+            s.dispatch(Input::Up(8, 8));
+        }
+        assert_eq!(s.focused(), Some(owner));
+        let layer = s
+            .anchored_overlay_with(
+                owner,
+                panel(),
+                OverlayOptions {
+                    width: Some(100.),
+                    height: Some(60.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.set_overlay_manual(layer, true).unwrap();
+        let item = s.append(layer, at(0., 0., 80., 32.), panel()).unwrap();
+        s.control(item, "Action", Role::Button).unwrap();
+        s.focus_preserving_modality(item).unwrap();
+        assert_eq!(s.control_state(item).unwrap().focus_visible, keyboard);
+        s.dispatch(Input::Down(290, 180));
+        s.dispatch(Input::Up(290, 180));
+        assert_eq!(s.focused(), None);
+        s.remove(layer).unwrap();
+        assert_eq!(s.last_input_modality(), Some(InputModality::Pointer));
+        assert_eq!(s.focused(), Some(owner));
+        assert_eq!(s.control_state(owner).unwrap().focus_visible, keyboard);
+        s.dispatch(Input::Down(130, 10));
+        assert_eq!(s.focused(), Some(other));
+        assert!(!s.control_state(other).unwrap().focus_visible);
+    }
+}
+
+#[test]
 fn overlay_tab_trap_flips_above_center_and_retains_manual_restore() {
     for scale in [1, 2] {
         let mut s = Scene::new(420 * scale, 320 * scale, scale as f32).unwrap();

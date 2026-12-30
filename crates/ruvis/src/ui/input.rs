@@ -2359,8 +2359,17 @@ impl Scene {
         }
         let keyboard = self.input.keyboard;
         match event {
-            Input::Down(x, y) if self.focused() != self.hit_test(x, y) => {
-                self.input.keyboard = false
+            Input::Down(x, y) if keyboard => {
+                // A blank press updates the input source, but does not
+                // establish pointer focus. A later restoration still uses
+                // the visibility of the most recent focus transfer.
+                let target = self.anchored_trigger(x, y).or_else(|| {
+                    self.hit_test(x, y)
+                        .and_then(|h| self.pointer_focus_target(h))
+                });
+                if target.is_some() && target != self.focused() {
+                    self.input.keyboard = false;
+                }
             }
             Input::Tab(_) | Input::Activate => {
                 self.input.modality = Some(InputModality::Keyboard);
