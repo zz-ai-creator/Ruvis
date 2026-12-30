@@ -48,7 +48,6 @@ impl Plane {
             || !n.transformed
             || m.is_identity()
             || !s.motions.samples_rigid_transform(h)
-            || (m.is_translate() && m.tx.fract() == 0. && m.ty.fract() == 0.)
             || (m.sx.hypot(m.ky) - 1.).abs() > f32::EPSILON
             || (m.sy.hypot(m.kx) - 1.).abs() > f32::EPSILON
             || (m.sx * m.kx + m.sy * m.ky).abs() > f32::EPSILON
@@ -68,11 +67,11 @@ impl Plane {
         // A moving text surface with an exterior shadow paints through
         // the destination clip. Filtering the entire resolved group again
         // blurs its glyphs and samples clear pixels at the viewport edge.
-        // Hints and independent translate have separate compositing rules.
+        // Independent translations need the same phase at integral offsets:
+        // the label origin inside a snapped surface can still be fractional.
         if !filtered
             && m.is_translate()
             && !s.has_compositing_hint(h)
-            && !s.motions.independent_translation(h)
             && n.shadows().iter().any(|v| paint::alpha(v.color) != 0)
             && draws[1..].iter().any(|d| {
                 let child = &s.nodes[&d.node.1];
@@ -96,6 +95,9 @@ impl Plane {
             let offset =
                 core::array::from_fn(|i| (origin[i] + shift[i]).rem_euclid(1.) - origin[i]);
             return Ok(Self::Repaint(m, offset));
+        }
+        if m.is_translate() && m.tx.fract() == 0. && m.ty.fract() == 0. {
+            return Ok(self);
         }
         // A text surface with a proven backing paints at the destination
         // phase. Resampling its resolved LCD texels would blend the channels

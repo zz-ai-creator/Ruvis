@@ -4617,7 +4617,7 @@ fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
 #[cfg(windows)]
 #[test]
 fn animated_group_alpha_preserves_proven_text_before_composition() {
-    check_animated_backing(None);
+    check_animated_backing(None, false);
 }
 
 #[cfg(windows)]
@@ -4627,7 +4627,18 @@ fn positioned_slide_preserves_proven_text_without_a_compositing_hint() {
         MotionTransform::Translate([MotionLength::default(); 2]),
         MotionTransform::Translate3d([MotionLength::default(); 2]),
     ] {
-        check_animated_backing(Some(placement));
+        check_animated_backing(Some(placement), false);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn positioned_slide_rasterizes_unproven_text_once() {
+    for placement in [
+        MotionTransform::Translate([MotionLength::default(); 2]),
+        MotionTransform::Translate3d([MotionLength::default(); 2]),
+    ] {
+        check_animated_backing(Some(placement), true);
     }
 }
 
@@ -4751,7 +4762,7 @@ fn positioned_slide_keeps_the_inline_device_phase() {
 }
 
 #[cfg(windows)]
-fn check_animated_backing(placement: Option<MotionTransform>) {
+fn check_animated_backing(placement: Option<MotionTransform>, equal_rows: bool) {
     use MotionProperty as P;
     use MotionValue as V;
     for (z, second, clip) in [
@@ -4800,7 +4811,8 @@ fn check_animated_backing(placement: Option<MotionTransform>) {
         .unwrap();
         let mut rows = Vec::new();
         let mut labels = Vec::new();
-        for (y, h) in [(4., 32.), (second, 64.)] {
+        let second_height = if equal_rows { 32. } else { 64. };
+        for (y, h) in [(4., 32.), (second, second_height)] {
             let row = s.append(host, at(4., y, 184., h), white.clone()).unwrap();
             s.set_positioned_paint(row, true).unwrap();
             rows.push(row);
@@ -4817,7 +4829,12 @@ fn check_animated_backing(placement: Option<MotionTransform>) {
         // Within the second row, two labels touch vertically and a
         // third shares their backing without overlapping either.
         let last_x = if placement.is_some() { 112.75 } else { 112. };
-        for (x, y, w) in [(8., 26., 96.), (last_x, 16., 48.)] {
+        let extra = if equal_rows {
+            &[(last_x, 6., 48.)][..]
+        } else {
+            &[(8., 26., 96.), (last_x, 16., 48.)][..]
+        };
+        for &(x, y, w) in extra {
             let h = s
                 .append(
                     rows[1],
@@ -4828,8 +4845,16 @@ fn check_animated_backing(placement: Option<MotionTransform>) {
             s.set_text_style(h, lcd_style()).unwrap();
             labels.push(h);
         }
+        if equal_rows {
+            // Equal opaque runs under a shadow give a stationary grayscale
+            // reference. The measured slide has no compositing hint.
+            s.set_compositing_hint(host, true).unwrap();
+        }
         s.render().unwrap();
         let final_pixels = s.pixels().to_vec();
+        if equal_rows {
+            s.set_compositing_hint(host, false).unwrap();
+        }
         let stride = 240 * z as usize;
         let boxes = labels
             .iter()
@@ -4873,7 +4898,7 @@ fn check_animated_backing(placement: Option<MotionTransform>) {
             &[track(P::Opacity, V::Scalar(0.), V::Scalar(1.)), slide],
             MotionTiming {
                 duration: Duration::from_millis(400),
-                fill: if placement.is_some() {
+                fill: if placement.is_some() && !equal_rows {
                     MotionFill::None
                 } else {
                     MotionFill::Forwards
@@ -4915,9 +4940,9 @@ fn check_animated_backing(placement: Option<MotionTransform>) {
                         }
                     }
                 }
-                assert!(lcd);
+                assert_eq!(lcd, !equal_rows);
             }
-            if ms == 200 {
+            if ms == 200 && !equal_rows {
                 let check_gray = |s: &mut Scene| {
                     s.render().unwrap();
                     // The equal-height counterexample clips the detail labels.
