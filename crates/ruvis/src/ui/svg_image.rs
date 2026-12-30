@@ -458,6 +458,20 @@ mod tests {
     }
 
     #[test]
+    fn conic_fan_keeps_tangent_coverage_inside_the_chord() {
+        let image = sample(r#"<path d="M20 10a10 10 0 1 1-20 0 10 10 0 0 1 20 0"/>"#);
+        let pixels = render(&image, 40, 1, false);
+        assert_eq!(pixels, render(&image, 40, 5, false));
+        let alpha = |x: usize, y: usize| pixels[(40 * y + x) * 4 + 3];
+        // The fan meets the viewport along the left tangent. The next
+        // sample outside the chord still needs fractional curve coverage.
+        assert_eq!(alpha(0, 17), 255);
+        assert_eq!(alpha(39, 22), 255);
+        assert_eq!(alpha(9, 3), 255);
+        assert!(alpha(0, 16).abs_diff(176) <= 1);
+    }
+
+    #[test]
     fn conic_coverage_survives_partial_damage_and_resizing() {
         for body in [ROUND, MIXED] {
             let image = sample(body);

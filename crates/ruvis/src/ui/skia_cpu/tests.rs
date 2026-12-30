@@ -3,6 +3,84 @@
 use super::*;
 
 #[test]
+fn rounded_shadow_follows_the_sampled_gaussian_on_straight_edges() {
+    use taffy::prelude::{Position, auto, length};
+    let panel = |scale| {
+        let mut scene = Scene::with_page_grid(400, 320, scale).unwrap();
+        let style = |x, w, h| Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                left: length(x),
+                top: length(x),
+                right: auto(),
+                bottom: auto(),
+            },
+            size: taffy::Size {
+                width: length(w),
+                height: length(h),
+            },
+            ..Default::default()
+        };
+        let white = Visual::Panel(Ink::Rgb(0xffffff), 0.);
+        let root = scene
+            .append(scene.root(), style(0., 400., 320.), white)
+            .unwrap();
+        let id = scene
+            .append(
+                root,
+                style(32., 80., 64.),
+                Visual::Panel(Ink::Rgb(0xffffff), 4.),
+            )
+            .unwrap();
+        (scene, id)
+    };
+    // Isolated Chromium 159 renders, black on white. Measure outward
+    // from the left edge through the blur tail, away from all corners.
+    for (scale, expected) in [
+        (1., [76, 15, 1, 0]),
+        (1.25, [87, 28, 5, 0]),
+        (1.5, [94, 39, 11, 2]),
+        (2., [102, 57, 26, 10]),
+    ] {
+        let (mut s, id) = panel(scale);
+        let shadow = Shadow {
+            blur: 2.,
+            color: Ink::Rgb(0),
+            ..Default::default()
+        };
+        s.set_box_shadows(id, &[shadow]).unwrap();
+        s.render().unwrap();
+        let x = (32. * scale) as usize;
+        let y = (64. * scale) as usize;
+        for (i, value) in expected.into_iter().enumerate() {
+            let a = 255 - (s.pixels()[y * 400 + x - i - 1] & 255);
+            assert!(
+                a.abs_diff(value) <= 2,
+                "scale {scale}, sample {i}: {a} vs {value}"
+            );
+        }
+        let (mut full, other) = panel(scale);
+        let layers = [
+            Shadow {
+                color: Ink::Rgba(0x80316090),
+                ..shadow
+            },
+            Shadow {
+                blur: 16.,
+                y: 8.,
+                color: Ink::Rgba(0x40906030),
+                ..shadow
+            },
+        ];
+        s.set_box_shadows(id, &layers).unwrap();
+        full.set_box_shadows(other, &layers).unwrap();
+        s.render().unwrap();
+        full.render().unwrap();
+        assert!(s.pixels() == full.pixels());
+    }
+}
+
+#[test]
 fn sharp_rounded_shadow_matches_its_expanded_silhouette() {
     use taffy::prelude::{Position, auto, length};
     for scale in [1., 1.25, 1.5, 2.] {

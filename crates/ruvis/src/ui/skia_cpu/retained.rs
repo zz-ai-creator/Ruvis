@@ -51,6 +51,7 @@ struct Key {
     visual: Visual,
     decoration: Decoration,
     widths: [f32; 4],
+    fill_insets: [f32; 4],
     shadows: Vec<Shadow>,
     shadow_clip: Option<Rect>,
     gradient: Option<GradientFill>,
@@ -555,10 +556,22 @@ fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, ac
 }
 
 // Resolve the shared silhouette before comparing cached paint keys.
+fn inset_fill(c: &sk::Canvas, shape: &sk::RRect, insets: [f32; 4], ink: sk::Color) {
+    if let Some(face) = inner_border(shape, insets)
+        && (face.is_rect() || !rounded_fill(c, face, ink))
+    {
+        c.draw_rrect(
+            face,
+            sk::Paint::default().set_anti_alias(true).set_color(ink),
+        );
+    }
+}
+
 // Drawing the same opaque outer edge twice would accumulate AA coverage.
 fn panel_decoration(n: &Node, accent: u32) -> Decoration {
     let mut decoration = n.decoration.clone();
     if let Visual::Panel(fill, _) = n.visual
+        && n.background_clip == BackgroundClip::BorderBox
         && let Some(stroke) = decoration.border
         && n.gradient.is_none()
         && n.border_colors.is_none()
@@ -658,6 +671,7 @@ impl Key {
                 .is_some_and(|cs| cs.iter().all(|v| paint::alpha(*v) == 255))
             && self.resolved_radii() != [0.; 4];
         if matches!(self.visual, Visual::Panel(..))
+            && self.fill_insets == [0.; 4]
             && self.decoration.border.is_none()
             && !centerline
             && self.gradient.is_none()
@@ -715,7 +729,8 @@ impl Key {
             area = area.bounding_box(sc);
             let mark = c.save();
             c.clip_rect(rect(sc), None, false);
-            let opaque = matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 255 && self.gradient.is_none());
+            let opaque = self.fill_insets == [0.; 4]
+                && matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 255 && self.gradient.is_none());
             shadows::outer(c, shape, &self.shadows, self.scale, self.accent, opaque)?;
             c.restore_to_count(mark);
         }
@@ -744,7 +759,12 @@ impl Key {
         }
         match &self.visual {
             Visual::Panel(ink, _) => {
-                if let Some(edge) = self.decoration.border
+                if self.fill_insets != [0.; 4] && self.gradient.is_none() {
+                    inset_fill(c, &shape, self.fill_insets, color(*ink, self.accent));
+                    if let Some(edge) = self.decoration.border {
+                        solid_border(c, shape, self.widths, edge, self.accent);
+                    }
+                } else if let Some(edge) = self.decoration.border
                     && self.gradient.is_none()
                     && self.widths.iter().all(|&w| w > 0.)
                     && paint::alpha(*ink) > 0
@@ -828,7 +848,9 @@ impl Key {
             Visual::Text(_, _, _, ink) => {
                 // A text background belongs to its CSS box independently
                 // of the lines' ink bounds, wrapping, or an empty run.
-                if let Some(bg) = n.text_background {
+                if let Some(bg) = n.text_background
+                    && let Some(shape) = inner_border(&shape, self.fill_insets)
+                {
                     brush.set_color(color(bg, self.accent));
                     if shape.is_rect() || !contour::fill(c, shape, brush.color()) {
                         c.draw_rrect(shape, &brush);
@@ -1041,6 +1063,7 @@ fn compile(
                 },
                 decoration: panel_decoration(n, s.accent),
                 widths: paint::widths(s.layout.layout(d.node.1).ok()?.border, s.scale),
+                fill_insets: n.fill_insets.as_deref().copied().unwrap_or_default(),
                 shadows: n.shadows().to_vec(),
                 shadow_clip: n.shadow_clip,
                 gradient: n.gradient.as_deref().copied(),
@@ -1350,6 +1373,7 @@ impl Retained {
             if s.draws_focus_ring(h)
                 || old.key.bounds != d.bounds
                 || old.key.fill_edges.as_ref() != n.side_frame.as_deref()
+                || old.key.fill_insets != n.fill_insets.as_deref().copied().unwrap_or_default()
                 || old.key.clip != panel_clip(n, d.clip)
                 || old.key.scale != s.scale
                 || old.key.gradient.is_some()

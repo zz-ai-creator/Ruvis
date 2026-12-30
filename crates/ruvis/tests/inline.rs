@@ -14,6 +14,69 @@ fn label(t: &str) -> Visual {
     Visual::Text(t.into(), 16., 400, Ink::Rgb(0))
 }
 #[test]
+fn inline_flex_uses_first_in_flow_item_baseline() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(480, 480, scale).unwrap();
+        let line = s.append(s.root(), fixed(160., 56.), Visual::Empty).unwrap();
+        let spec = InlineStyle::default();
+        let metrics = s.font_strut(&spec).unwrap();
+        s.set_inline_context(line, Some(spec)).unwrap();
+        let mut row = fixed(80., 40.);
+        row.align_items = AlignItems::START;
+        let h = s.append(line, row, Visual::Empty).unwrap();
+        let mut absolute = fixed(20., 40.);
+        absolute.position = Position::Absolute;
+        s.append(h, absolute, Visual::Empty).unwrap();
+        let first = s.append(h, fixed(20., 24.), Visual::Empty).unwrap();
+        s.append(h, fixed(20., 40.), Visual::Empty).unwrap();
+        s.render().unwrap();
+        let check = |scene: &Scene, base: f32| {
+            let row = &scene.inline_lines(line).unwrap()[0];
+            assert_eq!(row.baseline, base.max(metrics.baseline));
+            assert_eq!(
+                row.height,
+                row.baseline + (40. - base).max(metrics.height - metrics.baseline)
+            );
+        };
+        check(&s, 24.);
+        let mut centered = fixed(20., 8.);
+        centered.align_self = Some(AlignSelf::CENTER);
+        s.apply(vec![Change::Layout(first, Box::new(centered))])
+            .unwrap();
+        s.render().unwrap();
+        check(&s, 24.);
+        let mut hidden = fixed(20., 24.);
+        hidden.display = Display::None;
+        s.apply(vec![Change::Layout(first, Box::new(hidden))])
+            .unwrap();
+        s.render().unwrap();
+        check(&s, 40.);
+        s.set_inline_baseline(h, Some(16.)).unwrap();
+        s.render().unwrap();
+        check(&s, 16.);
+        s.set_inline_baseline(h, None).unwrap();
+        s.apply(vec![
+            Change::Layout(first, Box::default()),
+            Change::Visual(first, label("Text")),
+        ])
+        .unwrap();
+        s.render().unwrap();
+        let base = s.text_metrics(first, None).unwrap().baseline;
+        check(&s, base);
+        let mut wrapper = fixed(20., 20.);
+        wrapper.align_items = AlignItems::CENTER;
+        s.apply(vec![
+            Change::Layout(first, Box::new(wrapper)),
+            Change::Visual(first, Visual::Empty),
+        ])
+        .unwrap();
+        s.append(first, fixed(12., 12.), Visual::Empty).unwrap();
+        s.render().unwrap();
+        check(&s, 16.);
+    }
+}
+
+#[test]
 fn strut_wrap_and_atomic_hit() {
     for scale in [1., 1.25, 2.] {
         let mut s = Scene::new(480, 480, scale).unwrap();

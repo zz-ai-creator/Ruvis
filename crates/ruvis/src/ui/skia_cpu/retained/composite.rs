@@ -728,7 +728,7 @@ fn begin(
         plane.device(c);
         c.clip_rect(rect(clip), None, false);
     }
-    let phased = if plane.inverse().is_none() {
+    let phased = if plane.inverse().is_none() && n.background_clip == BackgroundClip::BorderBox {
         sampling::translated_panel(s, n, draws, rr)
     } else {
         None
@@ -963,7 +963,8 @@ fn begin(
         plane.device(c);
         c.clip_rect(rect(clip), None, false);
         plane.spatial(c, n);
-        let opaque = matches!(n.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 255 && n.gradient.is_none());
+        let opaque = n.background_clip == BackgroundClip::BorderBox
+            && matches!(n.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 255 && n.gradient.is_none());
         shadows::outer(c, rr, n.shadows(), s.scale, s.accent, opaque).ok_or("outer shadow")?;
         c.restore_to_count(save);
         st.skia_shadows += n.shadows().len();
@@ -1051,6 +1052,7 @@ fn begin(
         accent: s.accent,
         visual: n.visual.clone(),
         decoration: panel_decoration(n, s.accent),
+        fill_insets: n.fill_insets.as_deref().copied().unwrap_or_default(),
         widths: paint::widths(
             s.layout.layout(h.1).map_err(|_| "border layout")?.border,
             s.scale,
@@ -1077,6 +1079,7 @@ fn begin(
     // Keep a border separate when intervening images, insets or other
     // sources need to appear between the background and the border.
     let shared_border = matches!(n.visual, Visual::Panel(..))
+        && key.fill_insets == [0.; 4]
         && n.surface_base.is_none()
         && !n.native
         && n.image_background.is_none()
@@ -1158,6 +1161,11 @@ fn begin(
             s.appearance == Appearance::Dark,
         );
         c.restore_to_count(mark);
+    } else if key.fill_insets != [0.; 4]
+        && key.gradient.is_none()
+        && let Visual::Panel(ink, _) = n.visual
+    {
+        inset_fill(c, &rr, key.fill_insets, color(ink, s.accent));
     } else if let Some((sh, _)) = phased.as_ref() {
         c.draw_rect(
             r.with_outset((1., 1.)),

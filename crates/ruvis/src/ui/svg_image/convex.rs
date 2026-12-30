@@ -172,8 +172,17 @@ std::thread_local! {
                 float2 d = ray - e.xy;
                 float2 du = gradient[i].xy, dv = gradient[i].zw;
                 float u = dot(d, du);
+                float v = dot(d, dv);
+                // Inside the fan triangle the chord separates the interior
+                // from the curved strip. Use signed distances to the two
+                // endpoint tangents (v=0 and v=2u-1) on this side.
+                if (v >= u) {
+                    float da = v / length(dv);
+                    float dc = (1 - 2*u + v) / length(dv - 2*du);
+                    return half4(clamp(0.5 + min(da, dc), 0, 1));
+                }
                 float slope = length(2*u*du - dv);
-                float alpha = clamp(0.5 + (dot(d, dv) - u*u) / slope, 0, 1);
+                float alpha = clamp(0.5 + (v - u*u) / slope, 0, 1);
                 return half4(alpha);
             }
             return half4(0);

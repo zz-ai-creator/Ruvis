@@ -532,6 +532,18 @@ pub struct ControlState {
     /// Excluded from interaction.
     pub disabled: bool,
 }
+/// Painting area for a solid box background. Does not clip foreground or children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundClip {
+    /// Extend under the border.
+    #[default]
+    BorderBox,
+    /// Exclude the border.
+    PaddingBox,
+    /// Exclude border and padding.
+    ContentBox,
+}
+
 /// Panel paint with border thickness taken from layout.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decoration {
@@ -768,6 +780,16 @@ impl Scene {
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.inset_shadows.as_ref() != layers {
             self.update_face(h, |n| n.inset_shadows = layers.into());
+        }
+        Ok(())
+    }
+    /// Clip a solid panel or label background to a layout box, preserving its border.
+    pub fn set_background_clip(&mut self, h: Handle, value: BackgroundClip) -> Result<(), Error> {
+        self.check(h)?;
+        let node = self.nodes.get_mut(&h.1).unwrap();
+        if node.background_clip != value {
+            node.background_clip = value;
+            self.invalidate_style(h);
         }
         Ok(())
     }

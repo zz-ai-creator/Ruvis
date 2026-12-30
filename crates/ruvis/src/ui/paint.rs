@@ -857,6 +857,9 @@ impl Scene {
     // inward in logical units, before rasterization.
     #[cfg(windows)]
     fn opaque_area(&self, node: &Node, radius: f32, rect: Rect) -> u64 {
+        if node.background_clip != BackgroundClip::BorderBox {
+            return 0;
+        }
         let [l, t, r, b] = rect.edges();
         let [left, top, right, bottom] = self
             .opaque_insets(node, radius, rect.edges().map(|v| v as f32))
@@ -1303,6 +1306,9 @@ impl Scene {
     // inscribed opaque rectangle. Callers check layer isolation separately.
     #[cfg(windows)]
     fn opaque_text_backing(&self, parent: &Node, text: Rect) -> Option<Rect> {
+        if parent.background_clip != BackgroundClip::BorderBox {
+            return None;
+        }
         let Visual::Panel(ink, radius) = parent.visual else {
             return None;
         };

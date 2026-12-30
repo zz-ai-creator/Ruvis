@@ -21,6 +21,8 @@ Call `set_inline_context(parent, Some(spec))` with the resolved font stack, size
 
 Children retain their internal layout. Empty atomic boxes use the bottom margin edge. Nested inline contexts use the last line baseline. Override a baseline relative to the border top with `set_inline_baseline`. Auto-sized text leaves without horizontal padding or borders break into the remaining width. Fixed-size labels and children with explicit baselines are atomic. Absolutely positioned children consume no line space.
 
+A flex item aligned to the row baseline supplies the baseline for a single-line flex container. Otherwise the first in-flow item supplies it. The offset includes the placement of nested flex items. Text labels use their first shaped baseline.
+
 Toggle a wrapper with `set_display_contents`. Flatten inner wrappers first, restore ownership in reverse order and skip the wrapper box during collection. Exclude roots, editors and virtual list hosts. For container sizing, pass `Inline` or `Both` to `set_size_containment`. Measure empty containers under parent constraints, restore children and constrain isolated axes. Siblings share a solve. Resolve outer isolation first and nested lines from the inside out.
 
 Call `set_run_styles` after `set_text_runs`. Supply one entry per run or an empty vector to clear. Reapply attributes when replacing runs. `ParagraphStyle` passes word spacing, breaking and emergency wrapping to Skia Paragraph. Soft breaks require `wrap`. Use `clear_paragraph_style` for legacy emergency wrapping. Editors share node-level letter spacing, OpenType features, variation axes and word spacing. `set_editor_colors` controls caret, highlight and selected foreground independently of undo history.
