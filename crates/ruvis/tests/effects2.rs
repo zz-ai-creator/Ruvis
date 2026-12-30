@@ -62,6 +62,47 @@ fn persistent() {
     assert!(s.top_layers().is_empty());
 }
 #[test]
+fn blurred_outer_shadows_preserve_dark_backdrop_precision() {
+    let near = Shadow {
+        blur: 8.,
+        color: Ink::Rgba(0x0000003d),
+        ..Default::default()
+    };
+    let far = Shadow {
+        y: 32.,
+        blur: 64.,
+        color: Ink::Rgba(0x00000047),
+        ..Default::default()
+    };
+    for (scale, x, y) in [(1, 40, 293), (2, 81, 586)] {
+        let width = 680 * scale;
+        let mut s = Scene::new(width, 520 * scale, scale as f32).unwrap();
+        let root = s.root();
+        add(&mut s, panel(0x141414), root, [0., 0., 680., 520.]);
+        let h = add(
+            &mut s,
+            Visual::Panel(Ink::Rgb(0x292929), 8.),
+            root,
+            [40., 225., 600., 70.],
+        );
+        // Chrome 159, just outside both lower corners. Truncating each
+        // masked layer independently loses two levels on the combined draw.
+        for (layers, gray) in [
+            (&[near][..], 19),
+            (&[far][..], 18),
+            (&[near, far][..], 17),
+            (&[][..], 20),
+        ] {
+            s.set_box_shadows(h, layers).unwrap();
+            s.render().unwrap();
+            for col in [x, width - x - 1] {
+                assert_eq!(s.pixels()[(y * width + col) as usize], gray * 0x010101);
+            }
+        }
+    }
+}
+
+#[test]
 fn shadows() {
     let mut s = Scene::new(100, 80, 1.).unwrap();
     let root = s.root();

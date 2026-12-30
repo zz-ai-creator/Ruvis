@@ -57,8 +57,13 @@ pub(super) fn outer(
                 continue;
             }
             p.set_mask_filter(sk::MaskFilter::blur(sk::BlurStyle::Normal, sigma, None)?);
+            // Keep the ink (including alpha) in the shader. The solid-mask
+            // blitter truncates low backdrop channels at each blurred layer.
+            p.set_shader(sk::shaders::color(ink));
+        } else {
+            p.set_color(ink);
         }
-        p.set_anti_alias(true).set_color(ink);
+        p.set_anti_alias(true);
         c.draw_rrect(rr, &p);
     }
     Some(())
