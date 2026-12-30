@@ -230,6 +230,8 @@ pub struct Editor {
     pending: Option<Box<Checkpoint>>,
     composition: Option<PreeditState>,
     pub(super) scroll: f32,
+    /// Last typed tail in physical pixels: available width, text width, pan.
+    pub(super) revealed_tail: Option<[f32; 3]>,
     pub(super) caret: [i32; 3],
 }
 fn clean(s: &str) -> String {
@@ -587,6 +589,7 @@ impl Editor {
         }
     }
     pub(super) fn place(&mut self, i: usize, extend: bool) {
+        self.revealed_tail = None;
         if let Some((span, cursor)) = self.preedit_offsets() {
             let anchor = if extend && !self.no_selection {
                 cursor.map_or(span[1], |pair| pair[0])
@@ -685,6 +688,11 @@ impl Editor {
         use Edit::*;
         if self.blocks(&cmd) {
             return;
+        }
+        // Select All changes the range without requesting a new scroll to
+        // the end. Keep the last displayed origin of a typed single line.
+        if !matches!(cmd, All) {
+            self.revealed_tail = None;
         }
         if self.composition.take().is_some() {
             self.stops.clear()
@@ -870,6 +878,7 @@ impl Editor {
         if self.text() == value {
             return false;
         }
+        self.revealed_tail = None;
         self.stops.clear();
         #[cfg(feature = "large-editor")]
         if self.window.is_some() {
@@ -1312,6 +1321,7 @@ impl Scene {
         let n = self.nodes.get_mut(&h.1).unwrap();
         let e = n.editor.as_mut().unwrap();
         e.typing = None;
+        e.revealed_tail = None;
         e.state.anchor = anchor;
         e.state.pos = caret;
         if let Some(band) = band {

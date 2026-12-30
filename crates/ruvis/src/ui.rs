@@ -1168,6 +1168,15 @@ impl Scene {
         Ok(scene)
     }
 
+    /// Render a logical page at an independent output resolution. Web field
+    /// metrics use the same logical grid as the page. Glyphs are still
+    /// rasterized at the output scale. Native editor defaults are unchanged.
+    pub fn with_page_grid(width: u32, height: u32, scale: f32) -> Result<Self, Error> {
+        let mut scene = Self::new(width, height, scale)?;
+        scene.fonts.page_grid = true;
+        Ok(scene)
+    }
+
     /// Create a viewport like [`Scene::new`], reserving both layout and scene
     /// storage for `nodes` nodes including the root. Zero uses the default
     /// capacities. Hints above 32,768 return [`Error::Invalid`] to bound the

@@ -105,6 +105,8 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | region-export | 1 | [Indexed drawings and editor viewports](drawing.md) | Transparent world regions, RGBA8 and PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.md) | Visible slots, merged ranges, selection and table semantics |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
+| device-pixel-grid | 1 | `Scene::with_device_grid(width, height, scale)` uses physical pixels for viewport edges and label metrics. | Use for a scaled display. |
+| page-pixel-grid | 1 | `Scene::with_page_grid(width, height, scale)` also resolves web editor columns, line metrics and typed caret scrolling on the logical page grid. | Glyphs still rasterize at the output resolution. Native fields retain their existing metrics. |
 | scene-capacity | 1 | `Scene::with_capacity(width, height, scale, nodes)` reserves layout and scene storage including the root. Zero uses the defaults. | Hints above 32,768 return `Error::Invalid`. The tree can grow beyond the hint. |
 | layout | 1 | `Change::Layout` replaces boxed Taffy `Style`. Default flex, logical pixels. | `properties`, physical half-open `Draw` bounds and clip. |
 | paint | 1 | `Change::Visual` sets Empty, Panel (Ink, radius), Text (String, size, weight, Ink) or Picture (PNG, SVG, JPEG or static WebP). `Accent(u32)` defaults to RGB 16655D. | Read `properties`, `accent`, `pixels` and `Frame(Rect)`. |

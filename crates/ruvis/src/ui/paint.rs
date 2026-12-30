@@ -289,6 +289,7 @@ pub(super) struct MeasureWork {
 }
 #[derive(Default)]
 pub(super) struct Fonts {
+    pub(super) page_grid: bool,
     pub(super) sk_runs: skia_cpu::GlyphRuns,
     pub(super) measure_work: Option<MeasureWork>,
     #[cfg(feature = "window")]
@@ -313,6 +314,12 @@ impl Fonts {
         let e = n.editor.as_ref()?;
         let (size, weight) = e.font();
         let columns = e.columns.unwrap_or(1);
+        let output = dpr;
+        let dpr = if self.page_grid && e.web_rows.is_some() {
+            1.
+        } else {
+            dpr
+        };
         // Resolve exactly the face used by the editor, including family fallback.
         let sample = self.styled_runs(
             &n.typography,
@@ -351,13 +358,20 @@ impl Fonts {
         // A monochrome strike supplies integer advances at its actual ppem.
         // The bounding box and line metrics still use the requested size.
         let bitmap = e.web_rows.is_some() && face.monochrome(size * dpr);
-        let physical_size = if bitmap {
+        let measure_size = if bitmap {
             (size * dpr).round()
         } else {
             size * dpr
         };
+        let physical_size = if dpr == output {
+            measure_size
+        } else if face.monochrome(size * output) {
+            (size * output).round()
+        } else {
+            size * output
+        };
         let mut widths = [0.];
-        skia_cpu::outline_font(face, physical_size).get_widths(&[glyph.glyph_id], &mut widths);
+        skia_cpu::outline_font(face, measure_size).get_widths(&[glyph.glyph_id], &mut widths);
         let advance = if bitmap { widths[0].round() } else { widths[0] };
         if e.multi {
             let gutter = if e.web_rows.is_some_and(|v| v.1) {
@@ -2460,6 +2474,11 @@ impl Fonts {
         let (size, weight) = e.font();
         let physical_size = web.as_ref().map_or(size * scale, |m| m.physical_size);
         let web_line = web.map(|m| m.line);
+        let grid = if self.page_grid && web_line.is_some() {
+            scale
+        } else {
+            1.
+        };
         let line = style.line_height.or(web_line).unwrap_or_else(|| {
             self.styled_runs(&node.typography, " ", size, weight, style, None, &[], 1.)
                 .layout_runs()
@@ -2701,8 +2720,15 @@ impl Fonts {
             e.line_width = width / scale;
             let max = (width - avail).max(0.);
             e.scroll = e.scroll.min(max).min(cx).max(cx - avail).max(0.);
-            let pan = if focused
-                && let Some(pan) = e.typed_tail_scroll(pl, avail, width, scale)
+            let pan = if let Some([viewport, advance, pan]) = e.revealed_tail
+                && viewport == avail
+                && advance == width
+                && e.selection_offsets() == [0, e.text().len()]
+            {
+                pan
+            } else if focused
+                && let Some(pan) =
+                    e.typed_tail_scroll(pl / grid, avail / grid, width / grid, scale / grid)
                 && !node
                     .typography
                     .as_ref()
@@ -2712,8 +2738,11 @@ impl Fonts {
                     .next()
                     .is_some_and(|row| row.clusters.iter().all(|g| !g.rtl))
             {
-                pan
+                let physical = pan * grid;
+                e.revealed_tail = Some([avail, width, physical]);
+                physical
             } else {
+                e.revealed_tail = None;
                 e.scroll
             };
             (
@@ -2758,18 +2787,18 @@ impl Fonts {
                 .zip(aligned_runs(&buf, scale).next())
                 .map_or(0., |(metrics, run)| {
                     // Glyph advances may come from a bitmap strike, but the
-                    // CSS baseline uses the requested physical em.
-                    let ratio = size * scale / physical_size;
+                    // CSS baseline uses the requested em on the layout grid.
+                    let ratio = size * scale / physical_size / grid;
                     let ascent = (metrics.max_ascent * ratio).round();
                     let descent = (metrics.max_descent * ratio).round();
-                    let leading = ((line - ascent - descent) * 0.5).floor();
+                    let leading = ((line / grid - ascent - descent) * 0.5).floor();
                     let y = if e.multi {
                         top
                     } else {
                         (pt + bottom - line) * 0.5
                     };
-                    let baseline = ((y + ascent + leading) * 64.).round() / 64.;
-                    baseline.round() - top - run.line_y
+                    let baseline = ((y / grid + ascent + leading) * 64.).round() / 64.;
+                    (baseline.round() * grid).round() - top - run.line_y
                 })
         } else if e.multi {
             0.
@@ -2936,6 +2965,72 @@ impl Fonts {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(all(windows, feature = "text-input"))]
+    #[test]
+    fn page_grid_preserves_field_metrics_and_pan_at_output_scale() {
+        use super::{Ink, Scene, TextStyle, Visual};
+        use crate::ui::{Edit, Input};
+        use taffy::prelude::*;
+        let sample = |mut scene: Scene, scale: usize| {
+            let field = scene
+                .append(
+                    scene.root(),
+                    Style {
+                        size: Size {
+                            width: length(306.),
+                            height: length(20.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                )
+                .unwrap();
+            scene.text_field(field, "input", "HHHH").unwrap();
+            scene
+                .set_editor_metrics(field, Some(20), 1, false, false)
+                .unwrap();
+            scene.set_editor_layout_padding(field, true).unwrap();
+            scene.set_editor_font(field, 14., 400).unwrap();
+            scene.set_editor_subpixel(field, true).unwrap();
+            scene
+                .set_text_style(
+                    field,
+                    TextStyle {
+                        families: vec!["Segoe UI".into()],
+                        line_height: Some(20.),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            scene.render().unwrap();
+            let row = scene
+                .pixels()
+                .chunks_exact(320 * scale)
+                .position(|row| row.iter().any(|&v| v != 0xffffff))
+                .unwrap();
+            scene.dispatch(Input::Focus(field));
+            scene.edit(Edit::All);
+            scene.edit(Edit::Type("w".repeat(39)));
+            scene.render().unwrap();
+            let start = scene.editor(field).unwrap().origin[0];
+            scene.edit(Edit::All);
+            scene.render().unwrap();
+            let selected = scene.editor(field).unwrap().origin[0];
+            scene.edit(Edit::Home(false));
+            scene.render().unwrap();
+            assert_eq!(scene.editor(field).unwrap().origin[0], 0.);
+            (row, start, selected)
+        };
+        let page = sample(Scene::with_page_grid(640, 40, 2.).unwrap(), 2);
+        let device = sample(Scene::with_device_grid(640, 40, 2.).unwrap(), 2);
+        assert_eq!(device, sample(Scene::new(640, 40, 2.).unwrap(), 2));
+        assert_eq!(page.0 + 1, device.0, "{page:?} {device:?}");
+        assert_eq!((page.1, page.2), (-176., -176.));
+        assert_eq!((device.1, device.2), (-177., -177.));
+        let unscaled = sample(Scene::with_page_grid(320, 20, 1.).unwrap(), 1);
+        assert_eq!((unscaled.1, unscaled.2), (-88., -88.));
+    }
+
     #[test]
     fn paragraph_ellipsis_uses_the_native_cut_for_a_long_label() {
         use super::{Fonts, TextStyle};
