@@ -1475,6 +1475,17 @@ fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut St
         c.concat(&matrix(n.world));
         for (extra, ink) in [(s.scale, 0xffffff), (0., 0x101010)] {
             let d = extra - inset;
+            // Use a single distance field for both edges. The device
+            // contour describes the outside of the stroke, not its centre.
+            let outer = d + s.scale;
+            let rim = Clip(
+                [l - outer, t - outer, r + outer, b + outer],
+                radii.map(|r| (r.max(2.) + 1.) * s.scale + extra),
+            )
+            .shape();
+            if contour::stroke(c, rim, color(Ink::Rgb(ink), s.accent), 2. * s.scale) {
+                continue;
+            }
             let edge = Clip(
                 [l - d, t - d, r + d, b + d],
                 radii.map(|r| r.max(2.) * s.scale + extra),

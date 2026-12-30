@@ -910,6 +910,13 @@ fn automatic_web_outline_tracks_the_border_and_retires_focus_ink() {
                 assert_eq!(sample(y + i + 2 * scale), 0x101010);
             }
             assert_eq!(sample(y + 3 * scale), 0x292929);
+            if border == 1 {
+                // The same 4 CSS px radius has different physical coverage
+                // on the first row of the dark arc at each scale.
+                let (x, expected) = if scale == 1 { (2, 171) } else { (6, 165) };
+                let p = focused[(12 * scale * 96 * scale + 16 * scale + x) as usize];
+                assert!((p & 255).abs_diff(expected) <= 1, "{p:x}");
+            }
             assert_eq!(s.hit_test((48 * scale) as i32, y as i32), None);
             s.set_focus_ring(h, false).unwrap();
             s.render().unwrap();
