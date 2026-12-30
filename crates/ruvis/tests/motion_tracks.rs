@@ -1425,6 +1425,75 @@ fn promoted_fractional_translation_keeps_fill_under_opaque_rim() {
     assert!((s.pixels()[8 * 160 + 19] & 255).abs_diff(128) <= 1);
 }
 
+#[test]
+fn scaled_transparent_rim_preserves_fractional_face_coverage() {
+    for dpr in [1., 1.25, 1.5, 2.] {
+        let mut s = Scene::new(240, 180, dpr).unwrap();
+        let backdrop = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(76.),
+                        height: length(88.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0), 0.),
+            )
+            .unwrap();
+        s.set_overflow_visible(backdrop, false, false).unwrap();
+        s.set_clip_children(backdrop, true).unwrap();
+        let panel = s
+            .append(
+                backdrop,
+                Style {
+                    position: Position::Absolute,
+                    border: Rect::length(1.),
+                    size: Size {
+                        width: length(96.),
+                        height: length(76.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xffffff), 6.),
+            )
+            .unwrap();
+        s.set_decoration(
+            panel,
+            Decoration {
+                border: Some(Ink::Rgba(0)),
+                radii: [6.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let t = Instant::now();
+        s.set_clock_time(Some(t));
+        s.play_motion(
+            panel,
+            &[track(P::Scale, V::Pair([0.6; 2]), V::Pair([1.; 2]))],
+            timing(200),
+        )
+        .unwrap();
+        at(&mut s, t, 100);
+        let pixel = |x: usize, y: usize| (s.pixels()[y * 240 + x] & 255) as f32;
+        let mid = (40. * dpr) as usize;
+        for (x_axis, edge) in [(true, 9.6 * dpr), (false, 7.6 * dpr)] {
+            let p = edge.floor() as usize;
+            let value = if x_axis { pixel(p, mid) } else { pixel(mid, p) };
+            let expected = (1. - edge.fract()) * 255.;
+            assert!(
+                (value - expected).abs() <= 1.,
+                "{dpr}x edge {edge} got {value}, expected {expected}"
+            );
+        }
+        let end = (76. * dpr) as usize;
+        assert_eq!(pixel(end - 1, mid), 255.);
+        assert_eq!(pixel(end, mid), pixel(239, 179));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn shrinking_labels_snap_after_their_ancestor_transform() {

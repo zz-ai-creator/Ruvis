@@ -450,6 +450,10 @@ fn rounded_fill(c: &sk::Canvas, rr: sk::RRect, color: sk::Color) -> bool {
     contour::fill(c, rr, color)
 }
 
+fn uniform_shrink(m: Matrix) -> bool {
+    m.sx == m.sy && m.sx > 0. && m.sx < 1. && m.kx == 0. && m.ky == 0.
+}
+
 // The leading fringe is already part of the damage envelope. Clip only
 // to ancestors here, leaving the layout and input rectangles unchanged.
 fn panel_clip(n: &Node, clip: Rect) -> Rect {
@@ -700,11 +704,7 @@ impl Key {
         let m = n.world;
         let shrinking_label = n.transformed
             && matches!(self.visual, Visual::Text(..))
-            && m.sx == m.sy
-            && m.sx > 0.
-            && m.sx < 1.
-            && m.kx == 0.
-            && m.ky == 0.
+            && uniform_shrink(m)
             && !n.has_editor();
         if !shrinking_label || n.text_background.is_some() {
             c.clip_rect(rect(self.clip), None, false);

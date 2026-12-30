@@ -932,7 +932,8 @@ fn begin(
             c.draw_rect(r, &brush(ink, s.accent));
         }
         c.restore_to_count(mark);
-    } else if matches!(plane, Plane::Repaint(m, _) if m == n.world)
+    } else if (matches!(plane, Plane::Repaint(m, _) if m == n.world)
+        || (matches!(plane, Plane::Device) && uniform_shrink(n.world)))
         && shared_border
         && key.decoration.border.is_some_and(|v| paint::alpha(v) == 0)
         && key.gradient.is_none()
