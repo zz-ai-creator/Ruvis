@@ -61,6 +61,14 @@ pub(super) fn outer(
                 c.draw_rect(bounds.with_outset((3. * sigma, 3. * sigma)), &p);
                 continue;
             }
+            if !rr.is_rect()
+                && c.local_to_device_as_3x3().is_translate()
+                && let Some(filter) = compact_shadow(sigma, ink)
+            {
+                p.set_image_filter(filter).set_anti_alias(true);
+                c.draw_rrect(rr, &p);
+                continue;
+            }
             p.set_mask_filter(sk::MaskFilter::blur(sk::BlurStyle::Normal, sigma, None)?);
             // Keep the ink (including alpha) in the shader. The solid-mask
             // blitter truncates low backdrop channels at each blurred layer.
@@ -72,6 +80,44 @@ pub(super) fn outer(
         c.draw_rrect(rr, &p);
     }
     Some(())
+}
+
+// The raster mask filter uses a discrete Bessel kernel for small radii
+// and a box approximation for larger ones. For compact shadows use the
+// sampled Gaussian on coverage, then tint once (including translucent ink).
+// Limit the two one-dimensional Skia filters to 25 taps apiece. Wide
+// shadows retain the bounded-cost mask filter.
+fn compact_shadow(sigma: f32, ink: sk::Color) -> Option<sk::ImageFilter> {
+    if !(0.0 < sigma && sigma <= 4.0) {
+        return None;
+    }
+    let n = (3. * sigma).ceil() as i32;
+    let mut weights = [0.; 25];
+    let kernel = &mut weights[..(2 * n + 1) as usize];
+    for (slot, x) in kernel.iter_mut().zip(-n..=n) {
+        *slot = (-0.5 * (x as f32 / sigma).powi(2)).exp();
+    }
+    let sum: f32 = kernel.iter().sum();
+    for v in &mut *kernel {
+        *v /= sum;
+    }
+    let pass = |size: (i32, i32), origin: (i32, i32), input: Option<sk::ImageFilter>| {
+        sk::image_filters::matrix_convolution(
+            size,
+            kernel,
+            1.,
+            0.,
+            origin,
+            sk::TileMode::Decal,
+            true,
+            input,
+            None,
+        )
+    };
+    let x = pass((2 * n + 1, 1), (n, 0), None)?;
+    let xy = pass((1, 2 * n + 1), (0, n), Some(x))?;
+    let tint = sk::color_filters::blend(ink, sk::BlendMode::SrcIn)?;
+    sk::image_filters::color_filter(tint, xy, None)
 }
 
 pub(super) fn inset(
