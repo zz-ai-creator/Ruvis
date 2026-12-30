@@ -878,6 +878,50 @@ fn tab_order_survives_raising_focused_subtree() {
 }
 
 #[test]
+fn automatic_web_outline_tracks_the_border_and_retires_focus_ink() {
+    for scale in [1, 2] {
+        for border in [0, 1] {
+            let mut s = Scene::new(96 * scale, 68 * scale, scale as f32).unwrap();
+            s.append(s.root(), at(0., 0., 96., 68.), panel()).unwrap();
+            let mut style = at(16., 12., 64., 44.);
+            let edge = length(border as f32);
+            style.border = Rect {
+                top: edge,
+                bottom: edge,
+                left: edge,
+                right: edge,
+            };
+            let h = s
+                .append(s.root(), style, Visual::Panel(Ink::Rgb(0x292929), 4.))
+                .unwrap();
+            s.control(h, "Focus", Role::Button).unwrap();
+            s.set_web_focus_ring(h, true).unwrap();
+            s.set_focus_ring(h, true).unwrap();
+            s.render().unwrap();
+            let before = s.pixels().to_vec();
+            s.dispatch(Input::Tab(false));
+            s.render().unwrap();
+            let focused = s.pixels().to_vec();
+            let sample = |y: u32| focused[(y * 96 * scale + 48 * scale) as usize];
+            let y = (10 + border) * scale;
+            for i in 0..scale {
+                assert_eq!(sample(y + i), 0xffffff);
+                assert_eq!(sample(y + i + scale), 0x101010);
+                assert_eq!(sample(y + i + 2 * scale), 0x101010);
+            }
+            assert_eq!(sample(y + 3 * scale), 0x292929);
+            assert_eq!(s.hit_test((48 * scale) as i32, y as i32), None);
+            s.set_focus_ring(h, false).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.pixels(), before);
+            s.set_focus_ring(h, true).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.pixels(), focused);
+        }
+    }
+}
+
+#[test]
 fn positioned_auto_paints_above_flow_but_below_later_positioned_content() {
     for scale in [1, 2] {
         let mut s = Scene::new(80 * scale, 60 * scale, scale as f32).unwrap();

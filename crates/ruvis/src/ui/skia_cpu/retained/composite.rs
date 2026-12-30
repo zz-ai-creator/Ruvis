@@ -1440,6 +1440,61 @@ fn picture(
 }
 fn outer_outline(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane, st: &mut Stats) {
     let n = &s.nodes[&h.1];
+    if n.web_focus_ring
+        && !n.native
+        && n.outer_outline.is_none()
+        && n.inset_outline.is_none()
+        && s.draws_focus_ring(h)
+        && let Some(clip) = n.shadow_clip
+        && let Ok(layout) = s.layout.layout(h.1)
+    {
+        // The dark stroke straddles the inside of a thin border. Without
+        // a border it moves out one unit. Keep the white contrast edge
+        // outside the stroke and paint both after descendants.
+        let border = layout.border;
+        let inset = border
+            .left
+            .min(border.right)
+            .min(border.top)
+            .min(border.bottom)
+            .clamp(0., 1.)
+            * s.scale;
+        let [l, t, r, b] = n.paint_edges();
+        let radius = match n.visual {
+            Visual::Panel(_, v) => v,
+            _ => 0.,
+        };
+        let radii = if n.decoration.radii == [0.; 4] {
+            [radius; 4]
+        } else {
+            n.decoration.radii
+        };
+        let save = c.save();
+        plane.device(c);
+        c.clip_rect(rect(clip), None, false);
+        c.concat(&matrix(n.world));
+        for (extra, ink) in [(s.scale, 0xffffff), (0., 0x101010)] {
+            let d = extra - inset;
+            let edge = Clip(
+                [l - d, t - d, r + d, b + d],
+                radii.map(|r| r.max(2.) * s.scale + extra),
+            )
+            .shape();
+            c.draw_rrect(
+                edge,
+                &stroke(
+                    Ink::Rgb(ink),
+                    2. * s.scale,
+                    OutlinePattern::Solid,
+                    s.accent,
+                    c,
+                    st,
+                ),
+            );
+        }
+        c.restore_to_count(save);
+        return;
+    }
     if n.outer_outline.is_none() && !s.native_focus(h) {
         return;
     }
@@ -1499,7 +1554,11 @@ fn adorn(s: &Scene, h: Handle, c: &sk::Canvas, st: &mut Stats) {
         let edge = Clip([r.left, r.top, r.right, r.bottom], radii).shape();
         solid_border(c, edge, [w; 4], ink, s.accent);
     }
-    if s.draws_focus_ring(h) && !s.native_focus(h) && n.inset_outline.is_none() {
+    if s.draws_focus_ring(h)
+        && (!n.web_focus_ring || n.native)
+        && !s.native_focus(h)
+        && n.inset_outline.is_none()
+    {
         let w = 2. * s.scale;
         let mut edge = rr;
         edge.inset((w * 0.5, w * 0.5));

@@ -1791,7 +1791,7 @@ impl Scene {
     }
     pub(super) fn invalidate_control(&mut self, h: Option<Handle>) {
         if let Some(node) = h.and_then(|h| self.nodes.get_mut(&h.1))
-            && node.native
+            && (node.native || node.web_focus_ring)
         {
             if let Some(clip) = node.shadow_clip {
                 self.damage.invalidate(clip);
@@ -2219,6 +2219,17 @@ impl Scene {
             if self.focused() == Some(h) {
                 self.invalidate_control(Some(h));
             }
+        }
+        Ok(())
+    }
+    /// Opt in to a two-tone automatic web outline on keyboard focus.
+    /// This preserves the [Self::set_focus_ring] switch, custom outlines,
+    /// native controls, hit testing and layout.
+    pub fn set_web_focus_ring(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        if self.nodes[&h.1].web_focus_ring != enabled {
+            self.nodes.get_mut(&h.1).unwrap().web_focus_ring = enabled;
+            self.invalidate_style(h);
         }
         Ok(())
     }

@@ -556,6 +556,7 @@ struct Node {
     indicator: Option<Ink>,
     progress: Option<Box<forms::Progress>>,
     focus_ring: bool,
+    web_focus_ring: bool,
     inset_shadows: Box<[Shadow]>,
     background_image: Option<Box<(Image, ImageFit, [f32; 2])>>,
     border_pattern: OutlinePattern,
@@ -946,6 +947,7 @@ impl Node {
             indicator: None,
             progress: None,
             focus_ring: true,
+            web_focus_ring: false,
             inset_shadows: Box::default(),
             background_image: None,
             border_pattern: OutlinePattern::Solid,
@@ -2751,6 +2753,7 @@ impl Scene {
                 .chain(
                     n.outer_outline
                         .map(|(width, _)| (width + n.outline_offset).max(0.))
+                        .or_else(|| n.web_focus_ring.then_some(2.))
                         .or_else(|| n.native.then_some(style::FOCUS_EXTENT))
                         .and_then(|width| {
                             let [l, t, r, b] = n.paint_edges();

@@ -15,6 +15,7 @@ include = ["build.rs", "build_support/*.rs", "src/**/*.rs", "src/api.md", "examp
 positioned-paint = 1
 positioned-stacking = 1
 navigation-order = 1
+web-focus-ring = 1
 compositing-hint = 1
 native-indicator = 1
 border-paint = 1
