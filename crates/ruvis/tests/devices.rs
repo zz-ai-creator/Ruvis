@@ -955,6 +955,87 @@ fn directed_selection_events_are_atomic_and_distinguish_detach() {
 }
 
 #[test]
+fn selected_text_waits_for_release_only_for_an_ordinary_click_inside() {
+    for multi in [false, true] {
+        for (x, at) in [(1, 0), (150, 6)] {
+            let mut s = Scene::new(400, 200, 1.).unwrap();
+            let h = node(&mut s, 0., Visual::Empty);
+            if multi {
+                s.text_area(h, "field", "abcdef").unwrap();
+            } else {
+                s.text_field(h, "field", "abcdef").unwrap();
+            }
+            s.dispatch(Input::Focus(h));
+            s.set_editor_selection(h, 6, 0).unwrap();
+            s.render().unwrap();
+            let selections = Rc::new(RefCell::new(Vec::new()));
+            let log = selections.clone();
+            s.on_selection_change(move |s, _| {
+                log.borrow_mut()
+                    .push(s.editor(h).unwrap().selection_offsets())
+            });
+            let now = Instant::now();
+            s.dispatch_at(Input::Down(x, 10), now);
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [6, 0]);
+            assert!(selections.borrow().is_empty());
+            s.render().unwrap();
+            s.dispatch_at(Input::Up(x, 10), now);
+            assert_eq!(*selections.borrow(), [[at, at]]);
+            s.set_editor_selection(h, 2, 4).unwrap();
+            let later = now + s.double_click_settings().interval + Duration::from_millis(1);
+            s.dispatch_at(Input::Down(x, 10), later);
+            assert_eq!(s.editor(h).unwrap().selection_offsets(), [at, at]);
+            s.dispatch_at(Input::Up(x, 10), later);
+            s.dispatch_at(Input::Down(x, 10), later);
+            assert_eq!(s.editor(h).unwrap().selected(), "abcdef");
+            s.dispatch_at(Input::Up(x, 10), later);
+            assert_eq!(s.editor(h).unwrap().selected(), "abcdef");
+        }
+    }
+}
+
+#[test]
+fn selected_text_press_yields_to_drag_cancel_selection_changes_and_ime() {
+    enum Action {
+        Drag,
+        Cancel,
+        Reselect,
+        Blur,
+        Compose,
+    }
+    use Action::*;
+    for action in [Drag, Cancel, Reselect, Blur, Compose] {
+        let mut s = Scene::new(400, 200, 1.).unwrap();
+        let h = node(&mut s, 0., Visual::Empty);
+        s.text_field(h, "field", "abcdef").unwrap();
+        s.dispatch(Input::Focus(h));
+        s.set_editor_selection(h, 0, 6).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Down(150, 10));
+        assert_eq!(s.editor(h).unwrap().selected(), "abcdef");
+        match action {
+            Drag => s.place_caret_at(1, 10, true),
+            Cancel => s.cancel_pointer_action(),
+            Reselect => s.set_editor_selection(h, 1, 3).unwrap(),
+            Blur => {
+                s.dispatch(Input::Blur);
+            }
+            Compose => {
+                s.edit(Edit::Preedit("文".into(), None));
+            }
+        }
+        s.dispatch(Input::Up(1, 10));
+        let e = s.editor(h).unwrap();
+        match action {
+            Drag => assert_eq!(e.selection_offsets(), [6, 0]),
+            Reselect => assert_eq!(e.selected(), "bc"),
+            Compose => assert!(e.composing()),
+            Cancel | Blur => assert_eq!(e.selected(), "abcdef"),
+        }
+    }
+}
+
+#[test]
 fn pointer_selection_and_edit_result_notification_order() {
     let mut s = Scene::new(400, 200, 1.).unwrap();
     let h = node(&mut s, 0., Visual::Empty);

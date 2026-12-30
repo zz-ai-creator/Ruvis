@@ -324,6 +324,8 @@ pub(super) struct Interaction {
     pub(super) native_hover: Option<Handle>,
     pub(super) native_controls: std::collections::HashSet<Handle>,
     pressed_node: Option<Handle>,
+    #[cfg(feature = "text-input")]
+    pub(super) pending_caret: Option<(Handle, usize, [usize; 2])>,
     pub(super) preview_press: Option<(u64, Handle)>,
     keyboard: bool,
     activation: ActivationModifiers,
@@ -1882,6 +1884,10 @@ impl Scene {
     fn focus_control_from(&mut self, h: Option<Handle>, _explicit: bool) {
         if self.input.focus != h {
             #[cfg(feature = "text-input")]
+            {
+                self.input.pending_caret = None;
+            }
+            #[cfg(feature = "text-input")]
             if !_explicit || !self.finish_focus_composition() {
                 self.edit(Edit::Cancel);
             }
@@ -1901,6 +1907,14 @@ impl Scene {
         }
     }
     pub(super) fn capture_control(&mut self, h: Option<Handle>) {
+        #[cfg(feature = "text-input")]
+        if self
+            .input
+            .pending_caret
+            .is_some_and(|(owner, ..)| Some(owner) != h)
+        {
+            self.input.pending_caret = None;
+        }
         if self.input.capture != h {
             self.invalidate_pointer_visual(self.input.capture);
             self.input.capture = h;
@@ -2294,6 +2308,10 @@ impl Scene {
     ) -> Option<Handle> {
         if matches!(event, Input::Blur | Input::Down(..)) {
             self.input.tab_origin = None;
+            #[cfg(feature = "text-input")]
+            {
+                self.input.pending_caret = None;
+            }
         }
         if matches!(event, Input::Blur) {
             self.cancel_raw_pointers();
@@ -2357,7 +2375,7 @@ impl Scene {
             self.invalidate_control(self.focused());
         }
         self.record(Event::Input(event));
-        let action = self.route_input(event, keep_press).filter(|&h| {
+        let action = self.route_input(event, keep_press, modifiers).filter(|&h| {
             self.activatable(h)
                 && (matches!(event, Input::Up(..)) || !self.input.pointer_click.contains(&h))
         });
@@ -2473,7 +2491,12 @@ impl Scene {
     pub fn take_tab_exit(&mut self) -> Option<bool> {
         self.input.tab_exit.take()
     }
-    fn route_input(&mut self, event: Input, keep_press: bool) -> Option<Handle> {
+    fn route_input(
+        &mut self,
+        event: Input,
+        keep_press: bool,
+        _modifiers: ActivationModifiers,
+    ) -> Option<Handle> {
         if !self.popup.is_empty() {
             match event {
                 Input::Tab(_) if self.dismiss_on_tab() => {
@@ -2523,6 +2546,10 @@ impl Scene {
                 if let Some(owner) = self.anchored_trigger(x, y) {
                     self.focus_control(Some(owner));
                 } else {
+                    #[cfg(feature = "text-input")]
+                    let defer = self.focused() == h
+                        && self.router.extent == 1
+                        && _modifiers == ActivationModifiers::default();
                     self.focus_control(h.and_then(|v| self.pointer_focus_target(v)));
                     // A backdrop may request dismissal without closing the modal.
                     // Preserve the empty focus across layout, not a dismissal intent.
@@ -2545,7 +2572,7 @@ impl Scene {
                     }
                     #[cfg(feature = "text-input")]
                     if h.is_some() && self.focused() == h {
-                        self.place_caret_at(x, y, false);
+                        self.place_pointer_caret(x, y, false, defer);
                     }
                     #[cfg(feature = "text-input")]
                     if self.router.extent > 1
@@ -2559,6 +2586,12 @@ impl Scene {
             }
             Input::Up(x, y) => {
                 let h = self.captured();
+                #[cfg(feature = "text-input")]
+                if let Some(owner) = h
+                    && let Some(at) = self.take_pending_caret(owner)
+                {
+                    let _ = self.set_editor_selection(owner, at, at);
+                }
                 self.capture_control(None);
                 return h.filter(|h| self.hit_test(x, y) == Some(*h));
             }

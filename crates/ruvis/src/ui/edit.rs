@@ -1581,7 +1581,31 @@ impl Scene {
     }
     /// Place the caret from a physical point, including transformed fields.
     pub fn place_caret_at(&mut self, x: i32, y: i32, extend: bool) {
+        self.place_pointer_caret(x, y, extend, false);
+    }
+    pub(super) fn take_pending_caret(&mut self, h: Handle) -> Option<usize> {
+        let (owner, at, selection) = self.input.pending_caret.take()?;
+        let e = self.editor(h)?;
+        (owner == h && !e.composing() && e.selection_offsets() == selection).then_some(at)
+    }
+    // A press on selected text may start a drag. Keep the selection visible
+    // until release, or use the original hit as the anchor on first extension.
+    fn begin_caret_move(&mut self, h: Handle, extend: bool) {
+        if let Some(at) = self.take_pending_caret(h)
+            && extend
+        {
+            self.nodes
+                .get_mut(&h.1)
+                .unwrap()
+                .editor
+                .as_mut()
+                .unwrap()
+                .place(at, false);
+        }
+    }
+    pub(super) fn place_pointer_caret(&mut self, x: i32, y: i32, extend: bool, defer: bool) {
         let Some(h) = self.focused() else { return };
+        self.begin_caret_move(h, extend);
         let Some(d) = self.nodes[&h.1].draw else {
             return;
         };
@@ -1594,6 +1618,13 @@ impl Scene {
                 p.y - t as f32 - e.origin[1] - e.painted_line_height * 0.5,
             )
         {
+            if defer && !e.composing() {
+                let range = e.state.range();
+                if !range.is_empty() && (range.start..=range.end).contains(&at) {
+                    self.input.pending_caret = Some((h, at, e.selection_offsets()));
+                    return;
+                }
+            }
             e.place(at, extend);
             self.refresh_field(h);
             return;
@@ -1606,6 +1637,7 @@ impl Scene {
     /// Place or extend the selection from a physical client x coordinate.
     pub fn place_caret(&mut self, x: i32, extend: bool) {
         let Some(h) = self.focused() else { return };
+        self.begin_caret_move(h, extend);
         let n = self.nodes.get_mut(&h.1).unwrap();
         let (Some(e), Some(d)) = (&mut n.editor, n.draw) else {
             return;
