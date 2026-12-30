@@ -1350,17 +1350,21 @@ fn decorate(
         if w == [0.; 4] {
             return Ok(());
         }
-        // Unused sides do not contribute a color to a solid border.
-        let mut visible = [t, right, b, l]
-            .into_iter()
-            .zip(cols)
-            .filter_map(|(width, ink)| (width > 0.).then_some(ink));
-        if n.border_pattern == OutlinePattern::Solid
-            && let Some(ink) = visible.next()
-            && visible.all(|other| other == ink)
-        {
-            solid_border(c, rr, w, ink, s.accent);
-            return Ok(());
+        if n.border_pattern == OutlinePattern::Solid {
+            // A single side can use one strip unless its inner contour
+            // turns up into a rounded corner. Keep those joins on the
+            // per-side path even when the adjacent widths are zero.
+            let strip = single_strip(r, w)
+                .filter(|rect| rr.is_rect() || *rect == r)
+                .and_then(|_| [t, right, b, l].into_iter().position(|width| width > 0.));
+            if let Some(i) = strip {
+                solid_border(c, rr, w, cols[i], s.accent);
+                return Ok(());
+            }
+            if cols.iter().all(|ink| *ink == cols[0]) {
+                solid_border(c, rr, w, cols[0], s.accent);
+                return Ok(());
+            }
         }
         if n.border_pattern == OutlinePattern::Solid
             && w == [w[0]; 4]

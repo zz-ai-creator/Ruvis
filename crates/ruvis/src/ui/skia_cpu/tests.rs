@@ -72,6 +72,11 @@ fn single_sided_borders_preserve_subpixel_coverage_at_coincident_insets() {
                         127
                     };
                     let sample = |y: usize| (s.pixels()[y * 160 + 50] & 255) as u8;
+                    if colors && height == 4. && radius == 4. {
+                        // The bottom rim extends up the left arc above
+                        // the straight strip until the inset clips it.
+                        assert_eq!(s.pixels()[26 * 160 + 5] == 0xffffff, clipped);
+                    }
                     assert!(
                         sample(27).abs_diff(expected) <= 1,
                         "radius={radius} height={height} colors={colors} clipped={clipped}: {}",
