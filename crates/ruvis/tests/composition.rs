@@ -4697,7 +4697,8 @@ fn check_animated_backing(placement: Option<MotionTransform>) {
         }
         // Within the second row, two labels touch vertically and a
         // third shares their backing without overlapping either.
-        for (x, y, w) in [(8., 26., 96.), (112., 16., 48.)] {
+        let last_x = if placement.is_some() { 112.75 } else { 112. };
+        for (x, y, w) in [(8., 26., 96.), (last_x, 16., 48.)] {
             let h = s
                 .append(
                     rows[1],

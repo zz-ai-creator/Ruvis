@@ -1491,6 +1491,30 @@ fn scaled_transparent_rim_preserves_fractional_face_coverage() {
         let end = (76. * dpr) as usize;
         assert_eq!(pixel(end - 1, mid), 255.);
         assert_eq!(pixel(end, mid), pixel(239, 179));
+
+        // The same face on the device plane must keep the trailing
+        // quarter pixel and the leading three quarters after translation.
+        at(&mut s, t, 200);
+        s.set_transform(
+            panel,
+            Affine {
+                translate: [0., 0.25 / dpr],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let sample = |y: usize| (s.pixels()[y * 240 + mid] & 255) as f32;
+        assert!(
+            (sample(0) - 191.25).abs() <= 1.,
+            "near edge at {dpr}: {}",
+            sample(0)
+        );
+        assert!(
+            (sample(end) - 63.75).abs() <= 1.,
+            "far edge at {dpr}: {}",
+            sample(end)
+        );
     }
 }
 

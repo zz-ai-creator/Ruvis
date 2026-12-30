@@ -862,6 +862,9 @@ fn begin(
     plane.spatial(c, n);
     #[cfg(windows)]
     if key.lcd && plane.inverse().is_none() && s.layer_text.contains(&h) && n.world.is_translate() {
+        // The backing follows the snapped translation. Keep the label's
+        // fractional start relative to the outward-rounded local envelope.
+        key.device_text = true;
         c.reset_matrix();
         c.translate((n.world.tx.round() + n.shift_phase(), n.world.ty.round()));
     }
@@ -933,7 +936,7 @@ fn begin(
         }
         c.restore_to_count(mark);
     } else if (matches!(plane, Plane::Repaint(m, _) if m == n.world)
-        || (matches!(plane, Plane::Device) && uniform_shrink(n.world)))
+        || (matches!(plane, Plane::Device) && (uniform_shrink(n.world) || n.world.is_translate())))
         && shared_border
         && key.decoration.border.is_some_and(|v| paint::alpha(v) == 0)
         && key.gradient.is_none()
