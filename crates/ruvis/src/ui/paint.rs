@@ -1702,10 +1702,11 @@ impl Scene {
                 let panel = &self.nodes[&owner];
                 let translated = anchored.contains(&owner)
                     && !promoted.contains(&Handle(self.id, owner))
-                    // Only retain LCD through animated group opacity for
-                    // a translated surface with one uninterrupted text chunk.
+                    // Group alpha is applied after the individual backings.
+                    // A single trailing vector can terminate a text chunk
+                    // without separating earlier ink from its own backing.
                     && (panel.opacity == 1.
-                        || (vector_row.is_none()
+                        || (vector_row.is_none_or(|row| row.suffix && !row.leading)
                             && panel.opacity > 0.
                             && panel.compositor_opacity
                             && panel.transformed
@@ -1853,7 +1854,10 @@ impl Scene {
                     // At high density the compositor keeps one surface,
                     // so every text chunk must prove opaque coverage. At
                     // low density individually backed chunks can split.
-                    if translated && (covered.len() == stream.len() || split_around_text) {
+                    if translated
+                        && (covered.len() == stream.len()
+                            || split_vector.is_some_and(|row| row.suffix))
+                    {
                         proven_surfaces.insert(Handle(self.id, owner));
                         for key in &covered {
                             for label in &backings[key].labels {
@@ -2362,7 +2366,8 @@ impl Scene {
                 || !n.shadows().is_empty()
                 || n.z_index != 0
                 || n.opacity != 1.
-                || n.transformed
+                || (n.transformed
+                    && (!n.world.is_translate() || n.world != self.nodes[&owner].world))
                 || n.visible_axes != [true; 2]
                 || n.clip_children
                 || n.radial_mask.is_some()

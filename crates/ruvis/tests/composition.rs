@@ -4614,6 +4614,120 @@ fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
     }
 }
 
+#[cfg(all(windows, feature = "svg"))]
+#[test]
+fn positioned_slide_splits_text_after_a_trailing_vector() {
+    use MotionProperty as P;
+    use MotionValue as V;
+    let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#).unwrap();
+    for (z, positioned) in [(1, false), (1, true), (2, false), (2, true)] {
+        let mut s = Scene::new(240 * z, 260 * z, z as f32).unwrap();
+        let start = Instant::now();
+        s.set_clock_time(Some(start));
+        let anchor = s
+            .append(s.root(), at(10., 10., 20., 20.), panel(0))
+            .unwrap();
+        let root = s
+            .anchored_overlay(anchor, 160., 190., 0., Visual::Empty, false, false)
+            .unwrap();
+        let host = s
+            .append(root, at(0., 0., 160., 190.), panel(0xffffff))
+            .unwrap();
+        s.set_compositor_opacity(host, true).unwrap();
+        s.set_box_shadows(
+            host,
+            &[Shadow {
+                blur: 8.,
+                color: Ink::Rgb(0),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut labels = vec![];
+        for (i, y) in [5., 37., 69., 120., 152.].into_iter().enumerate() {
+            let (parent, top) = if i == 2 {
+                let wrapper = s.append(host, at(5., y, 150., 32.), Visual::Empty).unwrap();
+                s.set_positioned_paint(wrapper, positioned).unwrap();
+                s.set_overflow_visible(wrapper, true, true).unwrap();
+                (wrapper, 0.)
+            } else {
+                (host, y)
+            };
+            let row = s
+                .append(
+                    parent,
+                    at(if parent == host { 5. } else { 0. }, top, 150., 32.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                )
+                .unwrap();
+            s.set_positioned_paint(row, true).unwrap();
+            let label = s
+                .append(
+                    row,
+                    at(8., 6., 96., 20.),
+                    Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_text_style(label, lcd_style()).unwrap();
+            labels.push(label);
+            if i == 2 {
+                s.append(row, at(126., 8., 16., 16.), Visual::Picture(image.clone()))
+                    .unwrap();
+            }
+        }
+        let offset = |v| V::Position([MotionLength::default(), MotionLength::px(v)]);
+        let linear = |property, a, b| MotionTrack {
+            property,
+            frames: vec![
+                MotionKey {
+                    offset: 0.,
+                    value: a,
+                    easing: Easing::Linear,
+                },
+                MotionKey {
+                    offset: 1.,
+                    value: b,
+                    easing: Easing::Linear,
+                },
+            ],
+        };
+        s.play_motion(
+            host,
+            &[
+                linear(P::Translate, offset(-9.), offset(0.)),
+                linear(P::Opacity, V::Scalar(0.), V::Scalar(1.)),
+            ],
+            MotionTiming {
+                duration: Duration::from_millis(200),
+                fill: MotionFill::Forwards,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for ms in [100, 150, 200] {
+            s.tick(start + Duration::from_millis(ms));
+            s.render().unwrap();
+            let colors = labels
+                .iter()
+                .map(|&h| {
+                    let [x, y, r, b] = s.bounds(h).unwrap().unwrap().edges().map(|x| x as usize);
+                    s.pixels()
+                        .chunks_exact(240 * z as usize)
+                        .skip(y)
+                        .take(b - y)
+                        .flat_map(|row| &row[x..r])
+                        .any(|&v| v & 255 != (v >> 16) & 255)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                colors,
+                [false, false, positioned && z == 1, z == 1, z == 1],
+                "{z}x {ms}ms positioned {positioned}"
+            );
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn animated_group_alpha_preserves_proven_text_before_composition() {
