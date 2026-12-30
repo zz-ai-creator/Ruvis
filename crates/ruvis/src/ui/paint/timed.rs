@@ -17,7 +17,7 @@ impl Scene {
     // A filled opacity or translation effect retains its backing after the last
     // tick. Work in layer-local coordinates so a fractional translation does
     // not change which foreground chunks can use that backing.
-    pub(super) fn timed_text(&self, gray: &mut HashSet<Handle>) {
+    pub(super) fn timed_text(&self, gray: &mut HashSet<Handle>, proven_surfaces: &HashSet<Handle>) {
         let timelines: HashSet<_> = self.motions.compositing_timelines().collect();
         if timelines.is_empty() {
             return;
@@ -26,7 +26,8 @@ impl Scene {
         // the currently visible rows. Its opacity track does not replace it.
         let depth: HashSet<_> = self.motions.static_depth_layers().collect();
         let independent = |h: Handle| {
-            depth.contains(&h)
+            proven_surfaces.contains(&h)
+                || depth.contains(&h)
                 || self.has_compositing_hint(h)
                 || self.effects.contains_key(&h)
                 || self.motions.translates_depth_layer(h)

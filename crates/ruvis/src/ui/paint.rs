@@ -951,6 +951,18 @@ impl Scene {
         }
     }
 
+    #[cfg(windows)]
+    fn shadow_extends_layer(&self, panel: &Node) -> bool {
+        panel.local.is_some_and(|bounds| {
+            panel.shadows().iter().any(|sh| {
+                alpha(sh.color) != 0
+                    && sh
+                        .bounds(bounds, self.scale)
+                        .is_some_and(|outer| outer.intersection(bounds) != Some(outer))
+            })
+        })
+    }
+
     // A depth transform creates a foreground even with an identity matrix.
     // The transform is not inherited. A child opacity group can use the
     // parent's rectangular backing only while painting on the same surface.
@@ -989,14 +1001,7 @@ impl Scene {
         };
         let mut groups = Vec::<(Handle, Rect, u64, Vec<Handle>)>::new();
         let mut valid = true;
-        let shadow_extent = panel.local.is_some_and(|bounds| {
-            panel.shadows().iter().any(|sh| {
-                alpha(sh.color) != 0
-                    && sh
-                        .bounds(bounds, self.scale)
-                        .is_some_and(|outer| outer.intersection(bounds) != Some(outer))
-            })
-        });
+        let shadow_extent = self.shadow_extends_layer(panel);
         let mut whole = matches!(panel.visual, Visual::Panel(ink,0.) if alpha(ink)==255)
             && panel.decoration.radii == [0.; 4]
             && !shadow_extent
@@ -1356,22 +1361,39 @@ impl Scene {
             return;
         }
         let mut backed = HashSet::new();
-        if !self.compositing_hints.is_empty() || !promoted.is_empty() {
+        // A positioned surface may be composited by its own slide or by a
+        // persistent depth transform, without an explicit will-change hint.
+        // Only try a row proof in place of the usual whole-layer proof
+        // when an exterior shadow extends beyond the surface's own fill.
+        let moving = self
+            .motions
+            .compositing_timelines()
+            .filter(|&h| self.motions.independent_translation(h))
+            .chain(self.motions.static_depth_layers())
+            .filter(|h| {
+                self.nodes
+                    .get(&h.1)
+                    .is_some_and(|n| self.shadow_extends_layer(n))
+            });
+        let anchored: HashSet<_> = self
+            .compositing_hints
+            .iter()
+            .copied()
+            .chain(moving)
+            .filter(|&h| {
+                self.popup
+                    .iter()
+                    .any(|p| !p.modal && self.popup_contains(p.root, h))
+            })
+            .map(|h| h.1)
+            .collect();
+        let mut proven_surfaces = HashSet::new();
+        if !self.compositing_hints.is_empty() || !promoted.is_empty() || !anchored.is_empty() {
             // At LCD-preferred scales a vector viewport splits the paint
             // stream. Later opaque positioned backings can rasterize text
             // independently. An overlapping foreground joins its backing.
             // A positioned overlay can own a translated surface. A bare
             // compositing hint on an in-flow box is not such a surface.
-            let anchored: HashSet<_> = self
-                .compositing_hints
-                .iter()
-                .filter(|&&h| {
-                    self.popup
-                        .iter()
-                        .any(|p| !p.modal && self.popup_contains(p.root, h))
-                })
-                .map(|h| h.1)
-                .collect();
             let split = self.prefers_lcd();
             let collect = split || !anchored.is_empty();
             #[derive(Default)]
@@ -1467,8 +1489,9 @@ impl Scene {
                     // own animated alpha is applied after its children are painted.
                     let content_isolated = isolated;
                     isolated |= part.opacity != 1.;
-                    if self.compositing_hints.contains(&Handle(self.id, id))
-                        || promoted.contains(&Handle(self.id, id))
+                    if self.compositing_hints.contains(&handle)
+                        || promoted.contains(&handle)
+                        || anchored.contains(&id)
                     {
                         // A scrolling hint can supply its own opaque text backing.
                         // A configured but empty scroll range cannot split the layer.
@@ -1483,12 +1506,7 @@ impl Scene {
                             // requires grayscale text on the translucent surface.
                             // Determine layer opacity before viewport clipping.
                             // shadow_clip only describes visible damage.
-                            && !panel.local.is_some_and(|bounds| {
-                                panel.shadows().iter().any(|sh| {
-                                    alpha(sh.color) != 0 && sh.bounds(bounds, self.scale)
-                                        .is_some_and(|outer| outer.intersection(bounds) != Some(outer))
-                                })
-                            })
+                            && !self.shadow_extends_layer(panel)
                             && !promoted.contains(&owner)
                         {
                             break;
@@ -1715,7 +1733,8 @@ impl Scene {
                     if owner == self.root
                         || stream.len() < 2
                         || mixed_streams.contains(&owner)
-                        || !self.compositing_hints.contains(&Handle(self.id, owner))
+                        || (!translated
+                            && !self.compositing_hints.contains(&Handle(self.id, owner)))
                     {
                         return None;
                     }
@@ -1835,6 +1854,7 @@ impl Scene {
                     // so every text chunk must prove opaque coverage. At
                     // low density individually backed chunks can split.
                     if translated && (covered.len() == stream.len() || split_around_text) {
+                        proven_surfaces.insert(Handle(self.id, owner));
                         for key in &covered {
                             for label in &backings[key].labels {
                                 if panel.opacity < 1. && translated {
@@ -1970,9 +1990,11 @@ impl Scene {
             }
         }
         for h in self.motions.static_depth_layers() {
-            self.depth_text(h, None, &mut next, &mut supported);
+            if !proven_surfaces.contains(&h) {
+                self.depth_text(h, None, &mut next, &mut supported);
+            }
         }
-        self.timed_text(&mut next);
+        self.timed_text(&mut next, &proven_surfaces);
         self.rotation_overlap_text(&mut next);
         self.overlap_text(&mut next);
         next.extend(caret_labels.iter().copied());

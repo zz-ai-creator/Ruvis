@@ -4617,6 +4617,22 @@ fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
 #[cfg(windows)]
 #[test]
 fn animated_group_alpha_preserves_proven_text_before_composition() {
+    check_animated_backing(None);
+}
+
+#[cfg(windows)]
+#[test]
+fn positioned_slide_preserves_proven_text_without_a_compositing_hint() {
+    for placement in [
+        MotionTransform::Translate([MotionLength::default(); 2]),
+        MotionTransform::Translate3d([MotionLength::default(); 2]),
+    ] {
+        check_animated_backing(Some(placement));
+    }
+}
+
+#[cfg(windows)]
+fn check_animated_backing(placement: Option<MotionTransform>) {
     use MotionProperty as P;
     use MotionValue as V;
     for (z, second, clip) in [
@@ -4652,7 +4668,7 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
         let host = s
             .append(root, at(0., 0., 192., 128.), white.clone())
             .unwrap();
-        s.set_compositing_hint(host, true).unwrap();
+        s.set_compositing_hint(host, placement.is_none()).unwrap();
         s.set_compositor_opacity(host, true).unwrap();
         s.set_box_shadows(
             host,
@@ -4719,20 +4735,29 @@ fn animated_group_alpha_preserves_proven_text_before_composition() {
                 },
             ],
         };
-        let shift = |y| {
-            V::Transform(vec![MotionTransform::Translate([
-                MotionLength::default(),
-                MotionLength::px(y),
-            ])])
+        let offset = |y| [MotionLength::default(), MotionLength::px(y)];
+        let slide = if let Some(ref op) = placement {
+            s.set_motion_base(host, P::Transform, V::Transform(vec![op.clone()]))
+                .unwrap();
+            track(
+                P::Translate,
+                V::Position(offset(10.)),
+                V::Position(offset(0.)),
+            )
+        } else {
+            let shift = |y| V::Transform(vec![MotionTransform::Translate(offset(y))]);
+            track(P::Transform, shift(10.), shift(0.))
         };
         s.play_motion(
             host,
-            &[
-                track(P::Opacity, V::Scalar(0.), V::Scalar(1.)),
-                track(P::Transform, shift(10.), shift(0.)),
-            ],
+            &[track(P::Opacity, V::Scalar(0.), V::Scalar(1.)), slide],
             MotionTiming {
                 duration: Duration::from_millis(400),
+                fill: if placement.is_some() {
+                    MotionFill::None
+                } else {
+                    MotionFill::Forwards
+                },
                 ..Default::default()
             },
         )
