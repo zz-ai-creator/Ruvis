@@ -17,7 +17,7 @@ impl Node {
             return false;
         }
         if border > 0. {
-            self.inset_shadows.is_empty()
+            self.inset_shadows.iter().all(|layer| layer.blur == 0.)
                 && self
                     .border_colors
                     .or_else(|| self.decoration.border.map(|ink| [ink; 4]))

@@ -136,6 +136,135 @@ fn empty_text_background_uses_the_same_contour_as_a_filled_panel() {
 }
 
 #[test]
+fn fractional_web_inset_and_opaque_rim_keep_the_same_edge() {
+    use taffy::prelude::*;
+    for (scale, y, expected) in [(1.25, 13, [191u8, 0, 0, 191]), (1.5, 16, [128, 0, 0, 127])] {
+        let mut s = Scene::with_page_grid(128, 96, scale).unwrap();
+        let p = s
+            .append(
+                s.root(),
+                Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        top: length(10.5),
+                        ..taffy::Rect::auto()
+                    },
+                    size: Size {
+                        width: length(72.),
+                        height: length(32.),
+                    },
+                    border: taffy::Rect::length(1.),
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xffffff), 6.),
+            )
+            .unwrap();
+        s.set_border_colors(p, Some([Ink::Rgb(0); 4])).unwrap();
+        s.set_inset_shadows(p, &[(1., Ink::Rgb(0))]).unwrap();
+        s.render().unwrap();
+        let row = [0, 1, 2, 3].map(|i| (s.pixels()[(y + i) * 128 + 46] & 255) as u8);
+        for (actual, value) in row.into_iter().zip(expected) {
+            assert!(actual.abs_diff(value) <= 1, "{scale}: {row:?}");
+        }
+        let original = s.pixels().to_vec();
+        s.set_inset_shadows(p, &[]).unwrap();
+        s.render().unwrap();
+        assert_ne!(original, s.pixels());
+        s.set_inset_shadows(p, &[(1., Ink::Rgb(0))]).unwrap();
+        s.render().unwrap();
+        assert!(original == s.pixels());
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn fractional_web_rectangle_svg_keeps_equivalent_axis_coverage() {
+    use taffy::prelude::*;
+    let xml = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M4 4H16V16H4Z"/></svg>"#;
+    for scale in [1., 2.] {
+        let mut s = Scene::with_page_grid(128, 128, scale).unwrap();
+        let img = Image::svg_for_web(xml).unwrap();
+        let parent = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(40.),
+                        height: length(40.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xffffff), 6.),
+            )
+            .unwrap();
+        s.set_clip_children(parent, true).unwrap();
+        s.append(
+            parent,
+            Style {
+                position: Position::Absolute,
+                inset: taffy::Rect {
+                    left: length(8.),
+                    top: length(8.),
+                    ..taffy::Rect::auto()
+                },
+                size: Size {
+                    width: length(24.),
+                    height: length(24.),
+                },
+                ..Default::default()
+            },
+            Visual::Picture(img),
+        )
+        .unwrap();
+        for scoped in [false, true] {
+            if scoped {
+                s.set_outer_outline(parent, Some((2., Ink::Rgba(0))))
+                    .unwrap();
+            }
+            s.render().unwrap();
+            let mid = (20. * scale) as usize;
+            let at = (12.8 * scale).floor() as usize;
+            let sample = |x, y| (s.pixels()[y * 128 + x] & 255) as u8;
+            let edges = [
+                sample(mid, at),
+                sample(at, mid),
+                sample(2 * mid - at - 1, mid),
+                sample(mid, 2 * mid - at - 1),
+            ];
+            let expected = if scale == 1. { 204 } else { 153 };
+            assert!(
+                edges.iter().all(|v| v.abs_diff(expected) <= 2),
+                "{scale} {scoped}: {edges:?}"
+            );
+        }
+        // When the viewport reaches the corners the rounded mask still applies.
+        s.set_outer_outline(parent, None).unwrap();
+        let full = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20"/></svg>"#;
+        let cover = s
+            .append(
+                parent,
+                Style {
+                    position: Position::Absolute,
+                    size: Size {
+                        width: length(40.),
+                        height: length(40.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Picture(Image::svg_for_web(full).unwrap()),
+            )
+            .unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels()[0] & 255, 255);
+        assert_eq!(s.pixels()[(20. * scale) as usize] & 255, 0);
+        s.set_clip_children(parent, false).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels()[0] & 255, 0);
+        s.remove(cover).unwrap();
+    }
+}
+
+#[test]
 fn sharp_inset_retains_the_fractional_edge_of_the_rounded_fill() {
     use taffy::prelude::*;
     let mut s = Scene::with_page_grid(160, 96, 1.25).unwrap();

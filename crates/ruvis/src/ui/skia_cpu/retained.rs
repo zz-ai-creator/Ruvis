@@ -681,7 +681,17 @@ impl Key {
         let mut brush = sk::Paint::default();
         brush.set_anti_alias(true);
         for clip in &self.clips {
-            c.clip_rrect(clip.shape(), None, true);
+            let mask = clip.shape();
+            // An AA clip can change Skia's path scan even in the opaque
+            // interior. Pictures already have a hard device scissor. Only
+            // skip a mask when it also encloses the scissor's AA fringe.
+            if matches!(self.visual, Visual::Picture(_))
+                && self.shadow_clip.is_none()
+                && mask.contains(rect(self.clip).with_outset((1., 1.)))
+            {
+                continue;
+            }
+            c.clip_rrect(mask, None, true);
         }
         let radii = self.resolved_radii();
         let shape = Clip(
