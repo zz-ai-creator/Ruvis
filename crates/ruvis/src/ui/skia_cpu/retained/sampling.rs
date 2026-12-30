@@ -123,7 +123,7 @@ pub(super) fn translated_panel(
     n: &Node,
     draws: &[Draw],
     rr: sk::RRect,
-) -> Option<sk::Shader> {
+) -> Option<(sk::Shader, bool)> {
     let h = draws[0].node;
     let m = n.world;
     let Visual::Panel(face, _) = n.visual else {
@@ -153,11 +153,11 @@ pub(super) fn translated_panel(
     if w[0] <= 0. || w != [w[0]; 4] {
         return None;
     }
-    // This shader replaces the composited plane. An independently animated
-    // translation with visible text owns the same source quad as an active
-    // transform hint. A plain translated panel has no such text surface.
+    // A concurrent fade composites translated text as a group. Translation
+    // alone must retain the original non-promoted sampling path.
     let hint = s.hinted_transform_active(h);
-    let promoted = (hint || s.motions.independent_translation(h))
+    let fading = s.motions.independent_translation(h) && s.motions.sampled_opacity(h).is_some();
+    let promoted = (hint || fading)
         && draws[1..].iter().any(|d| {
             let child = &s.nodes[&d.node.1];
             child.opacity > 0.
@@ -188,6 +188,7 @@ pub(super) fn translated_panel(
             f32::from(m.tx.fract() != 0.),
         ],
     )
+    .map(|shader| (shader, promoted && fading))
 }
 
 pub(super) fn dither(source: sk::Shader) -> Option<sk::Shader> {

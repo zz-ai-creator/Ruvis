@@ -3833,6 +3833,55 @@ fn sequential_origin_tracks_the_gap_without_focusing_the_anchor() {
 }
 
 #[test]
+fn programmatic_scroll_clip_keeps_focus_until_detach() {
+    use taffy::Overflow;
+    for (navigate, overflow, keep) in [
+        (true, Overflow::Hidden, true),
+        (false, Overflow::Hidden, false),
+        (true, Overflow::Clip, false),
+    ] {
+        let mut s = Scene::new(200, 150, 1.).unwrap();
+        s.set_scroll_navigation(navigate);
+        let first = s.append(s.root(), at(0., 0., 90., 25.), panel()).unwrap();
+        s.control(first, "First", Role::Button).unwrap();
+        let mut layout = at(0., 30., 100., 60.);
+        layout.overflow.x = overflow;
+        layout.overflow.y = overflow;
+        let clip = s.append(s.root(), layout.clone(), panel()).unwrap();
+        let row = s.append(clip, at(0., 0., 100., 60.), panel()).unwrap();
+        let b = s.append(row, at(0., 10., 90., 25.), panel()).unwrap();
+        s.control(b, "Child", Role::Button).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Focus(b));
+        assert_eq!(s.focused(), Some(b));
+        for height in [2., 0., 0.] {
+            layout.size.height = length(height);
+            s.apply(vec![Change::Layout(clip, Box::new(layout.clone()))])
+                .unwrap();
+            s.render().unwrap();
+            assert_eq!(s.bounds(b).unwrap(), None);
+            assert_ne!(s.hit_test(20, 45), Some(b));
+            assert_eq!(s.focused(), Some(if keep { b } else { first }));
+        }
+        if keep {
+            assert!(s.blur_if_focused(b).unwrap());
+            s.set_tab_origin_after(Some(first)).unwrap();
+            s.remove(clip).unwrap();
+            s.render().unwrap();
+            assert!(s.focused().is_none());
+            s.dispatch(Input::Tab(true));
+            assert_eq!(s.focused(), Some(first));
+            continue;
+        }
+        s.set_inert(clip, true).unwrap();
+        s.render().unwrap();
+        assert_ne!(s.focused(), Some(b));
+        s.dispatch(Input::Focus(b));
+        assert_ne!(s.focused(), Some(b));
+    }
+}
+
+#[test]
 fn scroll_navigation_preserves_offscreen_focus_without_pointer_capture() {
     let mut s = Scene::new(300, 200, 1.).unwrap();
     s.set_scroll_navigation(true);

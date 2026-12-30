@@ -2768,8 +2768,17 @@ impl Scene {
                 || ((left + rect.left - 0.5) * s).floor() >= c as f32
                 || ((top + rect.top - 0.5) * s).floor() >= d as f32
         };
+        // A hidden overflow box is still a programmatic scroll container.
+        // It may collapse to zero before its focused descendant is detached.
+        // Keep keyboard order through that layout without exposing painted
+        // bounds or pointer hits. Overflow::Clip has no such scroll range.
         let in_scroll = in_scroll
-            || (self.scroll_navigation && self.scrolls.contains_key(&h) && parent.is_some());
+            || (self.scroll_navigation && parent.is_some() && {
+                let overflow = self.layout.style(key).unwrap().overflow;
+                self.scrolls.contains_key(&h)
+                    || overflow.x == taffy::Overflow::Hidden
+                    || overflow.y == taffy::Overflow::Hidden
+            });
         if clipped
             && !in_scroll
             && node.clipped_branch

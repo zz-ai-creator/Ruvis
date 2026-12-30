@@ -633,8 +633,13 @@ fn begin(
             != n.decoration.border.is_some_and(|v| paint::alpha(v)>0));
     // For a non-normal blend, feed the compositor a floating point source
     // alpha. Premultiplying an N32 layer before blending loses that precision.
-    let opacity_on_restore =
+    let high_precision =
         single_paint || (n.opacity < 1. && fx.is_some_and(|f| f.blend != BlendMode::SourceOver));
+    // A translating surface already resolves coverage into premultiplied texels.
+    // Apply its concurrent fade during source-over, without an extra N32 DstIn
+    // write between coverage and the destination blend.
+    let opacity_on_restore = high_precision
+        || (n.opacity < 1. && !masked && phased.as_ref().is_some_and(|(_, fading)| *fading));
     let mut scope_bytes = parent.map_or(0, |scope| scope.scope_bytes);
     if isolate {
         if opacity_on_restore {
@@ -648,7 +653,7 @@ fn begin(
             ));
         }
         let mut layer = sk::canvas::SaveLayerRec::default().paint(&p);
-        if opacity_on_restore {
+        if high_precision {
             layer = layer.flags(sk::canvas::SaveLayerFlags::F16_COLOR_TYPE);
             if single_paint {
                 layer = layer.bounds(&r);
@@ -879,7 +884,7 @@ fn begin(
             s.appearance == Appearance::Dark,
         );
         c.restore_to_count(mark);
-    } else if let Some(sh) = phased.as_ref() {
+    } else if let Some((sh, _)) = phased.as_ref() {
         c.draw_rect(
             r.with_outset((1., 1.)),
             sk::Paint::default().set_shader(sh.clone()),

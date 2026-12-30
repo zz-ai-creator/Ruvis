@@ -2366,7 +2366,8 @@ impl Scene {
         }
         action
     }
-    /// Include mounted descendants of scroll areas in keyboard navigation
+    /// Include mounted descendants of scroll areas (including programmatically
+    /// scrollable hidden overflow boxes) in keyboard navigation
     /// when clipped, and preserve targets clipped only by an invertible transform.
     /// Hosts can reveal newly focused controls after layout.
     /// Does not change hit testing or scroll on manual viewport changes.

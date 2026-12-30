@@ -1345,7 +1345,6 @@ impl Motions {
         })
     }
 
-    #[cfg(windows)]
     pub(super) fn sampled_opacity(&self, h: Handle) -> Option<f32> {
         match self.nodes.get(&h)?.active.get(&P::Opacity)? {
             V::Scalar(a) => Some(*a),

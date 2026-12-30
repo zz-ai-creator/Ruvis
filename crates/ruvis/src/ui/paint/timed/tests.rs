@@ -419,3 +419,90 @@ fn moving_shadow_text_uses_the_destination_glyph_phase() {
         }
     }
 }
+
+#[test]
+fn translating_fade_blends_coverage_and_opacity_before_rounding() {
+    // Reference is a moving opaque fill and stroke on two fixed backdrops.
+    // Assert the leading device sample and a fully covered interior sample.
+    for (backdrop, fill, edge, expected) in [
+        (
+            0xfff9f5,
+            0xfdf3f4,
+            0xeeacb2,
+            [[0xfdf0ecu32, 0xfff8f5], [0xfce9e8, 0xfff8f5]],
+        ),
+        (
+            0x4a1e04,
+            0x3b0509,
+            0xc50f1f,
+            [[0x5a1c07, 0x471905], [0x621b09, 0x471905]],
+        ),
+    ] {
+        for z in [1, 2] {
+            for horizontal in [false, true] {
+                let mut scene = Scene::new(128 * z, 128 * z, z as f32).unwrap();
+                let start = Instant::now();
+                scene.set_clock_time(Some(start));
+                scene
+                    .append(
+                        scene.root(),
+                        at(0., 0., 128., 128.),
+                        Visual::Panel(Ink::Rgb(backdrop), 0.),
+                    )
+                    .unwrap();
+                let mut style = at(64., 64., 36., 36.);
+                style.border = taffy::geometry::Rect::length(1.);
+                let h = scene
+                    .append(scene.root(), style, Visual::Panel(Ink::Rgb(fill), 4.))
+                    .unwrap();
+                scene
+                    .set_decoration(
+                        h,
+                        Decoration {
+                            border: Some(Ink::Rgb(edge)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                scene
+                    .append(
+                        h,
+                        at(12., 12., 16., 16.),
+                        Visual::Text("A".into(), 14., 400, Ink::Rgb(0)),
+                    )
+                    .unwrap();
+                let mut from = [MotionLength::default(); 2];
+                let axis = usize::from(!horizontal);
+                from[axis] = MotionLength::px(-36.);
+                let motion = track(
+                    MotionProperty::Translate,
+                    MotionValue::Position(from),
+                    MotionValue::Position([MotionLength::default(); 2]),
+                );
+                scene
+                    .play_motion(
+                        h,
+                        &[opacity(), motion],
+                        MotionTiming {
+                            duration: Duration::from_millis(250),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                scene.tick(start + Duration::from_millis(50));
+                scene.render().unwrap();
+                for (inset, rgb) in [0.5, 5.].into_iter().zip(expected[z as usize - 1]) {
+                    let mut point = [70 * z; 2];
+                    point[axis] = ((35.2 + inset) * z as f32).floor() as u32;
+                    let sample = scene.pixels()[(point[1] * 128 * z + point[0]) as usize];
+                    for shift in [0, 8, 16] {
+                        assert!(
+                            ((sample >> shift) & 255u32).abs_diff((rgb >> shift) & 255u32) <= 1,
+                            "{z} {horizontal} {inset} {sample:x} {rgb:x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
