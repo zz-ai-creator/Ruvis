@@ -5,7 +5,7 @@ pub(super) const FOCUS_WIDTH: f32 = 2.;
 pub(super) const FOCUS_EXTENT: f32 = FOCUS_WIDTH + 1.;
 
 impl Node {
-    pub(super) fn fractional_face(&self, border: f32) -> bool {
+    pub(super) fn fractional_face(&self, border: taffy::Rect<f32>) -> bool {
         let rounded = match &self.visual {
             Visual::Panel(_, radius) if *radius > 0. => true,
             Visual::Panel(..) | Visual::Text(..) | Visual::Empty => {
@@ -14,9 +14,23 @@ impl Node {
             _ => false,
         };
         if !rounded {
+            // A page-grid box is snapped in CSS space. Its projected
+            // straight edges can still cover a fraction of a device pixel.
+            if !self.inset_shadows.is_empty() || !self.shadows().is_empty() {
+                return false;
+            }
+            let widths = paint::widths(border, 1.);
+            if widths == [0.; 4] {
+                return matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink) != 0);
+            }
+            return widths.iter().filter(|w| **w > 0.).count() == 1
+                && (matches!(self.visual, Visual::Empty)
+                    || matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink) == 0));
+        }
+        if paint::widths(border, 1.) != [border.top; 4] {
             return false;
         }
-        if border > 0. {
+        if border.top > 0. {
             self.inset_shadows.iter().all(|layer| layer.blur == 0.)
                 && self
                     .border_colors
@@ -621,7 +635,7 @@ impl Scene {
     fn update_face(&mut self, h: Handle, update: impl FnOnce(&mut Node)) {
         let n = self.nodes.get_mut(&h.1).unwrap();
         let border = (!self.device_grid && !self.dirty && n.draw.is_some())
-            .then(|| self.layout.layout(h.1).unwrap().border.top);
+            .then(|| self.layout.layout(h.1).unwrap().border);
         let before = border.is_some_and(|b| n.fractional_face(b));
         update(n);
         if before != border.is_some_and(|b| n.fractional_face(b)) {

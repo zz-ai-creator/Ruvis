@@ -1741,8 +1741,18 @@ impl Scene {
                         }
                     }
                     let previous_fringe = n.vector_fringe().or_else(|| n.disk_envelope());
+                    // Switching between a transparent border carrier and a
+                    // painted face can change the fractional damage envelope.
+                    let border = (!self.device_grid
+                        && !self.dirty
+                        && n.draw.is_some()
+                        && matches!(n.visual, Visual::Panel(..) | Visual::Empty))
+                    .then(|| self.layout.layout(h.1).unwrap().border);
+                    let face = border.is_some_and(|b| n.fractional_face(b));
                     n.visual = v;
-                    if previous_fringe != n.vector_fringe().or_else(|| n.disk_envelope()) {
+                    if previous_fringe != n.vector_fringe().or_else(|| n.disk_envelope())
+                        || face != border.is_some_and(|b| n.fractional_face(b))
+                    {
                         self.dirty = true;
                     }
                     if previous_fringe.is_some()
@@ -2650,7 +2660,7 @@ impl Scene {
             }
         }
         let shifted = n.paint_shift != paint_shift;
-        // A rounded face and any rim or shadow share one logical contour.
+        // A face and any rim or shadow share one logical contour.
         // Even without decoration its straight edges can land inside a
         // physical pixel. Keep the integer scissor for damage only.
         let frame = if !self.device_grid
@@ -2659,11 +2669,10 @@ impl Scene {
             && !n.has_editor()
             && paint_shift == 0.
             && n.border_pattern == OutlinePattern::Solid
-            && n.fractional_face(l.border.top)
+            && n.fractional_face(l.border)
             && n.gradient.is_none()
             && n.surface_base.is_none()
             && n.background_image.is_none()
-            && paint::widths(l.border, s) == [l.border.top * s; 4]
         {
             let [ox, oy] = snap_origin;
             let rect = [

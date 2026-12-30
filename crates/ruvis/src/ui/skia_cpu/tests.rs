@@ -317,6 +317,89 @@ fn sharp_inset_retains_the_fractional_edge_of_the_rounded_fill() {
 }
 
 #[test]
+fn page_grid_shares_rectangular_edge_coverage_between_fills_and_isolated_sides() {
+    use taffy::prelude::{Position, auto, length};
+    for (scale, first, edge) in [(1.25, 18, 191u8), (1.5, 22, 127)] {
+        for vertical in [false, true] {
+            let axes = |a, b| if vertical { (b, a) } else { (a, b) };
+            let (x, y) = axes(14., 15.);
+            let (w, h) = axes(100., 1.);
+            for side in [None, Some(false), Some(true)] {
+                let mut s = Scene::with_page_grid(180, 180, scale).unwrap();
+                let mut border = taffy::Rect::length(0.);
+                if let Some(end) = side {
+                    let value = match (vertical, end) {
+                        (true, true) => &mut border.right,
+                        (true, false) => &mut border.left,
+                        (false, true) => &mut border.bottom,
+                        (false, false) => &mut border.top,
+                    };
+                    *value = length(1.);
+                }
+                let style = Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: length(x),
+                        top: length(y),
+                        right: auto(),
+                        bottom: auto(),
+                    },
+                    size: taffy::Size {
+                        width: length(w),
+                        height: length(h),
+                    },
+                    border,
+                    ..Default::default()
+                };
+                let ink = if side.is_none() {
+                    Ink::Rgb(0)
+                } else {
+                    Ink::Rgba(0)
+                };
+                let node = s.append(s.root(), style, Visual::Panel(ink, 0.)).unwrap();
+                if side.is_some() {
+                    s.set_decoration(
+                        node,
+                        Decoration {
+                            border: Some(Ink::Rgb(0)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                }
+                s.render().unwrap();
+                let sample = |i: usize| {
+                    let (x, y) = if vertical { (i, 60) } else { (60, i) };
+                    (s.pixels()[y * 180 + x] & 255) as u8
+                };
+                let values = [first - 1, first, first + 1, first + 2].map(sample);
+                assert!(
+                    values[1].abs_diff(edge) <= 1,
+                    "{scale} {vertical} {side:?} {values:?}"
+                );
+                assert_eq!([values[0], values[2], values[3]], [255, 0, 255]);
+                let expected = s.pixels().to_vec();
+                s.invalidate_paint(node);
+                s.render().unwrap();
+                assert!(s.pixels() == expected);
+                if side.is_none() {
+                    for color in [Ink::Rgba(0), ink] {
+                        s.apply(vec![Change::Visual(node, Visual::Panel(color, 0.))])
+                            .unwrap();
+                        s.render().unwrap();
+                        if color == ink {
+                            assert!(s.pixels() == expected);
+                        } else {
+                            assert!(s.pixels().iter().all(|&p| p == 0xffffff));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn rounded_fills_preserve_logical_coverage_on_both_axes() {
     use taffy::prelude::{Position, auto, length};
     for (scale, offset, thickness, first, expected) in [

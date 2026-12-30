@@ -515,7 +515,16 @@ fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, ac
         if b > 0. {
             strip.top = strip.bottom - b;
         }
-        c.clip_rrect(outer, None, true);
+        // A rectangular strip already covers the exterior edge once.
+        // A second AA clip there would square the fringe coverage.
+        if outer.is_rect() {
+            if !strip.intersect(bounds) {
+                c.restore_to_count(mark);
+                return;
+            }
+        } else {
+            c.clip_rrect(outer, None, true);
+        }
         c.draw_rect(strip, &p);
     } else if let Some(inner) = inner_border(&outer, widths) {
         if !outer.is_rect()
