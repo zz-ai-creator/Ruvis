@@ -212,3 +212,113 @@ fn repeated_source_gpu() {
         0
     );
 }
+
+#[test]
+fn incremental_bitmaps_match_full_scene_replacement() {
+    for (w, h, fit) in [
+        (96, 64, ImageFit::Stretch),
+        (63, 41, ImageFit::Stretch),
+        (141, 93, ImageFit::Stretch),
+        (36, 49, ImageFit::Contain),
+        (73, 52, ImageFit::Cover),
+    ] {
+        let (mut scene, node) = host();
+        let (mut oracle, leaf) = host();
+        scene.set_image_fit(node, fit).unwrap();
+        oracle.set_image_fit(leaf, fit).unwrap();
+        let mut c = Canvas2D::new(w, h).unwrap();
+        for frame in 0..12 {
+            c.state.fill = Brush::Solid([20 * frame, 33, 111, 255]);
+            match frame {
+                0 => c.fill_rect([0., 0., w as f32, h as f32]),
+                1 => c.fill_rects([[0., 0., 3., 3.], [w as f32, h as f32, -4., -4.]]),
+                2 => {
+                    c.fill_rects((0..18).map(|i| [(i * 5 % w) as f32, (i * 3 % h) as f32, 2., 3.]))
+                }
+                3 => c.clear_rect([12., 14., -6., -4.]),
+                4 => c
+                    .put_image_data([2, 2], [1, 1], &[14, 22, 45, 255])
+                    .unwrap(),
+                5 => c.fill_rect([1.5, 3.5, 11., 9.]),
+                6 => c.clear_rect([-20., -20., 18., 18.]),
+                7 => c.reset(),
+                _ => c.fill_rect([f32::from(frame) * 2., 17., 1., 1.]),
+            }
+            c.sync(&mut scene, node).unwrap();
+            scene.render().unwrap();
+            let bytes = c.get_image_data([0, 0], [w, h]).unwrap();
+            oracle
+                .apply(vec![Change::Visual(
+                    leaf,
+                    Visual::Picture(Image::from_rgba8(w, h, &bytes).unwrap()),
+                )])
+                .unwrap();
+            oracle.render().unwrap();
+            assert!(
+                scene.pixels() == oracle.pixels(),
+                "{w}x{h} {fit:?} frame {frame}"
+            );
+            c.sync(&mut scene, node).unwrap();
+            assert!(scene.render().unwrap().damage.is_none());
+        }
+    }
+}
+
+#[test]
+fn scene_identity_and_retained_snapshots_survive_sparse_writes() {
+    let (mut a, ha) = host();
+    let (mut b, hb) = host();
+    let mut c = Canvas2D::new(96, 64).unwrap();
+    c.fill_rect([0., 0., 96., 64.]);
+    let first = c.snapshot();
+    c.sync(&mut a, ha).unwrap();
+    c.sync(&mut b, hb).unwrap();
+    a.render().unwrap();
+    b.render().unwrap();
+    let original = b.pixels().to_vec();
+    c.clear_rect([1., 1., 2., 2.]);
+    c.sync(&mut a, ha).unwrap();
+    a.render().unwrap();
+    b.render().unwrap();
+    assert_ne!(a.pixels()[97], original[97]);
+    assert!(b.pixels() == original);
+    c.clear_rect([8., 8., 2., 2.]);
+    c.sync(&mut b, hb).unwrap();
+    b.render().unwrap();
+    assert_eq!(a.pixels()[97], b.pixels()[97]);
+    assert_ne!(a.pixels()[776], b.pixels()[776]);
+    a.apply(vec![Change::Visual(ha, Visual::Picture(first))])
+        .unwrap();
+    a.render().unwrap();
+    assert!(a.pixels() == original);
+    c.sync(&mut a, ha).unwrap();
+    a.render().unwrap();
+    assert!(a.pixels() == b.pixels());
+}
+
+#[test]
+fn alternating_canvases_and_reflected_clear_keep_independent_contents() {
+    let (mut scene, node) = host();
+    let mut a = Canvas2D::new(96, 64).unwrap();
+    let mut b = Canvas2D::new(96, 64).unwrap();
+    a.state.fill = Brush::Solid([255, 0, 0, 255]);
+    b.state.fill = Brush::Solid([0, 255, 0, 255]);
+    a.fill_rect([0., 0., 96., 64.]);
+    b.fill_rect([0., 0., 96., 64.]);
+    for c in [&a, &b] {
+        c.sync(&mut scene, node).unwrap();
+        scene.render().unwrap();
+    }
+    a.translate(32., 16.);
+    a.scale(-2., -1.);
+    a.clear_rect([2., 3., 4., 5.]);
+    a.sync(&mut scene, node).unwrap();
+    scene.render().unwrap();
+    for (i, pixel) in scene.pixels().iter().enumerate() {
+        let cleared = (20..28).contains(&(i % 96)) && (8..13).contains(&(i / 96));
+        assert_eq!(pixel & 0xffffff, if cleared { 0xffffff } else { 0xff0000 });
+    }
+    b.sync(&mut scene, node).unwrap();
+    scene.render().unwrap();
+    assert!(scene.pixels().iter().all(|v| v & 0xffffff == 0x00ff00));
+}

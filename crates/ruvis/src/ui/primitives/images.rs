@@ -110,35 +110,38 @@ pub(in crate::ui) fn intrinsic_svg(image: &Image) -> Option<Arc<Pixmap>> {
     svg(image, size, Transform::identity(), false)
 }
 // Narrow the scan to rows that changed before inspecting individual texels.
-pub(in crate::ui) fn delta(old: &[u8], new: &[u8], w: usize) -> Option<[usize; 4]> {
-    let stride = 4 * w;
+pub(in crate::ui) fn delta(
+    old: &[u8],
+    new: &[u8],
+    stride: usize,
+    [x, y, right, bottom]: [usize; 4],
+) -> Option<[usize; 4]> {
+    let w = right - x;
     let mut l = w;
     let mut r = 0;
-    let mut top = new.len() / stride;
-    let mut bottom = 0;
-    for (y, (a, b)) in old
-        .chunks_exact(stride)
-        .zip(new.chunks_exact(stride))
-        .enumerate()
-    {
+    let mut top = bottom;
+    let mut end = 0;
+    for row in y..bottom {
+        let range = (row * stride + x) * 4..(row * stride + right) * 4;
+        let (a, b) = (&old[range.clone()], &new[range]);
         if a == b {
             continue;
         }
-        top = top.min(y);
-        bottom = y + 1;
+        top = top.min(row);
+        end = row + 1;
         let pairs = || a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
         if l > 0
-            && let Some(x) = pairs().take(l).position(|(a, b)| a != b)
+            && let Some(ix) = pairs().take(l).position(|(a, b)| a != b)
         {
-            l = x
+            l = ix
         }
         if r < w
-            && let Some(x) = pairs().rev().take(w - r).position(|(a, b)| a != b)
+            && let Some(ix) = pairs().rev().take(w - r).position(|(a, b)| a != b)
         {
-            r = w - x
+            r = w - ix
         }
     }
-    (r > l).then_some([l, top, r, bottom])
+    (r > l).then_some([x + l, top, x + r, end])
 }
 
 #[cfg(all(test, feature = "svg"))]

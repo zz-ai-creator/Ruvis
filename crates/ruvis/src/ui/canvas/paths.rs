@@ -350,12 +350,14 @@ impl Canvas2D {
             paint.set_color(native::Color::from_argb(255, r, g, b));
             while let Some(raw) = it.next() {
                 if let Some(first) = aligned(raw, m) {
-                    self.resources.invalidate();
+                    let size = self.size();
+                    self.resources.changed(first, size);
                     let mut count = 1;
                     if skia_cpu::on_pixmap(&mut self.pixels, |canvas| {
                         canvas.draw_rect(first, &paint);
                         while let Some(rect) = it.peek().and_then(|&v| aligned(v, m)) {
                             it.next();
+                            self.resources.changed(rect, size);
                             canvas.draw_rect(rect, &paint);
                             count += 1;
                         }
@@ -389,6 +391,25 @@ impl Canvas2D {
     }
     /// Clear to transparent within the transformed rectangle and active clip.
     pub fn clear_rect(&mut self, r: Box4) {
+        let m = self.state.transform;
+        if self.recording.is_none()
+            && self.state.clip_paths.is_empty()
+            && m.kx == 0.
+            && m.ky == 0.
+            && m.is_finite()
+            && let Some(rect) = aligned(r, m)
+        {
+            // Clear ignores alpha, filters, shadows and compositing state.
+            let size = self.size();
+            self.resources.changed(rect, size);
+            let mut paint = native::Paint::default();
+            paint.set_blend_mode(native::BlendMode::Clear);
+            if skia_cpu::on_pixmap(&mut self.pixels, |canvas| {
+                canvas.draw_rect(rect, &paint);
+            }) {
+                return;
+            }
+        }
         let Some(p) = rect_path(r).and_then(|p| p.transform(self.state.transform)) else {
             return;
         };

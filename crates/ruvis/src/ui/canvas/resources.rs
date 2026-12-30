@@ -54,6 +54,16 @@ pub(super) struct Resources {
     pub snapshot: OnceLock<Image>,
     pub region: RefCell<Option<([i32; 2], Pixmap)>>,
     pub stats: Cell<CanvasStats>,
+    pub(super) submitted: RefCell<Submission>,
+}
+
+// A weak identity cannot keep pixels alive or be confused by pointer reuse.
+// Only proven, backing-aligned writes keep this hint. All other operations
+// drop it and retain the ordinary full comparison.
+#[derive(Default)]
+pub(super) struct Submission {
+    pub image: std::sync::Weak<Source>,
+    pub bounds: Vec<[usize; 4]>,
 }
 impl Resources {
     pub fn update(&self, f: impl FnOnce(&mut CanvasStats)) {
@@ -68,6 +78,40 @@ impl Resources {
         })
     }
     pub fn invalidate(&mut self) {
+        self.submitted.get_mut().image = Default::default();
+        self.submitted.get_mut().bounds.clear();
+        self.invalidate_reads();
+    }
+    pub(super) fn changed(&mut self, rect: skia_safe::Rect, [w, h]: [u32; 2]) {
+        self.invalidate_reads();
+        let last = self.submitted.get_mut();
+        if last.image.strong_count() == 0 {
+            return;
+        }
+        let l = (rect.left as usize).min(w as usize);
+        let t = (rect.top as usize).min(h as usize);
+        let r = (rect.right as usize).min(w as usize);
+        let b = (rect.bottom as usize).min(h as usize);
+        if l >= r || t >= b {
+            return;
+        }
+        if last
+            .bounds
+            .iter()
+            .any(|a| a[0] <= l && a[1] <= t && a[2] >= r && a[3] >= b)
+        {
+            return;
+        }
+        last.bounds
+            .retain(|a| !(l <= a[0] && t <= a[1] && r >= a[2] && b >= a[3]));
+        if last.bounds.len() < 8 {
+            last.bounds.push([l, t, r, b]);
+        } else {
+            let a = &mut last.bounds[7];
+            *a = [l.min(a[0]), t.min(a[1]), r.max(a[2]), b.max(a[3])];
+        }
+    }
+    fn invalidate_reads(&mut self) {
         self.snapshot.take();
         self.region.get_mut().take();
     }

@@ -49,8 +49,8 @@ impl Canvas2D {
         Visual::Picture(self.finish())
     }
     fn sync_bitmap(&self, scene: &mut Scene, node: Handle) -> bool {
-        // Only one-to-one backing stores admit exact texel damage. A scaled
-        // image can involve a wider filter footprint and needs normal invalidation.
+        // One-to-one damage is exact. Stretch includes the sampling footprint.
+        // Other image fits retain conservative visual invalidation.
         let n = scene.nodes.get_mut(&node.1).unwrap();
         let new = &self.pixels;
         if !scene.dirty
@@ -65,60 +65,99 @@ impl Canvas2D {
             && let Some(old) = a.0.bitmap()
             && old.width() == new.width()
             && old.height() == new.height()
-            && n.fit
-                .mapping(
-                    new.width() as f32,
-                    new.height() as f32,
-                    a.intrinsic_size(),
-                    scene.scale,
-                    n.image_position,
-                )
-                .is_identity()
         {
-            let [x, y, r, b] = local.edges();
-            if r - x == new.width() as i32 && b - y == new.height() as i32 {
-                if self
-                    .resources
-                    .snapshot
-                    .get()
-                    .is_some_and(|im| Arc::ptr_eq(&im.0, &a.0))
-                {
-                    return true;
-                }
-                let width = new.width() as usize;
-                let delta = primitives::images::delta(old.data(), new.data(), width);
-                if let Some([l, t, right, bottom]) = delta {
-                    if let Some(rect) = Rect::new(
-                        x + l as i32,
-                        y + t as i32,
-                        x + right as i32,
-                        y + bottom as i32,
-                    )
-                    .and_then(|v| v.intersection(draw.clip))
-                    {
-                        scene.damage.invalidate(rect);
-                    }
-                    // Only an exclusively owned scene image can be updated in place.
-                    // A retained snapshot or another scene must keep its old pixels.
-                    if self.resources.snapshot.get().is_none() {
-                        scene.retained.release_bitmap(a);
-                    }
-                    if self.resources.snapshot.get().is_none()
-                        && let Some(Source::Bitmap(dst)) = Arc::get_mut(&mut a.0)
-                    {
-                        for row in t..bottom {
-                            let bytes = (row * width + l) * 4..(row * width + right) * 4;
-                            dst.data_mut()[bytes.clone()].copy_from_slice(&new.data()[bytes]);
-                        }
-                        self.resources.update(|s| s.buffer_reuses += 1);
-                    } else {
-                        *a = self.snapshot();
-                    }
-                    n.clear_layer();
-                    scene.record(Event::Visual(node));
-                }
+            if self
+                .resources
+                .snapshot
+                .get()
+                .is_some_and(|im| Arc::ptr_eq(&im.0, &a.0))
+            {
                 return true;
             }
+            let [x, y, r, b] = local.edges();
+            let exact = r - x == new.width() as i32
+                && b - y == new.height() as i32
+                && n.fit
+                    .mapping(
+                        new.width() as f32,
+                        new.height() as f32,
+                        a.intrinsic_size(),
+                        scene.scale,
+                        n.image_position,
+                    )
+                    .is_identity();
+            let width = new.width() as usize;
+            let mut last = self.resources.submitted.borrow_mut();
+            // Drop our weak reference before testing exclusive scene ownership.
+            let known = last.image.as_ptr() == Arc::as_ptr(&a.0);
+            last.image = Default::default();
+            if !known {
+                last.bounds.clear();
+                last.bounds.push([0, 0, width, new.height() as usize]);
+            }
+            let mut count = 0;
+            for i in 0..last.bounds.len() {
+                let area = last.bounds[i];
+                if let Some([l, t, right, bottom]) =
+                    primitives::images::delta(old.data(), new.data(), width, area)
+                {
+                    last.bounds[count] = [l, t, right, bottom];
+                    count += 1;
+                    let damage = if exact {
+                        Rect::new(
+                            x + l as i32,
+                            y + t as i32,
+                            x + right as i32,
+                            y + bottom as i32,
+                        )
+                        .and_then(|v| v.intersection(draw.clip))
+                    } else if n.fit == ImageFit::Stretch && local == draw.bounds {
+                        // Linear sampling reads neighbouring texels. Expand before
+                        // scaling and round outward for fractional display ratios.
+                        let sx = f64::from(r - x) / f64::from(new.width());
+                        let sy = f64::from(b - y) / f64::from(new.height());
+                        Rect::new(
+                            x.saturating_add(((l as f64 - 1.) * sx).floor() as i32),
+                            y.saturating_add(((t as f64 - 1.) * sy).floor() as i32),
+                            x.saturating_add(((right as f64 + 1.) * sx).ceil() as i32),
+                            y.saturating_add(((bottom as f64 + 1.) * sy).ceil() as i32),
+                        )
+                        .and_then(|v| v.intersection(draw.clip))
+                    } else {
+                        Some(draw.clip)
+                    };
+                    if let Some(rect) = damage {
+                        scene.damage.invalidate(rect);
+                    }
+                }
+            }
+            if count > 0 {
+                if self.resources.snapshot.get().is_none() {
+                    scene.retained.release_bitmap(a);
+                }
+                if self.resources.snapshot.get().is_none()
+                    && let Some(Source::Bitmap(dst)) = Arc::get_mut(&mut a.0)
+                {
+                    for &[l, t, right, bottom] in &last.bounds[..count] {
+                        for row in t..bottom {
+                            let bytes = (row * width + l) * 4..(row * width + right) * 4;
+                            #[cfg(test)]
+                            ROW_BYTES.with(|n| n.set(n.get() + bytes.len()));
+                            dst.data_mut()[bytes.clone()].copy_from_slice(&new.data()[bytes]);
+                        }
+                    }
+                    self.resources.update(|s| s.buffer_reuses += 1);
+                } else {
+                    *a = self.snapshot();
+                }
+            }
+            last.bounds.clear();
+            last.image = Arc::downgrade(&a.0);
+            if count > 0 {
+                n.clear_layer();
+                scene.record(Event::Visual(node));
+            }
+            return true;
         }
         false
     }
@@ -200,7 +239,11 @@ impl Canvas2D {
             if self.sync_bitmap(scene, node) {
                 return Ok(CanvasSubmission::Bitmap);
             }
-            (Visual::Picture(self.snapshot()), CanvasSubmission::Bitmap)
+            let image = self.snapshot();
+            let mut last = self.resources.submitted.borrow_mut();
+            last.image = Arc::downgrade(&image.0);
+            last.bounds.clear();
+            (Visual::Picture(image), CanvasSubmission::Bitmap)
         };
         let n = &scene.nodes[&node.1];
         if let (Visual::Picture(a), Visual::Picture(b)) = (&n.visual, &visual)
@@ -254,6 +297,8 @@ impl Canvas2D {
         }
     }
     pub(in crate::ui) fn materialize(&mut self) {
+        self.resources.submitted.get_mut().image = Default::default();
+        self.resources.submitted.get_mut().bounds.clear();
         let snapshot = self.resources.snapshot.take();
         self.resources.region.get_mut().take();
         if let Some(r) = &mut self.recording
@@ -349,5 +394,89 @@ impl Canvas2D {
         self.resources.invalidate();
         r.packet.0.push((v, Matrix::identity()));
         true
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ROW_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "run with the canvas scene benchmark driver"]
+fn canvas_scene_benchmark() {
+    use std::time::Instant;
+    use taffy::prelude::{Size, length};
+    let w: u32 = std::env::var("CANVAS_WIDTH").unwrap().parse().unwrap();
+    let h = w * 9 / 16;
+    let mode = std::env::var("CANVAS_MODE").unwrap();
+    let scale = if mode == "scaled" { 1.5 } else { 1. };
+    let mut scene = Scene::new(w, h, scale).unwrap();
+    let node = scene
+        .append(
+            scene.root(),
+            Style {
+                size: Size {
+                    width: length(w as f32 / scale),
+                    height: length(h as f32 / scale),
+                },
+                ..Default::default()
+            },
+            Visual::Empty,
+        )
+        .unwrap();
+    let mut c = Canvas2D::new(w, h).unwrap();
+    if mode == "scaled" {
+        c = Canvas2D::new(w * 2 / 3, h * 2 / 3).unwrap();
+    }
+    let [x, y] = c.size().map(|v| v as f32);
+    for i in 0..14 {
+        ROW_BYTES.with(|n| n.set(0));
+        let before = c.stats();
+        let start = Instant::now();
+        c.state.fill = Brush::Solid([if i % 2 == 0 { 255 } else { 0 }, 0, 0, 255]);
+        match mode.as_str() {
+            "full" => c.fill_rect([0., 0., x, y]),
+            "corners" => c.fill_rects([[0., 0., 16., 16.], [x - 16., y - 16., 16., 16.]]),
+            "clear" if i % 2 == 1 => c.clear_rect([0., 0., 16., 16.]),
+            _ => c.fill_rect([0., 0., 16., 16.]),
+        }
+        let draw = start.elapsed();
+        c.sync(&mut scene, node).unwrap();
+        let sync = start.elapsed();
+        scene.render().unwrap();
+        let rendered = start.elapsed();
+        let pixel = scene.pixels()[5 * w as usize + 5] & 0xffffff;
+        assert_eq!(
+            pixel,
+            if i % 2 == 0 {
+                0xff0000
+            } else if mode == "clear" {
+                0xffffff
+            } else {
+                0
+            }
+        );
+        let after = c.stats();
+        if i >= 3 {
+            assert_eq!(after.snapshots, before.snapshots);
+            let expected = match mode.as_str() {
+                "full" => w as usize * h as usize * 4,
+                "corners" => 2048,
+                _ => 1024,
+            };
+            assert_eq!(ROW_BYTES.with(|n| n.get()), expected);
+            println!(
+                "SCENE {} {} {} {} {} {} {}",
+                draw.as_nanos(),
+                (sync - draw).as_nanos(),
+                (rendered - sync).as_nanos(),
+                rendered.as_nanos(),
+                after.snapshots - before.snapshots,
+                after.buffer_bytes - before.buffer_bytes,
+                ROW_BYTES.with(|n| n.get())
+            );
+        }
     }
 }
