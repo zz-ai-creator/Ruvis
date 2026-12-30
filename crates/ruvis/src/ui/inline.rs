@@ -52,7 +52,7 @@ pub struct InlineLine {
 /// Vertical alignment of an atomic box within its parent line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum InlineAlignment {
-    /// Use the last inner line or the bottom margin edge.
+    /// Use the inner line, flex or text baseline, falling back to the bottom margin edge.
     #[default]
     Baseline,
     /// Align the margin-box center half a parent x-height above the baseline.
@@ -669,6 +669,57 @@ struct Item {
     line: usize,
 }
 impl Scene {
+    // A flex container exports its first baseline to the surrounding line.
+    // Accumulate local offsets, including alignment within each nested flex box.
+    fn atomic_baseline(&mut self, mut key: NodeId) -> f32 {
+        let mut top = 0.;
+        let mut outer = true;
+        loop {
+            let l = *self.layout.layout(key).unwrap();
+            if let Some((_, lines)) = self.formatting.lines.get(&key) {
+                let line = if outer { lines.last() } else { lines.first() };
+                if let Some(line) = line {
+                    return top + l.content_box_y() + line.baseline;
+                }
+            }
+            let node = &self.nodes[&key];
+            if matches!(&node.visual, Visual::Text(t, ..) if !t.is_empty())
+                && !node.has_editor()
+                && let Ok(metrics) =
+                    self.text_metrics(Handle(self.id, key), Some(l.content_box_width()))
+            {
+                return top + l.content_box_y() + metrics.baseline;
+            }
+            let style = self.layout.style(key).unwrap();
+            if style.display != Display::Flex {
+                return top + l.size.height + if outer { l.margin.bottom } else { 0. };
+            }
+            let mut first = None;
+            for c in self.layout.children(key).unwrap() {
+                let child = self.layout.style(c).unwrap();
+                if child.display == Display::None || child.position == Position::Absolute {
+                    continue;
+                }
+                first.get_or_insert(c);
+                if matches!(
+                    style.flex_direction,
+                    taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
+                ) && style.flex_wrap == taffy::FlexWrap::NoWrap
+                    && child.align_self.unwrap_or(style.align_items) == taffy::AlignItems::BASELINE
+                {
+                    first = Some(c);
+                    break;
+                }
+            }
+            let Some(item) = first else {
+                return top + l.size.height + if outer { l.margin.bottom } else { 0. };
+            };
+            top += self.layout.layout(item).unwrap().location.y;
+            key = item;
+            outer = false;
+        }
+    }
+
     fn format_lines(&mut self, k: NodeId, p: &mut Projection) {
         let spec = self.formatting.lines[&k].0.clone();
         let strut = self.font_strut(&spec).unwrap();
@@ -829,12 +880,7 @@ impl Scene {
                     });
                     (height + margin.bottom - margin.top + ex) * 0.5
                 }
-                InlineAlignment::Baseline => self
-                    .formatting
-                    .lines
-                    .get(&c)
-                    .and_then(|(_, lines)| lines.last())
-                    .map_or(height + margin.bottom, |v| v.baseline + l.content_box_y()),
+                InlineAlignment::Baseline => self.atomic_baseline(c),
             };
             items.push(Item {
                 key: c,
