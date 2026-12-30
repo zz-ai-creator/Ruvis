@@ -53,6 +53,54 @@ fn at(s: &mut Scene, t: Instant, ms: u64) {
     s.render().unwrap();
 }
 #[test]
+fn finish_only_seeks_the_selected_finite_timeline() {
+    let (mut s, h, t) = fixture();
+    let id = s
+        .play_motion(
+            h,
+            &[fade()],
+            MotionTiming {
+                iterations: 1.5,
+                delay_ns: 20_000_000,
+                ..timing(100)
+            },
+        )
+        .unwrap();
+    let other = s
+        .play_motion(
+            h,
+            &[track(P::Rotate, V::Scalar(0.), V::Scalar(1.))],
+            MotionTiming {
+                iterations: f64::INFINITY,
+                ..timing(100)
+            },
+        )
+        .unwrap();
+    at(&mut s, t, 30);
+    s.pause_motion(id, true).unwrap();
+    let before = s.sample_motion(other).unwrap();
+    assert_eq!(s.finish_motion(other), Err(Error::Invalid));
+    s.finish_motion(id).unwrap();
+    let end = s.presented_motion(id).unwrap();
+    assert_eq!(end.phase, MotionPhase::After);
+    assert_eq!(end.elapsed, Duration::from_millis(170));
+    assert_eq!(end.tracks[0].value, V::Scalar(0.5));
+    assert_eq!(s.sample_motion(other).unwrap().elapsed, before.elapsed);
+    assert_eq!(
+        s.sample_motion(other).unwrap().tracks[0].value,
+        before.tracks[0].value
+    );
+    at(&mut s, t, 80);
+    assert_eq!(s.sample_motion(id).unwrap().elapsed, end.elapsed);
+    assert_eq!(
+        s.sample_motion(id).unwrap().tracks[0].value,
+        end.tracks[0].value
+    );
+    assert!(s.cancel_motion(id, MotionCancel::Restore));
+    assert_eq!(s.finish_motion(id), Err(Error::Stale));
+}
+
+#[test]
 fn rotation_pulse_and_nanosecond_boundaries() {
     let (mut s, h, t) = fixture();
     let mut pulse = fade();

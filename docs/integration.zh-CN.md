@@ -36,6 +36,7 @@
 | composition-start | 1 | `on_composition_start`, `clear_composition_start` | 首次非空、可编辑预编先于 edit-preview 触发。返回 true 跳过该轮预编和提交的 edit-preview，结果为 Prevented。空预编后仍拦截紧接的提交，再次非空则新起一轮。取消或失焦结束拦截。未预编的直接提交沿用原钩子。系统候选窗由平台控制。 |
 | edit-preview | 1 | `on_edit_preview`、`on_edit_result` | 受信宿主在 `Scene::edit` 前后接收通知。预编辑和取消不可阻止。Changed 对应受控模型协调前的已提交文字变化。不得记录密码和剪贴板载荷。阻止剪贴板访问须在按键阶段完成。 |
 | motion-translate3d-zero | 1 | 有序变换列表内的 `MotionTransform::Translate3d([MotionLength; 2])` 仅表示零深度。独立平移仍使用 `MotionProperty::Translate`。 | 平面几何与命中同 `Translate`。采样保留来源，包括零偏移。Windows 上带滤镜的文字层可按自身栅格边界裁剪直边。显式合成提示沿用原有策略。 |
+| motion-finish | 1 | `Scene::finish_motion` | 将单个有限时钟保持在终点，保留填充规则和取消能力。无限循环或无法表示的终点返回 `Error::Invalid`，不改变时钟。 |
 | motion-events | 1 | `on_motion_event`、`clear_motion_event` | 安装时可在返回 ID 前同步通知。比较相邻样本还原跨过的迭代边界。After 表示阶段，可能重复。取消、完全替换和卸载分别报告时刻。 |
 | click-settings | 1 | `double_click_settings`、`set_double_click_settings` | Windows 桌面读取系统双击时间和双击矩形各轴半径。其他宿主默认 450 毫秒、每轴 4 个物理像素。传入 `None` 恢复默认。 |
 | activation-modifiers | 1 | `activation_modifiers`、`dispatch_with_modifiers` | 在激活回调入口复制 Shift、Ctrl、Alt、Meta。桌面鼠标释放和键盘激活使用触发时的状态，普通分派和辅助功能激活均不携带修饰键。 |

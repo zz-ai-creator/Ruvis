@@ -4,6 +4,8 @@ use super::text::{Buffer, FontSystem, Line};
 use super::*;
 use std::{collections::VecDeque, rc::Rc};
 #[cfg(windows)]
+mod rotation;
+#[cfg(windows)]
 mod scrolling;
 #[cfg(windows)]
 mod timed;
@@ -1343,6 +1345,7 @@ impl Scene {
         if self.layer_text.is_empty()
             && next.is_empty()
             && self.motions.static_depth_layers().next().is_none()
+            && self.motions.rotating_layers().next().is_none()
             && self.motions.compositing_timelines().next().is_none()
             && caret_labels.is_empty()
             && sources.is_empty()
@@ -1970,6 +1973,7 @@ impl Scene {
             self.depth_text(h, None, &mut next, &mut supported);
         }
         self.timed_text(&mut next);
+        self.rotation_overlap_text(&mut next);
         self.overlap_text(&mut next);
         next.extend(caret_labels.iter().copied());
         supported.retain(|h| !next.contains(h));

@@ -464,6 +464,7 @@ fn mix(a: &V, b: &V, progress: f64, accent: u32) -> V {
     }
 }
 struct Player {
+    offset: Duration,
     owner: Handle,
     tracks: Vec<MotionTrack>,
     timing: MotionTiming,
@@ -506,7 +507,9 @@ impl MotionTrack {
 
 impl Player {
     fn position(&self, now: Instant) -> (Duration, MotionPhase, f64) {
-        let elapsed = clock::since(self.paused.unwrap_or(now), self.start);
+        let elapsed = self
+            .offset
+            .saturating_add(clock::since(self.paused.unwrap_or(now), self.start));
         let t = self.timing;
         let ns = elapsed.as_nanos() as i128 - i128::from(t.delay_ns);
         let d = t.duration.as_nanos();
@@ -626,6 +629,8 @@ enum Base {
 }
 #[derive(Default)]
 struct State {
+    #[cfg(windows)]
+    rotating_layer: bool,
     base: BTreeMap<P, Base>,
     active: BTreeMap<P, V>,
     geometry: BTreeMap<P, V>,
@@ -814,6 +819,7 @@ impl Scene {
         self.install_motion(
             id,
             Player {
+                offset: Duration::ZERO,
                 owner: h,
                 tracks: tracks.to_vec(),
                 timing,
@@ -871,6 +877,30 @@ impl Scene {
             ..*j
         };
         self.install_motion(id, j, self.clock_now());
+        Ok(())
+    }
+    /// Seek a finite timeline to its end and hold its clock there.
+    /// The track's fill mode determines whether the final sample contributes.
+    /// Other clocks and the underlying style are unchanged.
+    pub fn finish_motion(&mut self, id: ClockId) -> Result<(), Error> {
+        let now = self.clock_now();
+        let job = self.motions.jobs.get_mut(&id).ok_or(Error::Stale)?;
+        let timing = job.timing;
+        if !timing.iterations.is_finite() {
+            return Err(Error::Invalid);
+        }
+        let ns = timing
+            .active_ns()
+            .saturating_add(i128::from(timing.delay_ns))
+            .max(0);
+        let seconds = (ns / 1_000_000_000)
+            .try_into()
+            .map_err(|_| Error::Invalid)?;
+        job.offset = Duration::new(seconds, (ns % 1_000_000_000) as u32);
+        job.start = now;
+        job.paused = Some(now);
+        let owner = job.owner;
+        self.refresh_motion(owner, now);
         Ok(())
     }
     /// Freeze elapsed time or resume from that instant.
@@ -1049,6 +1079,20 @@ impl Scene {
             {
                 self.restore_motion(h, *p, b, &mut state);
             }
+        }
+        #[cfg(windows)]
+        {
+            // Keep a sampled rotation's compositing scope through forwards fill.
+            // A static base or an interval already past at creation has no such scope.
+            state.rotating_layer = selected.iter().any(|(prop, (_, id, value))| {
+                let job = &self.motions.jobs[id];
+                let t = job.timing;
+                !t.duration.is_zero()
+                    && t.active_ns() > -i128::from(t.delay_ns)
+                    && job.position(job.last).1 != MotionPhase::Before
+                    && (matches!(value, V::Transform(ops) if ops.iter().any(|op| matches!(op, Op::Rotate(_))))
+                        || *prop == P::Rotate)
+            });
         }
         for (p, (_, id, v)) in selected {
             winners.insert(p, id);
@@ -1338,6 +1382,13 @@ impl Motions {
                     if ops.iter().any(|op| matches!(op, Op::Translate3d(_)))
                         && ops.iter().all(|op| matches!(op, Op::Translate(_) | Op::Translate3d(_))))
         })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn rotating_layers(&self) -> impl Iterator<Item = Handle> + '_ {
+        self.nodes
+            .iter()
+            .filter_map(|(&h, state)| state.rotating_layer.then_some(h))
     }
 
     // Sampling keeps only the winning channels, including held endpoints.

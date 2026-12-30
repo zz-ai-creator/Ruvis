@@ -3326,6 +3326,213 @@ fn clipped_hint_excludes_text_in_transparent_corners() {
 
 #[cfg(windows)]
 #[test]
+fn retained_rotation_separates_positioned_paint_from_the_root_backing() {
+    use std::f32::consts::PI;
+    for scale in [1., 1.25, 1.5, 2.] {
+        let stride = (360. * scale) as usize;
+        let mut scene = Scene::new(stride as u32, (300. * scale) as u32, scale).unwrap();
+        let t = Instant::now();
+        scene.set_clock_time(Some(t));
+        let parent = scene
+            .append(scene.root(), at(20., 20., 300., 40.), Visual::Empty)
+            .unwrap();
+        scene.set_overflow_visible(parent, true, true).unwrap();
+        let icon = scene
+            .append(parent, at(12., 10., 20., 20.), panel(0x333333))
+            .unwrap();
+        let mut rows = Vec::new();
+        for i in 0..4 {
+            let row = scene
+                .append(
+                    scene.root(),
+                    at(20., 60. + i as f32 * 40., 300., 40.),
+                    Visual::Panel(Ink::Rgb(0xeeeeee), 4.),
+                )
+                .unwrap();
+            scene.set_positioned_paint(row, true).unwrap();
+            scene
+                .append(
+                    row,
+                    at(12., 10., 100., 20.),
+                    Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0x222222)),
+                )
+                .unwrap();
+            rows.push(row);
+        }
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            std::array::from_fn::<_, 4, _>(|i| {
+                let top = ((60 + 40 * i) as f32 * scale) as usize;
+                s.pixels()[top * stride..(top + (40. * scale) as usize) * stride]
+                    .iter()
+                    .any(|&p| p & 255 != (p >> 16) & 255)
+            })
+        };
+        assert_eq!(lcd(&mut scene), [true; 4]);
+        let clock = scene
+            .play_motion(
+                icon,
+                &[MotionTrack {
+                    property: MotionProperty::Rotate,
+                    frames: [0., PI]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, r)| MotionKey {
+                            offset: i as f64,
+                            value: MotionValue::Scalar(r),
+                            easing: Easing::Linear,
+                        })
+                        .collect(),
+                }],
+                MotionTiming {
+                    duration: Duration::from_millis(150),
+                    fill: MotionFill::Forwards,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.tick(t + Duration::from_millis(175));
+        let split = [scale < 1.5, false, false, false];
+        assert_eq!(lcd(&mut scene), split);
+        for radius in [0., 4.] {
+            scene
+                .apply(
+                    rows.iter()
+                        .map(|&r| Change::Visual(r, Visual::Panel(Ink::Rgb(0xeeeeee), radius)))
+                        .collect(),
+                )
+                .unwrap();
+            assert_eq!(
+                lcd(&mut scene),
+                if radius == 0. { [true; 4] } else { split }
+            );
+        }
+        for heights in [[40., 40., 44., 48.], [40., 40., 40., 40.]] {
+            let mut top = 60.;
+            let mut changes = Vec::new();
+            for (&row, height) in rows.iter().zip(heights) {
+                changes.push(Change::Layout(row, Box::new(at(20., top, 300., height))));
+                top += height;
+            }
+            scene.apply(changes).unwrap();
+            assert_eq!(
+                lcd(&mut scene),
+                if heights[2] > 40. { [true; 4] } else { split }
+            );
+        }
+        scene.set_overflow_visible(parent, false, false).unwrap();
+        assert_eq!(lcd(&mut scene), [true; 4]);
+        scene.set_overflow_visible(parent, true, true).unwrap();
+        for &row in &rows {
+            scene.set_positioned_paint(row, false).unwrap();
+        }
+        assert_eq!(lcd(&mut scene), [true; 4]);
+        for &row in &rows {
+            scene.set_positioned_paint(row, true).unwrap();
+        }
+        assert_eq!(lcd(&mut scene), split);
+        assert!(scene.cancel_motion(clock, MotionCancel::Freeze));
+        assert_eq!(lcd(&mut scene), [true; 4]);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn retained_rotation_respects_clipped_content_between_backing_and_text() {
+    for scale in [1, 2] {
+        let stride = 320 * scale;
+        let mut s = Scene::new(stride, 300 * scale, scale as f32).unwrap();
+        let pivot = s
+            .append(s.root(), at(12., 10., 20., 20.), panel(0x333333))
+            .unwrap();
+        let mut clips = vec![];
+        let mut panels = vec![];
+        for i in 0..6 {
+            let row = s
+                .append(
+                    s.root(),
+                    at(10., 40. + i as f32 * 40., 300., 40.),
+                    Visual::Panel(Ink::Rgb(0xeeeeee), 4.),
+                )
+                .unwrap();
+            s.set_positioned_paint(row, true).unwrap();
+            s.set_overflow_visible(row, true, true).unwrap();
+            panels.push(row);
+            if matches!(i, 0 | 2 | 4) {
+                let clip = s
+                    .append(row, at(10., 10., 20., 20.), Visual::Empty)
+                    .unwrap();
+                s.append(clip, at(0., 0., 14., 14.), panel(0x555555))
+                    .unwrap();
+                clips.push(clip);
+            }
+            s.append(
+                row,
+                at(40., 10., 90., 20.),
+                Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0x222222)),
+            )
+            .unwrap();
+        }
+        let animation = s
+            .play_motion(
+                pivot,
+                &[MotionTrack {
+                    property: MotionProperty::Transform,
+                    frames: [0., std::f32::consts::PI]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, a)| MotionKey {
+                            offset: i as f64,
+                            value: MotionValue::Transform(vec![MotionTransform::Rotate(a)]),
+                            easing: Easing::Linear,
+                        })
+                        .collect(),
+                }],
+                MotionTiming {
+                    duration: Duration::from_millis(150),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.finish_motion(animation).unwrap();
+        let lcd = |s: &mut Scene| {
+            s.render().unwrap();
+            s.pixels()
+                .chunks_exact((stride * 40 * scale) as usize)
+                .skip(1)
+                .map(|r| r.iter().any(|p| p & 255 != (p >> 16) & 255))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lcd(&mut s),
+            [scale == 1, scale == 1, false, false, false, false]
+        );
+        s.apply(
+            panels
+                .iter()
+                .map(|&row| Change::Visual(row, panel(0xeeeeee)))
+                .collect(),
+        )
+        .unwrap();
+        assert_eq!(lcd(&mut s), [true; 6]);
+        s.apply(
+            panels
+                .iter()
+                .map(|&row| Change::Visual(row, Visual::Panel(Ink::Rgb(0xeeeeee), 4.)))
+                .collect(),
+        )
+        .unwrap();
+        for clip in clips {
+            s.set_overflow_visible(clip, true, true).unwrap();
+        }
+        assert_eq!(lcd(&mut s), [scale == 1, false, false, false, false, false]);
+        s.cancel_motion(animation, MotionCancel::Restore);
+        assert_eq!(lcd(&mut s), [true; 6]);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn positioned_chunk_needs_opaque_coverage_of_text_for_local_lcd() {
     for scale in [1., 2.] {
         let mut s = Scene::new(320, 200, scale).unwrap();
