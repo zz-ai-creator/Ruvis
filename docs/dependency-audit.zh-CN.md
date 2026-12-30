@@ -60,12 +60,12 @@
 | [矩形边界](../crates/ruvis/src/ui/graphics.rs) | 本轮统一用 `Matrix::map_rect`，替代[合成](../crates/ruvis/src/ui/composition.rs)、[相交](../crates/ruvis/src/ui/intersection.rs)、[绘图索引](../crates/ruvis/src/ui/drawing/spatial.rs)和[表面布局](../crates/ruvis/src/ui/surface.rs)中的四角遍历。 | 损伤区域向外取整、边接触的零尺寸、DPI 转换。精确交点仍要使用旋转后的四个顶点。 |
 | [Windows 剪贴板图片](../crates/ruvis/src/desktop/devices/win_clipboard/image.rs) | 本轮 PNG 与 DIB 共用同一个 Skia Pixmap，由 `read_pixels` 转换直通 RGBA 到直通 BGRA，去掉逐像素交换。 | DIBV5 文件头、正高度的反向行序、尺寸和容量限制、Windows 剪贴板协议。 |
 | [Canvas 几何分类](../crates/ruvis/src/ui/primitives/analytic.rs) | 本轮删除三角形、平行四边形、二次曲线的冗余坐标和反算系数。Skia 用原始路径回放。 | 保留退化判定、各类型的批处理计费、边缘抗锯齿选择和圆形所需的中心与半径。 |
-| [小半径高斯模糊和阴影](../crates/ruvis/src/ui/skia_cpu.rs) | 卷积、模糊和图像合成已由 Skia 执行。可继续对照 `blur`、`drop_shadow_only` 与现有组合。 | 若采样、边缘扩展、分数偏移和背景光晕不能逐像素对齐，继续由 Ruvis 提供核系数及平移矩阵。 |
-| [圆角归一化](../crates/ruvis/src/ui/paint.rs)和[渐变](../crates/ruvis/src/ui/skia_cpu/retained/composite.rs) | Skia 已执行 RRect、线性、径向和锥形渐变。可复核其原生归一化能否替代部分预处理。 | 角半径越界一个浮点单位时的相切行为、重复色标、硬边、裁剪与命中边界要保持一致。 |
+| [小半径高斯模糊和阴影](../crates/ruvis/src/ui/skia_cpu.rs) | 小半径保留归一化核并由 Skia 执行卷积。整数设备偏移直接交给 `drop_shadow_only`，分数偏移保留线性矩阵变换。 | 若采样、边缘扩展、分数偏移和背景光晕不能逐像素对齐，继续由 Ruvis 提供核系数及平移矩阵。 |
+| [圆角归一化](../crates/ruvis/src/ui/paint.rs)和[渐变](../crates/ruvis/src/ui/skia_cpu/retained/composite.rs) | Skia 执行 RRect、径向覆盖及渐变。原生归一化会改变部分半径，保留几何预处理。 | 角半径越界一个浮点单位时的相切行为、重复色标、硬边、裁剪与命中边界要保持一致。 |
 | [截断斜接](../crates/ruvis/src/ui/graphics/clipped.rs) | 描边和路径并集已用 Skia。普通 Miter 超限时退到 Bevel，不等价于截断。 | 补片几何暂留，待原生连接方式覆盖[现有复现样本](skia-capability-review.zh-CN.md)再删除。 |
 | [绘制列表与底图复用](../crates/ruvis/src/ui/skia_cpu/retained.rs) | Skia 提供 Picture、TextBlob、Path 和目标表面。 | 节点身份、绘制次序、旧像素有效性、损伤传播、资源预算、平台提交和失效时机由 Ruvis 管理。 |
 
-下一轮优先在同一 Skia 构建上做模糊、阴影与圆角对照。若要进一步精简库依赖，优先检查原生归档能否按需启用 PDF，再重测 APNG 多帧解码能力。直接删去 `pdf` 会同时改变 JPEG 特性和预编译归档匹配，需独立测试 `ui-core`、`jpeg`、`desktop`、`authoring` 和 GPU 路径。
+[滤镜、字形、圆角与 PDF 的独立分支实测](skia-effects.zh-CN.md)记录了逐像素结果、帧耗时、内存与包体。PDF 输出接口已由 `authoring` 控制。仅关闭 Rust 包装层没有减小本机发布包。待有匹配的无 PDF 原生归档后，再单独验证 JPEG、文本布局、ICU 和预编译键。
 
 ## 验证和复现
 

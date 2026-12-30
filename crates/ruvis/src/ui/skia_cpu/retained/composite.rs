@@ -343,6 +343,21 @@ fn mask(s: &Scene, h: Handle, c: &sk::Canvas, plane: Plane) -> ResultAt {
     Ok(())
 }
 
+pub(in crate::ui) fn row_filter(n: &Node, fx: &LayerStyle) -> bool {
+    matches!(n.visual, Visual::Panel(..))
+        && !n.transformed
+        && n.shift_phase() == 0.
+        && n.outer_outline.is_none()
+        && n.shadows().is_empty()
+        && fx.blend == BlendMode::SourceOver
+        && fx.backdrop_blur == 0.
+        && match fx.filters.as_slice() {
+            [Effect::GaussianBlur(sigma)] => *sigma > 0.,
+            [Effect::Shadow(..)] => true,
+            _ => false,
+        }
+}
+
 struct Scope {
     plane: Plane,
     end: usize,
@@ -351,6 +366,8 @@ struct Scope {
     content: usize,
     masked: bool,
     isolated: bool,
+    lcd_layer: bool,
+    rounded_clip: bool,
     children: usize,
     defer_outline: bool,
 }
@@ -381,7 +398,31 @@ fn begin(
         plane.device(c);
         c.clip_rect(rect(clip), None, false);
     }
-    let plane = plane.for_motion(s, draws, c)?;
+    let fx = s.effects.get(&h);
+    let masked = n.radial_mask.is_some()
+        || s.mask_stacks.contains_key(&h)
+        || s.relative_masks.contains_key(&h)
+        || s.precise.get(&h).is_some_and(|v| v.mask.is_some())
+        || fx.is_some_and(|v| v.mask.is_some());
+    #[cfg(windows)]
+    let fade_backed = n.lcd_fade_backed;
+    #[cfg(not(windows))]
+    let fade_backed = false;
+    let lcd_fade = fade_backed
+        && n.opacity < 1.
+        && !masked
+        && fx.is_none()
+        && plane.0.is_none()
+        && !parent.is_some_and(|p| p.isolated)
+        && s.has_compositing_hint(h)
+        && c.props()
+            .is_some_and(|p| p.pixel_geometry() == sk::PixelGeometry::RGBH);
+    // Device subpixels cannot be bilinearly resampled after rasterization.
+    let plane = if lcd_fade {
+        plane
+    } else {
+        plane.for_motion(s, draws, c)?
+    };
     plane.spatial(c, n);
     // Explicit clip-radius applies to the whole subtree, independently of
     // overflow clipping (padding box) and the panel's own border radii.
@@ -402,12 +443,6 @@ fn begin(
             .collect();
         c.clip_path(&sk::Path::polygon(&points, true, None, None), None, true);
     }
-    let fx = s.effects.get(&h);
-    let masked = n.radial_mask.is_some()
-        || s.mask_stacks.contains_key(&h)
-        || s.relative_masks.contains_key(&h)
-        || s.precise.get(&h).is_some_and(|v| v.mask.is_some())
-        || fx.is_some_and(|v| v.mask.is_some());
     let mut p = sk::Paint::default();
     if let Some(f) = fx {
         p.set_blend_mode(blend(f.blend));
@@ -416,6 +451,11 @@ fn begin(
         || n.opacity != 1.
         || fx.is_some_and(|v| v.blend != BlendMode::SourceOver || !v.filters.is_empty());
     let isolated = parent.is_some_and(|p| p.isolated) || isolate || plane.0.is_some();
+    // A compositor fade can contain independently proven opaque text
+    // backings. Preserve the device geometry only through that layer.
+    // The backing proof in paint still decides eligibility for each label.
+    let lcd_layer =
+        lcd_fade || (!isolate && parent.is_some_and(|p| p.lcd_layer) && plane.0.is_none());
     #[cfg(feature = "vulkan")]
     let gpu =
         (isolate || fx.is_some_and(|v| v.backdrop_blur > 0.)) && c.recording_context().is_some();
@@ -434,8 +474,31 @@ fn begin(
         };
         live.depth.isolation(h, kind, d.bounds);
     }
+    // Bound the output before either saveLayer. Only an isolated leaf with
+    // a transparent exterior can be narrowed independently of its children.
+    // Keep the device scanline origin: moving it can change both Skia path
+    // coverage and the sampling phase of a fractional shadow.
+    #[cfg(not(feature = "vulkan"))]
+    let gpu = false;
+    if !gpu
+        && draws.len() == 1
+        && plane.0.is_none()
+        && !masked
+        && fx.is_some_and(|f| row_filter(n, f))
+    {
+        let area = rect(s.paint_region(draws, 0));
+        c.clip_rect(
+            sk::Rect::new(0., area.top, s.width as f32, area.bottom),
+            None,
+            false,
+        );
+    }
     if isolate {
-        c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
+        let mut layer = sk::canvas::SaveLayerRec::default().paint(&p);
+        if lcd_layer {
+            layer = layer.flags(sk::canvas::SaveLayerFlags::PRESERVE_LCD_TEXT);
+        }
+        c.save_layer(&layer);
         #[cfg(feature = "vulkan")]
         if gpu {
             st.gpu_isolations += 1;
@@ -499,8 +562,12 @@ fn begin(
         c.draw_rrect(rr, &precise(r, &resolved)?);
     }
     c.restore_to_count(inside);
+    let mut rounded_clip = parent.is_some_and(|scope| scope.rounded_clip);
     let mut key = Key {
-        lcd: label_lcd(n) && !isolated && (n.world.is_identity() || n.world.is_translate()),
+        rounded_content: n.clip_children || rounded_clip,
+        lcd: label_lcd(n)
+            && (!isolated || (lcd_layer && fade_backed))
+            && (n.world.is_identity() || n.world.is_translate()),
         bounds: local,
         clip: if n.transformed { local } else { d.clip },
         scale: s.scale,
@@ -535,7 +602,7 @@ fn begin(
         && key
             .decoration
             .border
-            .is_some_and(|ink| paint::alpha(ink) < 255);
+            .is_some_and(|ink| paint::alpha(ink) < 255 || rr.is_oval() && n.gradient.is_none());
     if !shared_border {
         key.decoration.border = key.decoration.border.filter(|ink| paint::alpha(*ink) == 0);
     }
@@ -601,7 +668,7 @@ fn begin(
     } else if n.continuous_panel()
         && let Visual::Panel(ink, _) = n.visual
     {
-        c.draw_rrect(rr, &brush(ink, s.accent));
+        round_fill(c, rr, &brush(ink, s.accent), false);
     } else if let Visual::Picture(img) = &n.visual {
         if clip_radius == 0. {
             c.clip_rrect(rr, None, true);
@@ -696,7 +763,8 @@ fn begin(
     let n = &s.nodes[&h.1];
     let children = c.save();
     if let Some(m) = s.child_mask(h) {
-        c.clip_rrect(Clip(m.edges, m.radii).shape(), None, true);
+        rounded_clip = true;
+        round_clip(c, Clip(m.edges, m.radii).shape(), sk::ClipOp::Intersect);
     } else if n.visible_axes == [false; 2]
         && n.clip_radius == 0.
         && n.clip_ratio.is_none()
@@ -715,6 +783,8 @@ fn begin(
         content,
         masked,
         isolated,
+        lcd_layer,
+        rounded_clip,
         children,
         defer_outline: false,
     })

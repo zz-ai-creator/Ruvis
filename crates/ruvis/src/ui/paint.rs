@@ -1139,7 +1139,13 @@ impl Scene {
             let mut streams: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
             let mut backings: HashMap<NodeId, Backing> = HashMap::new();
             for cmd in &self.list {
-                let n = &self.nodes[&cmd.node.1];
+                // This proof belongs to one visible paint stream. Rebuild it
+                // even when the same label or surface survived the last frame.
+                let mut n = &self.nodes[&cmd.node.1];
+                if n.lcd_fade_backed {
+                    self.nodes.get_mut(&cmd.node.1).unwrap().lcd_fade_backed = false;
+                    n = &self.nodes[&cmd.node.1];
+                }
                 let text = matches!(n.visual, Visual::Text(..)) || n.has_editor();
                 // Empty labels can still own a positioned border or an
                 // inline box. Keep them in the legacy stream, but only
@@ -1543,8 +1549,17 @@ impl Scene {
                     // so every text chunk must prove opaque coverage. At
                     // low density individually backed chunks can split.
                     if translated && (covered.len() == stream.len() || split_around_text) {
+                        // Explicitly mark both sides of the proof. A label
+                        // outside a hinted group can also lack a gray flag.
+                        let fading = panel.opacity < 1.;
+                        if fading {
+                            self.nodes.get_mut(&owner).unwrap().lcd_fade_backed = true;
+                        }
                         for key in &covered {
                             for label in &backings[key].labels {
+                                if fading {
+                                    self.nodes.get_mut(&label.1).unwrap().lcd_fade_backed = true;
+                                }
                                 if next.remove(label) && !sources.is_empty() {
                                     backed.insert(*label);
                                 }

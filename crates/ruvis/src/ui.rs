@@ -496,6 +496,8 @@ struct Node {
     positioned_paint: bool,
     #[cfg(windows)]
     gray_foreground: bool,
+    #[cfg(windows)]
+    lcd_fade_backed: bool,
     separate_border_paint: bool,
     gradient_dither: bool,
     compositor_opacity: bool,
@@ -873,6 +875,8 @@ impl Node {
             positioned_paint: false,
             #[cfg(windows)]
             gray_foreground: false,
+            #[cfg(windows)]
+            lcd_fade_backed: false,
             separate_border_paint: false,
             gradient_dither: false,
             compositor_opacity: false,

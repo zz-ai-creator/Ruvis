@@ -1,6 +1,76 @@
 #![cfg(feature = "ui")]
 use ruvis::ui::{taffy::prelude::*, *};
 
+#[cfg(windows)]
+#[test]
+fn mixed_script_coverage_survives_replay_without_leaking_lcd_to_alpha_layers() {
+    let place = |left, width| Style {
+        position: Position::Absolute,
+        inset: Rect {
+            left: length(left),
+            top: length(4.),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: Size {
+            width: length(width),
+            height: length(28.),
+        },
+        ..Default::default()
+    };
+    for scale in [1., 1.25, 2.] {
+        let mut scene = Scene::new(400, 88, scale).unwrap();
+        let root = scene.root();
+        let group = scene.append(root, place(0., 160.), Visual::Empty).unwrap();
+        let label = scene.append(group, place(4., 148.), Visual::Empty).unwrap();
+        scene
+            .set_text_style(
+                label,
+                TextStyle {
+                    families: vec!["Segoe UI".into(), "Microsoft YaHei UI".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let sibling = scene.append(root, place(170., 16.), Visual::Empty).unwrap();
+        for (bg, fg) in [(0xffffff, 0), (0x202020, 0xffffff)] {
+            scene
+                .apply(vec![Change::Visual(root, Visual::Panel(Ink::Rgb(bg), 0.))])
+                .unwrap();
+            for size in [13., 14.] {
+                scene
+                    .apply(vec![Change::Visual(
+                        label,
+                        Visual::Text("Aa 中文 18".into(), size, 400, Ink::Rgb(fg)),
+                    )])
+                    .unwrap();
+                scene.render().unwrap();
+                let full = scene.pixels().to_vec();
+                let lcd = |pixels: &[u32]| pixels.iter().any(|&p| p & 255 != (p >> 16) & 255);
+                assert!(lcd(&full));
+                // Force full composition without changing the text's backing.
+                scene.set_opacity(sibling, 0.5).unwrap();
+                scene.trim_window_caches();
+                scene.render().unwrap();
+                assert!(full == scene.pixels());
+                // This layer has no local backing. Its text must be grayscale.
+                scene.set_opacity(group, 0.5).unwrap();
+                scene.render().unwrap();
+                assert!(scene.pixels().iter().any(|&p| p != bg));
+                assert!(!lcd(scene.pixels()));
+                let gray = scene.pixels().to_vec();
+                scene.trim_window_caches();
+                scene.render().unwrap();
+                assert!(gray == scene.pixels());
+                scene.set_opacity(group, 1.).unwrap();
+                scene.set_opacity(sibling, 1.).unwrap();
+                scene.render().unwrap();
+                assert!(full == scene.pixels());
+            }
+        }
+    }
+}
+
 fn fixture(scale: u32) -> (Scene, Handle, Vec<TextRun>) {
     let mut scene = Scene::new(240 * scale, 180 * scale, scale as f32).unwrap();
     let h = scene

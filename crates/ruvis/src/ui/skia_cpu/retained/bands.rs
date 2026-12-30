@@ -16,7 +16,7 @@ fn cuts(items: &[Item<'_>], height: i32, lanes: usize) -> Option<Vec<i32>> {
     let mut blocked = vec![0i32; height as usize + 1];
     for item in items {
         let p = &item.primitive;
-        if !p.clips.is_empty() || matches!(p.body, Body::Panel(_, radii) if radii != [0.;4]) {
+        if !p.clips.is_empty() || matches!(p.body, Body::Panel(_, radii, _) if radii != [0.;4]) {
             let [_, t, _, b] = p.clip.edges();
             let lo = t.saturating_add(1).max(0);
             let hi = b.min(height);
@@ -177,7 +177,7 @@ mod tests {
                 clip: area,
                 clips: &[],
                 color: sk::Color::BLACK,
-                body: Body::Panel(area, [radius; 4]),
+                body: Body::Panel(area, [radius; 4], false),
             },
             area,
         }

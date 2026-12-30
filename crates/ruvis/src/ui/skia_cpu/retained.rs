@@ -36,6 +36,7 @@ struct TextKey {
 #[derive(Clone, PartialEq)]
 struct Key {
     lcd: bool,
+    rounded_content: bool,
     bounds: Rect,
     clip: Rect,
     scale: f32,
@@ -148,7 +149,7 @@ impl Gradients {
 }
 
 enum Body<'a> {
-    Panel(Rect, [f32; 4]),
+    Panel(Rect, [f32; 4], bool),
     Label(&'a sk::TextBlob, (i32, i32)),
 }
 struct Primitive<'a> {
@@ -161,15 +162,15 @@ impl Primitive<'_> {
     fn play(&self, c: &sk::Canvas) {
         let mark = c.save();
         for clip in self.clips {
-            c.clip_rrect(clip.shape(), None, true);
+            round_clip(c, clip.shape(), sk::ClipOp::Intersect);
         }
         c.clip_rect(rect(self.clip), None, false);
         let mut p = sk::Paint::default();
         p.set_anti_alias(true).set_color(self.color);
         match self.body {
-            Body::Panel(bounds, radii) => {
+            Body::Panel(bounds, radii, rounded_content) => {
                 let shape = Clip(bounds.edges().map(|v| v as f32), radii).shape();
-                c.draw_rrect(shape, &p);
+                round_fill(c, shape, &p, rounded_content);
             }
             Body::Label(blob, (x, y)) => {
                 c.draw_text_blob(blob, (x as f32, y as f32), &p);
@@ -195,7 +196,11 @@ impl Command {
         let (ink, body) = match (&self.recording, &self.key.visual) {
             (Recording::Solid, Visual::Panel(ink, _)) => (
                 *ink,
-                Body::Panel(self.key.bounds, self.key.resolved_radii()),
+                Body::Panel(
+                    self.key.bounds,
+                    self.key.resolved_radii(),
+                    self.key.rounded_content,
+                ),
             ),
             (Recording::Label(blob, _), Visual::Text(_, _, _, ink)) => {
                 (*ink, Body::Label(blob, self.origin()))
@@ -364,6 +369,96 @@ fn draw_bitmap(
         &sk::Paint::default(),
     );
 }
+// Skia's CPU path stroker subdivides arcs in device space. A radial
+// gradient gives a disk the same one-pixel AA band at every translation.
+// Clamp each corner to its tangent lines and intersect the opaque grayscale
+// ramps before converting to alpha. Multiplying coverage would darken joins.
+fn round_mask(c: &sk::Canvas, rr: &sk::RRect) -> Option<sk::Shader> {
+    if !rr.is_simple() && !rr.is_oval() {
+        return None;
+    }
+    // A ramp measured in local pixels is only valid for rigid motion.
+    let m = c.local_to_device_as_3x3();
+    if !m.is_translate() && (!m.is_similarity() || (m.max_scale() - 1.).abs() > f32::EPSILON) {
+        return None;
+    }
+    let radius = rr.simple_radii();
+    let r = radius.x;
+    if r != radius.y || r < 0.5 {
+        return None;
+    }
+    // A disk has one center and can use the radial alpha directly.
+    let end = if rr.is_oval() {
+        sk::Color::TRANSPARENT
+    } else {
+        sk::Color::BLACK
+    };
+    let colors = [sk::Color::WHITE.into(), end.into()];
+    let stops = [(r - 0.5) / (r + 0.5), 1.];
+    let g = sk::gradient::Gradient::new(
+        sk::gradient::Colors::new(&colors, Some(&stops), sk::TileMode::Clamp, None),
+        sk::gradient::Interpolation::default(),
+    );
+    let ramp = |x, y| sk::shaders::radial_gradient(((x, y), r + 0.5), &g, None);
+    let rect = rr.rect();
+    let l = rect.left + r;
+    let t = rect.top + r;
+    let right = rect.right - r;
+    let bottom = rect.bottom - r;
+    if rr.is_oval() {
+        return ramp(l, t);
+    }
+    let b = rect.with_outset((1., 1.));
+    let span = |y, top, bot| {
+        if l == right {
+            return sk::shaders::coord_clamp(ramp(l, y)?, sk::Rect::new(b.left, top, b.right, bot));
+        }
+        let a = sk::shaders::coord_clamp(ramp(l, y)?, sk::Rect::new(b.left, top, l, bot))?;
+        let z = sk::shaders::coord_clamp(ramp(right, y)?, sk::Rect::new(right, top, b.right, bot))?;
+        Some(sk::shaders::blend(sk::BlendMode::Darken, a, z))
+    };
+    let mask = if t == bottom {
+        span(t, b.top, b.bottom)?
+    } else {
+        sk::shaders::blend(
+            sk::BlendMode::Darken,
+            span(t, b.top, t)?,
+            span(bottom, bottom, b.bottom)?,
+        )
+    };
+    Some(mask.with_color_filter(sk::ColorFilter::luma()))
+}
+
+fn round_fill(c: &sk::Canvas, rr: sk::RRect, p: &sk::Paint, clipped: bool) {
+    // At a tangent child clip both contours need the same AA profile.
+    // Do not select a coverage algorithm based on the frame damage clip.
+    if (rr.is_oval()
+        || rr.is_simple()
+            && (clipped && 2. * rr.simple_radii().x == rr.rect().width().min(rr.rect().height())
+                || !c.local_to_device_as_3x3().is_scale_translate()))
+        && let Some(mask) = round_mask(c, &rr)
+    {
+        let saved = c.save();
+        c.clip_shader(mask, None);
+        c.draw_rect(rr.rect().with_outset((1., 1.)), p);
+        c.restore_to_count(saved);
+    } else {
+        c.draw_rrect(rr, p);
+    }
+}
+
+fn round_clip(c: &sk::Canvas, rr: sk::RRect, op: sk::ClipOp) {
+    if let Some(mask) = round_mask(c, &rr) {
+        // Unlike clip_rrect, a shader clip alone gives Skia no culling bound.
+        if op == sk::ClipOp::Intersect {
+            c.clip_rect(rr.rect().with_outset((1., 1.)), None, false);
+        }
+        c.clip_shader(mask, op);
+    } else {
+        c.clip_rrect(rr, op, true);
+    }
+}
+
 fn inner_border(outer: &sk::RRect, [l, t, r, b]: [f32; 4]) -> Option<sk::RRect> {
     let bounds = outer.rect();
     let inner = sk::Rect::new(
@@ -429,7 +524,17 @@ fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, ac
         c.clip_rrect(outer, None, true);
         c.draw_rect(strip, &p);
     } else if let Some(inner) = inner_border(&outer, widths) {
-        c.draw_drrect(outer, inner, &p);
+        if outer.is_oval()
+            && inner.is_oval()
+            && widths == [widths[0]; 4]
+            && let (Some(out), Some(hole)) = (round_mask(c, &outer), round_mask(c, &inner))
+        {
+            c.clip_shader(out, None);
+            c.clip_shader(hole, sk::ClipOp::Difference);
+            c.draw_paint(&p);
+        } else {
+            c.draw_drrect(outer, inner, &p);
+        }
     } else {
         c.draw_rrect(outer, &p);
     }
@@ -554,7 +659,7 @@ impl Key {
         let mut brush = sk::Paint::default();
         brush.set_anti_alias(true);
         for clip in &self.clips {
-            c.clip_rrect(clip.shape(), None, true);
+            round_clip(c, clip.shape(), sk::ClipOp::Intersect);
         }
         let radii = self.resolved_radii();
         let shape = Clip([r.left, r.top, r.right, r.bottom], radii).shape();
@@ -564,9 +669,10 @@ impl Key {
             c.clip_rect(rect(sc), None, false);
             // An outer shadow is only visible outside the border box.
             // Opaque fills cover it themselves, without a second AA edge.
-            if !matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink)==255 && self.gradient.is_none())
+            if !self.shadows.is_empty()
+                && !matches!(self.visual, Visual::Panel(ink, _) if paint::alpha(ink)==255 && self.gradient.is_none())
             {
-                c.clip_rrect(shape, sk::ClipOp::Difference, true);
+                round_clip(c, shape, sk::ClipOp::Difference);
             }
             for sh in self.shadows.iter().rev() {
                 let x = sh.x * self.scale;
@@ -638,7 +744,20 @@ impl Key {
                             c.draw_rect(r, &brush);
                             c.restore_to_count(saved);
                         } else {
-                            c.draw_rrect(shape, &brush);
+                            let mut face = shape;
+                            if self
+                                .decoration
+                                .border
+                                .is_some_and(|b| paint::alpha(b) == 255)
+                                && self.widths == [self.widths[0]; 4]
+                                && shape.is_oval()
+                                && r.width() == r.height()
+                            {
+                                // A fully opaque, solid rim owns the silhouette.
+                                // Finish the base disk at the stroke centerline.
+                                face.inset((self.widths[0] * 0.5, self.widths[0] * 0.5));
+                            }
+                            round_fill(c, face, &brush, self.rounded_content);
                         }
                     }
                     if let Some(g) = self.gradient {
@@ -840,6 +959,7 @@ fn compile(
             }
             let key = Key {
                 lcd: text.is_some() && label_lcd(n),
+                rounded_content: n.clip_children || !clips.is_empty(),
                 bounds: d.bounds,
                 clip: d.clip,
                 scale: s.scale,
@@ -1006,6 +1126,61 @@ fn cost(list: &[Command]) -> usize {
         })
         .sum()
 }
+// CPU partial frames must start these filtered layers on the same
+// scanline origin as a fresh frame. A wider strip can uncover another
+// effect, so include its footprint before clearing or presenting pixels.
+fn filtered_damage(s: &Scene, frame: &Frame<'_>, viewport: Rect) -> Option<Vec<Rect>> {
+    if frame.regions == [viewport] || s.effects.is_empty() {
+        return None;
+    }
+    let leaf = |i: usize, d: &Draw| {
+        let n = &s.nodes[&d.node.1];
+        n.end <= i + 1
+            && s.effects
+                .get(&d.node)
+                .is_some_and(|fx| composite::row_filter(n, fx))
+    };
+    // Scene has already expanded a touched effect to cover its source.
+    // An edit elsewhere on the same row must not turn into a band.
+    if !frame.commands.iter().enumerate().any(|(i, d)| {
+        leaf(i, d)
+            && frame
+                .regions
+                .iter()
+                .any(|part| part.intersection(d.clip).is_some())
+    }) {
+        return None;
+    }
+    let mut damage = regions::Regions::empty(viewport);
+    for &part in frame.regions {
+        damage.invalidate(part);
+    }
+    let spans = frame
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| {
+            let n = &s.nodes[&d.node.1];
+            if !s.effects.contains_key(&d.node)
+                && !s.has_fields(d.node)
+                && n.inset_shadows.is_empty()
+            {
+                return None;
+            }
+            let area = s.paint_region(frame.commands, i);
+            if leaf(i, d) {
+                let [_, top, _, bottom] = area.edges();
+                Rect::new(0, top, s.width as i32, bottom)
+            } else {
+                Some(area)
+            }
+        })
+        .chain(s.disk_damage.iter().copied())
+        .collect();
+    damage.expand_effects(spans);
+    Some(damage.take())
+}
+
 fn clip_damage(c: &sk::Canvas, parts: &[Rect]) {
     let mut region = sk::Region::new();
     for r in parts {
@@ -1218,7 +1393,16 @@ impl Retained {
                 || !self.list.is_empty()
                 || s.effects.values().any(|f| f.backdrop_blur > 0.);
             let all = [viewport];
-            let parts = if full { &all[..] } else { frame.regions };
+            let bands = if full {
+                None
+            } else {
+                filtered_damage(s, &frame, viewport)
+            };
+            let parts = if full {
+                &all[..]
+            } else {
+                bands.as_deref().unwrap_or(frame.regions)
+            };
             let mut result = Err(Error::Surface);
             if !draw(pixels, stride, viewport, |c| {
                 clip_damage(c, parts);
