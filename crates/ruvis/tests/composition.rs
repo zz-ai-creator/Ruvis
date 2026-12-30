@@ -6185,6 +6185,63 @@ fn animated_scale_cannot_escape_an_inset_or_ancestor() {
 }
 
 #[test]
+fn scaled_face_ignores_empty_effects_and_unpainted_border_colors() {
+    for z in [1, 2] {
+        let mut s = Scene::new(128 * z, 48 * z, z as f32).unwrap();
+        let now = Instant::now();
+        s.set_clock_time(Some(now));
+        let mut style = at(0., 12., 128., 4.);
+        style.border.bottom = length(2.);
+        let h = s
+            .append(s.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+            .unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0)),
+                radii: [0., 0., 4., 4.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut cut = [MotionLength::px(0.); 4];
+        cut[0] = MotionLength::px(2.);
+        s.set_clip_inset(h, Some(cut)).unwrap();
+        s.play_motion(
+            h,
+            &[MotionTrack {
+                property: MotionProperty::Scale,
+                frames: [0., 1.]
+                    .map(|t| MotionKey {
+                        offset: t,
+                        value: MotionValue::Pair([t as f32, 1.]),
+                        easing: Easing::Linear,
+                    })
+                    .to_vec(),
+            }],
+            MotionTiming {
+                duration: Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.tick(now + Duration::from_micros(197597));
+        s.render().unwrap();
+        let original = s.pixels().to_vec();
+        let y = 16 * z - 1;
+        let edge = original[((y * 128 + 64) * z) as usize] as u8;
+        assert!(edge.abs_diff(if z == 1 { 12 } else { 23 }) <= 1);
+        s.set_border_colors(h, Some([0xff, 0xff00, 0, 0xff0000].map(Ink::Rgb)))
+            .unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == original);
+        s.set_layer_style(h, Some(LayerStyle::default())).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == original);
+    }
+}
+
+#[test]
 fn clipped_depth_layer_uses_visible_text_and_scroll_clip_boundaries() {
     use MotionProperty::Transform;
     for z in [1, 2] {

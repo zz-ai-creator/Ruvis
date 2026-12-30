@@ -52,7 +52,12 @@ impl Plane {
             || !n.shadows().is_empty()
             || n.outer_outline.is_some()
             || s.draws_focus_ring(h)
-            || s.effects.contains_key(&h)
+            || s.effects.get(&h).is_some_and(|fx| {
+                fx.mask.is_some()
+                    || !fx.filters.is_empty()
+                    || fx.backdrop_blur != 0.
+                    || fx.blend != BlendMode::SourceOver
+            })
             || n.surface_base.is_some()
             || n.background_image.is_some()
         {
@@ -1461,7 +1466,9 @@ fn decorate(
             // turns up into a rounded corner. Keep those joins on the
             // per-side path even when the adjacent widths are zero.
             let strip = single_strip(r, w)
-                .filter(|rect| rr.is_rect() || *rect == r)
+                // In a resampled plane only the painted side contributes
+                // coverage. Zero-width neighbours cannot split that side.
+                .filter(|rect| rr.is_rect() || *rect == r || matches!(plane, Plane::Scaled(_)))
                 .and_then(|_| [t, right, b, l].into_iter().position(|width| width > 0.));
             if let Some(i) = strip {
                 solid_border(c, rr, w, cols[i], s.accent);
