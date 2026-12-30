@@ -1073,6 +1073,13 @@ impl Scene {
         let mut state = self.motions.nodes.remove(&h).unwrap_or_default();
         let mut winners = BTreeMap::new();
         let old = core::mem::take(&mut state.active);
+        // Creating or releasing an opacity context can change paint and hit
+        // order without changing the sampled alpha (including held endpoints).
+        if self.nodes[&h.1].stacking_auto
+            && old.contains_key(&P::Opacity) != selected.contains_key(&P::Opacity)
+        {
+            self.dirty = true;
+        }
         for p in old.keys() {
             if !selected.contains_key(p)
                 && let Some(b) = state.base.remove(p)

@@ -511,6 +511,93 @@ fn held_motion_uses_the_opaque_extent_after_a_viewport() {
 }
 
 #[test]
+fn filled_opacity_contains_positioned_text_until_the_track_is_removed() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(300 * scale, 100 * scale, scale as f32).unwrap();
+        let start = Instant::now();
+        s.set_clock_time(Some(start));
+        let root = s.root();
+        let earlier = s
+            .append(
+                root,
+                at(0., 0., 30., 32.),
+                Visual::Panel(Ink::Rgb(0xff0000), 0.),
+            )
+            .unwrap();
+        let layer = s
+            .append(root, at(0., 0., 240., 32.), Visual::Empty)
+            .unwrap();
+        let label = s.append(layer, at(32., 0., 190., 24.), text()).unwrap();
+        let base = s
+            .append(
+                layer,
+                at(0., 0., 30., 32.),
+                Visual::Panel(Ink::Rgb(0x0000ff), 0.),
+            )
+            .unwrap();
+        for h in [earlier, layer, label, base] {
+            s.set_positioned_z_index(h, None).unwrap();
+            s.set_overflow_visible(h, true, true).unwrap();
+        }
+        for h in [earlier, base] {
+            s.control(h, "Swatch", Role::Button).unwrap();
+        }
+        s.set_positioned_paint(earlier, true).unwrap();
+        s.set_positioned_paint(label, true).unwrap();
+        let check = |s: &mut Scene, isolated: bool| {
+            s.render().unwrap();
+            let end = s.nodes[&layer.1].end;
+            let index = s.list.iter().position(|d| d.node == label).unwrap();
+            assert_eq!(index < end, isolated);
+            assert_eq!(s.nodes[&label.1].gray_foreground, isolated);
+            assert_eq!(
+                s.hit_test(8, 8),
+                Some(if isolated { base } else { earlier })
+            );
+            assert_eq!(
+                s.pixels()[8 * 300 * scale as usize + 8],
+                if isolated { 0x0000ff } else { 0xff0000 }
+            );
+        };
+        check(&mut s, false);
+        let initial = s.pixels().to_vec();
+        let id = s
+            .play_motion(
+                layer,
+                &[opacity()],
+                MotionTiming {
+                    duration: Duration::from_millis(100),
+                    fill: MotionFill::Both,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.tick(start + Duration::from_millis(100));
+        check(&mut s, true);
+        assert!(s.cancel_motion(id, MotionCancel::Restore));
+        check(&mut s, false);
+        assert!(initial == s.pixels());
+        for (fill, isolated) in [(MotionFill::Both, true), (MotionFill::None, false)] {
+            let id = s
+                .play_motion(
+                    layer,
+                    &[opacity()],
+                    MotionTiming {
+                        duration: Duration::ZERO,
+                        fill,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            check(&mut s, isolated);
+            assert!(s.cancel_motion(id, MotionCancel::Restore));
+            check(&mut s, false);
+            assert!(initial == s.pixels());
+        }
+    }
+}
+
+#[test]
 fn opacity_fill_respects_child_coverage_and_shadow_extent() {
     for (radius, spread, gray) in [(0., 0., false), (4., 0., true), (0., 4., true)] {
         let mut s = Scene::new(260, 100, 1.).unwrap();

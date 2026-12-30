@@ -20,6 +20,7 @@ impl Scene {
             && n.clip_radius == 0.
             && n.clip_ratio.is_none()
             && n.opacity == 1.
+            && self.motions.sampled_opacity(h).is_none()
             && n.radial_mask.is_none()
             && n.affine == Affine::default()
             && n.matrix.is_none()
@@ -53,7 +54,14 @@ impl Scene {
                 if !chunks.is_empty() {
                     return;
                 }
-            } else if node.positioned_paint {
+            } else if node.positioned_paint
+                || self
+                    .motions
+                    .sampled_opacity(self.list[cursor].node)
+                    .is_some()
+            {
+                // A filling opacity track keeps its stacking context even at
+                // alpha one. Move the group, not its positioned descendants.
                 chunks.push((0, cursor..end));
             } else {
                 inverted |= !chunks.is_empty();
