@@ -49,6 +49,17 @@ pub struct InlineLine {
     /// Used horizontal advance.
     pub width: f32,
 }
+/// Vertical alignment of an atomic box within its parent line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum InlineAlignment {
+    /// Use the last inner line or the bottom margin edge.
+    #[default]
+    Baseline,
+    /// Align the margin-box center half a parent x-height above the baseline.
+    Middle,
+    /// Supply the baseline distance from the border top in logical pixels.
+    Offset(f32),
+}
 #[derive(Default)]
 pub(super) struct Formatting {
     tables: HashMap<NodeId, usize>,
@@ -58,7 +69,7 @@ pub(super) struct Formatting {
     pub(super) lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
     bidi: HashMap<NodeId, InlineBidi>,
     directions: HashMap<NodeId, InlineDirection>,
-    baselines: HashMap<NodeId, f32>,
+    alignments: HashMap<NodeId, InlineAlignment>,
 }
 impl Formatting {
     pub(super) fn has_tables(&self) -> bool {
@@ -72,7 +83,7 @@ impl Formatting {
         self.lines.remove(&k);
         self.bidi.remove(&k);
         self.directions.remove(&k);
-        self.baselines.remove(&k);
+        self.alignments.remove(&k);
     }
 }
 #[derive(Default)]
@@ -155,15 +166,26 @@ impl Scene {
     }
     /// Override an atomic child's baseline from its border top. None restores automatic alignment.
     pub fn set_inline_baseline(&mut self, h: Handle, value: Option<f32>) -> Result<(), Error> {
+        self.set_inline_alignment(h, value.map(InlineAlignment::Offset).unwrap_or_default())
+    }
+    /// Set the alignment of an atomic inline item. Replaces a previous baseline override.
+    pub fn set_inline_alignment(&mut self, h: Handle, value: InlineAlignment) -> Result<(), Error> {
         self.check(h)?;
-        if value.is_some_and(|v| !v.is_finite()) {
+        if matches!(value, InlineAlignment::Offset(v) if !v.is_finite()) {
             return Err(Error::Invalid);
         }
-        if self.formatting.baselines.get(&h.1).copied() != value {
-            if let Some(v) = value {
-                self.formatting.baselines.insert(h.1, v);
+        if self
+            .formatting
+            .alignments
+            .get(&h.1)
+            .copied()
+            .unwrap_or_default()
+            != value
+        {
+            if value == InlineAlignment::Baseline {
+                self.formatting.alignments.remove(&h.1);
             } else {
-                self.formatting.baselines.remove(&h.1);
+                self.formatting.alignments.insert(h.1, value);
             }
             self.formatting_changed(h)
         }
@@ -650,6 +672,7 @@ impl Scene {
     fn format_lines(&mut self, k: NodeId, p: &mut Projection) {
         let spec = self.formatting.lines[&k].0.clone();
         let strut = self.font_strut(&spec).unwrap();
+        let mut x_height = None;
         let parent = *self.layout.layout(k).unwrap();
         let limit = parent.content_box_width().max(0.);
         let mut items = Vec::new();
@@ -686,7 +709,7 @@ impl Scene {
                 && cs.size.width.is_auto()
                 && cs.size.height.is_auto()
                 && !n.has_editor()
-                && !self.formatting.baselines.contains_key(&c)
+                && !self.formatting.alignments.contains_key(&c)
                 && l.padding.horizontal_axis_sum() + l.border.horizontal_axis_sum() == 0.
             {
                 let mut style = n.text_style.clone();
@@ -783,20 +806,36 @@ impl Scene {
             if spec.text.wrap && pen > 0. && pen + advance > limit {
                 finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
             }
-            let ascent = self
+            let ascent = match self
                 .formatting
-                .baselines
+                .alignments
                 .get(&c)
                 .copied()
-                .or_else(|| {
-                    self.formatting
-                        .lines
-                        .get(&c)?
-                        .1
-                        .last()
-                        .map(|v| v.baseline + l.content_box_y())
-                })
-                .unwrap_or(height + margin.bottom);
+                .unwrap_or_default()
+            {
+                InlineAlignment::Offset(v) => v,
+                InlineAlignment::Middle => {
+                    let ex = *x_height.get_or_insert_with(|| {
+                        let run = self
+                            .fonts
+                            .styled("x", spec.size, spec.weight, &spec.text, None);
+                        run.lines
+                            .first()
+                            .and_then(|l| l.glyphs.first())
+                            .and_then(|g| self.fonts.system.as_ref()?.faces.get(g.font_id))
+                            .map(|face| face.font(spec.size).metrics().1.x_height)
+                            .filter(|v| *v > 0.)
+                            .unwrap_or(spec.size * 0.5)
+                    });
+                    (height + margin.bottom - margin.top + ex) * 0.5
+                }
+                InlineAlignment::Baseline => self
+                    .formatting
+                    .lines
+                    .get(&c)
+                    .and_then(|(_, lines)| lines.last())
+                    .map_or(height + margin.bottom, |v| v.baseline + l.content_box_y()),
+            };
             items.push(Item {
                 key: c,
                 x: pen + margin.left,

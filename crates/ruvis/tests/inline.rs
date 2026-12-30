@@ -62,6 +62,49 @@ fn strut_wrap_and_atomic_hit() {
     }
 }
 #[test]
+fn middle_uses_the_parent_font_and_margin_box_and_resets() {
+    for scale in [1., 1.25, 2.] {
+        for dir in [InlineDirection::Ltr, InlineDirection::Rtl] {
+            let mut scene = Scene::new(480, 480, scale).unwrap();
+            let line = scene
+                .append(scene.root(), fixed(140., 80.), Visual::Empty)
+                .unwrap();
+            let mut spec = InlineStyle {
+                size: 14.,
+                ..Default::default()
+            };
+            spec.text.line_height = Some(20.);
+            scene.set_inline_context(line, Some(spec.clone())).unwrap();
+            scene.set_inline_direction(line, Some(dir)).unwrap();
+            let a = scene.append(line, fixed(32., 32.), Visual::Empty).unwrap();
+            let mut small = fixed(20., 12.);
+            small.margin.top = length(6.);
+            small.margin.bottom = length(2.);
+            let b = scene.append(line, small, Visual::Empty).unwrap();
+            for key in [a, b] {
+                scene
+                    .set_inline_alignment(key, InlineAlignment::Middle)
+                    .unwrap();
+            }
+            scene.render().unwrap();
+            let row = &scene.inline_lines(line).unwrap()[0];
+            let ex = (row.baseline - 16.) * 2.;
+            assert!((4.0..11.0).contains(&ex), "{row:?}");
+            assert_eq!(row.height, 32.);
+            assert_eq!(scene.layout_bounds(a).unwrap().unwrap()[1], 0.);
+            assert_eq!(scene.layout_bounds(b).unwrap().unwrap()[1], 12.);
+            spec.size = 22.;
+            scene.set_inline_context(line, Some(spec)).unwrap();
+            scene.render().unwrap();
+            assert!(scene.inline_lines(line).unwrap()[0].baseline > 16. + ex * 0.5);
+            scene.set_inline_baseline(a, None).unwrap();
+            scene.render().unwrap();
+            assert_eq!(scene.inline_lines(line).unwrap()[0].baseline, 32.);
+            assert!(scene.inline_lines(line).unwrap()[0].height > 32.);
+        }
+    }
+}
+#[test]
 fn mixed_wrap() {
     let mut s = Scene::new(300, 200, 1.).unwrap();
     let h = s
