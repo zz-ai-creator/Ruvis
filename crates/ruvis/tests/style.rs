@@ -878,6 +878,77 @@ fn tab_order_survives_raising_focused_subtree() {
 }
 
 #[test]
+fn positioned_auto_paints_above_flow_but_below_later_positioned_content() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(80 * scale, 60 * scale, scale as f32).unwrap();
+        let front = s
+            .append(s.root(), at(0., 0., 60., 40.), Visual::Empty)
+            .unwrap();
+        let button = s.append(front, at(0., 0., 60., 40.), panel()).unwrap();
+        let flow = s
+            .append(
+                s.root(),
+                at(0., 0., 80., 60.),
+                Visual::Panel(Ink::Rgb(0xffffff), 0.),
+            )
+            .unwrap();
+        let later = s
+            .append(
+                flow,
+                at(30., 0., 40., 40.),
+                Visual::Panel(Ink::Rgb(0xff0000), 0.),
+            )
+            .unwrap();
+        for h in [front, flow, button, later] {
+            s.set_positioned_z_index(h, None).unwrap();
+            s.set_overflow_visible(h, true, true).unwrap();
+        }
+        for h in [button, flow, later] {
+            s.control(h, "Entry", Role::Button).unwrap();
+            s.set_focus_ring(h, false).unwrap();
+        }
+        for h in [front, later] {
+            s.set_positioned_paint(h, true).unwrap();
+        }
+        let check = |s: &mut Scene, above: bool, top| {
+            s.render().unwrap();
+            for (x, color, hit) in [
+                (
+                    15,
+                    if above { 0 } else { 0xffffff },
+                    if above { button } else { flow },
+                ),
+                (45, if top == later { 0xff0000 } else { 0 }, top),
+            ] {
+                assert_eq!(
+                    s.pixels()[(15 * scale * 80 * scale + x * scale) as usize],
+                    color
+                );
+                assert_eq!(
+                    s.hit_test((x * scale) as i32, (15 * scale) as i32),
+                    Some(hit)
+                );
+            }
+        };
+        check(&mut s, true, later);
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(button));
+        s.set_positioned_paint(front, false).unwrap();
+        check(&mut s, false, later);
+        s.set_positioned_paint(front, true).unwrap();
+        s.set_positioned_z_index(flow, Some(0)).unwrap();
+        check(&mut s, false, later);
+        s.set_positioned_z_index(flow, None).unwrap();
+        s.set_positioned_paint(later, false).unwrap();
+        check(&mut s, true, button);
+        s.set_positioned_paint(later, true).unwrap();
+        check(&mut s, true, later);
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(flow));
+    }
+}
+
+#[test]
 fn positioned_decoration_crosses_auto_ancestors_without_reordering_input() {
     for scale in [1, 2] {
         let mut s = Scene::new(80 * scale, 80 * scale, scale as f32).unwrap();

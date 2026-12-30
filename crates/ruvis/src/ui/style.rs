@@ -654,7 +654,8 @@ impl Scene {
     }
     /// Set a stacking level, distinguishing an automatic level from explicit zero.
     /// `Some` keeps the subtree together as in [Scene::set_z_index]. With `None`,
-    /// positive [positioned](Scene::set_positioned_paint) pointer-excluded leaf
+    /// [positioned](Scene::set_positioned_paint) subtrees paint after ordinary
+    /// auto-level content in their group. Positive pointer-excluded leaf
     /// decorations may paint with the nearest enclosing stack's positive children.
     /// Set this on each passing ancestor. Clipping, transforms, opacity groups,
     /// effects, fixed tables and overlay roots retain local order. Tab and hit
@@ -1029,7 +1030,7 @@ impl Scene {
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.positioned_paint != enabled {
             n.positioned_paint = enabled;
-            self.dirty |= n.z_index > 0 && n.pointer_excluded;
+            self.dirty |= n.stacking_auto || n.z_index > 0 && n.pointer_excluded;
             self.invalidate_paint(h);
         }
         Ok(())

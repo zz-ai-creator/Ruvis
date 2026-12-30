@@ -1,5 +1,6 @@
-//! Project non-interactive decorations into the nearest enclosing paint group.
+//! Order in-flow and positioned content and project non-interactive decorations.
 use super::*;
+use std::collections::HashSet;
 use std::ops::Range;
 
 #[derive(Default)]
@@ -30,6 +31,61 @@ impl Scene {
             && !self.scrolls.contains_key(&h)
             && !self.top_layers.contains(&h)
             && !self.popup.iter().chain(&self.hint).any(|p| p.root == h)
+    }
+
+    // CSS paints in-flow content before positioned descendants at level
+    // auto. A later positioned descendant of a plain box must still follow
+    // an earlier positioned sibling. Never sort the layout or tab sequence.
+    pub(super) fn stack_flow(&mut self, key: NodeId, start: usize) {
+        let mut cursor = start;
+        let mut chunks = Vec::new();
+        let mut inverted = false;
+        while cursor < self.list.len() {
+            let id = self.list[cursor].node.1;
+            let node = &self.nodes[&id];
+            let end = node.end;
+            debug_assert!(end > cursor && end <= self.list.len());
+            if node.z_index > 0 {
+                break;
+            }
+            if !node.stacking_auto {
+                // Non-participating subtrees keep their explicit local order.
+                if !chunks.is_empty() {
+                    return;
+                }
+            } else if node.positioned_paint {
+                chunks.push((0, cursor..end));
+            } else {
+                inverted |= !chunks.is_empty();
+                if cursor + 1 < end && self.passes_decoration(id) && !self.in_fixed_table(id) {
+                    cursor += 1;
+                    continue;
+                }
+            }
+            cursor = end;
+        }
+        if !inverted || self.in_fixed_table(key) {
+            return;
+        }
+        // A raised decoration may still be waiting for an outer context.
+        // Its index moves with its subtree, but the owner must not change.
+        let first = self.stacking.pending.partition_point(|&i| i < start);
+        let pending: HashSet<_> = self.stacking.pending[first..]
+            .iter()
+            .map(|&i| self.list[i].node)
+            .collect();
+        for (_, range) in &chunks {
+            self.stacking
+                .raised
+                .push((self.list[range.start].node, key));
+        }
+        self.stack_chunks(key, start, chunks, None);
+        if !pending.is_empty() {
+            self.stacking.pending.truncate(first);
+            self.stacking
+                .pending
+                .extend((start..self.list.len()).filter(|&i| pending.contains(&self.list[i].node)));
+        }
     }
 
     pub(super) fn stack_decorations(&mut self, key: NodeId, start: usize, nav: usize) {

@@ -3045,6 +3045,9 @@ impl Scene {
             self.navigation.copy_within(tail.., start);
             self.navigation.truncate(tail);
         }
+        if count > 1 {
+            self.stack_flow(key, paint_start);
+        }
         self.stack_decorations(key, paint_start, start);
         for child in overlays {
             if self.top_layers.contains(&Handle(self.id, child)) {
