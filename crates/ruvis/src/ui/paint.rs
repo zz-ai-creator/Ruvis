@@ -1299,6 +1299,26 @@ impl Scene {
         }
     }
 
+    // Reserve a logical pixel of raster overhang at curved corners of the
+    // inscribed opaque rectangle. Callers check layer isolation separately.
+    #[cfg(windows)]
+    fn opaque_text_backing(&self, parent: &Node, text: Rect) -> Option<Rect> {
+        let Visual::Panel(ink, radius) = parent.visual else {
+            return None;
+        };
+        if alpha(ink) != 255 || parent.gradient.is_some() {
+            return None;
+        }
+        let bounds = parent.draw?.bounds;
+        let edges = bounds.edges().map(|v| v as f32);
+        let [a, b, c, d] = self
+            .opaque_insets(parent, radius, edges)
+            .map(|v| if v > 0. { v + self.scale } else { 0. });
+        let [l, t, r, bottom] = text.edges().map(|v| v as f32);
+        (l >= edges[0] + a && t >= edges[1] + b && r <= edges[2] - c && bottom <= edges[3] - d)
+            .then_some(bounds)
+    }
+
     // A separately animated transform can move across later positioned
     // siblings. A clipped ancestor bounds that motion. Ordinary in-flow
     // text in the originating group remains on its original backing.
@@ -1378,8 +1398,7 @@ impl Scene {
         }
         // Even an invisible native control contributes focus ink to the
         // composited layer bounds. Keep hit testing and layout unchanged.
-        if !self.compositing_hints.is_empty()
-            && let Some(h) = self.focused()
+        if let Some(h) = self.focused()
             && self.native_focus(h)
             && self.nodes[&h.1].opacity == 0.
             && let Some(clip) = self.nodes[&h.1].shadow_clip
@@ -1397,7 +1416,9 @@ impl Scene {
             let mut ancestor = self.layout.parent(h.1);
             while let Some(id) = ancestor {
                 let layer = &self.nodes[&id];
-                if self.compositing_hints.contains(&Handle(self.id, id))
+                let owner = Handle(self.id, id);
+                if (self.compositing_hints.contains(&owner)
+                    || self.motions.sampled_opacity(owner).is_some())
                     && let Some(draw) = layer.draw
                 {
                     let overflow = draw.bounds.bounding_box(ink);
@@ -1765,26 +1786,8 @@ impl Scene {
                     }
                     positioned_backing |=
                         solid.is_some() && parent.positioned_paint && backing.is_none();
-                    if text
-                        && let Visual::Panel(ink, radius) = parent.visual
-                        && alpha(ink) == 255
-                        && parent.gradient.is_none()
-                        && let Some(draw) = parent.draw
-                        && {
-                            // Use the inscribed opaque rectangle, reserving one logical
-                            // pixel around text for raster overhang at curved corners.
-                            let edges = draw.bounds.edges().map(|v| v as f32);
-                            let [a, b, c, d] = self
-                                .opaque_insets(parent, radius, edges)
-                                .map(|v| if v > 0. { v + self.scale } else { 0. });
-                            let [l, t, r, bottom] = cmd.bounds.edges().map(|v| v as f32);
-                            l >= edges[0] + a
-                                && t >= edges[1] + b
-                                && r <= edges[2] - c
-                                && bottom <= edges[3] - d
-                        }
-                    {
-                        solid = parent.draw.map(|d| d.bounds);
+                    if text {
+                        solid = self.opaque_text_backing(parent, cmd.bounds).or(solid);
                     }
 
                     if (collect || !sources.is_empty())

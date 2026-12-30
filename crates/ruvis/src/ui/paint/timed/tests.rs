@@ -511,6 +511,116 @@ fn held_motion_uses_the_opaque_extent_after_a_viewport() {
 }
 
 #[test]
+fn opacity_chunk_uses_only_proven_solid_backings() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        for backing in [0, 1, 2, 3] {
+            let mut s = Scene::new(560, 180, scale).unwrap();
+            let layer = s
+                .append(s.root(), at(0., 0., 240., 66.), Visual::Empty)
+                .unwrap();
+            let mut labels = Vec::new();
+            let mut overlays = Vec::new();
+            for i in 0..2 {
+                let row = s
+                    .append(layer, at(0., i as f32 * 34., 240., 32.), Visual::Empty)
+                    .unwrap();
+                let visual = if backing & (1 << i) != 0 {
+                    Visual::Panel(Ink::Rgb(0xf5f5f5), 4.)
+                } else {
+                    Visual::Empty
+                };
+                let base = s.append(row, at(0., 0., 240., 32.), visual).unwrap();
+                let tint = s
+                    .append(
+                        base,
+                        at(0., 0., 32., 32.),
+                        Visual::Panel(Ink::Rgb(0xff0000), 0.),
+                    )
+                    .unwrap();
+                let label = s.append(base, at(40., 6., 170., 20.), text()).unwrap();
+                for h in [layer, row, base, tint, label] {
+                    s.set_positioned_z_index(h, None).unwrap();
+                    s.set_overflow_visible(h, true, true).unwrap();
+                }
+                s.set_positioned_paint(row, true).unwrap();
+                s.set_positioned_paint(tint, true).unwrap();
+                labels.push(label);
+                overlays.push(tint);
+            }
+            s.play_motion(
+                layer,
+                &[opacity()],
+                MotionTiming {
+                    duration: Duration::ZERO,
+                    fill: MotionFill::Both,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for opacity in [1., 0., 0.5, 1.] {
+                s.set_opacity(overlays[1], opacity).unwrap();
+                s.render().unwrap();
+                for (i, label) in labels.iter().enumerate() {
+                    let lcd =
+                        opacity < 1. && backing & (1 << i) != 0 && (scale < 1.5 || backing == 3);
+                    assert_eq!(
+                        !s.nodes[&label.1].gray_foreground, lcd,
+                        "{scale}x backing {backing} alpha {opacity} row {i}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn opacity_chunk_respects_clipped_native_focus_overflow() {
+    for scale in [1., 2.] {
+        let mut s = Scene::new(480, 180, scale).unwrap();
+        let layer = s
+            .append(s.root(), at(0., 0., 200., 32.), Visual::Empty)
+            .unwrap();
+        s.set_overflow_visible(layer, true, true).unwrap();
+        let control = s
+            .append(layer, at(0., 0., 32., 32.), Visual::Empty)
+            .unwrap();
+        s.control(control, "Visible bounds", Role::Radio(false))
+            .unwrap();
+        s.set_native_appearance(control, true).unwrap();
+        s.set_opacity(control, 0.).unwrap();
+        let row = s
+            .append(s.root(), at(0., 34., 200., 32.), Visual::Empty)
+            .unwrap();
+        let label = s.append(row, at(32., 6., 160., 20.), text()).unwrap();
+        s.set_positioned_paint(row, true).unwrap();
+        s.play_motion(
+            layer,
+            &[opacity()],
+            MotionTiming {
+                duration: Duration::ZERO,
+                fill: MotionFill::Both,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let check = |s: &mut Scene, gray| {
+            s.render().unwrap();
+            assert_eq!(s.nodes[&label.1].gray_foreground, gray);
+        };
+        check(&mut s, false);
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(control));
+        check(&mut s, true);
+        s.set_clip_children(layer, true).unwrap();
+        check(&mut s, false);
+        s.set_clip_children(layer, false).unwrap();
+        check(&mut s, true);
+        s.set_positioned_paint(row, false).unwrap();
+        check(&mut s, false);
+    }
+}
+
+#[test]
 fn filled_opacity_contains_positioned_text_until_the_track_is_removed() {
     for scale in [1, 2] {
         let mut s = Scene::new(300 * scale, 100 * scale, scale as f32).unwrap();

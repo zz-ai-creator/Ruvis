@@ -108,6 +108,31 @@ impl Scene {
         }
     }
 
+    // A positioned opacity descendant splits the paint on a transparent
+    // animation surface. Only a fill inside the positioned foreground can
+    // provide its backing, never a background behind the animation.
+    fn backed_foreground(&self, owner: Handle, label: Handle) -> bool {
+        let Some(draw) = self.nodes[&label.1].draw else {
+            return false;
+        };
+        let mut key = self.layout.parent(label.1);
+        let mut backed = false;
+        let mut positioned = false;
+        while let Some(id) = key {
+            if id == owner.1 {
+                return positioned;
+            }
+            let n = &self.nodes[&id];
+            if n.opacity != 1. || !n.world.is_identity() {
+                return false;
+            }
+            backed |= self.opaque_text_backing(n, draw.bounds).is_some();
+            positioned |= n.positioned_paint && backed;
+            key = self.layout.parent(id);
+        }
+        false
+    }
+
     // A filled opacity or translation effect retains its backing after the last
     // tick. Work in layer-local coordinates so a fractional translation does
     // not change which foreground chunks can use that backing.
@@ -155,6 +180,7 @@ impl Scene {
             let mut covered = surface.is_some();
             let mut labels = Vec::new();
             let mut split = false;
+            let mut opacity_split = false;
             let mut foreground: Option<Rect> = None;
             let mut skip = index + 1;
             for (i, d) in self.list.iter().enumerate().take(owner.end).skip(index + 1) {
@@ -162,6 +188,13 @@ impl Scene {
                     continue;
                 }
                 let node = &self.nodes[&d.node.1];
+                // A fully transparent positioned box still partitions the
+                // display list even though its own contents can be skipped.
+                opacity_split |= node.positioned_paint
+                    && node.opacity < 1.
+                    && node.world == owner.world
+                    && !independent(d.node)
+                    && !timelines.contains(&d.node);
                 if node.world != owner.world
                     || node.opacity == 0.
                     || independent(d.node)
@@ -194,6 +227,21 @@ impl Scene {
                 }
                 if matches!(node.visual, Visual::Text(..)) && !node.has_editor() {
                     labels.push(d.node);
+                }
+            }
+            if opacity_split
+                && !extends
+                && !covered
+                && surface.is_none()
+                && owner.world.is_identity()
+                && self.motions.sampled_opacity(h) == Some(1.)
+            {
+                // When compositing takes precedence over LCD, the foreground
+                // stays together. A single unbacked run then disqualifies it.
+                if self.prefers_lcd() {
+                    labels.retain(|&label| !self.backed_foreground(h, label));
+                } else if labels.iter().all(|&label| self.backed_foreground(h, label)) {
+                    continue;
                 }
             }
             if extends
