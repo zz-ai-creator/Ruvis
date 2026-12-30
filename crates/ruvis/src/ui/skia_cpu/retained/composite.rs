@@ -1519,6 +1519,93 @@ fn closed_dashes(length: f32, width: f32) -> Option<[f32; 2]> {
     Some([dash, spacing])
 }
 
+#[test]
+fn rounded_dash_caps_do_not_move_when_repainting_a_tile() {
+    for scale in [1., 1.25, 2.] {
+        let size = (20. * scale) as i32;
+        let paint = |tiles: i32| {
+            let mut s = sk::surfaces::raster_n32_premul((size + 24, size + 24)).unwrap();
+            let c = s.canvas();
+            c.clear(sk::Color::WHITE);
+            let r = sk::Rect::from_xywh(12., 12., size as f32, size as f32);
+            let rr = sk::RRect::new_rect_xy(r, 10. * scale, 10. * scale);
+            for i in 0..tiles {
+                let save = c.save();
+                if tiles > 1 {
+                    c.clip_rect(
+                        sk::Rect::new(
+                            (12 + i * size / tiles) as f32,
+                            r.top,
+                            (12 + (i + 1) * size / tiles) as f32,
+                            r.bottom,
+                        ),
+                        None,
+                        false,
+                    );
+                }
+                assert!(dashed_curve(
+                    c,
+                    rr,
+                    4. * scale,
+                    scale,
+                    sk::Color::from(0xbe216572),
+                    &mut Stats::default()
+                ));
+                c.restore_to_count(save);
+            }
+            s.peek_pixels().unwrap().bytes().unwrap().to_vec()
+        };
+        let full = paint(1);
+        assert!(full.iter().any(|v| *v < 200));
+        for tiles in [2, 5] {
+            let partial = paint(tiles);
+            let delta = full
+                .iter()
+                .zip(partial)
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert_eq!(delta, 0, "scale {scale}, {tiles} tiles");
+        }
+    }
+}
+
+// The CPU path rasterizer clips the widened path to the current damage
+// rect before scan conversion. That changes the slopes at dash caps. Fit
+// the full stroke in an alpha mask and apply damage only at composition.
+fn dash_coverage(
+    c: &sk::Canvas,
+    path: &sk::Path,
+    stroke: &sk::Paint,
+    scale: f32,
+) -> Option<(sk::Image, sk::Point)> {
+    #[cfg(feature = "vulkan")]
+    if c.recording_context().is_some() {
+        return None;
+    }
+    let matrix = c.local_to_device_as_3x3();
+    let dx = matrix.translate_x();
+    let dy = matrix.translate_y();
+    let pad = (stroke.stroke_width() * scale * 0.5).ceil() + 1.;
+    let x = pad + (dx - dx.floor());
+    let y = pad + (dy - dy.floor());
+    let w = (path.bounds().width() * scale + x + pad).ceil() as i32;
+    let h = (path.bounds().height() * scale + y + pad).ceil() as i32;
+    // Keep very large or off-screen outlines on the direct path.
+    if w.checked_mul(h)? > 4 * 1024 * 1024 {
+        return None;
+    }
+    let mut mask = sk::surfaces::raster(&sk::ImageInfo::new_a8((w, h)), None, None)?;
+    let canvas = mask.canvas();
+    canvas.clear(sk::Color::TRANSPARENT);
+    canvas.translate((x, y));
+    canvas.scale((scale, scale));
+    let mut p = stroke.clone();
+    p.set_color(sk::Color::BLACK);
+    canvas.draw_path(path, &p);
+    Some((mask.image_snapshot(), sk::Point::new(-x, -y)))
+}
+
 fn dashed_curve(
     c: &sk::Canvas,
     rr: sk::RRect,
@@ -1577,8 +1664,14 @@ fn dashed_curve(
     c.clip_shader(outer_mask, None);
     c.clip_shader(inner_mask, sk::ClipOp::Difference);
     c.translate((size.left + inset * scale, size.top + inset * scale));
-    c.scale((scale, scale));
-    c.draw_path(&path, &p);
+    if let Some((mask, origin)) = dash_coverage(c, &path, &p, scale) {
+        let mut paint = sk::Paint::default();
+        paint.set_color(ink);
+        c.draw_image(&mask, origin, Some(&paint));
+    } else {
+        c.scale((scale, scale));
+        c.draw_path(&path, &p);
+    }
     c.restore_to_count(save);
     true
 }
