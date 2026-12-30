@@ -14,6 +14,100 @@ fn vector_viewport(visual: &Visual) -> bool {
 mod tests;
 
 impl Scene {
+    // A horizontal run on a transparent depth layer can extend beyond the
+    // ancestor clip. Its opaque backing is chosen before viewport culling.
+    // Touching rectangles extend the backing. Across a gap a new rectangle
+    // replaces it only if larger, or subsequent text loses LCD for the layer.
+    pub(super) fn horizontal_depth_text(
+        &self,
+        owner: Handle,
+        gray: &mut HashSet<Handle>,
+        unmasked: impl Fn(Handle, &Node) -> bool,
+    ) {
+        use taffy::TraversePartialTree;
+        let panel = &self.nodes[&owner.1];
+        if self.layout.child_count(owner.1) < 2
+            || !matches!(panel.visual, Visual::Empty)
+            || panel.opacity != 1.
+            || panel.visible_axes != [true; 2]
+            || !(panel.world.is_identity() || panel.world.is_translate())
+            || self.has_compositing_hint(owner)
+        {
+            return;
+        }
+        let simple = |id| {
+            let h = Handle(self.id, id);
+            let n = &self.nodes[&id];
+            n.opacity == 1.
+                && n.visibility != Some(false)
+                && n.z_index == 0
+                && n.gradient.is_none()
+                && n.background_image.is_none()
+                && n.decoration.border.is_none()
+                && n.decoration.radii == [0.; 4]
+                && !n.clip_children
+                && !n.compositor_opacity
+                && !self.has_compositing_hint(h)
+                && n.matrix.is_none()
+                && n.shadows().is_empty()
+                && n.inset_shadows.is_empty()
+                && n.affine == Affine::default()
+                && unmasked(h, n)
+                && !self.scrolls.contains_key(&h)
+        };
+        let mut band: Option<(f32, f32, f32, f32)> = None;
+        let mut labels = Vec::new();
+        let mut supported = true;
+        for mut id in self.layout.child_ids(owner.1) {
+            let (mut x, mut y) = (0., 0.);
+            let (w, h) = loop {
+                let n = &self.nodes[&id];
+                if !simple(id) {
+                    return;
+                }
+                let l = self.placed_layout(id);
+                if l.size.width <= 0. || l.size.height <= 0. {
+                    return;
+                }
+                x += l.location.x;
+                y += l.location.y;
+                match n.visual {
+                    Visual::Empty if self.layout.child_count(id) == 1 => {
+                        id = self.layout.get_child_id(id, 0);
+                    }
+                    Visual::Panel(ink, 0.) if alpha(ink) == 255 => {
+                        break (l.size.width, l.size.height);
+                    }
+                    _ => return,
+                }
+            };
+            let mut range = (x, x + w, y, h);
+            if let Some((left, right, top, height)) = band {
+                if top != y || height != h || (x < right && x + w > left) {
+                    return;
+                }
+                if x == right || x + w == left {
+                    range = (left.min(x), right.max(x + w), y, h);
+                } else if w <= right - left {
+                    supported = false;
+                }
+            }
+            band = Some(range);
+            for child in self.layout.child_ids(id) {
+                let n = &self.nodes[&child];
+                if !simple(child) || !matches!(n.visual, Visual::Text(..)) || n.has_editor() {
+                    return;
+                }
+                if n.draw.is_some() {
+                    labels.push(Handle(self.id, child));
+                }
+            }
+        }
+        if !supported {
+            gray.extend(labels);
+        }
+    }
+
     // A filled opacity or translation effect retains its backing after the last
     // tick. Work in layer-local coordinates so a fractional translation does
     // not change which foreground chunks can use that backing.

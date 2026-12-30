@@ -989,6 +989,9 @@ impl Scene {
                 && n.clip_ratio.is_none()
         };
         let Some(draw) = panel.draw else { return };
+        if backing.is_none() && panel.visible_axes == [true; 2] && unmasked(owner, panel) {
+            self.horizontal_depth_text(owner, next, unmasked);
+        }
         if !panel.world.is_identity() || self.has_compositing_hint(owner) || !unmasked(owner, panel)
         {
             return;

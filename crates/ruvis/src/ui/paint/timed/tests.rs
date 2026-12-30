@@ -264,6 +264,99 @@ fn translated_surface_keeps_subpixel_fill_and_padding_clip() {
 }
 
 #[test]
+fn horizontal_depth_backing_includes_clipped_siblings() {
+    for z in [1, 2] {
+        for (gap, last, gray) in [
+            (12., 172., true),
+            (12., 212., true),
+            (12., 232., false),
+            (0., 172., false),
+        ] {
+            let mut s = Scene::new(360 * z, 96 * z, z as f32).unwrap();
+            let track = s
+                .append(s.root(), at(0., 0., 360., 96.), Visual::Empty)
+                .unwrap();
+            s.set_overflow_visible(track, true, true).unwrap();
+            let mut x = 0.;
+            let mut labels = Vec::new();
+            for w in [148., 184., 212., last] {
+                let cell = s.append(track, at(x, 0., w, 96.), Visual::Empty).unwrap();
+                let fill = s
+                    .append(
+                        cell,
+                        at(0., 0., w, 96.),
+                        Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                    )
+                    .unwrap();
+                labels.push(
+                    s.append(fill, at((w - 118.) * 0.5, 38., 118., 20.), text())
+                        .unwrap(),
+                );
+                x += w + gap;
+            }
+            for (depth, offset) in [
+                (false, 0.),
+                (true, 0.),
+                (true, -72.),
+                (false, -72.),
+                (true, 0.),
+            ] {
+                let p = [MotionLength::px(offset), MotionLength::default()];
+                let op = if depth {
+                    MotionTransform::Translate3d(p)
+                } else {
+                    MotionTransform::Translate(p)
+                };
+                s.set_motion_base(
+                    track,
+                    MotionProperty::Transform,
+                    MotionValue::Transform(std::vec![op]),
+                )
+                .unwrap();
+                s.render().unwrap();
+                assert!(s.bounds(labels[3]).unwrap().is_none());
+                for h in &labels[..2] {
+                    assert_eq!(
+                        s.nodes[&h.1].gray_foreground,
+                        depth && gray,
+                        "scale={z} gap={gap} last={last} depth={depth} offset={offset}"
+                    );
+                }
+                let pixels = s.pixels().to_vec();
+                assert!(pixels.iter().any(|p| p & 255 < 160));
+                assert_eq!(
+                    pixels.iter().any(|p| p & 255 != (p >> 16) & 255),
+                    !(depth && gray)
+                );
+                s.damage
+                    .invalidate(Rect::new(0, 0, (360 * z) as i32, (96 * z) as i32).unwrap());
+                s.render().unwrap();
+                assert!(pixels == s.pixels());
+            }
+            // An offscreen resize can change LCD support for a visible sibling.
+            let fill = s.layout.parent(labels[3].1).unwrap();
+            for width in [232., 172.] {
+                s.apply(std::vec![Change::Layout(
+                    Handle(s.id, fill),
+                    Box::new(at(0., 0., width, 96.))
+                )])
+                .unwrap();
+                s.render().unwrap();
+                assert_eq!(
+                    s.nodes[&labels[0].1].gray_foreground,
+                    gap > 0. && width < 212.
+                );
+                let partial = s.pixels().to_vec();
+                s.damage
+                    .invalidate(Rect::new(0, 0, (360 * z) as i32, (96 * z) as i32).unwrap());
+                s.render().unwrap();
+                assert!(partial == s.pixels());
+            }
+        }
+    }
+}
+
+#[test]
 fn opacity_timeline_keeps_the_static_depth_backing_decision() {
     for z in [1, 2] {
         let mut scene = Scene::new(180 * z, 120 * z, z as f32).unwrap();
