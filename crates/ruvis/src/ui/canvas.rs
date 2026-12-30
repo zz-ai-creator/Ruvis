@@ -117,6 +117,17 @@ impl Canvas2D {
     pub fn new_skia(width: u32, height: u32) -> Result<Self, Error> {
         Self::new(width, height)
     }
+    /// Physical dimensions covering a logical box at the specified pixel scale.
+    /// Round outward once. Canvas limits are enforced by the selected constructor.
+    pub fn covering_size(logical: [f32; 2], scale: f32) -> Option<[u32; 2]> {
+        if !scale.is_finite() || scale <= 0. {
+            return None;
+        }
+        let size = logical.map(|n| (n * scale).ceil());
+        size.iter()
+            .all(|&n| n > 0. && n < u32::MAX as f32)
+            .then(|| size.map(|n| n as u32))
+    }
     /// Allocate up to 32 million transparent pixels.
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
         valid_size([width, height])?;

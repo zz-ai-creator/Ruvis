@@ -65,6 +65,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("vector", 2),
     ("drawing", 4),
     ("canvas2d", 6),
+    ("canvas-rect-runs", 1),
+    ("canvas-affine-array", 1),
     ("path-submission", 2),
     ("affine-matrix", 1),
     ("region-export", 1),

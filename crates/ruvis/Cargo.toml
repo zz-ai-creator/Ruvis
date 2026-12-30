@@ -16,6 +16,8 @@ contract = 1
 
 [package.metadata.ruvis.capabilities]
 image-cache-lookup = 1
+canvas-rect-runs = 1
+canvas-affine-array = 1
 positioned-paint = 1
 positioned-stacking = 1
 navigation-order = 1

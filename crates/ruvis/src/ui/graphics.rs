@@ -146,6 +146,17 @@ impl Default for Transform {
         Self::identity()
     }
 }
+/// Canvas order [a, b, c, d, e, f] maps (x,y) to (ax+cy+e,bx+dy+f).
+impl From<[f32; 6]> for Transform {
+    fn from([a, b, c, d, e, f]: [f32; 6]) -> Self {
+        Self::from_row(a, b, c, d, e, f)
+    }
+}
+impl From<Transform> for [f32; 6] {
+    fn from(m: Transform) -> Self {
+        [m.sx, m.ky, m.kx, m.sy, m.tx, m.ty]
+    }
+}
 impl From<sk::Matrix> for Transform {
     fn from(m: sk::Matrix) -> Self {
         Self::from_row(

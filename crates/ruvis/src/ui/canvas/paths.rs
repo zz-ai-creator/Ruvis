@@ -1,13 +1,27 @@
 use super::*;
 use core::f32::consts::TAU;
 use skia_safe as native;
-fn rect_path([x, y, w, h]: Box4) -> Option<Path> {
-    Some(PathBuilder::from_rect(sk::Rect::from_xywh(
-        x.min(x + w),
-        y.min(y + h),
-        w.abs(),
-        h.abs(),
-    )?))
+fn normalized([x, y, w, h]: Box4) -> Option<sk::Rect> {
+    sk::Rect::from_xywh(x.min(x + w), y.min(y + h), w.abs(), h.abs())
+}
+fn rect_path(r: Box4) -> Option<Path> {
+    normalized(r).map(PathBuilder::from_rect)
+}
+
+// Only exact, nondegenerate backing-pixel edges. Leave subpixel coverage,
+// extreme coordinates and non-axis-aligned geometry to the path renderer.
+fn aligned(r: Box4, m: Matrix) -> Option<native::Rect> {
+    let rect = normalized(r)?;
+    let rect = if m.is_identity() {
+        rect
+    } else {
+        rect.transform(m)?
+    };
+    let edges = [rect.left(), rect.top(), rect.right(), rect.bottom()];
+    (rect.width() > 0.
+        && rect.height() > 0.
+        && edges.iter().all(|v| v.abs() <= 32768. && v.fract() == 0.))
+    .then(|| native::Rect::new(edges[0], edges[1], edges[2], edges[3]))
 }
 impl Canvas2D {
     /// Discard the current path.
@@ -314,15 +328,64 @@ impl Canvas2D {
     }
     /// Fill a rectangle without changing the path.
     pub fn fill_rect(&mut self, r: Box4) {
-        if let Some(p) = rect_path(r) {
-            self.fill_path(&p, FillRule::Winding)
+        self.fill_rects(core::iter::once(r))
+    }
+    /// Fill signed [x, y, width, height] rectangles in order with the current
+    /// user-space transform. Does not modify the current path or publish a frame.
+    pub fn fill_rects(&mut self, rectangles: impl IntoIterator<Item = Box4>) {
+        let state = &self.state;
+        let m = state.transform;
+        let direct = self.recording.is_none()
+            && state.clip_paths.is_empty()
+            && state.filters.is_empty()
+            && state.shadow.is_none()
+            && state.alpha == 1.
+            && state.composite == BlendMode::SourceOver
+            && m.kx == 0.
+            && m.ky == 0.
+            && m.is_finite();
+        let mut it = rectangles.into_iter().peekable();
+        if direct && let Brush::Solid([r, g, b, 255]) = state.fill {
+            let mut paint = native::Paint::default();
+            paint.set_color(native::Color::from_argb(255, r, g, b));
+            while let Some(raw) = it.next() {
+                if let Some(first) = aligned(raw, m) {
+                    self.resources.invalidate();
+                    let mut count = 1;
+                    if skia_cpu::on_pixmap(&mut self.pixels, |canvas| {
+                        canvas.draw_rect(first, &paint);
+                        while let Some(rect) = it.peek().and_then(|&v| aligned(v, m)) {
+                            it.next();
+                            canvas.draw_rect(rect, &paint);
+                            count += 1;
+                        }
+                    }) {
+                        self.resources.update(|stats| stats.skia_paths += count);
+                        continue;
+                    }
+                }
+                self.fill_rect_path(raw);
+            }
+        } else {
+            for raw in it {
+                self.fill_rect_path(raw);
+            }
         }
+    }
+    fn fill_rect_path(&mut self, r: Box4) {
+        self.paint_path(
+            rect_path(r).and_then(|p| p.transform(self.state.transform)),
+            FillRule::Winding,
+            false,
+        )
     }
     /// Stroke a rectangle without changing the path.
     pub fn stroke_rect(&mut self, r: Box4) {
-        if let Some(p) = rect_path(r) {
-            self.stroke_path(&p)
-        }
+        self.paint_path(
+            rect_path(r).and_then(|p| p.transform(self.state.transform)),
+            FillRule::Winding,
+            true,
+        )
     }
     /// Clear to transparent within the transformed rectangle and active clip.
     pub fn clear_rect(&mut self, r: Box4) {
@@ -386,5 +449,88 @@ impl Canvas2D {
         self.current_path()
             .and_then(|p| self.outline(p))
             .is_some_and(|path| vector::path_contains(&path, FillRule::Winding, p))
+    }
+}
+
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+
+    #[test]
+    fn recording_keeps_vector_paths_and_replay_order() {
+        let mut run = Canvas2D::recording(24, 24).unwrap();
+        let mut separate = Canvas2D::recording(24, 24).unwrap();
+        let rects = [[0., 0., 10., 10.], [4.5, 2., 5., 6.], [14., 9., -5., -4.]];
+        run.fill_rects(rects);
+        for r in rects {
+            separate.fill_rect_path(r);
+        }
+        assert_eq!(run.stats(), separate.stats());
+        assert_eq!(run.stats().fallback, None);
+        assert_eq!(
+            run.get_image_data([0, 0], [24, 24]).unwrap(),
+            separate.get_image_data([0, 0], [24, 24]).unwrap()
+        );
+    }
+
+    #[test]
+    fn solid_runs_match_paths_across_state_and_mixed_edges() {
+        let rects = [
+            [1., 2., 8., 4.],
+            [12., 8., -9., -4.],
+            [-2., 1., 5., 5.],
+            [0.25, 2., 3.5, 4.],
+            [2., 2., 0., 1.],
+            [2., 3., 5., 7.],
+            [f32::NAN, 0., 1., 1.],
+            [1., 1., 3., 3.],
+        ];
+        for matrix in [
+            [1., 0., 0., 1., 0., 0.],
+            [-1., 0., 0., 2., 17., 1.],
+            [1.25, 0., 0., 1.5, 0.5, -1.],
+            [1., 0.25, -0.5, 1., 5., 0.],
+            [0., 0., 0., 1., 0., 0.],
+        ] {
+            for mode in 0..6 {
+                let mut actual = Canvas2D::new(24, 24).unwrap();
+                let mut reference = Canvas2D::new(24, 24).unwrap();
+                for c in [&mut actual, &mut reference] {
+                    c.rect([0., 0., 9., 11.]);
+                    c.transform(matrix.into());
+                    c.state.fill = Brush::Solid([39, 86, 218, 255]);
+                    match mode {
+                        1 => c.state.alpha = 0.5,
+                        2 => c.clip(FillRule::Winding),
+                        3 => c.state.fill = Brush::Solid([211, 31, 18, 119]),
+                        4 => c.state.composite = BlendMode::DestinationOut,
+                        5 => c.state.filters.push(filters::invert(0.5)),
+                        _ => {}
+                    }
+                }
+                let old = actual.snapshot();
+                actual.fill_rects(rects);
+                for r in rects {
+                    reference.fill_rect_path(r);
+                }
+                assert_eq!(
+                    actual.premultiplied_pixels(),
+                    reference.premultiplied_pixels(),
+                    "{matrix:?} mode {mode}"
+                );
+                assert_eq!(actual.stats().skia_paths, reference.stats().skia_paths);
+                assert_eq!(
+                    actual.is_point_in_path([2., 2.], FillRule::Winding),
+                    reference.is_point_in_path([2., 2.], FillRule::Winding)
+                );
+                let mut previous = Canvas2D::new(24, 24).unwrap();
+                previous.draw_image_at(&old, [0., 0.]).unwrap();
+                assert!(previous.premultiplied_pixels().iter().all(|v| *v == 0));
+                assert_eq!(
+                    actual.get_image_data([0, 0], [24, 24]).unwrap(),
+                    reference.get_image_data([0, 0], [24, 24]).unwrap()
+                );
+            }
+        }
     }
 }

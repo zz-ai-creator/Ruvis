@@ -521,3 +521,31 @@ fn builder_reports_pending_moves_and_the_final_verb_budget() {
     assert!(path.is_empty());
     assert_eq!(path.len(), 0);
 }
+
+#[test]
+fn affine_order_and_backing_dimensions() {
+    let values = [1., 2., 3., 4., 5., 6.];
+    let m = Matrix::from(values);
+    assert_eq!(<[f32; 6]>::from(m), values);
+    let mut scene = ruvis::ui::Scene::new(121, 93, 1.25).unwrap();
+    assert_eq!(scene.scale_factor(), 1.25);
+    scene.resize(123, 90, 1.5).unwrap();
+    assert_eq!(scene.scale_factor(), 1.5);
+    assert_eq!(
+        Canvas2D::covering_size([2.25, 3.5], scene.scale_factor()),
+        Some([4, 6])
+    );
+    for scale in [0., -1., f32::INFINITY, f32::NAN] {
+        assert_eq!(Canvas2D::covering_size([2., 4.], scale), None);
+    }
+    let mut c = Canvas2D::new(16, 16).unwrap();
+    c.translate(4., 1.);
+    c.scale(2., 3.);
+    assert_eq!(
+        <[f32; 6]>::from(c.state.transform),
+        [2., 0., 0., 3., 4., 1.]
+    );
+    c.fill_rects([[1., 1., 2., 2.], [4., 4., -1., -1.]]);
+    assert_eq!(pixel(&c, 6, 4), [0, 0, 0, 255]);
+    assert_eq!(pixel(&c, 5, 4), [0; 4]);
+}
