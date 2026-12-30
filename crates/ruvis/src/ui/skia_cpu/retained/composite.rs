@@ -1078,6 +1078,7 @@ fn begin(
     if let Some(bg) = n.image_background {
         c.draw_rrect(rr, &brush(bg, s.accent));
     }
+    let mut image_base = None;
     if n.native {
         let role = if let Some(ind) = n.native_indicator {
             ind.paint_role()
@@ -1105,6 +1106,15 @@ fn begin(
             r.with_outset((1., 1.)),
             sk::Paint::default().set_shader(sh.clone()),
         );
+    } else if n.background_image.is_some()
+        && !rr.is_rect()
+        && n.surface_base.is_none()
+        && key.gradient.is_none()
+        && let Visual::Panel(ink, _) = n.visual
+        && paint::alpha(ink) > 0
+        && inner_border(&rr, widths).is_some()
+    {
+        image_base = Some(ink);
     } else if rr.is_rect()
         && key.gradient.is_none()
         && !shared_border
@@ -1196,7 +1206,10 @@ fn begin(
     }
     c.restore_to_count(visual_save);
     if !shared_border && phased.is_none() {
-        decorate(s, d, c, plane, rr, widths, st)?;
+        if n.background_image.is_some() || !n.inset_shadows.is_empty() {
+            background_layers(s, d, c, plane, rr, widths, image_base)?;
+        }
+        border(s, d, c, plane, rr, widths, st)?;
     }
     if let Some((prefix, [w, h])) = n.prefix.as_deref() {
         let img = match prefix {
@@ -1482,26 +1495,120 @@ fn patterned_rect(
     }
     c.restore_to_count(mark);
 }
-fn decorate(
+// Fit complete dash periods around a closed curve in layout units. Thin
+// strokes use a longer dash and a wider gap so they remain distinct.
+fn closed_dashes(length: f32, width: f32) -> Option<[f32; 2]> {
+    let dash = width * if width < 3. { 3. } else { 2. };
+    let gap = dash - width;
+    if length <= 2. * dash {
+        return None;
+    }
+    let period = dash + gap;
+    if length <= 2. * period {
+        let ratio = length / (2. * period);
+        return Some([dash * ratio, gap * ratio]);
+    }
+    let count = (length / period).floor();
+    let low = length / (count + 1.) - dash;
+    let high = length / count - dash;
+    let spacing = if low > 0. && gap - low <= high - gap {
+        low
+    } else {
+        high
+    };
+    Some([dash, spacing])
+}
+
+fn dashed_curve(
+    c: &sk::Canvas,
+    rr: sk::RRect,
+    width: f32,
+    scale: f32,
+    ink: sk::Color,
+    _stats: &mut Stats,
+) -> bool {
+    let radius = rr.radii_ref()[0].x;
+    if width <= 0.
+        || radius <= width
+        || !c.local_to_device_as_3x3().is_translate()
+        || rr
+            .radii_ref()
+            .iter()
+            .any(|v| v.x != radius || v.y != radius)
+    {
+        return false;
+    }
+    let Some(inner) = inner_border(&rr, [width; 4]) else {
+        return false;
+    };
+    let (Some(outer_mask), Some(inner_mask)) = (contour::distance(rr), contour::distance(inner))
+    else {
+        return false;
+    };
+    let logical = width / scale;
+    let inset = (logical * 0.5).floor();
+    let size = rr.rect();
+    let r = radius / scale - inset;
+    let bounds = sk::Rect::from_wh(
+        size.width() / scale - 2. * inset,
+        size.height() / scale - 2. * inset,
+    );
+    let path = sk::Path::rrect_with_start_index(
+        sk::RRect::new_rect_xy(bounds, r, r),
+        sk::PathDirection::CW,
+        0,
+    );
+    let length = sk::PathMeasure::new(&path, false, None).length().floor();
+    // The path can lie on the outside edge. Overdraw both contours
+    // slightly so only the two clips determine the border thickness.
+    let mut p = sk::Paint::default();
+    p.set_color(ink)
+        .set_anti_alias(true)
+        .set_style(sk::PaintStyle::Stroke)
+        .set_stroke_width(2.2 * logical);
+    if let Some(intervals) = closed_dashes(length, logical) {
+        p.set_path_effect(sk::PathEffect::dash(&intervals, 0.));
+        #[cfg(feature = "vulkan")]
+        if c.recording_context().is_some() {
+            _stats.gpu_effect_passes += 1;
+        }
+    }
+    let save = c.save();
+    c.clip_shader(outer_mask, None);
+    c.clip_shader(inner_mask, sk::ClipOp::Difference);
+    c.translate((size.left + inset * scale, size.top + inset * scale));
+    c.scale((scale, scale));
+    c.draw_path(&path, &p);
+    c.restore_to_count(save);
+    true
+}
+
+fn background_layers(
     s: &Scene,
     d: &Draw,
     c: &sk::Canvas,
     plane: Plane,
     rr: sk::RRect,
     w: [f32; 4],
-    st: &mut Stats,
+    base: Option<Ink>,
 ) -> ResultAt {
     let n = &s.nodes[&d.node.1];
-    let r = *rr.rect();
-    let [l, t, right, b] = w;
-    if let Some(padding) = inner_border(&rr, w)
-        && (n.background_image.is_some() || !n.inset_shadows.is_empty())
-    {
+    if let Some(padding) = inner_border(&rr, w) {
+        let save = c.save();
+        if let Some(ink) = base {
+            // Composite the color, image and inner shadows before applying
+            // the outer AA mask. Independent clips leak the backing color.
+            if !contour::clip(c, rr) {
+                c.clip_rrect(rr, None, true);
+            }
+            c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(rr.rect()));
+            c.draw_rect(rr.rect(), &brush(ink, s.accent));
+        }
         if let Some((image, fit, pos)) = n.background_image.as_deref() {
             let inside = c.save();
-            // The padding box positions the tile. Its overhang remains
-            // visible under the border, clipped to the panel silhouette.
-            c.clip_rrect(rr, None, true);
+            if base.is_none() && !contour::clip(c, rr) {
+                c.clip_rrect(rr, None, true);
+            }
             let origin = padding.rect();
             let size = image.intrinsic_size();
             let tr = fit.mapping(origin.width(), origin.height(), size, s.scale, *pos);
@@ -1515,7 +1622,6 @@ fn decorate(
             c.restore_to_count(inside);
         }
         if !n.inset_shadows.is_empty() {
-            let inside = c.save();
             // Only elide the rounded inner shadow clip when its bounds
             // still contain the raster footprint mapped back to local space.
             if let Plane::Repaint(m, [x, y]) = plane
@@ -1537,9 +1643,24 @@ fn decorate(
             }
             shadows::inset(c, padding, &n.inset_shadows, s.scale, s.accent)
                 .ok_or("inset shadow")?;
-            c.restore_to_count(inside);
         }
+        c.restore_to_count(save);
     }
+    Ok(())
+}
+
+fn border(
+    s: &Scene,
+    d: &Draw,
+    c: &sk::Canvas,
+    plane: Plane,
+    rr: sk::RRect,
+    w: [f32; 4],
+    st: &mut Stats,
+) -> ResultAt {
+    let n = &s.nodes[&d.node.1];
+    let r = *rr.rect();
+    let [l, t, right, b] = w;
     if let Some(cols) = n
         .border_colors
         .or_else(|| panel_decoration(n, s.accent).border.map(|ink| [ink; 4]))
@@ -1572,6 +1693,13 @@ fn decorate(
             && w == [w[0]; 4]
             && cols.iter().all(|&ink| paint::alpha(ink) == 255)
             && contour::sides(c, rr, w[0], cols.map(|ink| color(ink, s.accent)), s.scale)
+        {
+            return Ok(());
+        }
+        if n.border_pattern == OutlinePattern::Dashed
+            && w == [w[0]; 4]
+            && cols.iter().all(|ink| *ink == cols[0])
+            && dashed_curve(c, rr, w[0], s.scale, color(cols[0], s.accent), st)
         {
             return Ok(());
         }

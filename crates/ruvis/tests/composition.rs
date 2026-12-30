@@ -3299,6 +3299,84 @@ fn panel_media_positions_in_padding_but_paints_through_transparent_borders() {
     }
 }
 
+#[test]
+fn rounded_dashed_border_follows_the_outer_curve_and_fits_the_closed_path() {
+    for z in [1, 2] {
+        let mut s = Scene::new(28 * z, 28 * z, z as f32).unwrap();
+        let bg = s
+            .append(s.root(), at(0., 0., 28., 28.), panel(0xffffff))
+            .unwrap();
+        let mut style = at(0., 0., 28., 28.);
+        style.border = Rect::length(1.);
+        let h = s
+            .append(bg, style, Visual::Panel(Ink::Rgba(0), 0.))
+            .unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                radii: [6.; 4],
+                border: Some(Ink::Rgb(0x707070)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_border_pattern(h, OutlinePattern::Dashed).unwrap();
+        s.render().unwrap();
+        let px = |x: u32, y: u32| s.pixels()[(y * 28 * z + x) as usize] & 255;
+        // The first dash starts at the top tangent. The angular part of
+        // the preceding dash must survive outside the straight side strips.
+        for x in 6 * z..22 * z {
+            assert_eq!(px(x, 0), if (x / z - 6) % 5 < 3 { 112 } else { 255 });
+        }
+        assert!(px(3 * z - 1, z) < 180);
+        assert_eq!(px(0, 0), 255);
+        assert_eq!(px(14 * z, 14 * z), 255);
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn rounded_background_image_with_backing_color_shares_coverage_with_insets() {
+    for (z, x, y, backed, clear) in [
+        (1, 1, 1, 0xeedfe6u32, 0x868dbau32),
+        (2, 3, 3, 0xa594c0, 0x43439f),
+    ] {
+        for (base, expected) in [(Ink::Rgb(0xffffff), backed), (Ink::Rgba(0), clear)] {
+            let mut s = Scene::new(28 * z, 28 * z, z as f32).unwrap();
+            let bg = s
+                .append(s.root(), at(0., 0., 28., 28.), panel(0xffffff))
+                .unwrap();
+            let h = s
+                .append(bg, at(0., 0., 28., 28.), Visual::Panel(base, 0.))
+                .unwrap();
+            s.set_decoration(
+                h,
+                Decoration {
+                    radii: [6.; 4],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let img=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="red"/></svg>"#).unwrap();
+            s.set_background_image(h, Some(img), ImageFit::Cover, [0.; 2])
+                .unwrap();
+            s.set_inset_shadows(h, &[(4., Ink::Rgb(0x0000ff)), (6., Ink::Rgb(0x008000))])
+                .unwrap();
+            s.render().unwrap();
+            let pixel = s.pixels()[(y * 28 * z + x) as usize];
+            for bit in [0, 8, 16] {
+                let ch = |v: u32| (v >> bit) & 255u32;
+                assert!(
+                    ch(pixel).abs_diff(ch(expected)) <= 2,
+                    "{z}x: {pixel:06x} vs {expected:06x}"
+                );
+            }
+            assert_eq!(s.pixels()[0], 0xffffff);
+            assert_eq!(s.pixels()[(14 * z * 28 * z + 14 * z) as usize], 0xff0000);
+        }
+    }
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn panel_media_preserves_padding_origin_and_independent_border() {
