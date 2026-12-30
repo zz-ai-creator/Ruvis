@@ -2437,10 +2437,14 @@ impl Scene {
             && p.is_none_or(|parent| parent.world.is_identity() || parent.world.is_translate())
             && (self.nodes[&key].decoration.radii != [0.; 4]
                 || matches!(self.nodes[&key].visual, Visual::Panel(_, r) if r > 0.));
+        let painted_viewport = transformed
+            && (self.has_field_viewport(Handle(self.id, key))
+                || (matches!(self.nodes[&key].visual, Visual::Panel(..))
+                    && geometry.is_some_and(|(_, g)| motion::has_rotation(g))));
         let snap_viewport = !transformed
             || translated_panel
             || (geometry.is_some() && self.nodes[&key].rounded_fill())
-            || self.has_field_viewport(Handle(self.id, key))
+            || painted_viewport
             || matches!(self.nodes[&key].visual, Visual::Picture(_));
         let rotated_panel = (affine.degrees != 0. || p.is_some_and(|parent| parent.world.ky != 0.))
             && matches!(self.nodes[&key].visual, Visual::Panel(..));
@@ -2529,10 +2533,22 @@ impl Scene {
             }
         };
         let local_transform = geometry.map_or(base, |(m, g)| {
-            // The transform origin is relative to the layout box, as in
-            // intersection_geometry. The enclosing raster bounds may have
-            // rounded either edge outwards before an animation is sampled.
-            motion::compose(m, g, l.size, s, [x * s + dx as f32, y * s], base)
+            // Fields and rotating panels use a snapped local viewport. Carry the
+            // pivot with that viewport, otherwise a fractional layout origin
+            // makes the mask orbit as the transform changes. An outward
+            // damage envelope is not a viewport. Intersection queries still
+            // use the unsnapped logical box.
+            let origin = if painted_viewport
+                && !continuous
+                && key != self.root
+                && l.size.width >= 1.
+                && l.size.height >= 1.
+            {
+                [left as f32, top as f32]
+            } else {
+                [x * s + dx as f32, y * s]
+            };
+            motion::compose(m, g, l.size, s, origin, base)
         });
         let world = p
             .map_or(Transform::identity(), |p| p.world)

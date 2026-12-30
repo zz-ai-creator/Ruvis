@@ -772,7 +772,13 @@ impl Key {
                         c.restore_to_count(saved);
                     }
                 } else {
-                    if !matches!(self.gradient, Some(GradientFill::Linear(_)))
+                    // A background image and its panel have a single outer
+                    // edge. Applying coverage twice leaks the base at corners.
+                    let shared_edge = !shape.is_rect()
+                        && matches!(self.gradient, Some(GradientFill::Background(_)))
+                        && paint::alpha(*ink) != 0;
+                    if !shared_edge
+                        && !matches!(self.gradient, Some(GradientFill::Linear(_)))
                         && paint::alpha(*ink) != 0
                     {
                         brush.set_color(color(*ink, self.accent));
@@ -802,8 +808,17 @@ impl Key {
                         {
                             ramp = sampling::background(ramp, bg, r)?;
                         }
-                        brush.set_color(sk::Color::WHITE).set_shader(ramp);
-                        c.draw_rrect(shape, &brush);
+                        if shared_edge {
+                            ramp = sk::shaders::blend(
+                                sk::BlendMode::SrcOver,
+                                sk::shaders::color(color(*ink, self.accent)),
+                                ramp,
+                            );
+                        }
+                        if !shared_edge || !contour::fill_source(c, shape, || ramp.clone()) {
+                            brush.set_color(sk::Color::WHITE).set_shader(ramp);
+                            c.draw_rrect(shape, &brush);
+                        }
                     }
                     if let Some(ink) = self.decoration.border {
                         solid_border(c, shape, self.widths, ink, self.accent);

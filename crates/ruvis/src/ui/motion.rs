@@ -1427,6 +1427,12 @@ impl Motions {
             .filter(|g| !g.is_empty())
     }
 }
+pub(super) fn has_rotation(g: &BTreeMap<P, V>) -> bool {
+    g.contains_key(&P::Rotate)
+        || matches!(g.get(&P::Transform), Some(V::Transform(ops))
+            if ops.iter().any(|op| matches!(op, Op::Rotate(_))))
+}
+
 pub(super) fn local_matrix(g: &BTreeMap<P, V>, size: Size<f32>, s: f32) -> Transform {
     let resolve =
         |v: &[MotionLength; 2]| [v[0].resolve(size.width) * s, v[1].resolve(size.height) * s];

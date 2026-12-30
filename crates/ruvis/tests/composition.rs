@@ -52,6 +52,43 @@ fn gradient_dither_changes_the_recording_and_can_be_disabled() {
 }
 
 #[test]
+fn rounded_gradient_and_panel_share_one_coverage_mask() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(88 * scale, 16 * scale, scale as f32).unwrap();
+        let root = s
+            .append(s.root(), at(0., 0., 88., 16.), panel(0xffffff))
+            .unwrap();
+        let bar = s
+            .append(root, at(4., 6., 80., 4.), panel(0x0f6cbd))
+            .unwrap();
+        s.set_decoration(
+            bar,
+            Decoration {
+                radii: [4.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let base = s.pixels().to_vec();
+        for color in [Ink::Rgba(0), Ink::Rgb(0x0f6cbd)] {
+            s.set_background_gradient(
+                bar,
+                Some(BackgroundGradient {
+                    start: [0., 0.],
+                    end: [1., 0.],
+                    stops: [(0., color), (0.5, color), (1., color)],
+                }),
+            )
+            .unwrap();
+            s.render().unwrap();
+            let changed = base.iter().zip(s.pixels()).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "{color:?} at {scale}x");
+        }
+    }
+}
+
+#[test]
 fn opacity_flattens_overlapping_children_once() {
     let mut s = Scene::new(100, 80, 1.).unwrap();
     let group = s
@@ -2653,6 +2690,103 @@ fn disjoint_viewports_restart_opaque_backing_selection() {
         assert_eq!(colored, height > 40.);
     }
 }
+#[test]
+fn rotating_panel_hits_and_paints_the_same_snapped_edges() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(48 * scale, 48 * scale, scale as f32).unwrap();
+        let h = s
+            .append(s.root(), at(12.75, 12.25, 24., 24.), panel(0xff0000))
+            .unwrap();
+        s.control(h, "Target", Role::Button).unwrap();
+        for angle in [0_f32, 90., 180., 270.] {
+            s.set_motion_base(
+                h,
+                MotionProperty::Transform,
+                MotionValue::Transform(vec![MotionTransform::Rotate(angle.to_radians())]),
+            )
+            .unwrap();
+            s.render().unwrap();
+            for (i, &pixel) in s.pixels().iter().enumerate() {
+                let x = i % (48 * scale as usize);
+                let y = i / (48 * scale as usize);
+                let inside = (13..37).contains(&(x / scale as usize))
+                    && (12..36).contains(&(y / scale as usize));
+                assert_eq!(pixel == 0xff0000, inside, "{angle} at {x},{y}");
+                assert_eq!(
+                    s.hit_test(x as i32, y as i32) == Some(h),
+                    inside,
+                    "hit {angle} at {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn masked_motion_keeps_its_pivot_on_the_painted_viewport() {
+    use MotionProperty as P;
+    use MotionValue as V;
+    for scale in [1, 2] {
+        let render = |x: f32, angle: f32, off_center: bool| {
+            let mut s = Scene::new(64 * scale, 64 * scale, scale as f32).unwrap();
+            let h = s
+                .append(s.root(), at(x, 20., 24., 24.), panel(0xff0000))
+                .unwrap();
+            s.set_precise_layers(
+                h,
+                Some(PreciseLayers {
+                    backgrounds: vec![],
+                    mask: Some(PreciseFill {
+                        field: Field::Radial {
+                            center: [0.5; 2],
+                            radii: [0.5; 2],
+                        },
+                        stops: vec![(0.8, [1.; 4]), (1., [0.; 4])],
+                        repeat: false,
+                    }),
+                }),
+            )
+            .unwrap();
+            if off_center {
+                s.set_motion_base(
+                    h,
+                    P::Origin,
+                    V::Position([0.25, 0.625].map(MotionLength::fraction)),
+                )
+                .unwrap();
+                s.set_motion_base(h, P::Scale, V::Pair([0.75; 2])).unwrap();
+            }
+            s.set_motion_base(
+                h,
+                P::Transform,
+                V::Transform(vec![MotionTransform::Rotate(angle.to_radians())]),
+            )
+            .unwrap();
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(h).unwrap().unwrap()[0], x);
+            let bounds = s
+                .intersection_geometry(h, None, [0.; 4])
+                .unwrap()
+                .unwrap()
+                .target_rect;
+            assert!(s.pixels().contains(&0xff0000));
+            (bounds, s.pixels().to_vec())
+        };
+        for angle in [0., 45., 90., 180., 270.] {
+            for off_center in [false, true] {
+                let (a, full) = render(20., angle, off_center);
+                let (b, shifted) = render(20.25, angle, off_center);
+                assert!((b[0] - a[0] - 0.25).abs() < 0.0001);
+                let changed = full.iter().zip(shifted).filter(|(p, q)| **p != *q).count();
+                assert_eq!(
+                    changed, 0,
+                    "scale {scale}, angle {angle}, offset {off_center}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn nested_conic_masks_rotate_in_local_space() {
     for scale in [1usize, 2] {

@@ -290,16 +290,24 @@ pub(super) fn clip_triangle(
 }
 
 pub(in crate::ui) fn shade(c: &sk::Canvas, bounds: sk::Rect, color: sk::Color, alpha: sk::Shader) {
+    shade_source(c, bounds, sk::shaders::color(color), alpha);
+}
+
+fn shade_source(c: &sk::Canvas, bounds: sk::Rect, source: sk::Shader, alpha: sk::Shader) {
     let mut p = sk::Paint::default();
-    p.set_shader(sk::shaders::blend(
-        sk::BlendMode::DstIn,
-        sk::shaders::color(color),
-        alpha,
-    ));
+    p.set_shader(sk::shaders::blend(sk::BlendMode::DstIn, source, alpha));
     c.draw_rect(bounds, &p);
 }
 
 pub(super) fn fill(c: &sk::Canvas, shape: sk::RRect, color: sk::Color) -> bool {
+    fill_source(c, shape, || sk::shaders::color(color))
+}
+
+pub(super) fn fill_source(
+    c: &sk::Canvas,
+    shape: sk::RRect,
+    source: impl FnOnce() -> sk::Shader,
+) -> bool {
     let m = c.local_to_device_as_3x3();
     if !m.is_similarity() {
         return false;
@@ -313,7 +321,7 @@ pub(super) fn fill(c: &sk::Canvas, shape: sk::RRect, color: sk::Color) -> bool {
     // The transformed support quad is itself rasterized without AA.
     // Include the full device pixel so it never trims the distance ramp.
     let pad = 1. / scale;
-    shade(c, shape.rect().with_outset((pad, pad)), color, alpha);
+    shade_source(c, shape.rect().with_outset((pad, pad)), source(), alpha);
     true
 }
 
