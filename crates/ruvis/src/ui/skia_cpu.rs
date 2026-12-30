@@ -100,15 +100,41 @@ fn label_runs(
     device_text: bool,
 ) -> Vec<LabelRun> {
     let mut offset = n.lcd_offset(scale);
+    // The canvas cancels a uniform shrink around the local envelope
+    // before drawing device-sized glyphs. Preserve the remainder of the
+    // logical origin and inset until the final translation is applied.
+    let shrinking = scale != device_scale;
+    if shrinking && let Some(local) = n.local {
+        let edges = local.edges();
+        let factor = scale / device_scale;
+        for i in 0..2 {
+            let inset = n.text_insets[i] * scale;
+            let shift = if i == 0 {
+                Node::shift_pixels(n.paint_shift)
+            } else {
+                0.
+            };
+            offset[i] = (n.layout_bounds[i] * device_scale + shift - edges[i] as f32) * factor
+                + inset
+                - inset.round();
+        }
+    }
     // A transformed label has an outward-rounded local envelope, not
     // the snapped logical origin used by lcd_offset. Restore the actual
     // inline start before the canvas applies the device translation.
-    if device_text && let Some(local) = n.local {
+    if !shrinking
+        && device_text
+        && let Some(local) = n.local
+    {
         let origin = ((n.layout_bounds[0] + 0.5).floor() * scale).round();
         offset[0] += origin + Node::shift_pixels(n.paint_shift) - local.edges()[0] as f32;
     }
     let mut runs: Vec<LabelRun> = Vec::new();
-    let grid = if n.device_metrics { 1. } else { device_scale };
+    let grid = if n.device_metrics {
+        scale / device_scale
+    } else {
+        scale
+    };
     for line in paint::aligned_runs(buf, grid) {
         let (x, y) = n.text_origin(line.line_i, scale, line.baseline);
         for glyph in &line.glyphs {
@@ -130,12 +156,16 @@ fn label_runs(
             row.4.push(sk::Point::new(
                 // Keep glyph advances continuous until Skia chooses a
                 // strike for the final device position.
-                if device_text {
+                if device_text || shrinking {
                     x + offset[0] + glyph.x
                 } else {
                     pos.x as f32 + f32::from(key.phase) * 0.25
                 },
-                pos.y as f32,
+                if shrinking {
+                    y + offset[1] + glyph.y
+                } else {
+                    pos.y as f32
+                },
             ));
         }
     }

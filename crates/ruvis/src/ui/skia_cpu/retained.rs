@@ -694,7 +694,21 @@ impl Key {
             shadows::outer(c, shape, &self.shadows, self.scale, self.accent, opaque)?;
             c.restore_to_count(mark);
         }
-        c.clip_rect(rect(self.clip), None, false);
+        // A transformed label already has a device-space scissor. Clipping
+        // its recording to the rounded local envelope a second time loses
+        // the first glyph's fringe when that envelope lands between pixels.
+        let m = n.world;
+        let shrinking_label = n.transformed
+            && matches!(self.visual, Visual::Text(..))
+            && m.sx == m.sy
+            && m.sx > 0.
+            && m.sx < 1.
+            && m.kx == 0.
+            && m.ky == 0.
+            && !n.has_editor();
+        if !shrinking_label || n.text_background.is_some() {
+            c.clip_rect(rect(self.clip), None, false);
+        }
         if self.blur > 0. {
             let mark = c.save();
             c.clip_rrect(shape, None, true);
@@ -782,15 +796,7 @@ impl Key {
                 let [x, y, _, _] = self.bounds.edges();
                 // For uniform shrinking, shape and snap glyphs at the
                 // destination density. The recording itself stays local.
-                let m = n.world;
-                let factor = if n.transformed
-                    && m.sx == m.sy
-                    && m.sx > 0.
-                    && m.sx < 1.
-                    && m.kx == 0.
-                    && m.ky == 0.
-                    && !n.has_editor()
-                {
+                let factor = if shrinking_label {
                     c.translate((x as f32, y as f32));
                     c.scale((1. / m.sx, 1. / m.sy));
                     c.translate((-(x as f32), -(y as f32)));

@@ -2467,7 +2467,10 @@ impl Scene {
             }
         };
         let local_transform = geometry.map_or(base, |(m, g)| {
-            motion::compose(m, g, l.size, s, [left as f32, top as f32], base)
+            // The transform origin is relative to the layout box, as in
+            // intersection_geometry. The enclosing raster bounds may have
+            // rounded either edge outwards before an animation is sampled.
+            motion::compose(m, g, l.size, s, [x * s + dx as f32, y * s], base)
         });
         let world = p
             .map_or(Transform::identity(), |p| p.world)

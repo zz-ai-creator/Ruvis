@@ -1427,6 +1427,91 @@ fn promoted_fractional_translation_keeps_fill_under_opaque_rim() {
 
 #[cfg(windows)]
 #[test]
+fn shrinking_labels_snap_after_their_ancestor_transform() {
+    let bounds = |x, y, w, h| Style {
+        position: Position::Absolute,
+        inset: Rect {
+            left: length(x),
+            top: length(y),
+            right: auto(),
+            bottom: auto(),
+        },
+        size: Size {
+            width: length(w),
+            height: length(h),
+        },
+        ..Default::default()
+    };
+    for dpr in [1., 1.25, 1.5, 2.] {
+        let draw = |shift: f32, clip: bool| {
+            let mut s = Scene::new(480, 200, dpr).unwrap();
+            let viewport = s
+                .append(s.root(), bounds(0., 0., 88., 100.), Visual::Empty)
+                .unwrap();
+            s.set_overflow_visible(viewport, !clip, !clip).unwrap();
+            s.set_clip_children(viewport, clip).unwrap();
+            let layer = s
+                .append(
+                    viewport,
+                    bounds(12. + shift, 8. + shift, 200., 80.),
+                    Visual::Empty,
+                )
+                .unwrap();
+            s.set_overflow_visible(layer, true, true).unwrap();
+            let inset = 16. - shift / 0.8;
+            let label = s
+                .append(
+                    layer,
+                    bounds(inset, inset, 144., 40.),
+                    Visual::Text("Transform".into(), 20., 600, Ink::Rgb(0x242424)),
+                )
+                .unwrap();
+            s.set_overflow_visible(label, true, true).unwrap();
+            s.set_text_style(
+                label,
+                TextStyle {
+                    line_height: Some(28.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let t = Instant::now();
+            s.set_clock_time(Some(t));
+            s.play_motion(
+                layer,
+                &[track(P::Scale, V::Pair([0.6; 2]), V::Pair([1.; 2]))],
+                timing(200),
+            )
+            .unwrap();
+            at(&mut s, t, 100);
+            assert!(s.pixels().iter().any(|v| v != &s.pixels()[0]));
+            s.pixels().to_vec()
+        };
+        let original = draw(0., false);
+        let mut expected = original.clone();
+        for row in expected.chunks_mut(480) {
+            row[(88. * dpr) as usize..].fill(original[0]);
+        }
+        assert!(expected != original);
+        // One pixel in parent space cancels 1.25 in the scaled box.
+        for shift in [1., 2., 3.] {
+            let moved = draw(shift, false);
+            let different = original
+                .iter()
+                .zip(moved)
+                .filter(|(a, b)| **a != *b)
+                .count();
+            assert_eq!(different, 0, "dpr={dpr}, shift={shift}");
+            assert!(
+                draw(shift, true) == expected,
+                "clip dpr={dpr}, shift={shift}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn promoted_scale_rasterizes_shrinking_text_at_device_size() {
     for dpr in [1., 2.] {
         let render = |clip: bool, size: f32, active: bool, hint: bool| {
