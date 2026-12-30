@@ -934,6 +934,40 @@ fn tab_order_survives_raising_focused_subtree() {
 }
 
 #[test]
+fn automatic_outline_offset_uses_the_resolved_border_radius() {
+    for scale in [1, 2] {
+        let render = |pad: f32, radius: f32, offset: f32| {
+            let mut scene = Scene::new(64 * scale, 64 * scale, scale as f32).unwrap();
+            let size = 32. + 2. * pad;
+            let h = scene
+                .append(
+                    scene.root(),
+                    at(16. - pad, 16. - pad, size, size),
+                    Visual::Panel(Ink::Rgb(0xffffff), radius),
+                )
+                .unwrap();
+            scene.set_outline_offset(h, offset).unwrap();
+            scene
+                .set_automatic_outline(h, Some(Ink::Rgb(0x101010)))
+                .unwrap();
+            scene.render().unwrap();
+            scene.pixels().to_vec()
+        };
+        for (base, offset, resolved) in [
+            (0., 5., 3.),
+            (4., -2., 3.),
+            (4., 2., 6.),
+            (160., 0., 16.),
+            (160., 2., 18.),
+        ] {
+            let a = render(0., base, offset);
+            let b = render(offset, resolved, 0.);
+            assert!(a == b, "{scale}x at radius {base}, offset {offset}");
+        }
+    }
+}
+
+#[test]
 fn automatic_outline_respects_resolved_style_outside_keyboard_focus() {
     for scale in [1, 2] {
         let mut s = Scene::new(96 * scale, 68 * scale, scale as f32).unwrap();
