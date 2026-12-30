@@ -13,7 +13,7 @@ fn edges(poly: &[Pt]) -> impl Iterator<Item = (Pt, Pt)> + '_ {
         .zip(poly.iter().copied().cycle().skip(1))
 }
 pub(super) fn contains(poly: &[Pt], p: Pt) -> bool {
-    edges(poly).all(|(a, b)| cross(sub(b, a), sub(p, a)) >= 0.)
+    !poly.is_empty() && edges(poly).all(|(a, b)| cross(sub(b, a), sub(p, a)) >= 0.)
 }
 
 impl Scene {
@@ -49,8 +49,23 @@ impl Scene {
                 return Err(Error::Invalid);
             }
         }
+        self.replace_polygon_clip(h, points);
+        Ok(())
+    }
+
+    /// Clip all painting and pointer hits for this subtree. This keeps its
+    /// layout, keyboard focus and accessibility semantics. Replace the clip
+    /// with [Self::set_clip_polygon] or pass `None` there to clear it.
+    pub fn set_empty_clip(&mut self, h: Handle) -> Result<(), Error> {
+        self.check(h)?;
+        // The public polygon API only accepts nondegenerate shapes.
+        self.replace_polygon_clip(h, Some(Vec::new()));
+        Ok(())
+    }
+
+    fn replace_polygon_clip(&mut self, h: Handle, points: Option<Vec<Pt>>) {
         if self.polygons.get(&h) == points.as_ref() {
-            return Ok(());
+            return;
         }
         let had = self.has_field_viewport(h);
         let old = self.effect_extent(h);
@@ -60,6 +75,128 @@ impl Scene {
             self.polygons.remove(&h);
         }
         self.invalidate_effect(h, old, had);
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taffy::prelude::*;
+
+    #[test]
+    fn empty_clip_is_distinct_from_clear_and_invalid_polygons() {
+        assert!(CAPABILITIES.contains(&("empty-clip", 1)));
+        assert!(!contains(&[], [0.5, 0.5]));
+        let mut s = Scene::new(100, 80, 1.).unwrap();
+        let style = Style {
+            size: Size::length(16.),
+            ..Default::default()
+        };
+        let h = s
+            .append(s.root(), style, Visual::Panel(Ink::Rgb(0), 0.))
+            .unwrap();
+        s.render().unwrap();
+        let original = s.pixels().to_vec();
+        assert_eq!(original[0], 0);
+        s.set_empty_clip(h).unwrap();
+        for invalid in [
+            Vec::new(),
+            vec![[0., 0.], [1., 0.], [1., 0.]],
+            vec![[0., 0.], [0.5, 0.5], [1., 1.]],
+        ] {
+            assert!(matches!(
+                s.set_clip_polygon(h, Some(invalid)),
+                Err(Error::Invalid)
+            ));
+            assert!(s.polygons[&h].is_empty());
+        }
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&v| v == 0xffffff));
+        s.set_clip_polygon(h, None).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels(), original);
+        s.set_empty_clip(h).unwrap();
+        s.remove(h).unwrap();
+        assert!(!s.polygons.contains_key(&h));
+        assert!(matches!(s.set_empty_clip(h), Err(Error::Stale)));
+    }
+
+    #[test]
+    fn empty_clip_preserves_layout_keyboard_and_semantics_and_repaints_locally() {
+        let mut s = Scene::new(160, 96, 1.).unwrap();
+        s.set_gpu_effects(true);
+        let style = |w| Style {
+            size: Size {
+                width: length(w),
+                height: length(24.),
+            },
+            ..Default::default()
+        };
+        let parent = s
+            .append(s.root(), style(48.), Visual::Panel(Ink::Rgb(0xff0000), 0.))
+            .unwrap();
+        let child = s
+            .append(parent, style(24.), Visual::Panel(Ink::Rgb(0), 0.))
+            .unwrap();
+        s.control(parent, "Group", Role::Button).unwrap();
+        s.control(child, "Action", Role::Button).unwrap();
+        // Keep both frames on the compositing path. The child's full clip
+        // must never reopen an empty ancestor clip.
+        let rect = vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        s.set_clip_polygon(child, Some(rect)).unwrap();
+        s.render().unwrap();
+        let full = s.pixels().to_vec();
+        let bounds = s.layout_bounds(child).unwrap().unwrap();
+        assert_eq!(bounds, [0., 0., 24., 24.]);
+        assert_eq!(s.hit_test(12, 12), Some(child));
+        assert_eq!(s.hit_test(36, 12), Some(parent));
+        assert_eq!(full[12 * 160 + 12], 0);
+        assert_eq!(full[12 * 160 + 36], 0xff0000);
+
+        s.set_empty_clip(parent).unwrap();
+        let damage = s.render().unwrap().damage.unwrap();
+        assert!(
+            damage.edges()[2] < 160 && damage.edges()[3] < 96,
+            "{damage:?}"
+        );
+        assert!(s.pixels().iter().all(|&v| v == 0xffffff));
+        assert_eq!(s.hit_test(12, 12), None);
+        assert_eq!(s.hit_test(36, 12), None);
+        assert_eq!(s.layout_bounds(child).unwrap(), Some(bounds));
+        assert!(!s.accessibility_hidden(child));
+        assert_eq!(s.semantics(child), Some(("Action", &Role::Button)));
+        s.set_empty_clip(parent).unwrap();
+        assert!(s.render().unwrap().damage.is_none());
+
+        let half = vec![[0., 0.], [0.5, 0.], [0.5, 1.], [0., 1.]];
+        s.set_clip_polygon(parent, Some(half)).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.hit_test(12, 12), Some(child));
+        assert_eq!(s.hit_test(36, 12), None);
+        assert_eq!(s.pixels()[12 * 160 + 12], 0);
+        assert_eq!(s.pixels()[12 * 160 + 36], 0xffffff);
+
+        s.set_empty_clip(parent).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&v| v == 0xffffff));
+        s.set_clip_polygon(parent, None).unwrap();
+        let damage = s.render().unwrap().damage.unwrap();
+        assert!(
+            damage.edges()[2] < 160 && damage.edges()[3] < 96,
+            "{damage:?}"
+        );
+        assert_eq!(s.pixels(), full);
+
+        s.set_empty_clip(parent).unwrap();
+        s.render().unwrap();
+        s.dispatch(Input::Tab(false));
+        s.dispatch(Input::Tab(false));
+        assert_eq!(s.focused(), Some(child));
+        assert_eq!(s.dispatch(Input::Activate), Some(child));
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&v| v == 0xffffff));
+        s.set_clip_polygon(parent, None).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.focused(), Some(child));
     }
 }

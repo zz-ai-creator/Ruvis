@@ -129,6 +129,8 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("activation-modifiers", 1),
     ("physical-key-listener", 1),
     ("clip-bounds", 1),
+    ("empty-clip", 1),
+    ("scroll-height", 1),
     ("layout-boxes", 1),
     ("intersection-geometry", 1),
     ("element-blur", 1),

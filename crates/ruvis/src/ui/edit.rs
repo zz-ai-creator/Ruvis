@@ -341,6 +341,38 @@ impl Editor {
             [10. * scale, 0., 10. * scale, 0.]
         }
     }
+    /// Reveal the trailing insertion caret on the physical pixel grid.
+    /// Keep the fractional shaping, scroll extent and selection state intact.
+    pub(super) fn typed_tail_scroll(
+        &self,
+        left: f32,
+        available: f32,
+        width: f32,
+        scale: f32,
+    ) -> Option<f32> {
+        if self.typing != Some(Typing::Insert)
+            || self.web_rows.is_none()
+            || !self.layout_padding
+            || self.multi
+            || self.password
+            || self.composing()
+            || self.selection_offsets() != [self.text().len(); 2]
+            || width <= available
+        {
+            return None;
+        }
+        // Layout uses 1/64 of a device pixel. The trailing caret starts at
+        // the last full caret width inside the text. Enclose its right edge
+        // before taking the nearest integer scroll needed to reveal it.
+        let layout = |x: f32| (x * 64.).round() / 64.;
+        let start = layout(left);
+        let span = layout(available);
+        let end = layout(width);
+        let caret_right = (end - scale).floor() + (start + scale).ceil();
+        let reveal = (caret_right - (start + span)).round();
+        let limit = end.round() - span.round();
+        Some(reveal.min(limit).max(0.))
+    }
     pub(super) fn offset(&self, align: TextAlign, available: f32, width: f32) -> f32 {
         // Web fields align the whole line in device layout units before
         // glyph phases are selected. Keep individual advances and scroll
@@ -1672,6 +1704,69 @@ impl Scene {
 
 #[cfg(test)]
 #[test]
+fn web_typing_reveals_the_end_caret_on_the_device_grid() {
+    let mut field = Editor::new("");
+    field.web_rows = Some((1, false, false));
+    field.layout_padding = true;
+    field.apply(Edit::Type("w".repeat(39)));
+    // Physical origins and inline advances from typed single lines. The
+    // fractional caret and right-edge phases both affect the reveal.
+    for (scale, left, available, width, pan) in [
+        (1., 37., 306., 394.570_3, 88.),
+        (1., 37.25, 306., 394.570_3, 89.),
+        (1., 37.25, 306.5, 394.570_3, 88.),
+        (1.25, 40., 380., 493.212_9, 113.),
+        (1.5, 48., 456., 591.855_47, 136.),
+        (1.75, 56., 532., 690.498_05, 158.),
+        (2., 74., 612., 789.140_6, 177.),
+    ] {
+        assert_eq!(
+            field.typed_tail_scroll(left, available, width, scale),
+            Some(pan)
+        );
+    }
+    assert_eq!(field.typed_tail_scroll(0., 400., 394.570_3, 1.), None);
+    assert_eq!(field.selection_offsets(), [39, 39]);
+
+    let input = || {
+        let mut field = Editor::new("");
+        field.web_rows = Some((1, false, false));
+        field.layout_padding = true;
+        field.apply(Edit::Type("long value".into()));
+        field
+    };
+    let pan = |e: &Editor| e.typed_tail_scroll(0., 50., 100.75, 1.);
+    assert_eq!(pan(&input()), Some(50.));
+    for command in [
+        Edit::All,
+        Edit::Left(false),
+        Edit::Paste("x".into()),
+        Edit::Commit("x".into()),
+        Edit::Preedit("x".into(), Some((1, 1))),
+    ] {
+        let mut field = input();
+        field.apply(command);
+        assert_eq!(pan(&field), None);
+    }
+    let mut field = input();
+    field.place(field.text().len(), false);
+    assert_eq!(pan(&field), None);
+    field.apply(Edit::Home(false));
+    field.apply(Edit::Type("x".into()));
+    assert_eq!(pan(&field), None);
+    let mut field = input();
+    field.multi = true;
+    assert_eq!(pan(&field), None);
+    field.multi = false;
+    field.password = true;
+    assert_eq!(pan(&field), None);
+    field.password = false;
+    field.web_rows = None;
+    assert_eq!(pan(&field), None);
+}
+
+#[cfg(test)]
+#[test]
 fn single_line_alignment_uses_physical_layout_units_only_for_web_metrics() {
     let mut field = Editor::new("");
     let w = 15. + 1. / 256.;
@@ -1753,5 +1848,71 @@ fn rtl_field_preserves_word_origins_across_trailing_punctuation() {
         scene.render().unwrap();
         assert_eq!(scene.editor(field).unwrap().text(), "Morning");
         assert_eq!(origins(&scene), word);
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn selection_and_ime_do_not_use_the_typed_reveal() {
+    use taffy::prelude::*;
+    for (scale, pan) in [(1., 88.), (2., 177.)] {
+        let mut scene = Scene::new(720, 96, scale).unwrap();
+        let field = scene
+            .append(
+                scene.root(),
+                Style {
+                    size: Size {
+                        width: length(306.),
+                        height: length(32.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        scene.text_field(field, "Line", "").unwrap();
+        scene.set_editor_layout_padding(field, true).unwrap();
+        scene
+            .set_editor_metrics(field, Some(20), 1, false, false)
+            .unwrap();
+        scene
+            .set_text_style(
+                field,
+                TextStyle {
+                    align: TextAlign::Left,
+                    line_height: Some(20.),
+                    families: vec!["Segoe UI".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.set_editor_font(field, 14., 400).unwrap();
+        scene.render().unwrap();
+        scene.dispatch(Input::Focus(field));
+        for _ in 0..39 {
+            assert!(scene.edit(Edit::Type("w".into())));
+            scene.render().unwrap();
+        }
+        let e = scene.editor(field).unwrap();
+        assert_eq!(e.origin[0], -pan);
+        assert_eq!(e.selection_offsets(), [39, 39]);
+        let width = e.line_width;
+        scene.set_editor_selection(field, 39, 39).unwrap();
+        scene.render().unwrap();
+        let ordinary = |scene: &Scene| {
+            let e = scene.editor(field).unwrap();
+            assert_eq!(e.origin[0], -e.scroll);
+        };
+        ordinary(&scene);
+        assert_eq!(scene.editor(field).unwrap().line_width, width);
+        scene.edit(Edit::Type("w".into()));
+        scene.edit(Edit::Preedit("x".into(), Some((1, 1))));
+        scene.render().unwrap();
+        ordinary(&scene);
+        assert!(scene.ime_anchor().is_some());
+        scene.edit(Edit::Commit("x".into()));
+        scene.render().unwrap();
+        ordinary(&scene);
+        assert_eq!(scene.editor(field).unwrap().selection_offsets(), [41, 41]);
     }
 }

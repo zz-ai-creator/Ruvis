@@ -117,6 +117,7 @@ modal-restore-focus = 1
 alert-dialog = 1
 overlay-pixel-snap = 1
 clip-polygon = 1
+empty-clip = 1
 overlay-manual = 1
 keyboard-escape = 1
 scroll-chain-axes = 1

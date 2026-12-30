@@ -2701,8 +2701,23 @@ impl Fonts {
             e.line_width = width / scale;
             let max = (width - avail).max(0.);
             e.scroll = e.scroll.min(max).min(cx).max(cx - avail).max(0.);
+            let pan = if focused
+                && let Some(pan) = e.typed_tail_scroll(pl, avail, width, scale)
+                && !node
+                    .typography
+                    .as_ref()
+                    .is_some_and(|t| t.direction == Some(taffy::Direction::Rtl))
+                && buf
+                    .layout_runs()
+                    .next()
+                    .is_some_and(|row| row.clusters.iter().all(|g| !g.rtl))
+            {
+                pan
+            } else {
+                e.scroll
+            };
             (
-                pl + e.offset(style.align, avail, width) - e.scroll,
+                pl + e.offset(style.align, avail, width) - pan,
                 (pt + (bottom - pt - line) * 0.5).round(),
             )
         };

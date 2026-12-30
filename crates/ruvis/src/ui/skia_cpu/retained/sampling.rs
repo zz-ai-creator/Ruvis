@@ -153,11 +153,16 @@ pub(super) fn translated_panel(
     if w[0] <= 0. || w != [w[0]; 4] {
         return None;
     }
+    // This shader replaces the composited plane. An independently animated
+    // translation with visible text owns the same source quad as an active
+    // transform hint. A plain translated panel has no such text surface.
     let hint = s.hinted_transform_active(h);
-    let promoted = hint
-        && draws[1..].iter().any(
-            |d| matches!(&s.nodes[&d.node.1].visual,Visual::Text(t,..) if !t.trim().is_empty()),
-        );
+    let promoted = (hint || s.motions.independent_translation(h))
+        && draws[1..].iter().any(|d| {
+            let child = &s.nodes[&d.node.1];
+            child.opacity > 0.
+                && matches!(&child.visual, Visual::Text(t, ..) if !t.trim().is_empty())
+        });
     let f = sk::Color4f::from(color(face, s.accent));
     let b = sk::Color4f::from(color(rim, s.accent));
     let r = rr.rect();
@@ -178,7 +183,7 @@ pub(super) fn translated_panel(
             b.a,
             rr.simple_radii().x,
             w[0],
-            f32::from(hint),
+            f32::from(hint || promoted),
             f32::from(promoted),
             f32::from(m.tx.fract() != 0.),
         ],

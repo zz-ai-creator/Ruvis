@@ -65,6 +65,8 @@
 | intersection-geometry | 1 | `intersection_geometry`, `IntersectionGeometry` | 布局完成后读取客户区逻辑坐标 x、y、宽、高。传入已解析的上右下左边距，百分比可先传零读取原根宽度。中间裁剪排除根。零面积 Some 包括边界相触。不检测遮罩、兄弟遮挡和圆角。 |
 | layout-boxes | 1 | `layout_boxes`, `LayoutBoxes` | 查询最近一次布局，包含离屏盒。首次布局前及 display:none 子树返回 None。内容偏移不含边框，设备尺寸按未滚动、变换前的内容两端分别吸附后相减。仅能查询已挂载节点。 |
 | clip-bounds | 1 | `clip_bounds` | 按句柄读取最近的物理绘制裁剪框，不触发布局，不计算像素遮罩或兄弟节点遮挡。 |
+| empty-clip | 1 | `Scene::set_empty_clip` | 隐藏整棵子树的绘制并阻止指针命中，保留布局、键盘焦点和无障碍语义。可用凸多边形替换裁剪，或用 `set_clip_polygon(handle, None)` 清除裁剪。 |
+| scroll-height | 1 | `Scene::scroll_height` | 按逻辑像素读取最近一次布局的纵向滚动区域高度，包含内边距，扣除边框和水平滚动条。不触发布局，无布局盒时返回 `None`。 |
 | pointer-group-gestures | 1 | `set_pointer_click`、`listen_gesture` | 启用指针点击的组在第二次按下时收到 Double，右键按下时收到 Context。坐标为客户区物理像素，组不获得键盘焦点。 |
 | pointer-group-drag | 1 | `set_pointer_click` 与 `listen_gesture` | 启用指针点击的组可在不获得键盘焦点时接管 Drag，随后收到 Drop 或 Cancel。接管拖动后释放不触发点击。 |
 | overlay-physical-placement | 1 | `OverlayPlacement` | LeftStart 优先向左展开，BottomLeft 和 BottomRight 在下方分别对齐物理左边和右边。三者均忽略局部文字方向，保留视口碰撞处理。BottomStart 仍跟随锚点方向。 |

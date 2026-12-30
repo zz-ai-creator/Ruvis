@@ -258,3 +258,69 @@ fn opacity_fill_respects_child_coverage_and_shadow_extent() {
         assert!(!s.nodes[&label.1].gray_foreground);
     }
 }
+
+#[test]
+fn translated_text_rim_uses_the_motion_layer_without_a_static_hint() {
+    for z in [1, 2] {
+        let stripe = |hint, label: &str| {
+            let mut s = Scene::new(260 * z, 100 * z, z as f32).unwrap();
+            let start = Instant::now();
+            s.set_clock_time(Some(start));
+            let mut style = at(10., 50., 240., 36.);
+            style.border = taffy::geometry::Rect::length(1.);
+            let h = s
+                .append(s.root(), style, Visual::Panel(Ink::Rgb(0xf5f5f5), 4.))
+                .unwrap();
+            s.set_decoration(
+                h,
+                Decoration {
+                    border: Some(Ink::Rgb(0x666666)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.set_compositing_hint(h, hint).unwrap();
+            if !label.is_empty() {
+                s.append(
+                    h,
+                    at(12., 8., 120., 20.),
+                    Visual::Text(label.into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            }
+            let pos = |y| MotionValue::Position([MotionLength::default(), MotionLength::px(y)]);
+            s.play_motion(
+                h,
+                &[
+                    opacity(),
+                    track(MotionProperty::Translate, pos(-36.), pos(0.)),
+                ],
+                MotionTiming {
+                    duration: Duration::from_millis(250),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut samples = Vec::new();
+            for ms in [50, 100, 150, 200] {
+                s.tick(start + Duration::from_millis(ms));
+                s.render().unwrap();
+                // Sample both straight edges outside of the text and corners.
+                samples.extend(
+                    s.pixels()
+                        .chunks_exact(260 * z as usize)
+                        .map(|row| row[220 * z as usize]),
+                );
+            }
+            samples
+        };
+        let animated = stripe(false, "Text");
+        assert!(
+            animated == stripe(true, "Text"),
+            "independent layer at scale {z}"
+        );
+        let plain = stripe(false, "");
+        assert_eq!(plain, stripe(false, " "));
+        assert_ne!(animated, plain);
+    }
+}
