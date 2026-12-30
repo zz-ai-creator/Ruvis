@@ -2473,10 +2473,36 @@ impl Scene {
             .map_or(Transform::identity(), |p| p.world)
             .pre_concat(local_transform);
         let inverse = world.invert();
+        // Zero advance collapses the line box, not the font's ascent and
+        // descent. Use those metrics only for collecting visible glyph ink.
+        // Keep the transform origin and layout size on the original box.
+        let n = &self.nodes[&key];
+        let overflow_line = l.size.height == 0.
+            && l.size.width > 0.
+            && n.visible_axes[1]
+            && n.text_style.line_height == Some(0.)
+            && !n.has_editor()
+            && matches!(&n.visual, Visual::Text(t, ..) if !t.is_empty());
+        let bounds = if overflow_line {
+            let buf = n.label_buffer(&mut self.fonts, s, Some(l.size.width * s));
+            let mut ink_top = top;
+            let mut ink_bottom = top;
+            let grid = if self.device_grid { 1. } else { s };
+            for run in paint::aligned_runs(&buf, grid) {
+                let (_, baseline) = n.text_origin(run.line_i, s, run.baseline);
+                ink_top =
+                    ink_top.min(top.saturating_add((baseline - run.max_ascent).floor() as i32));
+                ink_bottom =
+                    ink_bottom.max(top.saturating_add((baseline + run.max_descent).ceil() as i32));
+            }
+            Rect::new(left, ink_top, right, ink_bottom)
+        } else {
+            bounds
+        };
         let draw = bounds
             .filter(|_| inverse.is_some())
             .and_then(|b| composition::mapped(world, b))
-            .filter(|_| l.size.width > 0. && l.size.height > 0.)
+            .filter(|_| overflow_line || (l.size.width > 0. && l.size.height > 0.))
             .and_then(|bounds| {
                 let clip = parent?.intersection(bounds)?;
                 // Fractional text can cover both adjacent pixels at a snapped edge.
@@ -3682,6 +3708,10 @@ impl Node {
             offset[0] +=
                 (box_start * scale).round() + Self::shift_pixels(self.paint_shift) - left as f32;
             offset[1] += top.round() - y as f32;
+        } else if self.layout_bounds[3] == 0.
+            && let Some(local) = self.local
+        {
+            offset[1] += top.round() - local.edges()[1] as f32;
         }
         offset
     }

@@ -469,7 +469,8 @@ pub enum TextAlign {
 pub struct TextStyle {
     /// Ordered preferred font families.
     pub families: Vec<String>,
-    /// Explicit line height, or normal spacing from the shaped font metrics.
+    /// Nonnegative line advance, or normal spacing from the shaped font metrics.
+    /// Zero leaves glyphs with ink but no block advance.
     pub line_height: Option<f32>,
     /// Horizontal placement.
     pub align: TextAlign,
@@ -1094,7 +1095,7 @@ impl Scene {
     pub fn set_text_style(&mut self, h: Handle, value: TextStyle) -> Result<(), Error> {
         self.check(h)?;
         if value.wrap && value.ellipsis
-            || value.line_height.is_some_and(|v| !v.is_finite() || v <= 0.)
+            || value.line_height.is_some_and(|v| !v.is_finite() || v < 0.)
         {
             return Err(Error::Invalid);
         }

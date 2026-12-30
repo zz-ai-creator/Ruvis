@@ -2533,9 +2533,17 @@ impl Fonts {
                 .map_or(size, |run| run.line_height)
         }) * scale;
         #[cfg(feature = "large-editor")]
-        let overscan = (((bottom - pt) / line).ceil() as usize)
-            .saturating_add(3)
-            .min(1 << 20);
+        let overscan = {
+            // With no advance all lines can overlap the visible viewport.
+            const LIMIT: usize = 1 << 20;
+            if line == 0. {
+                LIMIT
+            } else {
+                (((bottom - pt) / line).ceil() as usize)
+                    .saturating_add(3)
+                    .min(LIMIT)
+            }
+        };
         let field_style = TextStyle {
             align: style.align,
             wrap: e.multi,

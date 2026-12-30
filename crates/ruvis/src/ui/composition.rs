@@ -280,8 +280,14 @@ impl Scene {
         Some(paint::GroupMask { edges, radii })
     }
     pub(super) fn contains_pixel(&self, h: Handle, x: i32, y: i32) -> bool {
-        if let Some(n) = self.nodes.get(&h.1)
-            && let Visual::Vector(v) = &n.visual
+        // Glyph ink outside a collapsed line does not create a hit target.
+        let Some(n) = self.nodes.get(&h.1) else {
+            return false;
+        };
+        if n.layout_bounds[3] == 0. {
+            return false;
+        }
+        if let Visual::Vector(v) = &n.visual
             && matches!(v.0.as_ref(), primitives::Geometry::Path(_))
             && let Some(local) = n.local
         {

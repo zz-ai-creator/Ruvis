@@ -23,6 +23,62 @@ fn layout(s: &mut Scene, h: Handle, v: Style) {
     s.apply(vec![Change::Layout(h, Box::new(v))]).unwrap();
 }
 #[test]
+fn zero_line_height_keeps_ink_separate_from_layout_and_hit_testing() {
+    for scale in [1, 2] {
+        let mut s = Scene::new(120 * scale, 60 * scale, scale as f32).unwrap();
+        let mut st = at(12., 10., 80., 20.);
+        st.size.height = auto();
+        let h = s
+            .append(
+                s.root(),
+                st.clone(),
+                Visual::Text("Zg".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        s.set_overflow_visible(h, true, true).unwrap();
+        let line = |height| TextStyle {
+            line_height: Some(height),
+            ..Default::default()
+        };
+        s.set_text_style(h, line(20.)).unwrap();
+        s.render().unwrap();
+        let ordinary = s.pixels().to_vec();
+        assert!(ordinary.iter().any(|&v| v != 0xffffff));
+        st.inset.top = length(20.);
+        layout(&mut s, h, st);
+        s.set_text_style(h, line(0.)).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.layout_boxes(h).unwrap().unwrap().border_size, [80., 0.]);
+        assert_eq!(s.text_metrics(h, None).unwrap().height, 0.);
+        assert!(s.pixels() == ordinary);
+        assert_ne!(s.hit_test(15 * scale as i32, 20 * scale as i32), Some(h));
+        for invalid in [-1., f32::NAN, f32::INFINITY] {
+            assert_eq!(s.set_text_style(h, line(invalid)), Err(Error::Invalid));
+        }
+        s.set_overflow_visible(h, true, false).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&v| v == 0xffffff));
+        s.set_overflow_visible(h, true, true).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == ordinary);
+        s.set_transform(
+            h,
+            Affine {
+                translate: [0., 10.],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let shift = (120 * scale * 10 * scale) as usize;
+        assert!(s.pixels()[shift..] == ordinary[..ordinary.len() - shift]);
+        s.set_transform(h, Affine::default()).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == ordinary);
+    }
+}
+
+#[test]
 fn logical_grid() {
     assert!(CAPABILITIES.contains(&("native-style", 1)));
     for k in [1, 2] {
