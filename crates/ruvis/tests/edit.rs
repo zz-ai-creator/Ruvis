@@ -1021,3 +1021,48 @@ fn explicit_value_distinguishes_echo_replacement_and_model_ack() {
         assert!(s.set_editor_value(s.root(), "").is_err());
     }
 }
+
+#[test]
+fn owner_blur_cancels_preedit_and_preserves_directed_selection() {
+    let mut scene = Scene::new(320, 96, 1.).unwrap();
+    let mut field = || {
+        let h = scene
+            .append(
+                scene.root(),
+                Style {
+                    size: Size {
+                        width: length(140.),
+                        height: length(40.),
+                    },
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xffffff), 0.),
+            )
+            .unwrap();
+        scene.text_field(h, "Field", "A\u{1f600}BC").unwrap();
+        h
+    };
+    let a = field();
+    let b = field();
+    scene.render().unwrap();
+    scene.focus_preserving_modality(a).unwrap();
+    scene.set_editor_selection(a, 5, 1).unwrap();
+    assert!(scene.set_editor_selection(a, 2, 1).is_err());
+    scene.edit(Preedit("xy".into(), Some((2, 0))));
+    assert!(!scene.blur_if_focused(b).unwrap());
+    assert_eq!(
+        scene.editor(a).unwrap().preedit_offsets(),
+        Some(([1, 3], Some([3, 1])))
+    );
+    assert!(scene.set_editor_selection(a, 0, 0).is_err());
+    assert!(scene.blur_if_focused(a).unwrap());
+    assert_eq!(scene.focused(), None);
+    let e = scene.editor(a).unwrap();
+    assert_eq!(e.preedit_offsets(), None);
+    assert_eq!(e.selection_offsets(), [5, 1]);
+    assert_eq!(e.text(), "A\u{1f600}BC");
+    assert!(!scene.edit(Commit("late".into())));
+    scene.remove(a).unwrap();
+    assert!(scene.blur_if_focused(a).is_err());
+    assert!(scene.focus_preserving_modality(a).is_err());
+}
