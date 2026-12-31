@@ -1813,7 +1813,10 @@ impl Scene {
                     let previous_fringe = n.vector_fringe().or_else(|| n.disk_envelope());
                     // Switching between a transparent border carrier and a
                     // painted face can change the fractional damage envelope.
+                    // Page-grid edges are snapped before scaling. At integral scales
+                    // both paint states have the same (absent) fractional frame.
                     let border = (!self.device_grid
+                        && self.scale.fract() != 0.
                         && !self.dirty
                         && n.draw.is_some()
                         && matches!(n.visual, Visual::Panel(..) | Visual::Empty))

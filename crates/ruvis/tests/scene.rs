@@ -822,3 +822,63 @@ fn repeat_move_order_and_hit() {
     s.remove(b).unwrap();
     assert!(s.editor(field).is_none());
 }
+
+#[test]
+fn page_face_changes_only_collect_for_fractional_projection() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let clear = || Visual::Panel(Ink::Rgba(0), 0.);
+        let make = |visual| {
+            let mut s = Scene::with_page_grid(180, 100, scale).unwrap();
+            s.set_render_timing(true);
+            let h = s.append(s.root(), at(3., 27.), visual).unwrap();
+            s.append(
+                s.root(),
+                at(25., 20.),
+                Visual::Panel(Ink::Rgba(0x00880088), 0.),
+            )
+            .unwrap();
+            s.render().unwrap();
+            (s, h)
+        };
+        let (mut s, h) = make(clear());
+        for paint in [true, false, true] {
+            let visual = || if paint { red() } else { clear() };
+            s.apply(vec![Change::Visual(h, visual())]).unwrap();
+            let stats = s.render().unwrap();
+            assert_eq!(stats.layout_passes, 0);
+            assert_eq!(stats.collected == 0, scale.fract() == 0.);
+            assert_eq!(s.pixels(), make(visual()).0.pixels());
+        }
+    }
+}
+
+#[test]
+fn text_fill_matches_fresh_page_without_integer_recollection() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let make = |ink| {
+            let mut s = Scene::with_page_grid(180, 100, scale).unwrap();
+            s.set_render_timing(true);
+            let h = s
+                .append(
+                    s.root(),
+                    at(3., 27.),
+                    Visual::Text("A".into(), 12., 400, Ink::Accent),
+                )
+                .unwrap();
+            s.set_text_background(h, ink).unwrap();
+            s.render().unwrap();
+            (s, h)
+        };
+        let (mut s, h) = make(None);
+        for ink in [Some(Ink::Rgb(0xff0000)), Some(Ink::Rgb(0x00ff00)), None] {
+            s.set_text_background(h, ink).unwrap();
+            let stats = s.render().unwrap();
+            assert_eq!(stats.layout_passes, 0);
+            assert_eq!(
+                stats.collected == 0,
+                scale.fract() == 0. || ink == Some(Ink::Rgb(0x00ff00))
+            );
+            assert_eq!(s.pixels(), make(ink).0.pixels());
+        }
+    }
+}

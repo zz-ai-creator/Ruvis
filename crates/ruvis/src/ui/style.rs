@@ -673,8 +673,11 @@ impl Scene {
     // contour is used needs a new collection, not a color-only repaint.
     fn update_face(&mut self, h: Handle, update: impl FnOnce(&mut Node)) {
         let n = self.nodes.get_mut(&h.1).unwrap();
-        let border = (!self.device_grid && !self.dirty && n.draw.is_some())
-            .then(|| self.layout.layout(h.1).unwrap().border);
+        // Page-grid edges are snapped before scaling. At integral scales
+        // both paint states have the same (absent) fractional frame.
+        let border =
+            (!self.device_grid && self.scale.fract() != 0. && !self.dirty && n.draw.is_some())
+                .then(|| self.layout.layout(h.1).unwrap().border);
         let before = border.is_some_and(|b| n.fractional_face(b));
         update(n);
         if before != border.is_some_and(|b| n.fractional_face(b)) {
