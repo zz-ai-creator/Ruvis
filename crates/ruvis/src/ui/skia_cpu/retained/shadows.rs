@@ -52,6 +52,14 @@ pub(super) fn outer(
         let mut p = sk::Paint::default();
         if sh.blur > 0. {
             let sigma = sh.blur * scale * 0.5;
+            if rr.is_rect()
+                && c.local_to_device_as_3x3().is_translate()
+                && let Some(profile) = rect_profile(bounds, sigma, ink)
+            {
+                p.set_shader(profile);
+                c.draw_rect(bounds.with_outset((3. * sigma, 3. * sigma)), &p);
+                continue;
+            }
             if rr.is_oval()
                 && bounds.width() == bounds.height()
                 && c.local_to_device_as_3x3().is_translate()
@@ -177,6 +185,52 @@ pub(super) fn inset(
         c.draw_path(&path.detach(), &p);
     }
     Some(())
+}
+
+// For disjoint edge ramps use the same 32-texel Gaussian integral as
+// Skia's GPU rectangle blur (two or more samples per device pixel).
+// Narrow casters and wider kernels keep the mask filter.
+fn rect_profile(bounds: sk::Rect, sigma: f32, ink: sk::Color) -> Option<sk::Shader> {
+    let span = 6. * sigma;
+    if !(span > 0. && span <= 16. && span <= bounds.width().min(bounds.height())) {
+        return None;
+    }
+    std::thread_local! {
+        static PROFILE: Option<sk::Shader> = {
+            // round(255 * Phi(3 - 6 * (i + 0.5) / 32)), clamped endpoints.
+            let colors = [255,254,254,253,251,249,245,241,235,227,216,204,190,173,156,137,
+                          118,99,82,65,51,39,28,20,14,10,6,4,2,1,1,0]
+                .map(|a| sk::Color::WHITE.with_a(a));
+            #[allow(deprecated)]
+            sk::gradient_shader::linear(((0.,0.),(31.,0.)), &colors[..], None, sk::TileMode::Clamp, None, None)
+        };
+        static BOX_BLUR: Option<sk::RuntimeEffect> = sk::RuntimeEffect::make_for_shader(
+            r#"
+            uniform shader integral;
+            uniform float4 box;
+            uniform float span;
+            half4 main(float2 p) {
+                float2 d = max(box.xy - p, p - box.zw);
+                // Linear texture interpolation uses eight fractional bits.
+                float2 t = floor((15.5 + 32.0 * (d / span)) * 256.0 + 0.5) / 256.0;
+                return half4(integral.eval(float2(t.x, 0)).a * integral.eval(float2(t.y, 0)).a);
+            }
+            "#, None).ok();
+    }
+    let uniforms = [bounds.left, bounds.top, bounds.right, bounds.bottom, span];
+    let profile = PROFILE.with(Clone::clone)?;
+    let mask = BOX_BLUR.with(|effect| {
+        effect.as_ref()?.make_shader(
+            sk::Data::new_copy(bytemuck::cast_slice(&uniforms)),
+            &[profile.into()],
+            None,
+        )
+    })?;
+    Some(sk::shaders::blend(
+        sk::BlendMode::DstIn,
+        sk::shaders::color(ink),
+        mask,
+    ))
 }
 
 // Skia Ganesh's MakeCircleBlur looks up a radial Gaussian profile at the

@@ -3,9 +3,9 @@
 use super::*;
 
 #[test]
-fn rounded_shadow_follows_the_sampled_gaussian_on_straight_edges() {
+fn compact_shadows_match_rectangular_and_rounded_profiles() {
     use taffy::prelude::{Position, auto, length};
-    let panel = |scale| {
+    let panel = |scale, radius| {
         let mut scene = Scene::with_page_grid(400, 320, scale).unwrap();
         let style = |x, w, h| Style {
             position: Position::Absolute,
@@ -29,11 +29,42 @@ fn rounded_shadow_follows_the_sampled_gaussian_on_straight_edges() {
             .append(
                 root,
                 style(32., 80., 64.),
-                Visual::Panel(Ink::Rgb(0xffffff), 4.),
+                Visual::Panel(Ink::Rgb(0xffffff), radius),
             )
             .unwrap();
         (scene, id)
     };
+    // Rectangular caster, device sigma 1.5. Sample from outside the
+    // bottom left corner through the straight edge, against Chromium.
+    let (mut scene, id) = panel(1., 0.);
+    scene
+        .set_box_shadows(
+            id,
+            &[Shadow {
+                blur: 3.,
+                color: Ink::Rgb(0),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    scene.render().unwrap();
+    for (dy, row) in [
+        [1, 5, 15, 35, 59, 79, 90, 94],
+        [0, 2, 7, 15, 26, 34, 39, 41],
+        [0, 1, 2, 5, 8, 10, 12, 12],
+        [0, 0, 0, 1, 1, 2, 2, 2],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (dx, expected) in row.into_iter().enumerate() {
+            assert_eq!(
+                255 - (scene.pixels()[(96 + dy) * 400 + 28 + dx] & 255),
+                expected,
+                "{dx},{dy}"
+            );
+        }
+    }
     // Isolated Chromium 159 renders, black on white. Measure outward
     // from the left edge through the blur tail, away from all corners.
     for (scale, expected) in [
@@ -42,7 +73,7 @@ fn rounded_shadow_follows_the_sampled_gaussian_on_straight_edges() {
         (1.5, [94, 39, 11, 2]),
         (2., [102, 57, 26, 10]),
     ] {
-        let (mut s, id) = panel(scale);
+        let (mut s, id) = panel(scale, 4.);
         let shadow = Shadow {
             blur: 2.,
             color: Ink::Rgb(0),
@@ -59,7 +90,7 @@ fn rounded_shadow_follows_the_sampled_gaussian_on_straight_edges() {
                 "scale {scale}, sample {i}: {a} vs {value}"
             );
         }
-        let (mut full, other) = panel(scale);
+        let (mut full, other) = panel(scale, 4.);
         let layers = [
             Shadow {
                 color: Ink::Rgba(0x80316090),
