@@ -774,25 +774,66 @@ impl Fonts {
     }
 }
 impl Scene {
-    /// Install an application face on an empty scene before attaching content.
-    /// Existing layout or editor caches must never outlive a change of fonts.
+    /// Register an application face in this scene. Repeating an association is a no-op.
     pub fn register_font(
         &mut self,
         family: &str,
         face: &super::Typeface,
     ) -> Result<(), super::Error> {
-        if self.nodes.len() != 1 || !self.fonts.shapes.is_empty() || !self.fonts.metrics.is_empty()
-        {
+        self.change_font(family, face, true).map(|_| ())
+    }
+
+    /// Remove this exact association, retaining other aliases and other scenes.
+    pub fn unregister_font(
+        &mut self,
+        family: &str,
+        face: &super::Typeface,
+    ) -> Result<bool, super::Error> {
+        self.change_font(family, face, false)
+    }
+
+    fn change_font(
+        &mut self,
+        family: &str,
+        face: &super::Typeface,
+        add: bool,
+    ) -> Result<bool, super::Error> {
+        let family = family.trim();
+        if family.is_empty() || family.contains('\0') {
             return Err(super::Error::Invalid);
         }
-        #[cfg(feature = "window")]
-        if self.fonts.pending.is_some() {
-            return Err(super::Error::Invalid);
+        if !add && self.fonts.system.is_none() {
+            return Ok(false);
         }
-        self.fonts
+        if !self
+            .fonts
             .system
             .get_or_insert_with(FontSystem::new)
-            .register(family, face)
+            .change_face(family, face, add)
+        {
+            return Ok(false);
+        }
+        #[cfg(feature = "window")]
+        {
+            self.fonts.pending = None;
+        }
+        self.retained = Default::default();
+        self.clear_text_entries();
+        // Inline runs, editor metrics and wrapped ancestors can all depend on the changed face.
+        for (&id, node) in &mut self.nodes {
+            node.clear_layer();
+            node.clipped_branch = false;
+            node.intrinsic = super::Intrinsic::Empty;
+            node.flow = None;
+            #[cfg(feature = "text-input")]
+            if let Some(editor) = &mut node.editor {
+                editor.stops.clear();
+            }
+            self.layout.mark_dirty(id).unwrap();
+        }
+        self.dirty.invalidate();
+        self.invalidate_layers();
+        Ok(true)
     }
 
     /// Start discovery while the native host is opening. Empty windows stay lazy.

@@ -251,8 +251,8 @@ pub struct Typeface(sk::Typeface);
 
 impl Typeface {
     /// Consume the font buffer and decode face zero without a byte snapshot.
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, super::Error> {
-        if bytes.is_empty() {
+    pub fn from_bytes(bytes: impl AsRef<[u8]> + Send + 'static) -> Result<Self, super::Error> {
+        if bytes.as_ref().is_empty() {
             return Err(super::Error::Invalid);
         }
         super::prepare_text_data()?;
@@ -332,6 +332,10 @@ impl FontContext {
             return Ok(());
         }
         self.registered.push((family.into(), face.0.clone()));
+        self.rebuild_provider();
+        Ok(())
+    }
+    fn rebuild_provider(&mut self) {
         let mut provider = tl::TypefaceFontProvider::new();
         for (alias, face) in &self.registered {
             provider.register_typeface(face.clone(), Some(alias.as_str()));
@@ -341,7 +345,6 @@ impl FontContext {
         self.collection.clear_caches();
         #[cfg(windows)]
         self.weights.get_mut().clear();
-        Ok(())
     }
     // Match intermediate system weights once. Registered families are
     // resolved by SkParagraph's asset provider, including variable axes.
@@ -404,6 +407,7 @@ impl FontContext {
         for family in self
             .registered
             .iter()
+            .filter(|_| cfg!(target_arch = "wasm32"))
             .map(|(name, _)| name.as_str())
             .chain([UI_FONT, SANS_FONT])
         {
@@ -1015,6 +1019,25 @@ impl Color {
     }
 }
 impl FontSystem {
+    pub(super) fn change_face(&mut self, family: &str, face: &Typeface, add: bool) -> bool {
+        let list = &mut self.context.registered;
+        let found = list
+            .iter()
+            .position(|(alias, tf)| alias == family && tf.unique_id() == face.0.unique_id());
+        match (add, found) {
+            (true, None) => list.push((family.into(), face.0.clone())),
+            (false, Some(i)) => {
+                list.remove(i);
+            }
+            _ => return false,
+        }
+        // Retire the collection and face IDs together, including fallback caches.
+        let mut next = Self::new();
+        next.context.registered = std::mem::take(list);
+        next.context.rebuild_provider();
+        *self = next;
+        true
+    }
     pub(super) fn register(&mut self, family: &str, face: &Typeface) -> Result<(), super::Error> {
         self.context.register(family, face)?;
         #[cfg(windows)]
@@ -1751,9 +1774,13 @@ mod tests {
         use crate::ui::{Canvas2D, Drawing, Ink, Scene, Style, Visual};
         let alias = "Ruvis Scoped Application Face";
         let sample = "WWii AV office 123456789";
-        let bytes = include_bytes!("../../../../tools/settings/InterVariable.ttf");
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tools/settings/InterVariable.ttf"),
+        )
+        .unwrap();
         assert!(Typeface::from_bytes(vec![0; 32]).is_err());
-        let face = Typeface::from_bytes(bytes.to_vec()).unwrap();
+        let face = Typeface::from_bytes(bytes).unwrap();
         let family = face.0.family_name();
         let style = TextStyle {
             families: vec![alias.into()],
@@ -1777,6 +1804,22 @@ mod tests {
         }
         canvas.register_font(alias, &face).unwrap();
         drawing.register_font(alias, &face).unwrap();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut control = FontSystem::new();
+            for families in [vec![], vec!["Unrelated Family".to_owned()]] {
+                let style = TextStyle {
+                    families,
+                    ..Default::default()
+                };
+                let width =
+                    |f: &mut FontSystem| f.shape(sample, 24., 400, &style, None).lines[0].line_w;
+                assert_eq!(
+                    width(&mut control),
+                    width(scenes[0].fonts.system.as_mut().unwrap())
+                );
+            }
+        }
         let [mut label, mut field] = scenes;
         let h = label
             .append(
@@ -1786,7 +1829,7 @@ mod tests {
             )
             .unwrap();
         label.set_text_style(h, style.clone()).unwrap();
-        assert!(label.register_font(alias, &face).is_err());
+        label.register_font(alias, &face).unwrap();
         let h2 = field
             .append(
                 field.root(),
@@ -1803,6 +1846,7 @@ mod tests {
         field.text_field(h2, "Editor", sample).unwrap();
         field.set_text_style(h2, style).unwrap();
         field.set_editor_font(h2, 24., 400).unwrap();
+        let retained = face.clone();
         drop(face);
         let measured = label.text_metrics(h, None).unwrap().width;
         field.render().unwrap();
@@ -1842,6 +1886,27 @@ mod tests {
             None,
         );
         assert!((measured - line.lines[0].line_w).abs() < 0.01);
+        label.render().unwrap();
+        assert!(label.unregister_font(alias, &retained).unwrap());
+        assert!(!label.unregister_font(alias, &retained).unwrap());
+        label.render().unwrap();
+        let fallback = label.text_metrics(h, None).unwrap().width;
+        assert!((fallback - measured).abs() > 0.01);
+        label.register_font(alias, &retained).unwrap();
+        label.render().unwrap();
+        assert_eq!(measured, label.text_metrics(h, None).unwrap().width);
+        assert!(field.unregister_font(alias, &retained).unwrap());
+        field.render().unwrap();
+        assert!(
+            field
+                .fonts
+                .system
+                .as_ref()
+                .unwrap()
+                .context
+                .registered
+                .is_empty()
+        );
     }
 
     #[cfg(windows)]
