@@ -967,7 +967,7 @@ impl Scene {
             self.invalidate_style(h);
             let n = self.nodes.get_mut(&h.1).unwrap();
             n.typography = value;
-            n.intrinsic = None;
+            n.intrinsic = crate::ui::Intrinsic::Empty;
             n.flow = None;
             if let Some(slot) = &n.grid_box {
                 slot.label.borrow_mut().take();
@@ -1213,7 +1213,7 @@ impl Scene {
         if self.nodes[&h.1].text_style != value {
             self.invalidate_style(h);
             let n = self.nodes.get_mut(&h.1).unwrap();
-            n.intrinsic = None;
+            n.intrinsic = crate::ui::Intrinsic::Empty;
             if value.wrap || n.prefix.is_some() {
                 self.wrapped.insert(h.1);
             } else {

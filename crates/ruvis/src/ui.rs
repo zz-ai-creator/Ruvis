@@ -583,7 +583,7 @@ struct Node {
     #[cfg(feature = "text-input")]
     editor: Option<Box<Editor>>,
     visual: Visual,
-    intrinsic: Option<Size<f32>>,
+    intrinsic: Intrinsic,
     text_basis: f32,
     picture_style: Option<(bool, Option<f32>)>,
     surface_base: Option<Box<Visual>>,
@@ -592,6 +592,73 @@ struct Node {
     draw: Option<Draw>,
     layout_bounds: [f32; 4],
     measures: usize,
+}
+// Reuse the existing intrinsic slot across Taffy's size and layout passes.
+// Plain and wrapping labels are mutually exclusive. Only exactly representable
+// single-line results fit the spare bytes beside the enum discriminant.
+#[derive(Clone, Copy)]
+enum Intrinsic {
+    Empty,
+    Plain(Size<f32>),
+    Line {
+        width: f32,
+        advance: f32,
+        height: u8,
+        baseline: u8,
+    },
+}
+const _: () = assert!(std::mem::size_of::<Intrinsic>() <= std::mem::size_of::<Option<Size<f32>>>());
+
+impl Intrinsic {
+    fn line(self, constraint: Option<f32>) -> Option<paint::LeafMetrics> {
+        if let Self::Line {
+            width,
+            advance,
+            height,
+            baseline,
+        } = self
+            && constraint == Some(width)
+        {
+            let first = Some(f32::from(baseline));
+            return Some(paint::LeafMetrics {
+                size: Size {
+                    width: advance,
+                    height: f32::from(height),
+                },
+                first,
+                last: first,
+            });
+        }
+        None
+    }
+    fn remember(&mut self, width: Option<f32>, m: paint::LeafMetrics) {
+        if let (Some(width), Some(first)) = (width, m.first)
+            && m.first == m.last
+            && first == f32::from(first as u8)
+            && m.size.height == f32::from(m.size.height as u8)
+        {
+            *self = Self::Line {
+                width,
+                advance: m.size.width,
+                height: m.size.height as u8,
+                baseline: first as u8,
+            };
+        }
+    }
+}
+
+impl Node {
+    fn simple_wrap(&self) -> bool {
+        self.text_style.wrap
+            && !self.text_style.ellipsis
+            && self.typography.is_none()
+            && self.runs.is_empty()
+            && self.prefix.is_none()
+            && self.grid_box.is_none()
+            && self.flow.is_none()
+            && self.inline_flow.is_none()
+            && !self.has_editor()
+    }
 }
 // Keep rarely used paint payloads off plain nodes. Animation updates
 // reuse the previous allocation until the property is cleared.
@@ -1081,7 +1148,7 @@ impl Node {
             invalid: false,
             grid_box: None,
             visual,
-            intrinsic: None,
+            intrinsic: Intrinsic::Empty,
             text_basis: 0.,
             picture_style: None,
             surface_base: None,
@@ -1968,7 +2035,7 @@ impl Scene {
                             n.prefix = None;
                         }
                         n.flow = None;
-                        n.intrinsic = None;
+                        n.intrinsic = crate::ui::Intrinsic::Empty;
                         // Absolute generated rows have no baseline contribution.
                         if !independent {
                             if !fixed_row {
@@ -3827,7 +3894,9 @@ impl Scene {
                                                 AvailableSpace::Definite(content) if n.text_style.wrap => Some(content.max(0.)),
                                                 _ => width,
                                             };
-                                            let m = self.fonts.leaf_metrics(
+                                            let reuse = n.simple_wrap();
+                                            let m = if reuse && let Some(m) = n.intrinsic.line(width) { m } else {
+                                                let m = self.fonts.leaf_metrics(
                                                 &shape,
                                                 text,
                                                 *size,
@@ -3836,6 +3905,9 @@ impl Scene {
                                                 width,
                                                 &n.runs,
                                             );
+                                                if reuse { n.intrinsic.remember(width,m); }
+                                                m
+                                            };
                                             if width.is_none() && available.width == AvailableSpace::MaxContent {
                                                 n.text_basis = m.size.width;
                                             }
@@ -3861,9 +3933,11 @@ impl Scene {
                                                 }),
                                             };
                                         }
-                                        let m = n
-                                            .intrinsic
-                                            .get_or_insert_with(|| self.fonts.measure(&n.visual));
+                                        let m = if let Intrinsic::Plain(size)=n.intrinsic { size } else {
+                                            let size=self.fonts.measure(&n.visual);
+                                            n.intrinsic=Intrinsic::Plain(size);
+                                            size
+                                        };
                                         Size {
                                             width: known.width.unwrap_or(m.width),
                                             height: known.height.unwrap_or(m.height),
@@ -3894,7 +3968,7 @@ impl Scene {
                                     let width = (n.text_style != TextStyle::default()).then_some(
                                         (output.size.width - inset.left - inset.right).max(1.),
                                     );
-                                    let m = self.fonts.leaf_metrics(
+                                    let m = if n.simple_wrap() && let Some(m)=n.intrinsic.line(width) { m } else { self.fonts.leaf_metrics(
                                         &n.typography,
                                         text,
                                         *size,
@@ -3902,7 +3976,8 @@ impl Scene {
                                         &n.text_style,
                                         width,
                                         &n.runs,
-                                    );
+                                    )
+                                    };
                                     output.baselines.first = m.first.map(|v| inset.top + v);
                                     output.baselines.last = m.last.map(|v| inset.top + v);
                                 }

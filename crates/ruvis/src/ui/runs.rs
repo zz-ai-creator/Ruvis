@@ -52,7 +52,7 @@ impl Scene {
         }
         n.runs = runs;
         n.flow = None;
-        n.intrinsic = None;
+        n.intrinsic = crate::ui::Intrinsic::Empty;
         self.layout.mark_dirty(h.1).unwrap();
         self.record(Event::Visual(h));
         Ok(())

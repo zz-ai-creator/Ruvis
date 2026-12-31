@@ -436,3 +436,57 @@ fn clipped_rows_keep_navigation_across_reorder_remove_and_reentry() {
     }
     assert!(run(true) == run(false));
 }
+
+#[test]
+fn wrapped_intrinsic_reuses_only_equal_constraints_and_exact_baselines() {
+    let mut s = Scene::with_page_grid(800, 120, 1.25).unwrap();
+    let text = |v: &str| Visual::Text(v.into(), 16., 400, Ink::Rgb(0));
+    let h = s
+        .append(s.root(), viewport(Display::Block), text("Row 00001"))
+        .unwrap();
+    let style = TextStyle {
+        wrap: true,
+        ..Default::default()
+    };
+    s.set_text_style(h, style.clone()).unwrap();
+    s.render().unwrap();
+    let mut slot = Intrinsic::Empty;
+    let m = paint::LeafMetrics {
+        size: taffy::Size {
+            width: 79.40625,
+            height: 21.,
+        },
+        first: Some(17.),
+        last: Some(17.),
+    };
+    slot.remember(Some(800.), m);
+    assert_eq!(slot.line(Some(800.)).unwrap().size, m.size);
+    assert!(slot.line(Some(799.)).is_none());
+    assert!(slot.line(None).is_none());
+    for first in [17.25, 256.] {
+        let mut other = Intrinsic::Empty;
+        other.remember(
+            Some(800.),
+            paint::LeafMetrics {
+                first: Some(first),
+                last: Some(first),
+                ..m
+            },
+        );
+        assert!(other.line(Some(800.)).is_none());
+    }
+    slot.remember(
+        Some(400.),
+        paint::LeafMetrics {
+            last: Some(35.),
+            ..m
+        },
+    );
+    assert!(slot.line(Some(400.)).is_none());
+    s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
+    s.apply(vec![Change::Visual(h, text("New 00001"))]).unwrap();
+    assert!(s.nodes[&h.1].intrinsic.line(Some(800.)).is_none());
+    s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
+    s.set_text_style(h, TextStyle::default()).unwrap();
+    assert!(s.nodes[&h.1].intrinsic.line(Some(800.)).is_none());
+}
