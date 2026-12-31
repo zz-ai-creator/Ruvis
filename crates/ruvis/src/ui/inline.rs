@@ -695,10 +695,13 @@ impl Scene {
         let mut outer = true;
         loop {
             let l = *self.layout.layout(key).unwrap();
+            // `top` already includes each descendant's location. Add only
+            // the local border and padding to reach its content baseline.
+            let content_top = top + l.border.top + l.padding.top;
             if let Some((_, lines)) = self.formatting.lines.get(&key) {
                 let line = if outer { lines.last() } else { lines.first() };
                 if let Some(line) = line {
-                    return top + l.content_box_y() + line.baseline;
+                    return content_top + line.baseline;
                 }
             }
             let node = &self.nodes[&key];
@@ -707,7 +710,7 @@ impl Scene {
                 && let Ok(metrics) =
                     self.text_metrics(Handle(self.id, key), Some(l.content_box_width()))
             {
-                return top + l.content_box_y() + metrics.baseline;
+                return content_top + metrics.baseline;
             }
             let style = self.layout.style(key).unwrap();
             if style.display != Display::Flex {

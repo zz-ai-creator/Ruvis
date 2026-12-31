@@ -118,6 +118,50 @@ fn inline_text_wraps_padded_fragments_and_leaves_atomic_controls_intact() {
     }
 }
 #[test]
+fn atomic_baseline_counts_nested_content_origin_once() {
+    for scale in [1., 1.25, 2.] {
+        for nested_line in [false, true] {
+            let mut s = Scene::new(480, 320, scale).unwrap();
+            let line = s.append(s.root(), fixed(180., 92.), Visual::Empty).unwrap();
+            s.set_inline_context(line, Some(InlineStyle::default()))
+                .unwrap();
+            let mut row = fixed(120., 60.);
+            row.align_items = AlignItems::START;
+            row.padding.top = length(7.);
+            let item = s.append(line, row.clone(), Visual::Empty).unwrap();
+            let mut child = fixed(90., 40.);
+            child.padding.top = length(3.);
+            child.border.top = length(1.);
+            let inner = if nested_line {
+                let h = s.append(item, child, Visual::Empty).unwrap();
+                s.set_inline_context(h, Some(InlineStyle::default()))
+                    .unwrap();
+                s.append(h, Style::default(), label("Nested")).unwrap();
+                h
+            } else {
+                s.append(item, child, label("Nested")).unwrap()
+            };
+            for padding in [7., 14., 0.] {
+                row.padding.top = length(padding);
+                s.apply(vec![Change::Layout(item, Box::new(row.clone()))])
+                    .unwrap();
+                s.render().unwrap();
+                let child_baseline = if nested_line {
+                    s.inline_lines(inner).unwrap()[0].baseline
+                } else {
+                    s.text_metrics(inner, Some(90.)).unwrap().baseline
+                };
+                let parent_baseline = s.inline_lines(line).unwrap()[0].baseline;
+                assert_eq!(parent_baseline, padding + 4. + child_baseline);
+                let inner_y = s.layout_bounds(inner).unwrap().unwrap()[1];
+                let line_y = s.layout_bounds(line).unwrap().unwrap()[1];
+                assert_eq!(inner_y - line_y, padding);
+            }
+        }
+    }
+}
+
+#[test]
 fn inline_flex_uses_first_in_flow_item_baseline() {
     for scale in [1., 2.] {
         let mut s = Scene::new(480, 480, scale).unwrap();
