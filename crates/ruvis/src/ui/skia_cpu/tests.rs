@@ -549,6 +549,17 @@ fn fractional_web_rectangle_svg_keeps_equivalent_axis_coverage() {
                 edges.iter().all(|v| v.abs_diff(expected) <= 2),
                 "{scale} {scoped}: {edges:?}"
             );
+            // Chrome keeps the nearest-edge coverage at sharp SVG corners.
+            let far = 2 * mid - at - 1;
+            for x in [at, far] {
+                for y in [at, far] {
+                    let corner = sample(x, y);
+                    assert!(
+                        corner.abs_diff(expected) <= 2,
+                        "{scale} {scoped} {x},{y}: {corner} vs {expected}"
+                    );
+                }
+            }
         }
         // When the viewport reaches the corners the rounded mask still applies.
         s.set_outer_outline(parent, None).unwrap();

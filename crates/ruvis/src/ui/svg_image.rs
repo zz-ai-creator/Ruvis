@@ -399,7 +399,7 @@ pub(super) fn decode(data: &[u8], web: bool) -> Result<VectorImage, Error> {
         }
     }
     let fill = if web && simple {
-        convex::Fill::from_svg(&root, size)
+        convex::Fill::from_svg(&root, size, em)
     } else {
         None
     };
@@ -493,6 +493,36 @@ mod tests {
         for y in 4..7 {
             let start = (y * 20 + 2) * 4;
             assert_eq!(full[start..start + 12], dom[start..start + 12]);
+        }
+    }
+
+    #[test]
+    fn rectangle_coverage_is_independent_of_inert_grouping_and_damage() {
+        const BOX: &str = r#"<path fill="red" d="M2 2H18V18H2Z"/>"#;
+        let baseline = render(&sample(BOX), 25, 1, false);
+        assert!(baseline[(25 * 2 + 2) * 4 + 3].abs_diff(128) <= 1);
+        for body in [
+            std::format!("<g><g>{BOX}</g></g>"),
+            r#"<polygon fill="red" points="2,2 2,18 18,18 18,2"/>"#.into(),
+            r#"<rect fill="red" x="2" y="2" width="16" height="16"/>"#.into(),
+        ] {
+            let image = sample(&body);
+            assert!(image.fill.is_some());
+            assert_eq!(baseline, render(&image, 25, 7, false));
+        }
+        for body in [
+            std::format!(r#"<g opacity=".5">{BOX}</g>"#),
+            std::format!(r#"<g transform="translate(1 1)">{BOX}</g>"#),
+            std::format!(r#"<g clip-path="none">{BOX}</g>"#),
+            std::format!(r#"<g fill="blue">{BOX}</g>"#),
+            std::format!("<g>{BOX}{BOX}</g>"),
+            std::format!("<g>{BOX}</g>{BOX}"),
+            r#"<rect width="16" height="16" rx="1"/>"#.into(),
+            r#"<path d="M2 2L18 3V18H2Z"/>"#.into(),
+        ] {
+            let image = sample(&body);
+            assert!(image.fill.is_none(), "{body}");
+            assert_eq!(render(&image, 25, 1, false), render(&image, 25, 1, true));
         }
     }
 

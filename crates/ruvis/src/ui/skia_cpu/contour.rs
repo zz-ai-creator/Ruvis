@@ -152,7 +152,7 @@ fn mask(shape: sk::RRect, scale: f32, implicit: bool, width: f32) -> Option<sk::
     mask_at(shape, scale, implicit, width, [0.; 2], [0.; 4])
 }
 
-pub(super) fn scaled(shape: sk::RRect, c: &sk::Canvas) -> Option<sk::Shader> {
+pub(in crate::ui) fn scaled(shape: sk::RRect, c: &sk::Canvas) -> Option<sk::Shader> {
     let m = c.local_to_device_as_3x3();
     mask_at(shape, 1., false, 0., [m.scale_x(), m.scale_y()], [0.; 4])
 }

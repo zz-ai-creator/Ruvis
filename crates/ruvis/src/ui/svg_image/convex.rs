@@ -7,23 +7,43 @@ use skia_safe::{self as sk, PathVerb, Point};
 use std::vec::Vec;
 
 pub(super) struct Fill {
-    path: Vec<(Edge, Option<f32>)>,
+    geometry: Geometry,
     color: sk::Color,
+}
+
+enum Geometry {
+    Rect(sk::Rect),
+    Curves(Vec<(Edge, Option<f32>)>),
 }
 
 // Allow only a single flat fill, with no transform, stroke, style, paint
 // server, clipping or other compositing. All other documents use the
-// unmodified SVG picture, including groups and inherited presentation.
+// unmodified SVG picture. A single-child group without attributes
+// cannot introduce presentation or alter the rectangle's geometry.
 pub(super) fn simple(root: roxmltree::Node<'_, '_>) -> bool {
     root.attributes()
         .all(|a| a.namespace().is_none() && matches!(a.name(), "viewBox" | "width" | "height"))
-        && root.first_element_child().is_some_and(|path| {
-            path.has_tag_name("path")
-                && path.next_sibling_element().is_none()
+        && root.first_element_child().is_some_and(|mut path| {
+            while path.has_tag_name("g") {
+                if path.attributes().len() != 0 || path.next_sibling_element().is_some() {
+                    return false;
+                }
+                let Some(child) = path.first_element_child() else {
+                    return false;
+                };
+                path = child;
+            }
+            let attributes: &[&str] = match path.tag_name().name() {
+                "path" => &["d", "fill"],
+                "rect" => &["x", "y", "width", "height", "fill"],
+                "polygon" => &["points", "fill"],
+                _ => return false,
+            };
+            path.next_sibling_element().is_none()
                 && path.first_element_child().is_none()
                 && path
                     .attributes()
-                    .all(|a| a.namespace().is_none() && matches!(a.name(), "fill" | "d"))
+                    .all(|a| a.namespace().is_none() && attributes.contains(&a.name()))
         })
 }
 
@@ -31,18 +51,40 @@ const LIMIT: usize = 16;
 type Edge = [Point; 3];
 
 impl Fill {
-    pub(super) fn from_svg(root: &sk::svg::Svg, [w, h]: [f32; 2]) -> Option<Self> {
+    pub(super) fn from_svg(root: &sk::svg::Svg, [w, h]: [f32; 2], em: f32) -> Option<Self> {
+        use sk::svg::TypedNode as Node;
         if *root.view_box()? != sk::Rect::from_wh(w, h) {
             return None;
         }
-        let sk::svg::TypedNode::Path(p) = root.children_typed().pop()? else {
-            return None;
+        let ink =
+            |f: Option<&sk::svg::Paint>| f.map_or(Some(sk::Color::BLACK), |paint| paint.color());
+        let mut node = root.children_typed().pop()?;
+        let grouped = matches!(node, Node::G(_));
+        while let Node::G(group) = &node {
+            node = group.children_typed().pop()?;
+        }
+        let (path, color) = match node {
+            Node::Path(p) => (p.path().clone(), ink(p.fill())?),
+            Node::Polygon(p) => (
+                sk::Path::polygon(p.points(), true, None, None),
+                ink(p.fill())?,
+            ),
+            Node::Rect(r) => {
+                let rect = sk::Rect::from_xywh(
+                    super::length(r.x(), w, em),
+                    super::length(r.y(), h, em),
+                    super::length(r.width(), w, em),
+                    super::length(r.height(), h, em),
+                );
+                if rect.is_empty() {
+                    return None;
+                }
+                (sk::Path::rect(rect, None), ink(r.fill())?)
+            }
+            _ => return None,
         };
-        let color = p.fill().map_or(Some(sk::Color::BLACK), |f| f.color())?;
-        let path = p.path();
         let b = path.bounds();
         if color.a() != 255
-            || path.conic_weights().is_empty()
             || path.count_verbs() > LIMIT + 2
             || !path.is_finite()
             || !path.is_convex()
@@ -53,10 +95,14 @@ impl Fill {
         {
             return None;
         }
-        Some(Self {
-            path: outline(path)?,
-            color,
-        })
+        let geometry = if let Some((rect, _, _)) = path.is_rect() {
+            Geometry::Rect(rect)
+        } else if !grouped && !path.conic_weights().is_empty() {
+            Geometry::Curves(outline(&path)?)
+        } else {
+            return None;
+        };
+        Some(Self { geometry, color })
     }
 
     pub(super) fn draw(
@@ -72,9 +118,18 @@ impl Fill {
         if !m.is_scale_translate() || sx <= 0. || sy <= 0. || w * sx > 256. || h * sy > 256. {
             return None;
         }
-        let edges = segments(&self.path, sx, sy)?;
-        let (shader, parts) = shader(&edges, sx, sy)?;
         let viewport = sk::Rect::from_wh(w, h);
+        let (shader, parts) = match &self.geometry {
+            Geometry::Rect(r) => {
+                // A web SVG fill uses the closest device edge at a corner.
+                // Keep thin shapes on the DOM path when opposite ramps overlap.
+                if r.width() * sx < 1. || r.height() * sy < 1. {
+                    return None;
+                }
+                (contour::scaled(sk::RRect::new_rect(*r), canvas)?, None)
+            }
+            Geometry::Curves(path) => shader(&segments(path, sx, sy)?, sx, sy)?,
+        };
         if let Some(mask) = parts {
             // Preserve the DOM operation outside conic sectors. Evaluate
             // both sides of the partition using the same shader, avoiding
