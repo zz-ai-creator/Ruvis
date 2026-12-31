@@ -2280,6 +2280,7 @@ impl Scene {
             opaque: f64,
             lcd: Option<bool>,
         }
+        let mut prior = Vec::new();
         let mut continuations = Vec::new();
         let mut groups = Vec::new();
         if let Some((_, bounds)) = start {
@@ -2358,6 +2359,7 @@ impl Scene {
                         .contains(skia_safe::Rect::new(l, t, r, b))
                 });
                 for g in groups.iter_mut().rev() {
+                    let old = (g.bounds, g.lcd);
                     if !fits(g.bounds, guest) {
                         // If the panel stays below the caret, later pieces can
                         // still join its transparent foreground independently.
@@ -2404,6 +2406,7 @@ impl Scene {
                         if !fits(g.bounds, fragment) {
                             continue;
                         }
+                        prior.push(old);
                         self.overlay_editors.push(i);
                         retain_lcd = false;
                         g.bounds = g.bounds.bounding_box(fragment);
@@ -2442,10 +2445,18 @@ impl Scene {
                             .all(|id| !self.compositing_hints.contains(&Handle(self.id, id)));
                     }
                     let gray = if prefer_lcd && g.lcd == Some(true) && !covered {
-                        // Splitting the glyphs from the background protects
-                        // earlier LCD text. Only the ink run joins the new layer.
+                        // The editable line paints independently of its panel.
+                        // Even a short value contributes the entire line box.
+                        if !e.multi
+                            && !e.is_password()
+                            && !e.composing()
+                            && e.text().is_empty()
+                            && e.placeholder.as_ref().is_none_or(|v| v.0.is_empty())
+                        {
+                            continue;
+                        }
                         let bounds = Self::caret_line(&mut self.fonts, self.scale, n, cmd, clip)
-                            .map_or(clip, |(ink, _)| ink);
+                            .map_or(clip, |(_, line)| line);
                         groups.push(Group {
                             bounds,
                             with_labels: None,
@@ -2457,6 +2468,7 @@ impl Scene {
                         !*g.lcd.get_or_insert(prefer_lcd && covered)
                     };
                     if gray {
+                        prior.push(old);
                         self.overlay_editors.push(i);
                     }
                     break;
@@ -2465,6 +2477,56 @@ impl Scene {
         }
         if retain_lcd {
             self.overlay_editors.clear();
+        }
+        // Only inspect direct labels of a single visible editor. Collect
+        // owners first so a second editor invalidates both sides of the row.
+        if !retain_lcd && !prior.is_empty() {
+            let mut owners = HashMap::new();
+            for (&i, old) in self.overlay_editors.iter().zip(prior) {
+                let field = self.list[i].node;
+                let Some(parent) = self.layout.parent(field.1) else {
+                    continue;
+                };
+                let panel = &self.nodes[&parent];
+                let owner = Handle(self.id, parent);
+                if matches!(panel.visual, Visual::Panel(..))
+                    && !panel.transformed
+                    && panel.opacity == 1.
+                    && !panel.clip_children
+                    && panel.gradient.is_none()
+                    && !self.compositing_hints.contains(&owner)
+                    && !self.has_fields(owner)
+                    && self.nodes[&field.1]
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| !e.multi)
+                {
+                    owners.insert(parent, (i, old));
+                }
+            }
+            for (idx, child) in self.list.iter().enumerate() {
+                if self.nodes[&child.node.1].has_editor()
+                    && let Some(parent) = self.layout.parent(child.node.1)
+                    && owners.get(&parent).is_some_and(|&(i, _)| i != idx)
+                {
+                    owners.remove(&parent);
+                }
+            }
+            for (idx, child) in self.list.iter().enumerate() {
+                let label = &self.nodes[&child.node.1];
+                if matches!(&label.visual, Visual::Text(t,..) if !t.is_empty())
+                    && let Some(parent) = self.layout.parent(child.node.1)
+                    && let Some(&(i,(bounds,lcd))) = owners.get(&parent)
+                    && !label.transformed && !label.positioned_paint && label.opacity==1.
+                    && label.z_index==0 && !label.clip_children && !label.has_editor()
+                    && !self.compositing_hints.contains(&child.node) && !self.has_fields(child.node)
+                    && child.bounds.intersection(child.clip)==Some(child.bounds)
+                    // Earlier fragments must fit before the field joins.
+                    && (idx>i || (lcd!=Some(true) && fits(bounds,child.bounds)))
+                {
+                    self.overlay_labels.push(child.node);
+                }
+            }
         }
         // Invalidate against the final group decision, including recovery
         // when an uncovered sibling is removed or gains an opaque backing.

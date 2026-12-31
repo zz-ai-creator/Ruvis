@@ -7593,3 +7593,392 @@ fn caret_foreground_admits_independent_editor_fragments() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn opaque_scrolling_backing_separates_contents_from_surface_shadow() {
+    for scale in [1., 2.] {
+        let mut scene =
+            Scene::with_page_grid((280. * scale) as u32, (100. * scale) as u32, scale).unwrap();
+        let start = Instant::now();
+        scene.tick(start);
+        let mut style = at(12., 0., 256., 100.);
+        style.overflow.x = taffy::Overflow::Hidden;
+        style.overflow.y = taffy::Overflow::Scroll;
+        let layer = scene
+            .append(scene.root(), style, Visual::Panel(Ink::Rgb(0xffffff), 8.))
+            .unwrap();
+        scene.set_clip_children(layer, true).unwrap();
+        scene.set_scroll_axes(layer, false, true, false).unwrap();
+        scene
+            .set_box_shadows(
+                layer,
+                &[Shadow {
+                    blur: 8.,
+                    color: Ink::Rgba(0x1f),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        lcd_label(
+            &mut scene,
+            layer,
+            at(24., 16., 160., 20.),
+            Visual::Text("Coverage".into(), 14., 400, Ink::Rgb(0x242424)),
+        );
+        let key = |offset| MotionKey {
+            offset,
+            value: MotionValue::Scalar(1.),
+            easing: Easing::Linear,
+        };
+        scene
+            .play_motion(
+                layer,
+                &[MotionTrack {
+                    property: MotionProperty::Opacity,
+                    frames: vec![key(0.), key(1.)],
+                }],
+                MotionTiming {
+                    duration: Duration::from_millis(1),
+                    fill: MotionFill::Forwards,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.tick(start + Duration::from_millis(300));
+        for (height, expected) in [(100., false), (180., true), (100., false)] {
+            scene.scroll_area(layer, height).unwrap();
+            scene.render().unwrap();
+            assert_eq!(scene.scroll_range(layer), Some((0., height - 100.)));
+            let chroma = scene
+                .pixels()
+                .iter()
+                .any(|p| (p & 255).abs_diff((p >> 16) & 255) > 3);
+            assert_eq!(chroma, expected, "height {height}, scale {scale}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn asymmetric_shadow_masks_and_layer_rounding() {
+    // Chrome reference, sample immediately outside the straight side.
+    for (z, width, base, light, expected) in [
+        (1, 32, 0xffffff, true, 0xeeeeeeu32),
+        (1, 32, 0x292929, false, 0x242424),
+        (1, 96, 0x0f6cbd, true, 0x0e63af),
+        (1, 96, 0x115ea3, false, 0x0f508b),
+        (2, 32, 0xffffff, true, 0xe4e4e4),
+        (2, 32, 0x292929, false, 0x202020),
+        (2, 96, 0x0f6cbd, true, 0x0d61ab),
+        (2, 96, 0x115ea3, false, 0x0e4c83),
+    ] {
+        let mut s = Scene::new(160 * z, 64 * z, z as f32).unwrap();
+        s.append(s.root(), at(0., 0., 160., 64.), panel(base))
+            .unwrap();
+        let left = width == 32;
+        let node = s
+            .append(
+                s.root(),
+                at(if left { 112. } else { 16. }, 16., width as f32, 32.),
+                panel(0),
+            )
+            .unwrap();
+        s.set_decoration(
+            node,
+            Decoration {
+                radii: if left {
+                    [0., 4., 4., 0.]
+                } else {
+                    [4., 0., 0., 4.]
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_box_shadows(
+            node,
+            &[
+                Shadow {
+                    blur: 2.,
+                    color: Ink::Rgba(if light { 31 } else { 61 }),
+                    ..Default::default()
+                },
+                Shadow {
+                    y: 1.,
+                    blur: 2.,
+                    color: Ink::Rgba(if light { 36 } else { 71 }),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        s.render().unwrap();
+        let pixel = s.pixels()[(32 * z * 160 * z + 112 * z - u32::from(left)) as usize];
+        for shift in [0, 8, 16] {
+            assert!(
+                ((pixel >> shift) & 255u32).abs_diff((expected >> shift) & 255u32) <= 1,
+                "{z} {width} {pixel:x} {expected:x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn transparent_border_disk_respects_clip_and_retires_fringe() {
+    for (z, red) in [(1usize, 9u32), (2, 5)] {
+        let mut s = Scene::new((64 * z) as _, (64 * z) as _, z as f32).unwrap();
+        s.append(s.root(), at(0., 0., 64., 64.), panel(0x008866))
+            .unwrap();
+        let frame = s
+            .append(s.root(), at(16., 16., 32., 32.), Visual::Empty)
+            .unwrap();
+        s.set_overflow_visible(frame, true, true).unwrap();
+        let mut style = at(0., 0., 32., 32.);
+        style.border = Rect::length(1.);
+        let disk = || Visual::Panel(Ink::Rgb(0xd7d4d4), 10000.);
+        let h = s.append(frame, style, disk()).unwrap();
+        s.control(h, "Disk", Role::Button).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgba(0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let check = |s: &mut Scene, expected: u32| {
+            s.render().unwrap();
+            let mid = 32 * z;
+            let start = 16 * z - 1;
+            for (x, y) in [(mid, start), (start, mid)] {
+                assert!((s.pixels()[y * 64 * z + x] >> 16 & 255).abs_diff(expected) <= 1);
+                assert_eq!(s.hit_test(x as _, y as _), None);
+            }
+            assert_eq!(s.pixels()[48 * z * 64 * z + mid] & 0xffffff, 0x008866);
+        };
+        check(&mut s, red);
+        s.set_clip_children(frame, true).unwrap();
+        check(&mut s, 0);
+        s.set_clip_children(frame, false).unwrap();
+        check(&mut s, red);
+        s.apply(vec![Change::Visual(h, panel(0xd7d4d4))]).unwrap();
+        check(&mut s, 0);
+        s.apply(vec![Change::Visual(h, disk())]).unwrap();
+        check(&mut s, red);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn caret_foreground_splits_at_the_editable_line_not_the_value_width() {
+    // Chrome 159. An opaque panel follows the focused field. The next
+    // transparent field splits its text from that backing. At a 27px gap
+    // the following panel no longer fits the foreground's sparse area budget.
+    for (gap, value, lcd) in [
+        (12., "125", false),
+        (12., "", true),
+        (26., "125", false),
+        (27., "125", true),
+        (26., "125125125125", false),
+    ] {
+        let mut s = Scene::with_page_grid(840, 432, 1.).unwrap();
+        let root = s
+            .append(s.root(), at(0., 0., 840., 432.), panel(0xffffff))
+            .unwrap();
+        for (i, (x, y, h, pad, text)) in [
+            (12., 228., 24., 7., "125"),
+            (288., 232., 32., 9., "125"),
+            (564., 220., 40., 11., value),
+            (564., 260. + gap, 40., 11., "125"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ink = if i == 2 {
+                Ink::Rgba(0)
+            } else {
+                Ink::Rgb(0xffffff)
+            };
+            let parent = s
+                .append(root, at(x, y, 264., h), Visual::Panel(ink, 4.))
+                .unwrap();
+            let mut style = at(1., 1., 262., h - 2.);
+            style.padding.left = length(pad);
+            style.padding.right = length(10.);
+            let field = s.append(parent, style, Visual::Empty).unwrap();
+            s.text_field(field, "Field", text).unwrap();
+            s.set_text_style(
+                field,
+                TextStyle {
+                    line_height: Some(22.),
+                    ..lcd_style()
+                },
+            )
+            .unwrap();
+            s.set_editor_font(field, 16., 400).unwrap();
+            s.set_editor_color(field, Ink::Rgb(0x242424)).unwrap();
+            s.set_editor_metrics(field, None, 1, false, false).unwrap();
+            s.set_editor_layout_padding(field, true).unwrap();
+            s.set_editor_subpixel(field, true).unwrap();
+            s.set_focus_ring(field, false).unwrap();
+            if i == 0 {
+                s.set_outer_outline(parent, Some((2., Ink::Rgba(0))))
+                    .unwrap();
+                s.focus_preserving_modality(field).unwrap();
+            }
+            if i == 2 {
+                s.set_disabled(field, true).unwrap();
+            }
+        }
+        s.render().unwrap();
+        let lines = s
+            .pixels()
+            .chunks_exact(840)
+            .skip(261 + gap as usize)
+            .take(38);
+        let mut visible = false;
+        let mut color = false;
+        for p in lines.flat_map(|line| &line[565..827]) {
+            let [_, r, g, b] = p.to_be_bytes();
+            visible |= r < 200;
+            color |= r.abs_diff(g) > 3 || g.abs_diff(b) > 3 || r.abs_diff(b) > 3;
+        }
+        assert!(visible);
+        assert_eq!(color, lcd, "gap={gap}, value={value}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn caret_foreground_orders_editor_siblings() {
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        Flow,
+        Positioned,
+        Clipped,
+        Multiple,
+        Raised,
+    }
+    use Case::*;
+    for mode in [Flow, Positioned, Clipped, Multiple, Raised] {
+        for z in [1usize, 2] {
+            let mut s = Scene::with_page_grid((840 * z) as _, (432 * z) as _, z as f32).unwrap();
+            let mut last = None;
+            let root = s
+                .append(s.root(), at(0., 0., 840., 432.), panel(0xffffff))
+                .unwrap();
+            for (i, (x, y, h, pad, text)) in [
+                (12., 228., 24., 7., "125"),
+                (288., 232., 32., 9., "125"),
+                (564., 220., 40., 11., "125"),
+                (564., 272., 40., 11., "125"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ink = if i == 2 {
+                    Ink::Rgba(0)
+                } else {
+                    Ink::Rgb(0xffffff)
+                };
+                let parent = s
+                    .append(root, at(x, y, 264., h), Visual::Panel(ink, 4.))
+                    .unwrap();
+                let mut style = if i == 2 {
+                    at(53., 1., 166., h - 2.)
+                } else {
+                    at(1., 1., 262., h - 2.)
+                };
+                style.padding.left = length(pad);
+                style.padding.right = length(10.);
+                if i == 2 {
+                    let before = s
+                        .append(
+                            parent,
+                            at(13., 9., 31., 22.),
+                            Visual::Text("USD".into(), 16., 400, Ink::Rgb(0x616161)),
+                        )
+                        .unwrap();
+                    s.set_text_style(before, lcd_style()).unwrap();
+                }
+                let field = s.append(parent, style, Visual::Empty).unwrap();
+                s.text_field(field, "Field", text).unwrap();
+                s.set_text_style(
+                    field,
+                    TextStyle {
+                        line_height: Some(22.),
+                        ..lcd_style()
+                    },
+                )
+                .unwrap();
+                s.set_editor_font(field, 16., 400).unwrap();
+                s.set_editor_color(field, Ink::Rgb(0x242424)).unwrap();
+                s.set_editor_metrics(field, None, 1, false, false).unwrap();
+                s.set_editor_layout_padding(field, true).unwrap();
+                s.set_editor_subpixel(field, true).unwrap();
+                s.set_focus_ring(field, false).unwrap();
+                last = Some(field);
+                if i == 0 {
+                    s.set_outer_outline(parent, Some((2., Ink::Rgba(0))))
+                        .unwrap();
+                    s.focus_preserving_modality(field).unwrap();
+                }
+                if i == 2 {
+                    s.set_disabled(field, true).unwrap();
+                    let after = s
+                        .append(
+                            parent,
+                            at(234., 9., 17., 22.),
+                            Visual::Text("kg".into(), 16., 400, Ink::Rgb(0x616161)),
+                        )
+                        .unwrap();
+                    s.set_text_style(after, lcd_style()).unwrap();
+                    match mode {
+                        Positioned => s.set_positioned_paint(after, true).unwrap(),
+                        Clipped => s.set_clip_children(parent, true).unwrap(),
+                        Multiple => {
+                            let other = s
+                                .append(parent, at(1., 1., 8., 20.), Visual::Empty)
+                                .unwrap();
+                            s.text_field(other, "Other", "").unwrap();
+                        }
+                        Raised => s.set_z_index(after, 1).unwrap(),
+                        Flow => {}
+                    }
+                }
+            }
+
+            for restored in [false, true] {
+                if restored {
+                    s.focus_preserving_modality(last.unwrap()).unwrap();
+                }
+                s.render().unwrap();
+                for (l, r, lcd) in [
+                    (577, 608, z == 1 || matches!(mode, Clipped | Multiple)),
+                    (798, 815, !matches!(mode, Flow)),
+                ] {
+                    let mut visible = false;
+                    let mut colored = false;
+                    for p in s
+                        .pixels()
+                        .chunks_exact(840 * z)
+                        .take(251 * z)
+                        .skip(229 * z)
+                        .flat_map(|line| &line[l * z..r * z])
+                    {
+                        let [_, r, g, b] = p.to_be_bytes();
+                        visible |= r < 200;
+                        colored |= r.max(g).max(b) - r.min(g).min(b) > 3;
+                    }
+                    assert!(visible);
+                    assert_eq!(
+                        colored,
+                        restored || lcd,
+                        "mode={mode:?}, scale={z}, left={l}"
+                    );
+                }
+            }
+        }
+    }
+}

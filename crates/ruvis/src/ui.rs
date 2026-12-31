@@ -835,6 +835,9 @@ impl Node {
         if !self.clip_children {
             return None;
         }
+        self.round_bounds()
+    }
+    fn round_bounds(&self) -> Option<Rect> {
         let r = match self.visual {
             Visual::Panel(_, r) => r,
             Visual::Empty => 0.,
@@ -3298,6 +3301,16 @@ impl Scene {
                             )?;
                             composition::mapped(world, outer)?.intersection(parent?)
                         }),
+                )
+                .chain(
+                    (!transformed
+                        && n.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
+                        && paint::widths(l.border, s).iter().any(|&w| w > 0.)
+                        && n.gradient.is_none()
+                        && matches!(n.visual, Visual::Panel(_, _)))
+                    .then(|| n.round_bounds())
+                    .flatten()
+                    .and_then(|bounds| bounds.intersection(parent?)),
                 )
                 .chain(
                     n.arc_bounds()

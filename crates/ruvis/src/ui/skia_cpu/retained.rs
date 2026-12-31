@@ -773,7 +773,23 @@ impl Key {
         {
             c.clip_rect(rect(bounds), None, false);
         } else if (!shrinking_label && !translated_label) || n.text_background.is_some() {
-            c.clip_rect(rect(self.clip), None, false);
+            let clip = if !n.transformed
+                && shape.is_oval()
+                && shape.width() == shape.height()
+                && self.widths.iter().any(|&v| v > 0.)
+                && self.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
+                && self.gradient.is_none()
+                && self.fill_insets == [0.; 4]
+                && self.blur == 0.
+            {
+                // Only include the leading conic fringe inside the ancestor scissor.
+                self.shadow_clip
+                    .and_then(|sc| n.round_bounds()?.intersection(sc))
+                    .unwrap_or(self.clip)
+            } else {
+                self.clip
+            };
+            c.clip_rect(rect(clip), None, false);
         }
         if self.blur > 0. {
             let mark = c.save();
@@ -855,7 +871,7 @@ impl Key {
                             && self.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
                             && let Some(alpha) = contour::conic(shape)
                         {
-                            contour::shade(c, r, brush.color(), alpha);
+                            contour::shade(c, r.with_outset((1., 1.)), brush.color(), alpha);
                         } else if face.is_rect() || !contour::fill(c, face, brush.color()) {
                             c.draw_rrect(face, &brush);
                         }

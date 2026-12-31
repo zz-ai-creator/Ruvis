@@ -2,6 +2,15 @@
 //! inherited overflow scissor before entering this module.
 use super::*;
 
+std::thread_local! {
+    // Quantize the premultiplied shadow before blending it over the
+    // destination. Each shadow contributes a separately resolved layer.
+    static SHADOW_OVER: Option<sk::Blender> = sk::RuntimeEffect::make_for_blender(
+        "half4 main(half4 s, half4 d) { half4 p = floor(s * 255.0 + 0.5) / 255.0; return p + d*(1.0 - p.a); }",
+        None,
+    ).ok().and_then(|effect| effect.make_blender(sk::Data::new_empty(), None));
+}
+
 pub(super) fn outer(
     c: &sk::Canvas,
     shape: sk::RRect,
@@ -71,9 +80,20 @@ pub(super) fn outer(
             }
             if !rr.is_rect()
                 && c.local_to_device_as_3x3().is_translate()
-                && let Some(filter) = compact_shadow(sigma, ink)
+                && (0. < sigma && sigma <= 4.)
             {
-                p.set_image_filter(filter).set_anti_alias(true);
+                SHADOW_OVER.with(|b| {
+                    p.set_blender(b.clone());
+                });
+                // Small asymmetric masks use the discrete blur. Larger
+                // silhouettes and uniform corners use sampled coverage.
+                if rr.is_complex() && bounds.width().max(bounds.height()) <= 64. {
+                    p.set_mask_filter(sk::MaskFilter::blur(sk::BlurStyle::Normal, sigma, None)?);
+                    p.set_color(ink);
+                } else {
+                    p.set_image_filter(compact_shadow(sigma, ink)?);
+                }
+                p.set_anti_alias(true);
                 c.draw_rrect(rr, &p);
                 continue;
             }
@@ -96,9 +116,6 @@ pub(super) fn outer(
 // Limit the two one-dimensional Skia filters to 25 taps apiece. Wide
 // shadows retain the bounded-cost mask filter.
 fn compact_shadow(sigma: f32, ink: sk::Color) -> Option<sk::ImageFilter> {
-    if !(0.0 < sigma && sigma <= 4.0) {
-        return None;
-    }
     let n = (3. * sigma).ceil() as i32;
     let mut weights = [0.; 25];
     let kernel = &mut weights[..(2 * n + 1) as usize];

@@ -172,7 +172,13 @@ impl Scene {
                             .is_some_and(|outer| outer.intersection(bounds) != Some(outer))
                 })
             };
-            let mut extends = shadow(owner, bounds);
+            let scrolling_surface = owner.opacity == 1.
+                && owner.visible_axes == [false; 2]
+                && matches!(owner.visual, Visual::Panel(ink, _) if alpha(ink) == 255)
+                && owner.gradient.is_none()
+                && (self.scroll_range(h).is_some_and(|(_, max)| max > 0.)
+                    || self.horizontal_range(h).is_some_and(|(_, max)| max > 0.));
+            let mut extends = shadow(owner, bounds) && !scrolling_surface;
             let surface = match owner.visual {
                 Visual::Panel(ink, r) if alpha(ink) == 255 && owner.gradient.is_none() => Some(r),
                 _ => None,

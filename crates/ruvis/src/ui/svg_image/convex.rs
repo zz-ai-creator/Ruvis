@@ -13,6 +13,7 @@ pub(super) struct Fill {
 
 enum Geometry {
     Rect(sk::Rect),
+    ControlBounds(sk::Rect),
     Curves(Vec<(Edge, Option<f32>)>),
 }
 
@@ -83,16 +84,27 @@ impl Fill {
             }
             _ => return None,
         };
+        if color.a() != 255 || path.count_verbs() > LIMIT + 2 || !path.is_finite() {
+            return None;
+        }
         let b = path.bounds();
-        if color.a() != 255
-            || path.count_verbs() > LIMIT + 2
-            || !path.is_finite()
-            || !path.is_convex()
-            || b.left < 0.
-            || b.top < 0.
-            || b.right > w
-            || b.bottom > h
-        {
+        use sk::Contains;
+        let viewport = sk::Rect::from_wh(w, h);
+        if !viewport.contains(*b) {
+            // Clipping control points before scan conversion can subdivide
+            // a conic even when the curve itself never reaches the clip.
+            if grouped
+                || path.conic_weights().is_empty()
+                || !viewport.contains(path.compute_tight_bounds())
+            {
+                return None;
+            }
+            return Some(Self {
+                geometry: Geometry::ControlBounds(*b),
+                color,
+            });
+        }
+        if !path.is_convex() {
             return None;
         }
         let geometry = if let Some((rect, _, _)) = path.is_rect() {
@@ -120,6 +132,35 @@ impl Fill {
         }
         let viewport = sk::Rect::from_wh(w, h);
         let (shader, parts) = match &self.geometry {
+            Geometry::ControlBounds(b) => {
+                if m.translate_x().fract() != 0. || m.translate_y().fract() != 0. {
+                    return None;
+                }
+                // Resolve the control extent once in device pixels. Passing
+                // it through local units can round the shader up a second time.
+                let dx = (-b.left * sx).max(0.).ceil();
+                let dy = (-b.top * sy).max(0.).ceil();
+                let tw = dx + (b.right.max(w) * sx).ceil();
+                let th = dy + (b.bottom.max(h) * sy).ceil();
+                if tw > 256. || th > 256. {
+                    return None;
+                }
+                let tile = sk::Rect::from_wh(tw, th);
+                let mut recorder = sk::PictureRecorder::new();
+                let layer = recorder.begin_recording(tile, false);
+                layer.translate((dx, dy));
+                layer.scale((sx, sy));
+                original.playback(layer);
+                let picture = recorder.finish_recording_as_picture(None)?;
+                let shader = picture.to_shader(None, sk::FilterMode::Nearest, None, &tile);
+                let restore = canvas.save();
+                canvas.clip_rect(viewport, None, false);
+                canvas.reset_matrix();
+                canvas.translate((m.translate_x() - dx, m.translate_y() - dy));
+                canvas.draw_rect(tile, sk::Paint::default().set_shader(shader));
+                canvas.restore_to_count(restore);
+                return Some(());
+            }
             Geometry::Rect(r) => {
                 // A web SVG fill uses the closest device edge at a corner.
                 // Keep thin shapes on the DOM path when opposite ramps overlap.

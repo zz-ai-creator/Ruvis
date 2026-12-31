@@ -556,4 +556,50 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn conic_controls_outside_viewport_keep_unclipped_coverage() {
+        // The arc stays inside the viewport, but its tangent intersections
+        // extend beyond it. Compare with the same picture on a larger surface.
+        for path in ["M14 14A6.5 6.5 0 1 1 15 13Z", "M6 6A6.5 6.5 0 1 1 5 7Z"] {
+            let image = sample(&std::format!(r#"<path d="{path}"/>"#));
+            let bounds = *sk::Path::from_svg(path).unwrap().bounds();
+            for size in [16, 20, 24, 25, 30, 32, 40, 48] {
+                let mut dst = sk::surfaces::raster_n32_premul((size + 32, size + 32)).unwrap();
+                let c = dst.canvas();
+                c.clear(sk::Color::TRANSPARENT);
+                let scale = size as f32 / 20.;
+                // Match the tile origin; changing integer translation can
+                // itself change subdivision for nearly tangent curves.
+                let dx = (-bounds.left * scale).max(0.).ceil();
+                let dy = (-bounds.top * scale).max(0.).ceil();
+                c.translate((dx, dy));
+                c.scale((scale, scale));
+                image.picture.playback(c);
+                let info = sk::ImageInfo::new_n32_premul((size, size), None);
+                let mut reference = std::vec![0; info.min_row_bytes() * size as usize];
+                assert!(dst.read_pixels(
+                    &info,
+                    &mut reference,
+                    info.min_row_bytes(),
+                    (dx as i32, dy as i32)
+                ));
+                let full = render(&image, size, 1, false);
+                let peak = full
+                    .iter()
+                    .zip(reference)
+                    .map(|(a, b)| a.abs_diff(b))
+                    .max()
+                    .unwrap();
+                assert!(peak == 0, "{path} at {size}: {peak}");
+                assert_eq!(full, render(&image, size, 7, false));
+            }
+        }
+        let outside = sample(r#"<path d="M-5 10A15 15 0 1 1 25 10Z"/>"#);
+        assert!(outside.fill.is_none());
+        assert_eq!(
+            render(&outside, 24, 1, false),
+            render(&outside, 24, 1, true)
+        );
+    }
 }
