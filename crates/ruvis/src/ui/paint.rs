@@ -308,6 +308,8 @@ pub(super) struct EditorMetrics {
     pub width: f32,
     pub line: f32,
     physical_size: f32,
+    // Ascent + descent and line gap in layout pixels, independent of CSS leading.
+    caret: Option<(f32, f32)>,
 }
 
 impl Fonts {
@@ -345,18 +347,19 @@ impl Fonts {
         // Round the advance and final column in device pixels, then return CSS units.
         let scale = size * dpr / f32::from(units);
         // Blink rounds ascent, descent and line gap separately at the target DPI.
-        let line = if let Some(height) = n.text_style.line_height {
-            height
-        } else if let Some(hhea) = font
+        let caret = font
             .copy_table_data(u32::from_be_bytes(*b"hhea"))
             .filter(|t| t.len() >= 10)
-        {
-            let metric =
-                |i: usize| (f32::from(i16::from_be_bytes([hhea[i], hhea[i + 1]])) * scale).round();
-            ((metric(4) - metric(6) + metric(8)) / dpr).max(1.)
-        } else {
-            size
-        };
+            .map(|hhea| {
+                let metric = |i: usize| {
+                    (f32::from(i16::from_be_bytes([hhea[i], hhea[i + 1]])) * scale).round()
+                };
+                (metric(4) - metric(6), metric(8))
+            });
+        let line = n
+            .text_style
+            .line_height
+            .unwrap_or_else(|| caret.map_or(size, |(height, gap)| ((height + gap) / dpr).max(1.)));
         // A monochrome strike supplies integer advances at its actual ppem.
         // The bounding box and line metrics still use the requested size.
         let bitmap = e.web_rows.is_some() && face.monochrome(size * dpr);
@@ -385,6 +388,7 @@ impl Fonts {
                 width: ((f32::from(columns) * advance.max(advance.round())).ceil() + gutter) / dpr,
                 line,
                 physical_size,
+                caret,
             });
         }
         // A single wide glyph supplies the final column, using the font bbox.
@@ -394,6 +398,7 @@ impl Fonts {
             width: (prefix + widest.round()) / dpr,
             line,
             physical_size,
+            caret,
         })
     }
 
@@ -2733,7 +2738,7 @@ impl WrapIndex {
 }
 /// Physical glyph (or solid rectangle), local clip and straight RGBA.
 #[cfg(feature = "text-input")]
-pub(super) type FieldSink<'a> = dyn FnMut(Option<super::text::PhysicalGlyph>, [i32; 4], Color) + 'a;
+pub(super) type FieldSink<'a> = dyn FnMut(Option<super::text::PhysicalGlyph>, [f32; 4], Color) + 'a;
 impl Fonts {
     #[cfg(feature = "text-input")]
     pub(super) fn field(
@@ -2762,7 +2767,7 @@ impl Fonts {
         let avail = (right - pl).max(1.);
         let (size, weight) = e.font();
         let physical_size = web.as_ref().map_or(size * scale, |m| m.physical_size);
-        let web_line = web.map(|m| m.line);
+        let web_line = web.as_ref().map(|m| m.line);
         let grid = if self.page_grid && web_line.is_some() {
             scale
         } else {
@@ -3135,10 +3140,24 @@ impl Fonts {
         }
         e.origin = [left, top];
         let caret_x = (left + cx).min((right - scale.max(1.)).max(pl));
+        // Empty inputs center the insertion bar itself. A text run instead
+        // centers its normal line then places the bar inside the line gap.
+        // Snap in layout space before applying the output scale.
+        let caret_metrics = web
+            .and_then(|m| m.caret)
+            .filter(|&(height, _)| height > 0. && !e.multi && !e.composing());
+        let (caret_y, caret_height) = if let Some((height, gap)) = caret_metrics {
+            let gap = if empty { 0. } else { gap };
+            let center = (pt + bottom) * 0.5 / grid;
+            let start = (center - (height + gap) * 0.5).round() + (gap * 0.5).floor();
+            (start * grid, height * grid)
+        } else {
+            (top + cy, line)
+        };
         e.caret = [
             caret_x.round() as i32,
-            (top + cy).round() as i32,
-            line.ceil() as i32,
+            caret_y.round() as i32,
+            caret_height.ceil() as i32,
         ];
         let rect = |sink: &mut FieldSink, x: f32, y: f32, w: f32, h: f32, c: Color| {
             let x0 = (left + x).max(pl);
@@ -3146,7 +3165,7 @@ impl Fonts {
             let x1 = (left + x + w).min(right);
             let y1 = (top + y + h).min(bottom);
             if x0 < x1 && y0 < y1 {
-                sink(None, [x0, y0, x1, y1].map(|v| v.round() as i32), c);
+                sink(None, [x0, y0, x1, y1].map(f32::round), c);
             }
         };
         let color = |ink| {
@@ -3193,8 +3212,7 @@ impl Fonts {
         {
             #[cfg(not(windows))]
             let horizontal_clip = [pl, right];
-            let bounds =
-                [horizontal_clip[0], pt, horizontal_clip[1], bottom].map(|v| v.round() as i32);
+            let bounds = [horizontal_clip[0], pt, horizontal_clip[1], bottom].map(f32::round);
             for run in aligned_runs(&buf, scale) {
                 // SkParagraph subtracts the absolute advance of the wrapped
                 // line from paragraph-wide f32 coordinates. Rebase only
@@ -3253,18 +3271,24 @@ impl Fonts {
             && cursor.is_some()
             && (selection.is_empty() || !pre.is_empty())
         {
-            rect(
-                sink,
-                caret_x - left,
-                cy,
-                scale.max(1.),
-                line,
-                e.colors
-                    .caret
-                    .or(e.ink)
-                    .map(color)
-                    .unwrap_or(Color::rgb(74, 53, 185)),
-            )
+            let ink = e
+                .colors
+                .caret
+                .or(e.ink)
+                .map(color)
+                .unwrap_or(Color::rgb(74, 53, 185));
+            if caret_metrics.is_some() {
+                let x = caret_x.round();
+                let x0 = x.max(pl);
+                let y0 = caret_y.max(pt);
+                let x1 = (x + scale.max(1.)).min(right);
+                let y1 = (caret_y + caret_height).min(bottom);
+                if x0 < x1 && y0 < y1 {
+                    sink(None, [x0, y0, x1, y1], ink);
+                }
+            } else {
+                rect(sink, caret_x - left, cy, scale.max(1.), line, ink);
+            }
         }
     }
 }
@@ -3326,6 +3350,91 @@ mod tests {
         // these two positions are 34.5 and 36 on the same device grid.
         assert_eq!(first(1.) - first(0.), 1);
         assert_eq!(first(2.) - first(0.), 3);
+    }
+
+    #[cfg(all(windows, feature = "text-input"))]
+    #[test]
+    fn single_line_web_caret_uses_font_extents_instead_of_css_line_height() {
+        use super::{Ink, Scene, TextStyle, Visual};
+        use crate::ui::{EditorColors, Input};
+        use taffy::prelude::*;
+        for (family, size, value, y, height) in [
+            ("Segoe UI", 12., "", 16, 16),
+            ("Segoe UI", 14., "", 15, 19),
+            ("Segoe UI", 16., "", 14, 21),
+            ("Arial", 16., "", 16, 17),
+            ("Arial", 16., "ABC", 15, 17),
+        ] {
+            for line in [12., 20., 32.] {
+                for scale in [1., 1.25, 2.] {
+                    let width = (128. * scale) as u32;
+                    let mut scene =
+                        Scene::with_page_grid(width, (48. * scale) as u32, scale).unwrap();
+                    let field = scene
+                        .append(
+                            scene.root(),
+                            Style {
+                                size: Size {
+                                    width: length(128.),
+                                    height: length(48.),
+                                },
+                                ..Default::default()
+                            },
+                            Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                        )
+                        .unwrap();
+                    scene.text_field(field, "Field", value).unwrap();
+                    scene.set_focus_ring(field, false).unwrap();
+                    // Isolate fractional coverage from the glyph underneath.
+                    scene.set_editor_color(field, Ink::Rgb(0xffffff)).unwrap();
+                    scene
+                        .set_editor_metrics(field, Some(20), 1, false, false)
+                        .unwrap();
+                    scene.set_editor_layout_padding(field, true).unwrap();
+                    scene.set_editor_font(field, size, 400).unwrap();
+                    scene
+                        .set_editor_colors(
+                            field,
+                            EditorColors {
+                                caret: Some(Ink::Rgb(0xff0000)),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    scene
+                        .set_text_style(
+                            field,
+                            TextStyle {
+                                families: vec![family.into()],
+                                line_height: Some(line),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    scene.render().unwrap();
+                    scene.dispatch(Input::Focus(field));
+                    scene.place_caret(0, false);
+                    scene.render().unwrap();
+                    assert_eq!(
+                        scene.caret_area(),
+                        Some([
+                            0,
+                            (y as f32 * scale).round() as i32,
+                            (height as f32 * scale).ceil() as i32
+                        ])
+                    );
+                    for (i, row) in scene.pixels().chunks_exact(width as usize).enumerate() {
+                        let dy = (i as f32 + 1. - y as f32 * scale)
+                            .min((y + height) as f32 * scale - i as f32);
+                        for (x, pixel) in row[..scale.ceil() as usize].iter().enumerate() {
+                            let alpha = dy.min(scale - x as f32).clamp(0., 1.);
+                            let green = (pixel >> 8) & 255;
+                            assert!(green.abs_diff(((1. - alpha) * 255.).round() as u32) <= 1);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[cfg(all(windows, feature = "text-input"))]

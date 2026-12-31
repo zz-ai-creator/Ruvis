@@ -1041,8 +1041,8 @@ struct FieldBatch {
 
 #[cfg(feature = "text-input")]
 impl FieldBatch {
-    fn push(&mut self, glyph: Option<text::PhysicalGlyph>, bounds: [i32; 4], col: text::Color) {
-        let [x, y, r, b] = bounds.map(|v| v as f32);
+    fn push(&mut self, glyph: Option<text::PhysicalGlyph>, bounds: [f32; 4], col: text::Color) {
+        let [x, y, r, b] = bounds;
         let clip = sk::Rect::new(x, y, r, b);
         let color = sk::Color::from_argb(col.a(), col.r(), col.g(), col.b());
         let start = self.ids.len();
@@ -1156,6 +1156,17 @@ impl FieldBatch {
                     strike.as_ref().unwrap_or(&paint),
                 );
                 c.restore_to_count(mark);
+            } else if [op.clip.left, op.clip.top, op.clip.right, op.clip.bottom]
+                .iter()
+                .any(|v| v.fract() != 0.)
+            {
+                // A fractional insertion bar is a single contour. Its
+                // corners use the nearest edge, not two multiplied ramps.
+                if !contour::fill(c, sk::RRect::new_rect(op.clip), op.color) {
+                    paint.set_anti_alias(true);
+                    c.draw_rect(op.clip, &paint);
+                    paint.set_anti_alias(false);
+                }
             } else if op.color.a() != 255 {
                 // Quantize the premultiplied source and the retained
                 // backdrop independently before adding their channels.

@@ -1196,7 +1196,7 @@ fn translucent_editor_strike_is_neutral_and_clipped_when_repainted() {
     for g in &shape.lines[0].glyphs {
         batch.push(
             Some(g.physical((1.75, 25.))),
-            [7, 8, 52, 24],
+            [7., 8., 52., 24.],
             text::Color::rgba(0, 0, 0, 151),
         );
     }
@@ -1231,11 +1231,11 @@ fn field_batches_preserve_clip_color_phase_and_rectangle_order() {
     let large = fonts.shape("W", 22., 700);
     let row = &shape.lines[0];
     let mut batches = FieldBatch::default();
-    let clip = [7, 0, 61, 28];
+    let clip = [7., 0., 61., 28.];
     let black = text::Color::rgb(0, 0, 0);
     let tint = text::Color::rgba(50, 10, 193, 134);
     let emit = |push: &mut paint::FieldSink| {
-        push(None, [15, 4, 45, 22], tint);
+        push(None, [15., 4., 45., 22.], tint);
         for (i, g) in row.glyphs.iter().enumerate() {
             push(
                 Some(g.physical((2.25, 18.))),
@@ -1243,16 +1243,16 @@ fn field_batches_preserve_clip_color_phase_and_rectangle_order() {
                 if i < 3 { black } else { tint },
             );
         }
-        push(None, [26, 4, 27, 22], black);
+        push(None, [26., 4., 27., 22.], black);
         push(Some(row.glyphs[0].physical((38.75, 18.))), clip, black);
         push(
             Some(row.glyphs[0].physical((48.25, 18.))),
-            [52, 1, 67, 25],
+            [52., 1., 67., 25.],
             black,
         );
         push(
             Some(large.lines[0].glyphs[0].physical((44.5, 23.))),
-            [52, 1, 67, 25],
+            [52., 1., 67., 25.],
             black,
         );
     };
@@ -1267,7 +1267,7 @@ fn field_batches_preserve_clip_color_phase_and_rectangle_order() {
         let bounds = Rect::new(0, 0, 80, 28).unwrap();
         assert!(draw(&mut reference, 80, bounds, |canvas| {
             emit(&mut |glyph, [l, t, r, b], color| {
-                let rect = sk::Rect::new(l as f32, t as f32, r as f32, b as f32);
+                let rect = sk::Rect::new(l, t, r, b);
                 let mut p = sk::Paint::default();
                 p.set_color(sk::Color::from_argb(
                     color.a(),
