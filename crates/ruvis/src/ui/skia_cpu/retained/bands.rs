@@ -16,6 +16,16 @@ fn cuts(items: &[Item<'_>], height: i32, lanes: usize) -> Option<Vec<i32>> {
     let mut blocked = vec![0i32; height as usize + 1];
     for item in items {
         let p = &item.primitive;
+        // A lane boundary must not separate a partially covered edge
+        // from its first interior pixel after damage expansion.
+        if let Body::Panel([_, top, _, bottom], _) = p.body {
+            for (edge, cut) in [(top, top.ceil() as i32), (bottom, bottom.floor() as i32)] {
+                if edge.fract() != 0. && cut > 0 && cut < height {
+                    blocked[cut as usize] += 1;
+                    blocked[cut as usize + 1] -= 1;
+                }
+            }
+        }
         if !p.clips.is_empty() || matches!(p.body, Body::Panel(_, radii) if radii != [0.;4]) {
             let [_, t, _, b] = p.clip.edges();
             let lo = t.saturating_add(1).max(0);
@@ -190,6 +200,14 @@ mod tests {
         assert!(cuts(&[panel(10, 100, 2.)], 128, 2).is_none());
     }
 
+    #[test]
+    fn fractional_faces_keep_their_interior_pixel() {
+        for (top, bottom) in [(63.75, 100.), (20., 64.25)] {
+            let mut item = panel(0, 128, 0.);
+            item.primitive.body = Body::Panel([0., top, 100., bottom], [0.; 4]);
+            assert_eq!(cuts(&[item], 128, 2), Some(vec![0, 63, 128]));
+        }
+    }
     #[test]
     fn touching_boundaries_can_share_a_cut() {
         let scene = [panel(0, 64, 3.), panel(64, 128, 3.)];
