@@ -986,6 +986,7 @@ impl Scene {
     pub(super) fn device_edge(&mut self, e: Input, now: clock::Instant) -> bool {
         match e {
             Input::Blur | Input::Cancel | Input::Tab(_) => {
+                self.devices.selection.pending_collapse = None;
                 let consumed = self.drag_offer().is_some() && e == Input::Cancel;
                 self.cancel_drag();
                 self.devices.selection.anchor = None;
@@ -1029,6 +1030,9 @@ impl Scene {
                 self.selection_press(hit, p, now);
             }
             Input::Up(x, y) => {
+                if self.devices.selection.pending_collapse.take() == Some([x, y]) {
+                    self.clear_text_selection();
+                }
                 self.devices.pending = None;
                 self.devices.edge = None;
                 self.devices.selection.anchor = None;
@@ -1047,6 +1051,14 @@ impl Scene {
         false
     }
     pub(super) fn devices_move(&mut self, p: [i32; 2]) -> bool {
+        if self
+            .devices
+            .selection
+            .pending_collapse
+            .is_some_and(|start| start != p)
+        {
+            self.devices.selection.pending_collapse = None;
+        }
         if let Some((h, start)) = self.devices.pending
             && (0..2).any(|i| p[i].abs_diff(start[i]) as f32 >= 4. * self.scale)
             && let Some((_, mut o)) = self.devices.sources.get(&h).cloned()

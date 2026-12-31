@@ -21,6 +21,9 @@ pub(super) struct Selection {
     snapshot: Option<SelectionSnapshot>,
     observer: Option<Box<Observer>>,
     pub anchor: Option<(Handle, usize)>,
+    // A click inside a document selection clears on release. A drag keeps
+    // the range and must not start a fresh text selection.
+    pub(super) pending_collapse: Option<[i32; 2]>,
     last: Option<(Handle, clock::Instant, [i32; 2], u8)>,
 }
 pub(super) fn boundary(s: &str, i: usize) -> bool {
@@ -90,6 +93,7 @@ impl Scene {
         self.publish_text(None);
     }
     fn reset_ranges(&mut self) {
+        self.devices.selection.pending_collapse = None;
         if !self.devices.selection.selected.is_empty() {
             self.dirty = true
         }
@@ -227,7 +231,7 @@ impl Scene {
         Some((base + i, base + start..base + end))
     }
     /// Resolve the selection default for a primary press, including blank space
-    /// beside an in-flow text child. Does not change the original event target.
+    /// beside an in-flow text descendant. Does not change the original event target.
     pub fn document_selection_target(&self, hit: Handle, p: [i32; 2]) -> Option<Handle> {
         let n = self.nodes.get(&hit.1)?;
         if hit.0 != self.id
@@ -240,20 +244,35 @@ impl Scene {
         if self.selectable_text(hit).is_some() {
             return Some(hit);
         }
+        self.line_text(hit.1, p).map(|(_, h)| h)
+    }
+
+    // An inline label can have several structural boxes between the hit row
+    // and the actual text. Only follow boxes intersecting the pressed line.
+    fn line_text(&self, parent: NodeId, p: [i32; 2]) -> Option<(u32, Handle)> {
         self.layout
-            .child_ids(hit.1)
+            .child_ids(parent)
             .filter_map(|id| {
-                let h = Handle(self.id, id);
                 let n = &self.nodes[&id];
-                if n.document_text? == DocumentText::Control || self.selectable_text(h)?.is_empty()
-                {
+                let [l, t, r, b] = n.draw?.clip.edges();
+                if !(t..b).contains(&p[1]) || n.disabled || n.has_editor() {
                     return None;
                 }
-                let [l, t, r, b] = n.draw?.clip.edges();
-                (p[1] >= t && p[1] < b).then_some((p[0].abs_diff(p[0].clamp(l, r - 1)), h))
+                let h = Handle(self.id, id);
+                if let Some(mode) = n.document_text {
+                    let x = p[0].clamp(l, r - 1);
+                    return (mode != DocumentText::Control
+                        && !n.pointer_excluded
+                        && !self.selectable_text(h)?.is_empty()
+                        && self.contains_pixel(h, x, p[1]))
+                    .then_some((p[0].abs_diff(x), h));
+                }
+                if self.layout.style(id).ok()?.position == taffy::Position::Absolute {
+                    return None;
+                }
+                self.line_text(id, p)
             })
             .min_by_key(|a| a.0)
-            .map(|a| a.1)
     }
 
     // A drag can run through the whitespace outside text leaves. Project the
@@ -275,15 +294,30 @@ impl Scene {
             .min_by_key(|a| a.0)
             .map(|a| a.1)
     }
+    fn passive_label(&self, hit: Handle) -> bool {
+        if self.nodes[&hit.1].document_text == Some(DocumentText::Control) {
+            return true;
+        }
+        // A control's padding can take the hit instead of its passive text.
+        // An ordinary ancestor of the same label remains a blank-page click.
+        matches!(self.input.controls.get(&hit), Some((_, Role::Button)))
+            && self.devices.selection.selected.iter().any(|h| {
+                self.nodes[&h.1].document_text == Some(DocumentText::Control)
+                    && std::iter::successors(self.node_parent(*h), |&p| self.node_parent(p))
+                        .any(|p| p == hit)
+            })
+    }
+
     pub(super) fn selection_press(
         &mut self,
         hit: Option<Handle>,
         p: [i32; 2],
         now: clock::Instant,
     ) {
+        self.devices.selection.pending_collapse = None;
         let Some(h) = hit.and_then(|h| self.document_selection_target(h, p)) else {
             self.devices.selection.last = None;
-            if hit.is_some_and(|h| self.nodes[&h.1].document_text == Some(DocumentText::Control)) {
+            if hit.is_some_and(|h| self.passive_label(h)) {
                 return;
             }
             self.clear_text_selection();
@@ -293,19 +327,6 @@ impl Scene {
             self.clear_text_selection();
             return;
         };
-        // In a row with a leading item the fallback caret belongs to the
-        // start of the anonymous run. A solitary text item uses its own hit.
-        if hit.is_some_and(|owner| {
-            owner != h
-                && self.nodes[&h.1].document_text == Some(DocumentText::Anonymous)
-                && self
-                    .layout
-                    .child_ids(owner.1)
-                    .take_while(|&id| id != h.1)
-                    .any(|id| self.nodes[&id].draw.is_some())
-        }) {
-            i = line.start;
-        }
         let count = self
             .devices
             .selection
@@ -317,6 +338,32 @@ impl Scene {
                     && (0..2).all(|j| p[j].abs_diff(v[j]) <= 4)
             })
             .map_or(1, |v| v.3 + 1);
+        let n = &self.nodes[&h.1];
+        if count == 1
+            && n.document_text.is_some()
+            && n.selected_text.as_ref().is_some_and(|r| {
+                r.contains(&i)
+                    || (i == r.end && self.selectable_text(h).is_some_and(|s| i == s.len()))
+            })
+        {
+            self.devices.selection.last = None;
+            self.devices.selection.anchor = None;
+            self.devices.selection.pending_collapse = Some(p);
+            return;
+        }
+        // In a row with a leading item the fallback caret belongs to the
+        // start of the anonymous run. A solitary text item uses its own hit.
+        if hit.is_some_and(|owner| {
+            owner != h
+                && self.nodes[&h.1].document_text == Some(DocumentText::Anonymous)
+                && self
+                    .layout
+                    .child_ids(self.layout.parent(h.1).unwrap_or(owner.1))
+                    .take_while(|&id| id != h.1)
+                    .any(|id| self.nodes[&id].draw.is_some())
+        }) {
+            i = line.start;
+        }
         self.devices.selection.last = Some((h, now, p, count));
         let s = self.selectable_text(h).unwrap();
         let r = match count {
@@ -662,6 +709,166 @@ mod tests {
             assert_eq!(s.selected_text("|"), "Start|Middle");
             s.dispatch(Input::Up(4 * a, 4 * a));
             assert_eq!(s.text_selection().unwrap().caret, (first, 0));
+        }
+    }
+
+    #[test]
+    fn document_press_defers_collapse_and_keeps_control_labels_passive() {
+        for z in [1, 2] {
+            let a = z as i32;
+            let mut s = Scene::new(384 * z, 440 * z, z as f32).unwrap();
+            let body = s
+                .append(
+                    s.root(),
+                    at(0., 0., 384., 440.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                )
+                .unwrap();
+            let button = s
+                .append(
+                    body,
+                    at(32., 16., 112., 32.),
+                    Visual::Panel(Ink::Rgb(0xf0f0f0), 0.),
+                )
+                .unwrap();
+            s.control(button, "Theme", Role::Button).unwrap();
+            let mut label = |owner, rect, word: &str, kind| {
+                let h = s
+                    .append(
+                        owner,
+                        rect,
+                        Visual::Text(word.into(), 14., 400, Ink::Rgb(0)),
+                    )
+                    .unwrap();
+                s.set_document_text(h, Some(kind)).unwrap();
+                h
+            };
+            label(
+                button,
+                at(35., 8., 42., 15.),
+                "Theme",
+                DocumentText::Control,
+            );
+            label(
+                body,
+                at(44., 316., 296., 20.),
+                "Clear",
+                DocumentText::Anonymous,
+            );
+            label(
+                body,
+                at(58., 370., 46., 20.),
+                "Archive",
+                DocumentText::Element,
+            );
+            s.render().unwrap();
+            s.dispatch(Input::Down(102 * a, 380 * a));
+            s.pointer_move(a, a);
+            s.dispatch(Input::Up(a, a));
+            assert_eq!(s.selected_text("|"), "Theme|Clear|Archive");
+            let selected = s.text_selection().unwrap();
+            s.render().unwrap();
+            let painted = s.pixels().to_vec();
+            for press in [[192, 326], [54, 326]] {
+                s.dispatch(Input::Down(press[0] * a, press[1] * a));
+                assert_eq!(s.text_selection(), Some(selected));
+                s.pointer_move(a, a);
+                s.dispatch(Input::Up(a, a));
+                assert_eq!(s.text_selection(), Some(selected));
+            }
+            for x in [64, 90] {
+                s.dispatch(Input::Down(x * a, 32 * a));
+                s.dispatch(Input::Up(x * a, 32 * a));
+                assert_eq!(s.text_selection(), Some(selected));
+            }
+            s.dispatch(Input::Down(54 * a, 326 * a));
+            s.dispatch(Input::Cancel);
+            s.dispatch(Input::Up(54 * a, 326 * a));
+            s.render().unwrap();
+            assert_eq!(s.text_selection(), Some(selected));
+            assert!(s.pixels() == painted);
+            s.dispatch(Input::Down(54 * a, 326 * a));
+            s.dispatch(Input::Up(54 * a, 326 * a));
+            assert!(s.selected_text("|").is_empty());
+            s.select_text(selected.anchor, selected.caret).unwrap();
+            s.dispatch(Input::Down(a, a));
+            assert!(s.selected_text("|").is_empty());
+        }
+    }
+
+    #[test]
+    fn press_beside_nested_document_text_uses_its_own_line() {
+        for z in [1, 2] {
+            let mut s = Scene::new(320 * z, 140 * z, z as f32).unwrap();
+            let first = s
+                .append(
+                    s.root(),
+                    at(24., 14., 80., 24.),
+                    Visual::Text("Start".into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            let row = s
+                .append(
+                    s.root(),
+                    at(20., 70., 264., 36.),
+                    Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                )
+                .unwrap();
+            s.set_document_text(first, Some(DocumentText::Element))
+                .unwrap();
+            let inline = |w| Style {
+                size: Size {
+                    width: length(w),
+                    height: length(24.),
+                },
+                ..Default::default()
+            };
+            let group = s.append(row, inline(80.), Visual::Empty).unwrap();
+            let leaf = s
+                .append(
+                    group,
+                    inline(75.),
+                    Visual::Text("Final".into(), 14., 400, Ink::Rgb(0)),
+                )
+                .unwrap();
+            s.set_document_text(leaf, Some(DocumentText::Anonymous))
+                .unwrap();
+            s.render().unwrap();
+            let a = z as i32;
+            let press = [180 * a, 80 * a];
+            assert_eq!(s.device_hit(press), Some(row));
+            assert_eq!(s.document_selection_target(row, press), Some(leaf));
+            assert_eq!(s.document_selection_target(row, [180 * a, 101 * a]), None);
+            s.dispatch(Input::Down(press[0], press[1]));
+            s.pointer_move(a, a);
+            s.dispatch(Input::Up(a, a));
+            let snap = s.text_selection().unwrap();
+            assert_eq!(snap.anchor, (leaf, 5));
+            assert_eq!(snap.caret, (first, 0));
+            assert_eq!(s.selected_text("|"), "Start|Final");
+            s.render().unwrap();
+            let incremental = s.pixels().to_vec();
+            s.damage
+                .invalidate(Rect::new(0, 0, 320 * a, 140 * a).unwrap());
+            s.render().unwrap();
+            assert!(s.pixels() == incremental);
+            s.set_pointer_events(leaf, false).unwrap();
+            assert_eq!(s.document_selection_target(row, press), None);
+            s.set_pointer_events(leaf, true).unwrap();
+            s.set_disabled(group, true).unwrap();
+            assert_eq!(s.document_selection_target(row, press), None);
+            s.set_disabled(group, false).unwrap();
+            s.set_visibility(group, Some(false)).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.document_selection_target(row, press), None);
+            s.set_visibility(group, None).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.document_selection_target(row, press), Some(leaf));
+            s.set_document_text(leaf, Some(DocumentText::Control))
+                .unwrap();
+            assert_eq!(s.document_selection_target(row, press), None);
+            s.set_document_text(leaf, None).unwrap();
+            assert_eq!(s.document_selection_target(row, press), None);
         }
     }
 
