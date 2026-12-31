@@ -475,7 +475,7 @@ impl Scene {
         self.invalidate_style(h);
         let n = self.nodes.get_mut(&h.1).unwrap();
         n.prefix = next.map(Box::new);
-        n.intrinsic = None;
+        n.intrinsic = crate::ui::Intrinsic::Empty;
         n.flow = None;
         if n.text_style.wrap || n.prefix.is_some() {
             self.wrapped.insert(h.1);
@@ -483,7 +483,7 @@ impl Scene {
             self.wrapped.remove(&h.1);
         }
         self.layout.mark_dirty(h.1).unwrap();
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
 

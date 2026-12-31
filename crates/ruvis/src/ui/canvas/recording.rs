@@ -53,7 +53,7 @@ impl Canvas2D {
         // Other image fits retain conservative visual invalidation.
         let n = scene.nodes.get_mut(&node.1).unwrap();
         let new = &self.pixels;
-        if !scene.dirty
+        if !scene.dirty.pending()
             && !n.native
             && !n.has_editor()
             && !n.transformed
@@ -181,7 +181,7 @@ impl Canvas2D {
                         return Ok(kind);
                     }
                     let n = &scene.nodes[&node.1];
-                    if !scene.dirty
+                    if !scene.dirty.pending()
                         && !n.native
                         && !n.transformed
                         && n.surface_base.is_none()
@@ -251,7 +251,7 @@ impl Canvas2D {
         {
             return Ok(kind);
         }
-        if !scene.dirty
+        if !scene.dirty.pending()
             && n.surface_base.is_none()
             && !n.native
             && let Some(draw) = n.draw

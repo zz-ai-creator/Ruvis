@@ -219,3 +219,281 @@ fn shrunk_grid_matches_a_reserved_tree_through_scroll_and_reuse() {
     assert_eq!(first, 128);
     assert!(slots.iter().all(|&slot| s.node_parent(slot) == Some(list)));
 }
+
+#[test]
+fn fixed_clip_solves_real_resizes_locally_and_cancels_on_mutation() {
+    use taffy::{Overflow, Position, Size, Style};
+    let make = |prune| {
+        let mut s = Scene::with_page_grid(360, 180, 1.25).unwrap();
+        s.set_collection_pruning(prune);
+        s.set_render_timing(true);
+        let p = s
+            .append(
+                s.root(),
+                Style {
+                    position: Position::Absolute,
+                    size: Size {
+                        width: length(160.),
+                        height: length(60.),
+                    },
+                    overflow: taffy::Point {
+                        x: Overflow::Clip,
+                        y: Overflow::Clip,
+                    },
+                    ..Default::default()
+                },
+                Visual::Empty,
+            )
+            .unwrap();
+        let a = s
+            .append(p, Style::default(), Visual::Panel(Ink::Rgb(0xff0000), 0.))
+            .unwrap();
+        let b = s
+            .append(
+                p,
+                Style {
+                    flex_grow: 1.,
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xff), 0.),
+            )
+            .unwrap();
+        let other = s.append(s.root(), Style::default(), Visual::Empty).unwrap();
+        s.render().unwrap();
+        (s, p, a, b, other)
+    };
+    let (mut s, p, a, b, other) = make(true);
+    let (mut reference, rp, ra, rb, rother) = make(false);
+    for (i, w) in [32., 115., 17., 44., 0., 35., 88., 71., 42., 64., 52.]
+        .into_iter()
+        .enumerate()
+    {
+        for (scene, h, o) in [(&mut s, a, other), (&mut reference, ra, rother)] {
+            if i == 10 {
+                let mut style = scene.layout.style(scene.root).unwrap().clone();
+                style.position = Position::Relative;
+                style.inset.left = length(10.);
+                scene
+                    .apply(vec![Change::Layout(scene.root(), Box::new(style))])
+                    .unwrap();
+                scene.render().unwrap();
+            }
+            let mut style = Style::default();
+            style.size.width = length(w);
+            scene
+                .apply(vec![Change::Layout(h, Box::new(style))])
+                .unwrap();
+            if i == 3 {
+                scene.append(o, Style::default(), Visual::Empty).unwrap();
+            }
+            if i == 6 {
+                scene.set_visibility(o, Some(false)).unwrap();
+            }
+            if i == 7 {
+                scene
+                    .apply(vec![Change::Visual(
+                        o,
+                        Visual::Panel(Ink::Rgb(0x111111), 0.),
+                    )])
+                    .unwrap();
+            }
+            if i == 8 {
+                scene.set_visibility(o, None).unwrap();
+            }
+            if i == 9 {
+                scene
+                    .set_border_colors(o, Some([Ink::Rgb(0x333333); 4]))
+                    .unwrap();
+            }
+            let stats = scene.render().unwrap();
+            if scene.prune_clipped && i >= 4 && i != 10 {
+                assert!(stats.collected > 3);
+            }
+            if scene.prune_clipped && (i == 1 || i == 2) {
+                assert_eq!(stats.collected, 3);
+            }
+        }
+        assert_eq!(
+            s.scroll_width(p).unwrap(),
+            reference.scroll_width(rp).unwrap()
+        );
+        assert_eq!(
+            s.scroll_height(p).unwrap(),
+            reference.scroll_height(rp).unwrap()
+        );
+        assert_eq!(
+            s.layout_bounds(a).unwrap(),
+            reference.layout_bounds(ra).unwrap()
+        );
+        assert_eq!(
+            s.layout_bounds(b).unwrap(),
+            reference.layout_bounds(rb).unwrap()
+        );
+        if w > 0. {
+            assert_eq!(s.layout_bounds(a).unwrap().unwrap()[2], w);
+        }
+        for x in [2, 33, 77, 150] {
+            assert_eq!(
+                s.hit_test(x, 12) == Some(a),
+                reference.hit_test(x, 12) == Some(ra)
+            );
+        }
+        assert_eq!(
+            s.navigation.iter().position(|h| *h == b),
+            reference.navigation.iter().position(|h| *h == rb)
+        );
+        assert!(s.pixels() == reference.pixels());
+        assert_eq!(
+            s.layout.dirty(s.root).unwrap(),
+            i != 3,
+            "scope {i} {:?}",
+            s.layout.layout(p.1)
+        );
+    }
+}
+
+#[test]
+fn clipped_rows_keep_navigation_across_reorder_remove_and_reentry() {
+    use taffy::{FlexDirection, Overflow};
+    fn run(prune: bool) -> Vec<(Vec<u32>, Vec<usize>, Option<usize>)> {
+        let mut s = Scene::with_page_grid(240, 120, 1.25).unwrap();
+        s.set_render_timing(true);
+        s.set_collection_pruning(prune);
+        s.set_scroll_navigation(true);
+        let r = s.root();
+        s.set_scroll_y(r, true).unwrap();
+        let mut col = Style {
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        };
+        col.overflow.y = Overflow::Hidden;
+        s.apply(vec![Change::Layout(r, Box::new(col))]).unwrap();
+        let mut rows = vec![];
+        let mut labels = vec![];
+        for i in 0..100 {
+            let mut style = Style {
+                flex_shrink: 0.,
+                ..Default::default()
+            };
+            style.size.height = length(24.);
+            let h = s.append(r, style, Visual::Empty).unwrap();
+            let text = s
+                .append(
+                    h,
+                    Style::default(),
+                    Visual::Text(format!("Item {i}"), 14., 400, Ink::Accent),
+                )
+                .unwrap();
+            s.control(text, format!("Item {i}"), Role::Button).unwrap();
+            rows.push(h);
+            labels.push(text);
+        }
+        s.render().unwrap();
+        let mut frames = vec![];
+        for step in 0..9 {
+            match step {
+                0 | 5 => {
+                    rows.reverse();
+                    s.reorder_children(r, &rows).unwrap();
+                }
+                1 => {
+                    s.remove(rows.remove(23)).unwrap();
+                }
+                2 => {
+                    s.dispatch(Input::Focus(labels[25]));
+                    s.reveal(r, labels[25]).unwrap();
+                }
+                3 => {
+                    s.dispatch(Input::Tab(false));
+                }
+                6 => {
+                    s.scroll_to(r, 96.).unwrap();
+                }
+                7 => {
+                    s.scroll_to(r, 192.).unwrap();
+                }
+                8 => {
+                    s.dispatch(Input::Tab(true));
+                }
+                _ => {
+                    s.scroll_to(r, 0.).unwrap();
+                }
+            }
+            let stats = s.render().unwrap();
+            if step == 0 && prune {
+                assert!(stats.culled_roots > 80, "{}", stats.collected);
+            }
+            let index = |h: &Handle| labels.iter().position(|id| id == h);
+            let order = s.navigation.iter().filter_map(index).collect::<Vec<_>>();
+            assert_eq!(order.len(), rows.len());
+            frames.push((
+                s.pixels().to_vec(),
+                order,
+                s.focused().as_ref().and_then(index),
+            ));
+        }
+        frames
+    }
+    assert!(run(true) == run(false));
+}
+
+#[test]
+fn wrapped_intrinsic_reuses_only_equal_constraints_and_exact_baselines() {
+    let mut s = Scene::with_page_grid(800, 120, 1.25).unwrap();
+    let text = |v: &str| Visual::Text(v.into(), 16., 400, Ink::Rgb(0));
+    let h = s
+        .append(s.root(), viewport(Display::Block), text("Row 00001"))
+        .unwrap();
+    let style = TextStyle {
+        wrap: true,
+        ..Default::default()
+    };
+    s.set_text_style(h, style.clone()).unwrap();
+    s.set_paragraph_direction(h, Some(taffy::Direction::Ltr))
+        .unwrap();
+    s.render().unwrap();
+    assert!(s.nodes[&h.1].simple_wrap());
+    let mut slot = Intrinsic::Empty;
+    let m = paint::LeafMetrics {
+        size: taffy::Size {
+            width: 79.40625,
+            height: 21.,
+        },
+        first: Some(17.),
+        last: Some(17.),
+    };
+    slot.remember(Some(800.), m);
+    assert_eq!(slot.line(Some(800.)).unwrap().size, m.size);
+    assert!(slot.line(Some(799.)).is_none());
+    assert!(slot.line(None).is_none());
+    for first in [17.25, 256.] {
+        let mut other = Intrinsic::Empty;
+        other.remember(
+            Some(800.),
+            paint::LeafMetrics {
+                first: Some(first),
+                last: Some(first),
+                ..m
+            },
+        );
+        assert!(other.line(Some(800.)).is_none());
+    }
+    slot.remember(
+        Some(400.),
+        paint::LeafMetrics {
+            last: Some(35.),
+            ..m
+        },
+    );
+    assert!(slot.line(Some(400.)).is_none());
+    s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
+    s.apply(vec![Change::Visual(h, text("New 00001"))]).unwrap();
+    assert!(s.nodes[&h.1].intrinsic.line(Some(800.)).is_none());
+    s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
+    s.set_paragraph_direction(h, Some(taffy::Direction::Rtl))
+        .unwrap();
+    assert!(s.nodes[&h.1].intrinsic.line(Some(800.)).is_none());
+    s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
+    s.set_text_style(h, TextStyle::default()).unwrap();
+    assert!(s.nodes[&h.1].intrinsic.line(Some(800.)).is_none());
+}

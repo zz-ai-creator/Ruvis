@@ -98,7 +98,7 @@ impl Regions {
     // number of scans independent of scene size, retaining full coverage.
     pub(super) fn include_shapes(
         &mut self,
-        shapes: impl Iterator<Item = (Rect, Rect, Option<i32>)> + Clone,
+        shapes: impl Iterator<Item = (Rect, Rect, Option<i32>, Option<[f32; 4]>)> + Clone,
     ) {
         let Some(surface) = self.surface else { return };
         if self.parts.is_empty() || self.parts == [surface] {
@@ -106,7 +106,7 @@ impl Regions {
         }
         for _ in 0..4 {
             let mut expanded = false;
-            for (bounds, clip, radius) in shapes.clone() {
+            for (bounds, clip, radius, fractional) in shapes.clone() {
                 let Some(shape) = surface
                     .intersection(clip)
                     .and_then(|r| r.intersection(bounds))
@@ -114,6 +114,50 @@ impl Regions {
                     continue;
                 };
                 let [x0, y0, x1, y1] = bounds.edges();
+                // Skia can discard an isolated AA fringe at a hard replay clip.
+                // Include one adjacent interior pixel, never the entire flat face.
+                if let Some([left, top, right, bottom]) = fractional {
+                    let mut extra = None;
+                    for part in &self.parts {
+                        let Some(shared) = part.intersection(shape) else {
+                            continue;
+                        };
+                        let [l, t, r, b] = shared.edges();
+                        let fringe = |v: f32| v.fract() != 0.;
+                        let next = Rect::new(
+                            if fringe(right) && l == right.floor() as i32 {
+                                l.saturating_sub(1)
+                            } else {
+                                l
+                            },
+                            if fringe(bottom) && t == bottom.floor() as i32 {
+                                t.saturating_sub(1)
+                            } else {
+                                t
+                            },
+                            if fringe(left) && r == left.ceil() as i32 {
+                                r.saturating_add(1)
+                            } else {
+                                r
+                            },
+                            if fringe(top) && b == top.ceil() as i32 {
+                                b.saturating_add(1)
+                            } else {
+                                b
+                            },
+                        )
+                        .and_then(|r| r.intersection(shape));
+                        if next != Some(shared) {
+                            extra = next;
+                            break;
+                        }
+                    }
+                    if let Some(r) = extra {
+                        self.invalidate(r);
+                        expanded = true;
+                    }
+                    continue;
+                }
                 if self.parts.iter().any(|part| {
                     let Some(shared) = part.intersection(shape) else {
                         return false;

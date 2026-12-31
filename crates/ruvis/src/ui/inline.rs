@@ -65,7 +65,7 @@ pub(super) struct Formatting {
     tables: HashMap<NodeId, usize>,
     fragments: HashSet<NodeId>,
     text_boxes: HashSet<NodeId>,
-    contents: HashSet<NodeId>,
+    pub(super) contents: HashSet<NodeId>,
     sizes: HashMap<NodeId, SizeContainment>,
     pub(super) lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
     bidi: HashMap<NodeId, InlineBidi>,
@@ -267,7 +267,7 @@ impl Scene {
                 self.top_layers.retain(|&v| v != h)
             }
             self.wake_branch(h.1);
-            self.dirty = true;
+            self.dirty.invalidate();
             self.invalidate_layers();
         }
         Ok(())

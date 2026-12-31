@@ -96,7 +96,7 @@ impl Scene {
             node.native_indicator = indicator;
             node.clear_layer();
             node.native = enabled;
-            self.dirty = true;
+            self.dirty.invalidate();
             if enabled {
                 self.input.native_controls.insert(h);
             } else {

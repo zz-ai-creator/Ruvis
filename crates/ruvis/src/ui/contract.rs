@@ -384,7 +384,7 @@ impl Scene {
     // A paint-only change (e.g. selection within a focused grid) can leave
     // layout, hover and capture unchanged but still require a window redraw.
     pub(crate) fn redraw_pending(&self) -> bool {
-        self.dirty || self.damage.pending().is_some()
+        self.dirty.pending() || self.damage.pending().is_some()
     }
 
     /// Read visible state after render. Returns None while geometry or paint is pending.

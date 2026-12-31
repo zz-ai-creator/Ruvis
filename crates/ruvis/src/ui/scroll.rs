@@ -220,7 +220,7 @@ impl Scene {
         }
         s.x = x;
         self.invalidate_control(Some(h));
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(true)
     }
     /// Reveal an existing descendant after layout.
@@ -325,7 +325,7 @@ impl Scene {
                 pending_row: None,
             },
         );
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
     /// Derive vertical extent from layout. Manual and virtual viewports are exclusive.
@@ -448,7 +448,7 @@ impl Scene {
         let s = self.scrolls.get_mut(&h).ok_or(Error::Invalid)?;
         if s.view <= 0. {
             let request = (target, align);
-            self.dirty = true;
+            self.dirty.invalidate();
             return Ok(s.pending_row.replace(request) != Some(request));
         }
         let offset = align.offset(bounds, s.view, s.offset);
@@ -470,8 +470,10 @@ impl Scene {
         let old = self.scrollbars(h)[1];
         let s = self.scrolls.get_mut(&h).unwrap();
         let distance = y - s.offset;
-        let eligible =
-            s.list.is_none() && s.max_x == 0. && !self.dirty && self.damage.pending().is_none();
+        let eligible = s.list.is_none()
+            && s.max_x == 0.
+            && !self.dirty.pending()
+            && self.damage.pending().is_none();
         s.offset = y;
         if s.bars {
             self.invalidate_control(Some(h));
@@ -480,7 +482,7 @@ impl Scene {
             self.damage.motion = self.plan_slide(h, distance, old);
         }
         self.record(Event::Scroll(h, y));
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(true)
     }
     /// Route a wheel delta to the innermost viewport, bubbling at the edges.

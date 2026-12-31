@@ -19,6 +19,8 @@ pub(super) struct Tree {
     keys: Option<Box<Keys>>,
     highest: u64,
     peak: usize,
+    // One-shot scope for a single style edit. Any other tree mutation cancels it.
+    pub(super) pending_root: Option<NodeId>,
 }
 
 impl Tree {
@@ -34,6 +36,7 @@ impl Tree {
             keys: None,
             highest: 0,
             peak: 0,
+            pending_root: None,
         }
     }
 
@@ -54,6 +57,7 @@ impl Tree {
     }
 
     pub(super) fn new_leaf(&mut self, style: Style) -> Result<NodeId, Error> {
+        self.pending_root = None;
         let id = if let Some(keys) = &mut self.keys {
             // Include retired keys in the high-water mark. Taffy keys are
             // opaque u64 values, including their original generations.
@@ -73,6 +77,7 @@ impl Tree {
     }
 
     pub(super) fn remove(&mut self, id: NodeId) -> TaffyResult<()> {
+        self.pending_root = None;
         let local = self.local(id)?;
         self.tree.remove(local)?;
         if let Some(keys) = &mut self.keys {
@@ -121,16 +126,19 @@ impl Tree {
     }
 
     pub(super) fn add_child(&mut self, parent: NodeId, child: NodeId) -> TaffyResult<()> {
+        self.pending_root = None;
         self.tree.add_child(self.local(parent)?, self.local(child)?)
     }
 
     pub(super) fn remove_child(&mut self, parent: NodeId, child: NodeId) -> TaffyResult<()> {
+        self.pending_root = None;
         self.tree
             .remove_child(self.local(parent)?, self.local(child)?)?;
         Ok(())
     }
 
     pub(super) fn set_children(&mut self, parent: NodeId, ids: &[NodeId]) -> TaffyResult<()> {
+        self.pending_root = None;
         if self.keys.is_some() {
             let local: Vec<_> = ids
                 .iter()
@@ -169,6 +177,7 @@ impl Tree {
     }
 
     pub(super) fn set_style(&mut self, id: NodeId, style: Style) -> TaffyResult<()> {
+        self.pending_root = None;
         self.tree.set_style(self.local(id)?, style)
     }
 
@@ -181,6 +190,7 @@ impl Tree {
     }
 
     pub(super) fn mark_dirty(&mut self, id: NodeId) -> TaffyResult<()> {
+        self.pending_root = None;
         self.tree.mark_dirty(self.local(id)?)
     }
 

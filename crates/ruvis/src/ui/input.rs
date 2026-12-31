@@ -537,11 +537,11 @@ impl Scene {
                 return Ok(());
             }
             self.control(h, label, Role::Image)?;
-            self.dirty = true;
+            self.dirty.invalidate();
         } else if matches!(self.semantics(h), Some((_, Role::Image))) {
             self.input.controls.remove(&h);
             self.record(Event::Semantics(h));
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -1729,7 +1729,9 @@ impl Scene {
             let old = track.then(|| self.retained_hovered_node());
             let n = self.nodes.get_mut(&h.1).unwrap();
             n.pointer_excluded = !enabled;
-            self.dirty |= n.z_index > 0 && n.positioned_paint;
+            if n.z_index > 0 && n.positioned_paint {
+                self.dirty.invalidate();
+            }
             if let Some(old) = old {
                 if self.hovered_node() == Some(h) && old != Some(h) {
                     self.input.eligibility_hover = Some((h, old));
@@ -2412,7 +2414,7 @@ impl Scene {
     pub fn set_scroll_navigation(&mut self, enabled: bool) {
         if self.scroll_navigation != enabled {
             self.scroll_navigation = enabled;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
     }
 
@@ -2544,7 +2546,7 @@ impl Scene {
             }
         }
         if let Input::Focus(h) = event
-            && self.dirty
+            && self.dirty.pending()
             && self.check(h).is_ok()
         {
             self.resolve_layout(&mut Stats::default()).ok()?;

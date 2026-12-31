@@ -822,3 +822,213 @@ fn repeat_move_order_and_hit() {
     s.remove(b).unwrap();
     assert!(s.editor(field).is_none());
 }
+
+#[test]
+fn page_face_changes_preserve_fractional_edges_without_collection() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let clear = || Visual::Panel(Ink::Rgba(0), 0.);
+        let make = |visual| {
+            let mut s = Scene::with_page_grid(180, 100, scale).unwrap();
+            s.set_render_timing(true);
+            let h = s.append(s.root(), at(3., 27.), visual).unwrap();
+            s.append(
+                s.root(),
+                at(25., 20.),
+                Visual::Panel(Ink::Rgba(0x00880088), 0.),
+            )
+            .unwrap();
+            s.render().unwrap();
+            (s, h)
+        };
+        let (mut s, h) = make(clear());
+        for paint in [true, false, true] {
+            let visual = || if paint { red() } else { clear() };
+            s.apply(vec![Change::Visual(h, visual())]).unwrap();
+            let stats = s.render().unwrap();
+            assert_eq!(stats.layout_passes, 0);
+            assert_eq!(stats.collected, 0);
+            assert_eq!(s.pixels(), make(visual()).0.pixels());
+        }
+    }
+}
+
+#[test]
+fn text_fill_matches_fresh_page_without_recollection() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let make = |ink| {
+            let mut s = Scene::with_page_grid(180, 100, scale).unwrap();
+            s.set_render_timing(true);
+            let h = s
+                .append(
+                    s.root(),
+                    at(3., 27.),
+                    Visual::Text("A".into(), 12., 400, Ink::Accent),
+                )
+                .unwrap();
+            s.set_text_background(h, ink).unwrap();
+            s.render().unwrap();
+            (s, h)
+        };
+        let (mut s, h) = make(None);
+        for ink in [Some(Ink::Rgb(0xff0000)), Some(Ink::Rgb(0x00ff00)), None] {
+            s.set_text_background(h, ink).unwrap();
+            let stats = s.render().unwrap();
+            assert_eq!(stats.layout_passes, 0);
+            assert_eq!(stats.collected, 0);
+            assert_eq!(s.pixels(), make(ink).0.pixels());
+        }
+    }
+}
+
+#[test]
+fn stretch_proof_stops_at_horizontal_layout_and_expires_on_resize() {
+    use ruvis::ui::TextStyle;
+    let label = |v: &str| Visual::Text(v.into(), 14., 400, Ink::Rgb(0));
+    for direction in [FlexDirection::Column, FlexDirection::Row] {
+        let make = |width, text: &str| {
+            let mut s = Scene::with_page_grid(width, 140, 1.25).unwrap();
+            s.set_render_timing(true);
+            let root = s.root();
+            let style = Style {
+                display: Display::Flex,
+                flex_direction: direction,
+                size: Size {
+                    width: percent(1.),
+                    height: percent(1.),
+                },
+                ..Default::default()
+            };
+            s.apply(vec![Change::Layout(root, Box::new(style))])
+                .unwrap();
+            let block = Style {
+                display: Display::Block,
+                ..Default::default()
+            };
+            let wrapper = s.append(root, block.clone(), Visual::Empty).unwrap();
+            let h = s.append(wrapper, block, label(text)).unwrap();
+            s.set_text_style(
+                h,
+                TextStyle {
+                    wrap: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let tail = s
+                .append(
+                    root,
+                    Style {
+                        size: Size {
+                            width: length(20.),
+                            height: length(6.),
+                        },
+                        ..Default::default()
+                    },
+                    red(),
+                )
+                .unwrap();
+            s.render().unwrap();
+            (s, h, tail)
+        };
+        let (mut s, h, tail) = make(300, "A");
+        for text in ["short text", "other short text"] {
+            s.apply(vec![Change::Visual(h, label(text))]).unwrap();
+            let stats = s.render().unwrap();
+            assert_eq!(stats.collected == 0, direction == FlexDirection::Column);
+            assert_eq!(stats.layout_passes == 0, direction == FlexDirection::Column);
+            let (reference, rh, last) = make(300, text);
+            assert_eq!(
+                s.layout_bounds(h).unwrap(),
+                reference.layout_bounds(rh).unwrap()
+            );
+            assert!(s.pixels() == reference.pixels());
+            assert_eq!(
+                s.layout_bounds(tail).unwrap(),
+                reference.layout_bounds(last).unwrap()
+            );
+        }
+        s.resize(66, 140, 1.25).unwrap();
+        s.render().unwrap();
+        assert!(s.pixels() == make(66, "other short text").0.pixels());
+        s.apply(vec![Change::Visual(
+            h,
+            label("wrap these words onto many lines"),
+        )])
+        .unwrap();
+        assert!(s.render().unwrap().collected > 0);
+        assert_eq!(
+            s.pixels(),
+            make(66, "wrap these words onto many lines").0.pixels()
+        );
+    }
+}
+
+#[test]
+fn auto_labels_respect_floats_and_their_own_scrollbar() {
+    use ruvis::ui::TextStyle;
+    use ruvis::ui::taffy::{Float, Overflow};
+    for float in [Float::None, Float::Left] {
+        let label = |v: &str| Visual::Text(v.into(), 14., 400, Ink::Rgb(0));
+        let make = |v: &str| {
+            let mut s = Scene::with_page_grid(120, 140, 1.).unwrap();
+            s.set_render_timing(true);
+            let block = Style {
+                display: Display::Block,
+                ..Default::default()
+            };
+            s.apply(vec![Change::Layout(
+                s.root(),
+                Box::new(Style {
+                    size: Size {
+                        width: length(120.),
+                        height: length(140.),
+                    },
+                    ..block.clone()
+                }),
+            )])
+            .unwrap();
+            let mut style = Style {
+                float,
+                ..block.clone()
+            };
+            if float == Float::None {
+                style.overflow.y = Overflow::Scroll;
+                style.scrollbar_width = 40.;
+            }
+            let h = s.append(s.root(), style, label(v)).unwrap();
+            s.set_text_style(
+                h,
+                TextStyle {
+                    wrap: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(30.),
+                        height: length(8.),
+                    },
+                    ..block
+                },
+                red(),
+            )
+            .unwrap();
+            s.render().unwrap();
+            (s, h)
+        };
+        let (mut s, h) = make("A");
+        for v in ["medium words", "short"] {
+            s.apply(vec![Change::Visual(h, label(v))]).unwrap();
+            assert!(s.render().unwrap().layout_passes > 0);
+            let (reference, rh) = make(v);
+            assert_eq!(
+                s.layout_bounds(h).unwrap(),
+                reference.layout_bounds(rh).unwrap()
+            );
+            assert!(s.pixels() == reference.pixels());
+        }
+    }
+}

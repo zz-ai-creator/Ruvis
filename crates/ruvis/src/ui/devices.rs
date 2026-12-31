@@ -701,7 +701,7 @@ impl Scene {
             .as_ref()
             .map_or(1, |v| v.2.wrapping_add(1));
         self.devices.announcement = Some((text.into(), assertive, seq));
-        self.dirty = true;
+        self.dirty.invalidate();
     }
     /// Latest message, urgency and sequence number.
     pub fn announcement(&self) -> Option<(&str, bool, u64)> {
@@ -782,7 +782,7 @@ impl Scene {
                     },
                 );
             }
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         self.devices.edge = None;
     }
@@ -830,7 +830,7 @@ impl Scene {
             },
         );
         self.devices.target = Some((h, o.clone(), p));
-        self.dirty = true;
+        self.dirty.invalidate();
         ok.filter(|&effect| o.effective().allows(effect))
     }
     /// Recheck the release position and deliver at most one Drop.
@@ -971,7 +971,7 @@ impl Scene {
     }
     pub(crate) fn finish_drag_source(&mut self, accepted: Option<DragEffect>) {
         if let Some((h, _, p)) = self.devices.dragging.take() {
-            self.dirty = true;
+            self.dirty.invalidate();
             if let Some(f) = &mut self.devices.end {
                 f(h, p, accepted, self.devices.source_modifiers);
             }
@@ -1066,7 +1066,7 @@ impl Scene {
             self.devices.pending = None;
             self.cancel_pointer_press();
             self.clear_text_selection();
-            self.dirty = true;
+            self.dirty.invalidate();
             self.devices.source_modifiers = self.devices.modifiers;
             if self
                 .devices

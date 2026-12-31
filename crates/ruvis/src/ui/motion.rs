@@ -1078,7 +1078,7 @@ impl Scene {
         if self.nodes[&h.1].stacking_auto
             && old.contains_key(&P::Opacity) != selected.contains_key(&P::Opacity)
         {
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         for p in old.keys() {
             if !selected.contains_key(p)

@@ -1386,7 +1386,7 @@ mod tests {
             assert_eq!(scene.interaction_flags(), flags);
             assert!(scene.captured().is_none());
             assert_eq!(scene.grid_selection(grid).unwrap().start, [1, 2]);
-            assert!(!scene.dirty);
+            assert!(!scene.dirty.pending());
             assert!(scene.redraw_pending(), "a second press needs a frame");
             let frame = scene.render().unwrap();
             assert_eq!(frame.layout_passes, 0);

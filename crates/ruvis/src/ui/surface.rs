@@ -340,7 +340,7 @@ impl Scene {
             self.layout.set_style(h.1, style).unwrap();
         }
         if old.is_none() || new.is_none() || (n.surface_size.is_none() && old != new) {
-            n.intrinsic = None;
+            n.intrinsic = crate::ui::Intrinsic::Empty;
             self.layout.mark_dirty(h.1).unwrap();
             self.invalidate_style(h);
         } else {
