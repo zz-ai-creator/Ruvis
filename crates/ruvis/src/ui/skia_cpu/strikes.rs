@@ -70,10 +70,21 @@ pub(super) fn draw_layers(
     ink: sk::Color,
     local_lcd_backdrop: bool,
 ) {
-    // An earlier strike can leave a different backdrop under every LCD
-    // sample. Reuse the same matte composition as for a partial selection.
+    // At channel endpoints the black-matte term is zero or the full
+    // coverage. Intermediate inks incur two separate roundings in the
+    // matte path, even over their own color. Let Skia composite those
+    // strikes directly unless a selection requires a local backdrop.
+    let endpoints = [ink.r(), ink.g(), ink.b()]
+        .into_iter()
+        .all(|v| v == 0 || v == 255);
     for (i, blob) in layers.iter().enumerate() {
-        draw_run(canvas, blob, origin, ink, local_lcd_backdrop || i != 0);
+        draw_run(
+            canvas,
+            blob,
+            origin,
+            ink,
+            local_lcd_backdrop || (i != 0 && endpoints),
+        );
     }
 }
 

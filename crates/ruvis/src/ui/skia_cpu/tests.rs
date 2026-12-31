@@ -1622,6 +1622,26 @@ fn lcd_sample(size: f32) -> sk::TextBlob {
 }
 
 #[cfg(windows)]
+#[test]
+fn overlapping_lcd_strikes_preserve_their_own_backdrop() {
+    let blob = lcd_sample(20.);
+    let layers = [blob.clone(), blob];
+    let area = Rect::new(0, 0, 176, 40).unwrap();
+    let ink = sk::Color::from_rgb(10, 20, 30);
+    let mut pixels = vec![0; 176 * 40];
+    for bg in [ink, sk::Color::WHITE] {
+        assert!(draw(&mut pixels, 176, area, |c| {
+            c.clear(bg);
+            strikes::draw_layers(c, &layers, (4.25, 31.), ink, false);
+        }));
+        assert_eq!(pixels.iter().all(|v| v & 0xffffff == 0x0a141e), bg == ink);
+        if bg != ink {
+            assert!(pixels.iter().any(|v| v & 0xffffff != 0xffffff));
+        }
+    }
+}
+
+#[cfg(windows)]
 fn draw_lcd_sample(c: &sk::Canvas, blob: &sk::TextBlob) {
     c.clear(sk::Color::WHITE);
     strikes::draw_run(c, blob, (4.25, 31.), sk::Color::BLACK, false);
