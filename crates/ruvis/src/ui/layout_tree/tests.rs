@@ -449,7 +449,10 @@ fn wrapped_intrinsic_reuses_only_equal_constraints_and_exact_baselines() {
         ..Default::default()
     };
     s.set_text_style(h, style.clone()).unwrap();
+    s.set_paragraph_direction(h, Some(taffy::Direction::Ltr))
+        .unwrap();
     s.render().unwrap();
+    assert!(s.nodes[&h.1].simple_wrap());
     let mut slot = Intrinsic::Empty;
     let m = paint::LeafMetrics {
         size: taffy::Size {
@@ -485,6 +488,10 @@ fn wrapped_intrinsic_reuses_only_equal_constraints_and_exact_baselines() {
     assert!(slot.line(Some(400.)).is_none());
     s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
     s.apply(vec![Change::Visual(h, text("New 00001"))]).unwrap();
+    assert!(s.nodes[&h.1].intrinsic.line(Some(800.)).is_none());
+    s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
+    s.set_paragraph_direction(h, Some(taffy::Direction::Rtl))
+        .unwrap();
     assert!(s.nodes[&h.1].intrinsic.line(Some(800.)).is_none());
     s.nodes.get_mut(&h.1).unwrap().intrinsic = slot;
     s.set_text_style(h, TextStyle::default()).unwrap();

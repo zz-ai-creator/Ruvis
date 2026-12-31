@@ -651,7 +651,10 @@ impl Node {
     fn simple_wrap(&self) -> bool {
         self.text_style.wrap
             && !self.text_style.ellipsis
-            && self.typography.is_none()
+            && self
+                .typography
+                .as_ref()
+                .is_none_or(|t| t.spans.is_empty() && t.breaks.is_empty() && t.per_run.is_empty())
             && self.runs.is_empty()
             && self.prefix.is_none()
             && self.grid_box.is_none()
@@ -3894,7 +3897,8 @@ impl Scene {
                                                 AvailableSpace::Definite(content) if n.text_style.wrap => Some(content.max(0.)),
                                                 _ => width,
                                             };
-                                            let reuse = n.simple_wrap();
+                                            // Min-content may override BreakWord for this call only.
+                                            let reuse = n.simple_wrap() && shape == n.typography;
                                             let m = if reuse && let Some(m) = n.intrinsic.line(width) { m } else {
                                                 let m = self.fonts.leaf_metrics(
                                                 &shape,
