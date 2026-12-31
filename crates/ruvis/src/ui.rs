@@ -2689,12 +2689,17 @@ impl Scene {
             } else {
                 [0.; 2]
             };
+            let declared_height =
+                (!e.multi && e.web_rows.is_some() && !style.size.height.is_auto())
+                    .then_some(style.size.height);
             if e.stretched != stretched
+                || e.declared_height != declared_height
                 || e.phase != phase
                 || (e.layout_padding && e.insets != insets)
             {
                 e.phase = phase;
                 e.stretched = stretched;
+                e.declared_height = declared_height;
                 n.layer = None;
                 e.stops.clear();
                 if let Some(d) = draw {

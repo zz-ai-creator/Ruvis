@@ -1109,7 +1109,11 @@ impl FieldBatch {
                 font.set_subpixel(true)
                     .set_edging(edging(lcd && op.color.a() == 255));
                 let mark = c.save();
-                c.clip_rect(op.clip, None, false);
+                c.clip_rect(
+                    op.clip,
+                    None,
+                    op.clip.top.fract() != 0. || op.clip.bottom.fract() != 0.,
+                );
                 let ids = &self.ids[op.glyphs.clone()];
                 let points = &self.points[op.glyphs.clone()];
                 #[cfg(windows)]

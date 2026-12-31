@@ -2781,12 +2781,26 @@ impl Fonts {
         let physical_size = web.as_ref().map_or(size * scale, |m| m.physical_size);
         let web_line = web.as_ref().map(|m| m.line);
         let grid = self.layout_grid(scale);
-        let line = style.line_height.or(web_line).unwrap_or_else(|| {
+        let mut line = style.line_height.or(web_line).unwrap_or_else(|| {
             self.styled_runs(&node.typography, " ", size, weight, style, None, &[], 1.)
                 .layout_runs()
                 .next()
                 .map_or(size, |run| run.line_height)
         }) * scale;
+        // A single-line page input uses its normal font line when the
+        // specified line cannot contain the em or the declared height is
+        // larger. An auto height stretched to the same box is different.
+        let page_input = self.page_grid && !e.multi && web_line.is_some();
+        if page_input
+            && let Some((height, gap)) = web.as_ref().and_then(|m| m.caret)
+            && let Some(css_line) = style.line_height
+            && (css_line <= size
+                || e.declared_height.is_some_and(|h| {
+                    h.tag() != taffy::Dimension::length(0.).tag() || css_line < h.value()
+                }))
+        {
+            line = (height + gap) * grid;
+        }
         #[cfg(feature = "large-editor")]
         let overscan = {
             // With no advance all lines can overlap the visible viewport.
@@ -3223,7 +3237,23 @@ impl Fonts {
         {
             #[cfg(not(windows))]
             let horizontal_clip = [pl, right];
-            let bounds = [horizontal_clip[0], pt, horizontal_clip[1], bottom].map(f32::round);
+            let mut bounds = [horizontal_clip[0], pt, horizontal_clip[1], bottom].map(f32::round);
+            if page_input && !node.transformed {
+                // The insets include the residual from viewport snapping.
+                // Round on the page before localizing, including negative tops.
+                let origin = t as f32;
+                let center = origin + (pt + bottom - line) * 0.5;
+                let start = (center / grid + 0.5).floor() * grid - origin;
+                // The placeholder has its own normal line on the same baseline.
+                let (start, extent) = if empty && let Some((height, gap)) = caret_metrics {
+                    let leading = ((line / grid - height) * 0.5).floor();
+                    (start + leading * grid, (height + gap) * grid)
+                } else {
+                    (start, line)
+                };
+                bounds[1] = bounds[1].max(start);
+                bounds[3] = bounds[3].min(start + extent);
+            }
             for run in aligned_runs(&buf, scale) {
                 // SkParagraph subtracts the absolute advance of the wrapped
                 // line from paragraph-wide f32 coordinates. Rebase only
@@ -3361,6 +3391,75 @@ mod tests {
         // these two positions are 34.5 and 36 on the same device grid.
         assert_eq!(first(1.) - first(0.), 1);
         assert_eq!(first(2.) - first(0.), 3);
+    }
+
+    #[cfg(all(windows, feature = "text-input"))]
+    #[test]
+    fn page_input_clips_text_and_placeholder_on_their_own_lines() {
+        use super::{Ink, Scene, TextStyle, Visual};
+        use taffy::prelude::*;
+        let draw = |scale: f32, size: f32, y: f32, line, hint| {
+            let mut s = Scene::with_page_grid(160, 64, scale).unwrap();
+            let field = s
+                .append(
+                    s.root(),
+                    Style {
+                        position: Position::Absolute,
+                        inset: Rect {
+                            top: length(y),
+                            ..Rect::auto()
+                        },
+                        size: Size {
+                            width: length(76.),
+                            height: length(28.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                )
+                .unwrap();
+            let text = "Lápg";
+            let ink = Ink::Rgb(0x707070);
+            s.text_field(field, "field", if hint { "" } else { text })
+                .unwrap();
+            s.set_editor_font(field, size, 400).unwrap();
+            s.set_editor_color(field, ink).unwrap();
+            s.set_editor_layout_padding(field, true).unwrap();
+            s.set_editor_metrics(field, Some(20), 1, false, false)
+                .unwrap();
+            if hint {
+                s.set_editor_placeholder(field, Some(text.into()), ink)
+                    .unwrap();
+            }
+            s.set_text_style(
+                field,
+                TextStyle {
+                    families: vec!["Segoe UI".into()],
+                    line_height: line,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            s.render().unwrap();
+            s.pixels().to_vec()
+        };
+        for hint in [false, true] {
+            let page = draw(1.25, 16., 2., None, hint);
+            assert_eq!(page, draw(1.25, 16., 2., Some(20.), hint));
+            // The natural line ends at (2 + 4 + 21) * 1.25 = 33.75.
+            let row = |y: usize| {
+                page[y * 160..y * 160 + 90]
+                    .iter()
+                    .map(|px| px & 255)
+                    .min()
+                    .unwrap()
+            };
+            assert!(row(32) < row(33) && row(33) < 255);
+            assert_eq!(row(34), 255);
+        }
+        // The line top is -0.5 on the page. Its rounded origin is zero.
+        let hint = draw(1., 12., 1., Some(31.), true);
+        assert!(hint[22 * 160..22 * 160 + 76].iter().any(|&p| p != 0xffffff));
     }
 
     #[cfg(all(windows, feature = "text-input"))]

@@ -208,6 +208,8 @@ pub struct Editor {
     /// Natural advance of the last displayed single line, in logical pixels.
     pub(super) line_width: f32,
     pub(super) stretched: bool,
+    // Preserve a non-auto CSS height even when layout yields the same box.
+    pub(super) declared_height: Option<taffy::Dimension>,
     pub(super) phase: [f32; 2],
     pub(super) insets: [f32; 4],
     pub(super) multi: bool,
