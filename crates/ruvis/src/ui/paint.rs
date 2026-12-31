@@ -3093,11 +3093,14 @@ impl Fonts {
             let x = if e.multi {
                 left
             } else {
-                pl + e.offset(
+                pl + e.line_offset(
                     style.align,
                     avail,
                     hint.layout_runs().next().map_or(0., |r| r.line_w),
                     grid,
+                    node.typography
+                        .as_ref()
+                        .is_some_and(|t| t.direction == Some(taffy::Direction::Rtl)),
                 )
             };
             (hint, x, Some(*color))
@@ -3240,10 +3243,15 @@ impl Fonts {
             let mut bounds = [horizontal_clip[0], pt, horizontal_clip[1], bottom].map(f32::round);
             if page_input && !node.transformed {
                 // The insets include the residual from viewport snapping.
-                // Round on the page before localizing, including negative tops.
+                // Snap content edges on the page before localizing. Keep the
+                // fractional origin for shaping and the empty caret.
+                let snap = |origin: f32, offset: f32| {
+                    ((origin + offset) / grid + 0.5).floor() * grid - origin
+                };
+                bounds[0] = snap(l as f32, pl);
+                bounds[2] = snap(l as f32, right);
                 let origin = t as f32;
-                let center = origin + (pt + bottom - line) * 0.5;
-                let start = (center / grid + 0.5).floor() * grid - origin;
+                let start = snap(origin, (pt + bottom - line) * 0.5);
                 // The placeholder has its own normal line on the same baseline.
                 let (start, extent) = if empty && let Some((height, gap)) = caret_metrics {
                     let leading = ((line / grid - height) * 0.5).floor();
@@ -3391,6 +3399,57 @@ mod tests {
         // these two positions are 34.5 and 36 on the same device grid.
         assert_eq!(first(1.) - first(0.), 1);
         assert_eq!(first(2.) - first(0.), 3);
+    }
+
+    #[cfg(all(windows, feature = "text-input"))]
+    #[test]
+    fn page_input_clips_glyphs_at_the_snapped_content_edge() {
+        use super::{Ink, Scene, Visual};
+        use taffy::prelude::*;
+        for hint in [false, true] {
+            for scale in [1.5, 2.] {
+                let mut scene = Scene::with_page_grid(160, 64, scale).unwrap();
+                let field = scene
+                    .append(
+                        scene.root(),
+                        Style {
+                            size: Size {
+                                width: length(65.3125),
+                                height: length(24.),
+                            },
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                    )
+                    .unwrap();
+                let text = "████████████";
+                scene
+                    .text_field(field, "field", if hint { "" } else { text })
+                    .unwrap();
+                scene.set_editor_layout_padding(field, true).unwrap();
+                scene
+                    .set_editor_metrics(field, Some(20), 1, false, false)
+                    .unwrap();
+                scene.set_editor_color(field, Ink::Rgb(0)).unwrap();
+                if hint {
+                    scene
+                        .set_editor_placeholder(field, Some(text.into()), Ink::Rgb(0))
+                        .unwrap();
+                }
+                scene.render().unwrap();
+                let row = &scene.pixels()[(12. * scale) as usize * 160..];
+                // 65 CSS pixels leave a half-covered pixel at 1.5x, and
+                // end exactly before pixel 130 at 2x.
+                let end = (65. * scale) as usize;
+                assert!(row[end - 1] & 255 < 16);
+                if scale == 1.5 {
+                    assert!((100..=150).contains(&(row[end] & 255)));
+                } else {
+                    assert_eq!(row[end] & 255, 255);
+                }
+                assert_eq!(row[end + 1] & 255, 255);
+            }
+        }
     }
 
     #[cfg(all(windows, feature = "text-input"))]

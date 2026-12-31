@@ -378,12 +378,27 @@ impl Editor {
         Some(reveal.min(limit).max(0.))
     }
     pub(super) fn offset(&self, align: TextAlign, available: f32, width: f32, grid: f32) -> f32 {
+        self.line_offset(align, available, width, grid, false)
+    }
+    pub(super) fn line_offset(
+        &self,
+        align: TextAlign,
+        available: f32,
+        width: f32,
+        grid: f32,
+        rtl_placeholder: bool,
+    ) -> f32 {
         // Web fields align the whole line on the layout grid before
         // glyph phases are selected. Keep individual advances and scroll
         // extents unquantized, including when the content overflows.
         if self.web_rows.is_some() && !self.multi {
             let unit = grid / 64.;
-            let spare = (available / unit - (width / unit).ceil()).max(0.);
+            let spare = available / unit - (width / unit).ceil();
+            // An overflowing placeholder has no scroll position. Keep its
+            // paragraph start visible independently of the empty caret.
+            if spare <= 0. {
+                return if rtl_placeholder { spare * unit } else { 0. };
+            }
             return match align {
                 TextAlign::Left => 0.,
                 TextAlign::Right => spare * unit,
@@ -1749,6 +1764,92 @@ impl Scene {
         )?
         .edges();
         Some([x.clamp(l, r - 1), y.clamp(t, b - 1), bottom - y])
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn overflowing_web_hint_keeps_the_paragraph_start_and_empty_caret() {
+    use taffy::prelude::*;
+    for scale in [1, 2] {
+        for rtl in [false, true] {
+            let paint = |width, align| {
+                let mut scene =
+                    Scene::with_page_grid(width * scale, 32 * scale, scale as f32).unwrap();
+                let h = scene
+                    .append(
+                        scene.root(),
+                        Style {
+                            size: Size {
+                                width: length(width as f32),
+                                height: length(32.),
+                            },
+                            ..Default::default()
+                        },
+                        Visual::Panel(Ink::Rgb(0xffffff), 0.),
+                    )
+                    .unwrap();
+                scene.text_field(h, "Search", "").unwrap();
+                scene.set_editor_layout_padding(h, true).unwrap();
+                scene
+                    .set_editor_metrics(h, Some(20), 1, false, false)
+                    .unwrap();
+                scene
+                    .set_paragraph_direction(
+                        h,
+                        Some(if rtl {
+                            taffy::Direction::Rtl
+                        } else {
+                            taffy::Direction::Ltr
+                        }),
+                    )
+                    .unwrap();
+                scene
+                    .set_text_style(
+                        h,
+                        TextStyle {
+                            align,
+                            line_height: Some(20.),
+                            families: vec!["Segoe UI".into()],
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                scene.set_editor_font(h, 14., 400).unwrap();
+                scene.render().unwrap();
+                let geometry = |s: &Scene| {
+                    let e = s.editor(h).unwrap();
+                    (e.origin, e.caret, e.line_width, e.scroll)
+                };
+                let empty = geometry(&scene);
+                scene
+                    .set_editor_placeholder(h, Some("Search here".into()), Ink::Rgb(0x333333))
+                    .unwrap();
+                scene.render().unwrap();
+                assert_eq!(empty, geometry(&scene));
+                scene.pixels().to_vec()
+            };
+            let full = paint(
+                128,
+                if rtl {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                },
+            );
+            let start = if rtl { 80 * scale as usize } else { 0 };
+            let expected: Vec<_> = full
+                .chunks_exact(128 * scale as usize)
+                .flat_map(|row| row[start..start + 48 * scale as usize].iter().copied())
+                .collect();
+            assert!(expected.iter().any(|p| *p != expected[0]));
+            for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+                assert!(
+                    paint(48, align) == expected,
+                    "scale {scale}, RTL {rtl}, {align:?}"
+                );
+            }
+        }
     }
 }
 

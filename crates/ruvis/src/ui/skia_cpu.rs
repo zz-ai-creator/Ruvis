@@ -1112,7 +1112,10 @@ impl FieldBatch {
                 c.clip_rect(
                     op.clip,
                     None,
-                    op.clip.top.fract() != 0. || op.clip.bottom.fract() != 0.,
+                    op.clip.left.fract() != 0.
+                        || op.clip.right.fract() != 0.
+                        || op.clip.top.fract() != 0.
+                        || op.clip.bottom.fract() != 0.,
                 );
                 let ids = &self.ids[op.glyphs.clone()];
                 let points = &self.points[op.glyphs.clone()];
