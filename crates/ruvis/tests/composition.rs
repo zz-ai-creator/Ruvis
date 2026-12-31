@@ -20,6 +20,100 @@ fn at(x: f32, y: f32, w: f32, h: f32) -> Style {
 fn panel(color: u32) -> Visual {
     Visual::Panel(Ink::Rgb(color), 0.)
 }
+
+#[test]
+fn mixed_radius_border_keeps_hairline_joins_on_partial_repaint() {
+    // Solid black on white, as in the isolated CSS border reference.
+    for (z, radii, expected) in [
+        (1, [0., 4., 4., 0.], [192, 91, 192, 202, 255]),
+        (1, [0., 6., 6., 0.], [192, 0, 65, 158, 255]),
+        (1, [0., 8., 8., 0.], [192, 0, 0, 0, 217]),
+        (1, [4.; 4], [0, 51, 246, 246, 255]),
+        (1, [0.; 4], [255, 255, 0, 255, 255]),
+        (2, [0., 4., 4., 0.], [255, 0, 0, 0, 186]),
+    ] {
+        let draw = |partial| {
+            let mut scene = Scene::new(128 * z, 96 * z, z as f32).unwrap();
+            let root = scene.root();
+            scene
+                .append(root, at(0., 0., 128., 96.), panel(0xffffff))
+                .unwrap();
+            let mut style = at(16., 12., 32., 32.);
+            style.border = Rect::length(1.);
+            let edge = scene
+                .append(root, style, Visual::Panel(Ink::Rgba(0), 0.))
+                .unwrap();
+            if partial {
+                scene.render().unwrap();
+            }
+            scene
+                .set_decoration(
+                    edge,
+                    Decoration {
+                        radii,
+                        border: Some(Ink::Rgb(0)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let stats = scene.render().unwrap();
+            assert!(!stats.skia_fallback);
+            if partial {
+                assert!(!stats.regions.is_empty());
+                assert!(stats.regions.iter().all(|r| r.edges()[2] < 128 * z as i32));
+            }
+            scene.pixels().to_vec()
+        };
+        let pixels = draw(false);
+        assert!(pixels == draw(true));
+        let right = 32 * z - 1;
+        for ((x, y), value) in [
+            (0, 0),
+            (right, 1),
+            (right - 1, 1),
+            (right - 3, 0),
+            (right - 6, 0),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let index = (12 * z + y) * (128 * z) + 16 * z + x;
+            let actual = 255 - (pixels[index as usize] & 255) as i32;
+            assert!(
+                (actual - value).abs() <= 3,
+                "{z}x {radii:?} at ({x}, {y}): {actual} vs {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn conic_hairline_ends_at_its_outer_tangent() {
+    let mut scene = Scene::new(128, 72, 1.).unwrap();
+    scene
+        .append(scene.root(), at(0., 0., 128., 72.), panel(0xffffff))
+        .unwrap();
+    let mut style = at(6., 5., 115., 61.);
+    style.border = Rect::length(1.);
+    let edge = scene
+        .append(scene.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+        .unwrap();
+    scene
+        .set_decoration(
+            edge,
+            Decoration {
+                radii: [0., 9.75, 0., 0.],
+                border: Some(Ink::Rgb(0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!scene.render().unwrap().skia_fallback);
+    // The outer sample is beyond the join. Its inner neighbor is on the arc.
+    assert_eq!(scene.pixels()[7 * 128 + 118] & 0xffffff, 0xffffff);
+    assert!(((scene.pixels()[8 * 128 + 117] & 255) as i32 - 107).abs() <= 2);
+}
+
 #[test]
 fn gradient_dither_changes_the_recording_and_can_be_disabled() {
     let mut s = Scene::new(96, 32, 1.).unwrap();
