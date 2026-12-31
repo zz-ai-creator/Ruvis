@@ -829,6 +829,20 @@ impl Node {
         Rect::new(l, t, right.ceil() as i32, bottom.ceil() as i32)
     }
 
+    fn panel_clip(&self, clip: Rect) -> Rect {
+        if self.selected_break
+            && let Some(scissor) = self.shadow_clip
+        {
+            return clip.bounding_box(scissor);
+        }
+        if let (Some(arc), Some(scissor)) = (self.arc_bounds(), self.shadow_clip)
+            && let Some(fringe) = arc.intersection(scissor)
+        {
+            return clip.bounding_box(fringe);
+        }
+        clip
+    }
+
     fn arc_bounds(&self) -> Option<Rect> {
         if let Some(&[l, t, r, b]) = self.side_frame.as_deref() {
             return Rect::new(
@@ -1762,9 +1776,9 @@ impl Scene {
                                 // style and layout. Ink alone cannot move a glyph.
                                 || (same_metrics && !n.has_editor()))
                         {
-                            self.damage.invalidate_visual(h, old.clip);
+                            self.damage.invalidate_visual(h, n.panel_clip(old.clip));
                         } else {
-                            self.damage.invalidate(old.clip);
+                            self.damage.invalidate(n.panel_clip(old.clip));
                         }
                     }
                     if !same_metrics
@@ -1795,10 +1809,6 @@ impl Scene {
                             style.per_run.clear();
                             style.breaks.clear();
                         }
-                    }
-                    // Include partial pixels painted outside the rounded draw clip.
-                    if let Some(arc) = n.arc_bounds().and_then(|r| r.intersection(n.shadow_clip?)) {
-                        self.damage.invalidate(arc);
                     }
                     let previous_fringe = n.vector_fringe().or_else(|| n.disk_envelope());
                     // Switching between a transparent border carrier and a

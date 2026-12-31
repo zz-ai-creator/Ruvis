@@ -1046,7 +1046,7 @@ fn begin(
         clip: if n.transformed {
             local
         } else {
-            panel_clip(n, d.clip)
+            n.panel_clip(d.clip)
         },
         scale: s.scale,
         accent: s.accent,
@@ -1099,7 +1099,7 @@ fn begin(
     let visual_save = c.save();
     plane.device(c);
     let mut strips = Vec::new();
-    let fill_clip = s.table_background_clip(h.1, panel_clip(n, d.clip), &mut strips);
+    let fill_clip = s.table_background_clip(h.1, n.panel_clip(d.clip), &mut strips);
     if !strips.is_empty() {
         strips.extend(fill_clip);
         clip_damage(c, &strips);

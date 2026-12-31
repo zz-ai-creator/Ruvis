@@ -454,19 +454,6 @@ fn uniform_shrink(m: Matrix) -> bool {
 
 // The leading fringe is already part of the damage envelope. Clip only
 // to ancestors here, leaving the layout and input rectangles unchanged.
-fn panel_clip(n: &Node, clip: Rect) -> Rect {
-    if n.selected_break
-        && let Some(scissor) = n.shadow_clip
-    {
-        return clip.bounding_box(scissor);
-    }
-    if let (Some(arc), Some(scissor)) = (n.arc_bounds(), n.shadow_clip)
-        && let Some(fringe) = arc.intersection(scissor)
-    {
-        return clip.bounding_box(fringe);
-    }
-    clip
-}
 
 pub(in crate::ui) fn single_strip(mut strip: sk::Rect, widths: [f32; 4]) -> Option<sk::Rect> {
     match widths {
@@ -1046,7 +1033,7 @@ fn compile(
                 lcd: text.is_some() && label_lcd(n),
                 bounds: d.bounds,
                 fill_edges: n.side_frame.as_deref().copied(),
-                clip: panel_clip(n, d.clip),
+                clip: n.panel_clip(d.clip),
                 scale: s.scale,
                 // A plain fixed-color panel has no theme dependency.
                 accent: if !decorated
@@ -1374,7 +1361,7 @@ impl Retained {
                 || old.key.bounds != d.bounds
                 || old.key.fill_edges.as_ref() != n.side_frame.as_deref()
                 || old.key.fill_insets != n.fill_insets.as_deref().copied().unwrap_or_default()
-                || old.key.clip != panel_clip(n, d.clip)
+                || old.key.clip != n.panel_clip(d.clip)
                 || old.key.scale != s.scale
                 || old.key.gradient.is_some()
                 || !old.key.shadows.is_empty()
