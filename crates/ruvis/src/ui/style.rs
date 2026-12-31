@@ -679,9 +679,27 @@ impl Scene {
             (!self.device_grid && self.scale.fract() != 0. && !self.dirty && n.draw.is_some())
                 .then(|| self.layout.layout(h.1).unwrap().border);
         let before = border.is_some_and(|b| n.fractional_face(b));
+        let simple = border.is_some()
+            && n.inset_shadows.is_empty()
+            && n.border_colors.is_none()
+            && n.decoration == Decoration::default();
         update(n);
         if before != border.is_some_and(|b| n.fractional_face(b)) {
-            self.invalidate_style(h);
+            let old_clip = n.shadow_clip;
+            if simple
+                && self.paint_only_updates
+                && h.1 != self.root
+                && self.popup.is_empty()
+                && self.hint.is_none()
+                && n.refresh_face(!before, self.scale)
+            {
+                if let Some(r) = old_clip {
+                    self.damage.invalidate(r)
+                }
+                self.invalidate_paint(h);
+            } else {
+                self.invalidate_style(h);
+            }
         } else {
             self.invalidate_paint(h);
         }

@@ -603,11 +603,12 @@ fn replace_optional<T>(slot: &mut Option<Box<T>>, next: Option<T>) {
 }
 
 impl Node {
-    // A fixed, resolved content width and unchanged line metrics form a
+    // A fixed or independently stretched content width and unchanged line metrics form a
     // layout boundary for a leaf. Always invalidate Taffy's intrinsic cache
     // for a future resize. Never carry this proof over to runs or editors.
     fn stable_label(
         &self,
+        stretched: bool,
         next: &Visual,
         style: &Style,
         layout: &taffy::Layout,
@@ -638,7 +639,8 @@ impl Node {
             || self.typography.as_ref().is_some_and(|p| {
                 !p.spans.is_empty() || !p.breaks.is_empty() || !p.per_run.is_empty()
             })
-            || style.size.width.tag() != taffy::Dimension::length(0.).tag()
+            || layout.scrollbar_size.width != 0.
+            || !stretched && style.size.width.tag() != taffy::Dimension::length(0.).tag()
             || style.aspect_ratio.is_some()
             || self.collapse_empty_text && (before.trim().is_empty() || after.trim().is_empty())
         {
@@ -651,7 +653,7 @@ impl Node {
         } else {
             layout.size.width
         };
-        if content <= 0. || declared != style.size.width.value() {
+        if content <= 0. || !stretched && declared != style.size.width.value() {
             return false;
         }
         let mut measure = |text: &str, width| {
@@ -675,7 +677,7 @@ impl Node {
         {
             return false;
         }
-        if self.text_style != TextStyle::default() {
+        if stretched || self.text_style != TextStyle::default() {
             let x = measure(before, Some(content));
             let y = measure(after, Some(content));
             if x.size.height != y.size.height || x.first != y.first || x.last != y.last {
@@ -827,6 +829,47 @@ impl Node {
         }
         let [l, t, _, _] = clip.edges();
         Rect::new(l, t, right.ceil() as i32, bottom.ceil() as i32)
+    }
+
+    // For ordinary page boxes the parent scissor and logical edges are
+    // already present. Other effects share shadow_clip and need collection.
+    fn refresh_face(&mut self, painted: bool, scale: f32) -> bool {
+        let [_, _, w, h] = self.layout_bounds;
+        if self.transformed
+            || self.paint_shift != 0.
+            || self.native
+            || self.has_editor()
+            || w < 1.
+            || h < 1.
+            || self.effect_clip.is_none()
+            || self.decoration != Decoration::default()
+            || self.border_colors.is_some()
+            || self.outer_outline.is_some()
+            || self.web_focus_ring
+            || self.selected_break
+            || self.gradient.is_some()
+            || self.background_image.is_some()
+            || !self.inset_shadows.is_empty()
+            || !self.shadows().is_empty()
+            || self.surface_base.is_some()
+            || self.border_pattern != OutlinePattern::Solid
+            || self.vector_fringe().is_some()
+            || self.disk_envelope().is_some()
+            || !matches!(
+                self.visual,
+                Visual::Panel(_, 0.) | Visual::Empty | Visual::Text(..)
+            )
+        {
+            return false;
+        }
+        let edges = self.native_edges(scale);
+        self.side_frame =
+            (painted && edges.iter().any(|x| x.fract() != 0.)).then(|| Box::new(edges));
+        self.shadow_clip = self
+            .arc_bounds()
+            .and_then(|r| r.intersection(self.effect_clip?));
+        self.clear_layer();
+        true
     }
 
     fn panel_clip(&self, clip: Rect) -> Rect {
@@ -1679,6 +1722,52 @@ impl Scene {
         self.apply_changes(changes, false)
     }
 
+    // Only a block leaf in a chain of full-width blocks / single-line
+    // column flexboxes can borrow the viewport width. A row flexbox or a
+    // grid can redistribute width among siblings based on intrinsic size.
+    fn stretched_label(&self, mut key: NodeId) -> bool {
+        use taffy::{AlignItems, Dimension, Display, FlexDirection, FlexWrap, Position};
+        if self.layout.style(key).unwrap().display != Display::Block {
+            return false;
+        }
+        while key != self.root {
+            let Some(parent) = self.layout.parent(key) else {
+                return false;
+            };
+            let child = self.layout.style(key).unwrap();
+            let container = self.layout.style(parent).unwrap();
+            let l = self.layout.layout(key).unwrap();
+            let p = self.layout.layout(parent).unwrap();
+            let inset = p.padding + p.border;
+            if !matches!(child.position, Position::Relative | Position::Static)
+                || child.float != taffy::Float::None
+                || child.size.width != Dimension::auto()
+                || child.aspect_ratio.is_some()
+                || self.nodes[&key].grid_box.is_some()
+                || child.margin.left == taffy::LengthPercentageAuto::auto()
+                || child.margin.right == taffy::LengthPercentageAuto::auto()
+                || l.size.width != p.size.width - inset.left - inset.right - p.scrollbar_size.width
+                || self.formatting.lines.contains_key(&parent)
+                || self.transparent_box(parent)
+            {
+                return false;
+            }
+            match container.display {
+                Display::Block => (),
+                Display::Flex
+                    if container.flex_direction == FlexDirection::Column
+                        && container.flex_wrap == FlexWrap::NoWrap
+                        && matches!(
+                            child.align_self.unwrap_or(container.align_items),
+                            AlignItems::STRETCH | AlignItems::NORMAL
+                        ) => {}
+                _ => return false,
+            }
+            key = parent;
+        }
+        true
+    }
+
     fn apply_changes(&mut self, changes: Vec<Change>, fixed_row: bool) -> Result<(), Error> {
         for op in &changes {
             match op {
@@ -1697,6 +1786,8 @@ impl Scene {
                 Change::Accent(_) => {}
             }
         }
+        // Avoid measuring a dense rewrite twice before the normal layout pass.
+        let sparse = changes.len() <= 32;
         for op in changes {
             match op {
                 Change::Layout(h, mut style) => {
@@ -1742,6 +1833,12 @@ impl Scene {
                     {
                         self.clear_text_selection();
                     }
+                    let stretched = sparse
+                        && !self.dirty
+                        && !fixed_row
+                        && self.paint_only_updates
+                        && matches!(&v, Visual::Text(..))
+                        && self.stretched_label(h.1);
                     let n = self.nodes.get_mut(&h.1).unwrap();
                     let independent = self.paint_only_updates
                         && n.plain_label()
@@ -1760,6 +1857,7 @@ impl Scene {
                         && taffy::TraversePartialTree::child_count(&self.layout, h.1) == 0
                         && !self.formatting.lines.contains_key(&h.1)
                         && n.stable_label(
+                            stretched,
                             &v,
                             self.layout.style(h.1).unwrap(),
                             self.layout.layout(h.1).unwrap(),
@@ -1823,10 +1921,22 @@ impl Scene {
                     .then(|| self.layout.layout(h.1).unwrap().border);
                     let face = border.is_some_and(|b| n.fractional_face(b));
                     n.visual = v;
-                    if previous_fringe != n.vector_fringe().or_else(|| n.disk_envelope())
-                        || face != border.is_some_and(|b| n.fractional_face(b))
-                    {
+                    if previous_fringe != n.vector_fringe().or_else(|| n.disk_envelope()) {
                         self.dirty = true;
+                    } else if face != border.is_some_and(|b| n.fractional_face(b)) {
+                        let old_clip = n.shadow_clip;
+                        if self.paint_only_updates
+                            && h.1 != self.root
+                            && self.popup.is_empty()
+                            && self.hint.is_none()
+                            && n.refresh_face(!face, self.scale)
+                        {
+                            for r in [old_clip, n.shadow_clip].into_iter().flatten() {
+                                self.damage.invalidate(r)
+                            }
+                        } else {
+                            self.dirty = true;
+                        }
                     }
                     if previous_fringe.is_some()
                         && let Some(clip) = n.shadow_clip

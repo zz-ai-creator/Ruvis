@@ -1623,15 +1623,21 @@ impl Retained {
                     Visual::Picture(ref image)
                         if matches!(image.0.as_ref(), Source::Vector(..)) =>
                     {
-                        return Some((op.key.bounds, op.key.clip, None));
+                        return Some((op.key.bounds, op.key.clip, None, None));
                     }
                     _ => 0.,
                 };
                 let radius = op.key.decoration.radii.into_iter().fold(radius, f32::max);
+                if radius == 0.
+                    && let Some(edges) = op.key.fill_edges
+                {
+                    return Some((op.area, op.area, None, Some(edges)));
+                }
                 (radius > 0.).then_some((
                     op.key.bounds,
                     op.key.clip,
                     Some((radius * op.key.scale).ceil() as i32),
+                    None,
                 ))
             }));
             st.regions = changed.take();
