@@ -1077,6 +1077,8 @@ fn begin(
         key.decoration.border = colors.iter().all(|&v| v == colors[0]).then_some(colors[0]);
     }
     // A solid panel can share the same recording as flat scene replay.
+    // The button theme needs the rim to compute the centerline radius
+    // and disabled backing even when only a sibling needs compositing.
     // Keep a border separate when intervening images, insets or other
     // sources need to appear between the background and the border.
     let shared_border = matches!(n.visual, Visual::Panel(..))
@@ -1090,7 +1092,7 @@ fn begin(
         && key
             .decoration
             .border
-            .is_some_and(|ink| paint::alpha(ink) < 255);
+            .is_some_and(|ink| key.button_theme.is_some() || paint::alpha(ink) < 255);
     if !shared_border {
         key.decoration.border = key.decoration.border.filter(|ink| paint::alpha(*ink) == 0);
     }

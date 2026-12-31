@@ -247,6 +247,96 @@ fn button_theme_preserves_backdrop_and_updates_retained_shape() {
 }
 
 #[test]
+fn unrelated_opacity_preserves_themed_button_face_and_rim() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let w = (96. * scale) as usize;
+        let h = (32. * scale) as u32;
+        let samples = |opacity| {
+            let mut s = Scene::with_page_grid(w as u32 + 16, h, scale).unwrap();
+            s.apply(vec![Change::Visual(
+                s.root(),
+                Visual::Panel(Ink::Rgb(0x292929), 0.),
+            )])
+            .unwrap();
+            let button = s
+                .append(
+                    s.root(),
+                    Style {
+                        position: Position::Absolute,
+                        size: Size {
+                            width: length(96.),
+                            height: length(32.),
+                        },
+                        border: Rect::length(1.),
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0xefefef), 0.),
+                )
+                .unwrap();
+            s.control(button, "button", Role::Button).unwrap();
+            s.set_decoration(
+                button,
+                Decoration {
+                    border: Some(Ink::Rgb(0x767676)),
+                    radii: [2.; 4],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let peer = s
+                .append(
+                    s.root(),
+                    Style {
+                        position: Position::Absolute,
+                        inset: Rect {
+                            left: length(96.),
+                            top: length(0.),
+                            right: auto(),
+                            bottom: auto(),
+                        },
+                        size: Size {
+                            width: length(8.),
+                            height: length(8.),
+                        },
+                        ..Default::default()
+                    },
+                    Visual::Panel(Ink::Rgb(0xff0000), 0.),
+                )
+                .unwrap();
+            s.set_opacity(peer, opacity).unwrap();
+            let mut frames = Vec::new();
+            for (themed, disabled) in [
+                (true, false),
+                (true, true),
+                (false, true),
+                (false, false),
+                (true, false),
+            ] {
+                s.set_button_theme(button, themed).unwrap();
+                s.set_disabled(button, disabled).unwrap();
+                s.render().unwrap();
+                frames.push(
+                    s.pixels()
+                        .chunks_exact(w + 16)
+                        .flat_map(|row| &row[..w])
+                        .copied()
+                        .collect::<Vec<_>>(),
+                );
+            }
+            frames
+        };
+        let flat = samples(1.);
+        let layered = samples(0.5);
+        for (i, (a, b)) in flat.iter().zip(&layered).enumerate() {
+            let changed = a.iter().zip(b).filter(|(x, y)| x != y).count();
+            assert_eq!(changed, 0, "scale {scale} frame {i}");
+        }
+        assert!(flat[0] != flat[1] && flat[0] != flat[2]);
+        assert!(layered[0] == layered[4] && layered[2] == layered[3]);
+    }
+}
+
+#[test]
 fn disabled_button_solid_rim_keeps_its_border_color() {
     for scale in [1, 2] {
         let width = 80 * scale;
