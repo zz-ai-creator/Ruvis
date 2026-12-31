@@ -184,6 +184,36 @@ fn stacked_fields_and_mask() {
     assert_eq!(s.pixels()[0], 0xffffff);
 }
 #[test]
+fn compact_shadow_samples_gaussian_alpha_before_tint() {
+    let (mut s, h) = host();
+    let mut child = size(24., 24.);
+    child.position = Position::Absolute;
+    child.inset.left = length(36.);
+    child.inset.top = length(36.);
+    s.append(h, child, Visual::Panel(Ink::Rgb(0x204060), 0.))
+        .unwrap();
+    s.set_layer_style(
+        h,
+        Some(LayerStyle {
+            filters: vec![Effect::Shadow([24., 0.], 8., Ink::Rgb(0))],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    s.render().unwrap();
+    assert_eq!(s.pixels()[48 * 160 + 48], 0x204060);
+    for (i, v) in [
+        7u32, 13, 21, 33, 48, 67, 90, 114, 140, 164, 187, 206, 221, 233, 241, 247, 250, 252, 253,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = s.pixels()[48 * 160 + 76 + i];
+        assert!((p & 255).abs_diff(v) <= 4, "{i} {p:x}");
+    }
+}
+
+#[test]
 fn subtree_filters_follow_changes() {
     let (mut s, h) = host();
     let child = s

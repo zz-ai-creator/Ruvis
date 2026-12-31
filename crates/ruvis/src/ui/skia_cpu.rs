@@ -896,12 +896,15 @@ pub(super) fn filter(
         Effect::Blur(s) if scale * s <= 0. => input,
         Effect::Blur(s) => f::blur((scale * s, scale * s), sk::TileMode::Decal, input, None),
         Effect::Shadow([x, y], s, ink) => {
-            let shadow = shadow_filter(
-                [x * scale, y * scale],
-                s * scale * 0.5,
-                color(ink, accent),
-                input.clone(),
-            )?;
+            // Blur the source alpha before tinting. The default Skia drop
+            // shadow uses a box approximation even for compact CSS kernels.
+            let sigma = s * scale * 0.5;
+            let mask = if sigma > 0. {
+                Some(gaussian_filter(sigma, sk::TileMode::Decal, input.clone())?)
+            } else {
+                input.clone()
+            };
+            let shadow = shadow_filter([x * scale, y * scale], 0., color(ink, accent), mask)?;
             f::merge([Some(shadow), input], None)
         }
         Effect::ColorMatrix(m) => {
