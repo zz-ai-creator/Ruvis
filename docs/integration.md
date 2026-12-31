@@ -107,6 +107,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | region-export | 1 | [Indexed drawings and editor viewports](drawing.md) | Transparent world regions, RGBA8 and PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.md) | Visible slots, merged ranges, selection and table semantics |
 | scene | 1 | `Scene::new(u32,u32,f32)` takes physical dimensions and scale. White background, empty root. | `Handle` from append, `Mount` and `Dispose`. |
+| viewport-background | 1 | `Scene::set_viewport_background(light, dark)` supplies two opaque RGB clear colors behind the root. `viewport_background()` reads the active RGB. | Both default to white. Changing the effective color invalidates the full viewport without requesting layout. |
 | device-pixel-grid | 1 | `Scene::with_device_grid(width, height, scale)` uses physical pixels for viewport edges and label metrics. | Use for a scaled display. |
 | page-pixel-grid | 1 | `Scene::with_page_grid(width, height, scale)` also resolves web editor columns, line metrics and typed caret scrolling on the logical page grid. | Glyphs still rasterize at the output resolution. Native fields retain their existing metrics. |
 | scene-capacity | 1 | `Scene::with_capacity(width, height, scale, nodes)` reserves layout and scene storage including the root. Zero uses the defaults. | Hints above 32,768 return `Error::Invalid`. The tree can grow beyond the hint. |

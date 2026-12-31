@@ -23,6 +23,63 @@ fn layout(s: &mut Scene, h: Handle, v: Style) {
     s.apply(vec![Change::Layout(h, Box::new(v))]).unwrap();
 }
 #[test]
+fn viewport_background_follows_appearance_independently_of_box_paint() {
+    assert!(CAPABILITIES.contains(&("viewport-background", 1)));
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(96, 64, scale).unwrap();
+        s.set_appearance(Appearance::Dark);
+        s.render().unwrap();
+        assert!(s.pixels().iter().all(|&p| p == 0xffffff));
+        let white = Visual::Panel(Ink::Rgb(0xffffff), 0.);
+        let h = s.append(s.root(), at(0., 0., 12., 12.), white).unwrap();
+        s.render().unwrap();
+        let bounds = s.bounds(h).unwrap();
+        s.set_viewport_background(0xffffff, 0x123456);
+        assert_eq!(s.render().unwrap().layout_passes, 0);
+        assert_eq!(s.bounds(h).unwrap(), bounds);
+        assert_eq!(s.pixels()[0], 0xffffff);
+        assert_eq!(s.pixels()[95], 0x123456);
+        s.set_viewport_background(0x336699, 0xff123456);
+        assert!(s.render().unwrap().regions.is_empty());
+        s.set_appearance(Appearance::Light);
+        assert_eq!(s.render().unwrap().layout_passes, 0);
+        assert_eq!(s.pixels()[95], 0x336699);
+        s.set_appearance(Appearance::Dark);
+        s.render().unwrap();
+        assert_eq!(s.pixels()[95], 0x123456);
+        let mut target = skia_safe::surfaces::raster_n32_premul((96, 64)).unwrap();
+        s.render_skia_surface(&mut target).unwrap();
+        assert_eq!(
+            target.peek_pixels().unwrap().get_color((95, 0)),
+            skia_safe::Color::from_rgb(0x12, 0x34, 0x56)
+        );
+        s.render().unwrap();
+        layout(&mut s, h, at(20., 0., 12., 12.));
+        s.render().unwrap();
+        assert_eq!(s.pixels()[0], 0x123456);
+        let incremental = s.pixels().to_vec();
+        s.trim_window_caches();
+        s.render().unwrap();
+        assert_eq!(s.pixels(), incremental);
+        s.set_opacity(h, 0.5).unwrap();
+        s.render().unwrap();
+        let half = s.pixels()[(22. * scale) as usize];
+        assert_ne!(half, 0xffffff);
+        assert_ne!(half, 0x123456);
+        let mut output = vec![0; 96 * 64];
+        s.render_into_xrgb(&mut output, false).unwrap();
+        assert_eq!(output[(22. * scale) as usize], half);
+        s.set_viewport_background(0, 0);
+        s.render_into_xrgb(&mut output, true).unwrap();
+        assert_eq!(output[95], 0);
+        assert_ne!(output[(22. * scale) as usize], half);
+        s.resize(112, 80, scale).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels()[112 * 80 - 1], 0);
+    }
+}
+
+#[test]
 fn background_clip_changes_fill_only_and_tracks_padding() {
     assert!(CAPABILITIES.contains(&("background-color-clip", 1)));
     for scale in [1., 2.] {

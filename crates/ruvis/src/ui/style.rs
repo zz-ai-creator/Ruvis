@@ -1216,6 +1216,24 @@ impl Scene {
         }
         Ok(())
     }
+    /// Opaque RGB behind the root box for the current appearance.
+    pub fn viewport_background(&self) -> u32 {
+        self.viewport_background[usize::from(self.appearance == Appearance::Dark)]
+    }
+    /// Supply light and dark RGB clear colors. Both default to white.
+    /// Pass the same color twice for an appearance-independent background.
+    pub fn set_viewport_background(&mut self, light: u32, dark: u32) {
+        let old = self.viewport_background();
+        self.viewport_background = [light & 0xffffff, dark & 0xffffff];
+        self.refresh_viewport_background(old);
+    }
+    fn refresh_viewport_background(&mut self, old: u32) {
+        if self.viewport_background() != old {
+            // Cached underlays include the previous clear color.
+            self.retained = Default::default();
+            self.invalidate_layers();
+        }
+    }
     /// Current platform hint.
     pub fn appearance(&self) -> Appearance {
         self.appearance
@@ -1223,7 +1241,9 @@ impl Scene {
     /// Inject a platform appearance event.
     pub fn set_appearance(&mut self, value: Appearance) {
         if self.appearance != value {
+            let old = self.viewport_background();
             self.appearance = value;
+            self.refresh_viewport_background(old);
             for h in self.input.native_controls.clone() {
                 self.invalidate_control(Some(h));
             }

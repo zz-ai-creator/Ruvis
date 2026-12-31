@@ -20,6 +20,7 @@ canvas-rect-runs = 1
 canvas-affine-array = 1
 positioned-paint = 1
 positioned-stacking = 1
+viewport-background = 1
 navigation-order = 1
 web-focus-ring = 1
 automatic-outline = 1

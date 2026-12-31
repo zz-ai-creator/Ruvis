@@ -1112,6 +1112,7 @@ pub struct Scene {
     router: route::Router,
     environment: environment::State,
     appearance: Appearance,
+    viewport_background: [u32; 2],
     #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
     live: Option<Box<live::Live>>,
     trace: contract::Trace,
@@ -1281,6 +1282,7 @@ impl Scene {
             trace: Default::default(),
             environment: Default::default(),
             appearance: Default::default(),
+            viewport_background: [0xffffff; 2],
             input: Default::default(),
             effects: Default::default(),
             polygons: Default::default(),
@@ -1448,7 +1450,7 @@ impl Scene {
         let len = (self.width * self.height) as usize;
         self.pixels
             .reserve_exact(len.saturating_sub(self.pixels.len()));
-        self.pixels.resize(len, 0xffffff);
+        self.pixels.resize(len, self.viewport_background());
         if self.pixels.capacity() > len * 2 {
             self.pixels.shrink_to_fit();
         }

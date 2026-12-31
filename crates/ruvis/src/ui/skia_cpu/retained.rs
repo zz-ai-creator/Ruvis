@@ -13,6 +13,10 @@ use labels::PreviousLabels;
 mod shadows;
 mod underlay;
 impl Scene {
+    fn viewport_color(&self) -> sk::Color {
+        sk::Color::from(0xff000000 | self.viewport_background())
+    }
+
     /// Node and operation that failed during the last Skia recording, if any.
     pub fn paint_error(&self) -> Option<(Handle, &'static str)> {
         self.paint_error
@@ -1594,7 +1598,7 @@ impl Retained {
             st.damage = Some(viewport);
             st.regions.push(viewport);
             if !draw(pixels, stride, viewport, |c| {
-                c.clear(sk::Color::WHITE);
+                c.clear(s.viewport_color());
                 for op in list.iter().filter(|op| op.base) {
                     op.play(c, st);
                 }
@@ -1646,14 +1650,14 @@ impl Retained {
             #[cfg(not(target_arch = "wasm32"))]
             let parallel = patched
                 && s.damage.visuals.len() >= 512
-                && bands::submit(pixels, viewport, &list, &parts, st)?;
+                && bands::submit(pixels, viewport, &list, &parts, s.viewport_color(), st)?;
             #[cfg(target_arch = "wasm32")]
             let parallel = false;
             if !parallel
                 && !draw(pixels, stride, viewport, |c| {
                     clip_damage(c, &parts);
                     if reused && !needs_plane {
-                        c.clear(sk::Color::WHITE);
+                        c.clear(s.viewport_color());
                     }
                     for op in list.iter().filter(|v| !v.base) {
                         let intersections = parts
@@ -1713,7 +1717,7 @@ impl Scene {
             let save = c.save();
             c.reset_matrix();
             let result = if let Some(list) = list {
-                c.clear(sk::Color::WHITE);
+                c.clear(s.viewport_color());
                 for op in list {
                     op.play(c, st);
                 }

@@ -101,6 +101,7 @@
 | region-export | 1 | [带空间索引的绘图与编辑器视口](drawing.zh-CN.md) | 透明世界区域、RGBA8 与 PNG |
 | virtual-grid | 1 | [Scene::virtual_grid](grid.zh-CN.md) | 可见槽位、合并范围、选区与表格语义 |
 | scene | 1 | `Scene::new` 接受物理宽高和缩放，初始白底、空根节点 | 句柄、挂载与销毁 |
+| viewport-background | 1 | `Scene::set_viewport_background(light, dark)` 设置根节点背后的浅色和深色 RGB 底色，`viewport_background()` 读取当前值 | 两者默认白色。生效颜色变化才触发整窗重绘，不要求重新布局 |
 | scene-capacity | 1 | `Scene::with_capacity(width, height, scale, nodes)` 同时为布局树和节点表预留空间，节点数包含根节点，零表示使用默认容量 | 预留数超过 32,768 时返回 `Error::Invalid`。创建后可超出预留数继续追加节点 |
 | layout | 1 | 替换 Taffy `Style`，默认 Flex，逻辑像素 | `properties`、物理边界与裁剪区域 |
 | paint | 1 | Empty、Panel、Text、Picture，默认强调色 RGB 16655D | 属性、像素、帧失效区域 |

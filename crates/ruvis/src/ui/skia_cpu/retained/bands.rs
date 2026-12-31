@@ -75,6 +75,7 @@ pub(super) fn submit(
     viewport: Rect,
     list: &[Command],
     parts: &[Rect],
+    background: sk::Color,
     stats: &mut Stats,
 ) -> Result<bool, Error> {
     let [_, _, w, h] = viewport.edges();
@@ -124,7 +125,7 @@ pub(super) fn submit(
     let stride = w as usize;
     if !draw(pixels, stride, viewport, |c| {
         clip_damage(c, parts);
-        c.clear(sk::Color::WHITE);
+        c.clear(background);
         for op in prefix {
             let hits = parts
                 .iter()

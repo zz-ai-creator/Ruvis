@@ -1392,7 +1392,7 @@ pub(in crate::ui) fn render(
     c: &sk::Canvas,
     st: &mut Stats,
 ) -> Result<(), Error> {
-    c.clear(sk::Color::WHITE);
+    c.clear(s.viewport_color());
     let mut stack: Vec<Scope> = Vec::new();
     let mut pending = Vec::<(usize, Handle)>::new();
     for i in 0..=commands.len() {

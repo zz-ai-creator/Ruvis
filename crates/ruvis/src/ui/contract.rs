@@ -6,6 +6,7 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scene", 1),
     ("scene-capacity", 1),
+    ("viewport-background", 1),
     ("device-pixel-grid", 1),
     ("page-pixel-grid", 1),
     #[cfg(feature = "skia-renderer")]
