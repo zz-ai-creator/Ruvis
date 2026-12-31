@@ -375,16 +375,17 @@ impl Editor {
         let limit = end.round() - span.round();
         Some(reveal.min(limit).max(0.))
     }
-    pub(super) fn offset(&self, align: TextAlign, available: f32, width: f32) -> f32 {
-        // Web fields align the whole line in device layout units before
+    pub(super) fn offset(&self, align: TextAlign, available: f32, width: f32, grid: f32) -> f32 {
+        // Web fields align the whole line on the layout grid before
         // glyph phases are selected. Keep individual advances and scroll
         // extents unquantized, including when the content overflows.
         if self.web_rows.is_some() && !self.multi {
-            let spare = (available * 64. - (width * 64.).ceil()).max(0.);
+            let unit = grid / 64.;
+            let spare = (available / unit - (width / unit).ceil()).max(0.);
             return match align {
                 TextAlign::Left => 0.,
-                TextAlign::Right => spare / 64.,
-                TextAlign::Center => (spare * 0.5).floor() / 64.,
+                TextAlign::Right => spare * unit,
+                TextAlign::Center => (spare * 0.5).floor() * unit,
             };
         }
         let free = (available - width).max(0.);
@@ -1670,7 +1671,12 @@ impl Scene {
         );
         let width = buf.layout_runs().next().map_or(0., |r| r.line_w);
         let x = x - left + e.scroll
-            - e.offset(n.text_style.align, (r - l) as f32 - left - right, width);
+            - e.offset(
+                n.text_style.align,
+                (r - l) as f32 - left - right,
+                width,
+                self.fonts.layout_grid(self.scale),
+            );
         let index = buf
             .layout_runs()
             .next()
@@ -1812,15 +1818,17 @@ fn web_typing_reveals_the_end_caret_on_the_device_grid() {
 fn single_line_alignment_uses_physical_layout_units_only_for_web_metrics() {
     let mut field = Editor::new("");
     let w = 15. + 1. / 256.;
-    assert_eq!(field.offset(TextAlign::Right, 24., w), 24. - w);
+    assert_eq!(field.offset(TextAlign::Right, 24., w, 1.), 24. - w);
     field.web_rows = Some((1, false, false));
-    assert_eq!(field.offset(TextAlign::Left, 24., w), 0.);
-    assert_eq!(field.offset(TextAlign::Right, 24., w), 9. - 1. / 64.);
-    assert_eq!(field.offset(TextAlign::Center, 24., w), 4.5 - 1. / 64.);
-    assert_eq!(field.offset(TextAlign::Right, 24., 15.), 9.);
-    assert_eq!(field.offset(TextAlign::Right, 12., w), 0.);
+    assert_eq!(field.offset(TextAlign::Left, 24., w, 1.), 0.);
+    assert_eq!(field.offset(TextAlign::Right, 24., w, 1.), 9. - 1. / 64.);
+    assert_eq!(field.offset(TextAlign::Center, 24., w, 1.), 4.5 - 1. / 64.);
+    assert_eq!(field.offset(TextAlign::Right, 24., 15., 1.), 9.);
+    assert_eq!(field.offset(TextAlign::Right, 12., w, 1.), 0.);
+    assert_eq!(field.offset(TextAlign::Right, 24., w, 2.), 9. - 2. / 64.);
+    assert_eq!(field.offset(TextAlign::Center, 24., w, 2.), 4.5 - 2. / 64.);
     field.multi = true;
-    assert_eq!(field.offset(TextAlign::Center, 24., w), (24. - w) * 0.5);
+    assert_eq!(field.offset(TextAlign::Center, 24., w, 1.), (24. - w) * 0.5);
 }
 
 #[cfg(all(test, windows))]

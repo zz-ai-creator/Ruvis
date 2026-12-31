@@ -268,7 +268,7 @@ struct MetricEntry {
 enum BidiGrid {
     Continuous,
     Logical,
-    Device,
+    Editor,
 }
 struct Shaped {
     bidi_grid: BidiGrid,
@@ -313,6 +313,10 @@ pub(super) struct EditorMetrics {
 }
 
 impl Fonts {
+    pub(super) fn layout_grid(&self, scale: f32) -> f32 {
+        if self.page_grid { scale } else { 1. }
+    }
+
     #[cfg(feature = "text-input")]
     pub(super) fn editor_measure(&mut self, n: &Node, dpr: f32) -> Option<EditorMetrics> {
         let e = n.editor.as_ref()?;
@@ -473,7 +477,7 @@ impl Fonts {
             &[],
             scale,
             if field.web_rows.is_some() && !field.multi {
-                BidiGrid::Device
+                BidiGrid::Editor
             } else {
                 BidiGrid::Continuous
             },
@@ -558,9 +562,10 @@ impl Fonts {
             };
             buffer = Self::ellipsize(line, limit, end, |s| build(s, &plain).0);
         }
-        if bidi_grid == BidiGrid::Device {
+        if bidi_grid == BidiGrid::Editor {
+            let grid = self.layout_grid(scale);
             for line in &mut buffer.lines {
-                line.align_directional_runs();
+                line.align_directional_runs(grid);
             }
         }
         let buffer = Rc::new(buffer);
@@ -2193,7 +2198,14 @@ impl Scene {
                 .text_style
                 .line_height
                 .map_or(run.line_height, |h| h * scale);
-            let x = l as f32 + pl + e.offset(n.text_style.align, (r - l) as f32 - pl - pr, w)
+            let x = l as f32
+                + pl
+                + e.offset(
+                    n.text_style.align,
+                    (r - l) as f32 - pl - pr,
+                    w,
+                    fonts.layout_grid(scale),
+                )
                 - e.scroll;
             let y = t as f32 + pt + ((b - t) as f32 - pt - pb - h) * 0.5;
 
@@ -2768,11 +2780,7 @@ impl Fonts {
         let (size, weight) = e.font();
         let physical_size = web.as_ref().map_or(size * scale, |m| m.physical_size);
         let web_line = web.as_ref().map(|m| m.line);
-        let grid = if self.page_grid && web_line.is_some() {
-            scale
-        } else {
-            1.
-        };
+        let grid = self.layout_grid(scale);
         let line = style.line_height.or(web_line).unwrap_or_else(|| {
             self.styled_runs(&node.typography, " ", size, weight, style, None, &[], 1.)
                 .layout_runs()
@@ -2926,7 +2934,7 @@ impl Fonts {
                 e.stops.push((
                     base,
                     if e.multi {
-                        e.offset(style.align, avail, 0.)
+                        e.offset(style.align, avail, 0., grid)
                     } else {
                         0.
                     },
@@ -3048,7 +3056,7 @@ impl Fonts {
                 e.scroll
             };
             (
-                pl + e.offset(style.align, avail, width) - pan,
+                pl + e.offset(style.align, avail, width, grid) - pan,
                 (pt + (bottom - pt - line) * 0.5).round(),
             )
         };
@@ -3075,6 +3083,7 @@ impl Fonts {
                     style.align,
                     avail,
                     hint.layout_runs().next().map_or(0., |r| r.line_w),
+                    grid,
                 )
             };
             (hint, x, Some(*color))
@@ -3143,9 +3152,11 @@ impl Fonts {
         // Empty inputs center the insertion bar itself. A text run instead
         // centers its normal line then places the bar inside the line gap.
         // Snap in layout space before applying the output scale.
+        // The IME anchor uses the same font box during preedit and after
+        // commit. Only the displayed text and its cursor position change.
         let caret_metrics = web
             .and_then(|m| m.caret)
-            .filter(|&(height, _)| height > 0. && !e.multi && !e.composing());
+            .filter(|&(height, _)| height > 0. && !e.multi);
         let (caret_y, caret_height) = if let Some((height, gap)) = caret_metrics {
             let gap = if empty { 0. } else { gap };
             let center = (pt + bottom) * 0.5 / grid;
@@ -3641,6 +3652,22 @@ mod tests {
         let device = field_shape(&web);
         assert!(!Rc::ptr_eq(&device, &native));
         assert!(!Rc::ptr_eq(&device, &label));
+        let mut page = Fonts {
+            page_grid: true,
+            ..Default::default()
+        };
+        let visual = page.field_runs(&typography, mixed, 28., 400, &style, None, &web, 2.);
+        for (shaped, grid) in [(&device, 1.), (&visual, 2.)] {
+            let line = &shaped.lines[0];
+            let mut edge = 0.;
+            for run in line.clusters.chunk_by(|a, b| a.rtl == b.rtl) {
+                assert!((run[0].x - edge).abs() < 0.001);
+                let last = run.last().unwrap();
+                edge = last.x + last.w;
+                assert_eq!((edge * 64. / grid).fract(), 0.);
+            }
+            assert_eq!(edge, line.line_w);
+        }
         assert!(Rc::ptr_eq(
             &label,
             &fonts.styled_runs(&typography, mixed, 28., 400, &style, None, &[], 2.)

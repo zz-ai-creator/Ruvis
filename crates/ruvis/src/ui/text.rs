@@ -106,11 +106,11 @@ impl Line {
                     * scale;
         }
     }
-    // Single-line web fields lay out each bidi fragment in 1/64 device
-    // pixels. A font fallback within the same direction is not a new
+    // Single-line web fields lay out each bidi fragment in layout units.
+    // A font fallback within the same direction is not a new
     // fragment. Keep glyph advances intact and give the fractional tail
     // to the last cluster so selections and caret stops stay contiguous.
-    pub(super) fn align_directional_runs(&mut self) {
+    pub(super) fn align_directional_runs(&mut self, grid: f32) {
         if !self
             .clusters
             .windows(2)
@@ -129,7 +129,8 @@ impl Line {
                 }
             }
             let last = run.last_mut().unwrap();
-            edge = ((last.x + last.w) * 64.).ceil() / 64.;
+            let unit = grid / 64.;
+            edge = ((last.x + last.w) / unit).ceil() * unit;
             last.w = edge - last.x;
         }
         self.line_w = edge;
