@@ -254,7 +254,15 @@ impl Scene {
             .child_ids(parent)
             .filter_map(|id| {
                 let n = &self.nodes[&id];
-                let [l, t, r, b] = n.draw?.clip.edges();
+                let draw = n.draw?;
+                // Overflow can extend the paint clip across other lines. Keep
+                // wrappers traversable, but project only onto visible label boxes.
+                let area = if n.document_text.is_some() {
+                    draw.bounds.intersection(draw.clip)?
+                } else {
+                    draw.clip
+                };
+                let [l, t, r, b] = area.edges();
                 if !(t..b).contains(&p[1]) || n.disabled || n.has_editor() {
                     return None;
                 }
@@ -286,7 +294,7 @@ impl Scene {
                 if self.selectable_text(h)?.is_empty() {
                     return None;
                 }
-                let [l, t, r, b] = d.clip.edges();
+                let [l, t, r, b] = d.bounds.intersection(d.clip)?.edges();
                 let x = p[0].abs_diff(p[0].clamp(l, r - 1)) as u64;
                 let y = p[1].abs_diff(p[1].clamp(t, b - 1)) as u64;
                 Some(((x * x).saturating_add(y * y), h))
@@ -852,6 +860,12 @@ mod tests {
                 .invalidate(Rect::new(0, 0, 320 * a, 140 * a).unwrap());
             s.render().unwrap();
             assert!(s.pixels() == incremental);
+            // Visible overflow enlarges the paint clip, not the label's line box.
+            s.set_overflow_visible(leaf, true, true).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.drag_text([a, a]), Some(first));
+            assert_eq!(s.document_selection_target(row, press), Some(leaf));
+            assert_eq!(s.document_selection_target(row, [180 * a, 101 * a]), None);
             s.set_pointer_events(leaf, false).unwrap();
             assert_eq!(s.document_selection_target(row, press), None);
             s.set_pointer_events(leaf, true).unwrap();
