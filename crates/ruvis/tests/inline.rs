@@ -118,6 +118,89 @@ fn inline_text_wraps_padded_fragments_and_leaves_atomic_controls_intact() {
     }
 }
 #[test]
+fn fit_content_row_respects_available_width_and_recovers_after_resize() {
+    for scale in [1., 1.25, 2.] {
+        for inline in [false, true] {
+            for sizing in [BoxSizing::BorderBox, BoxSizing::ContentBox] {
+                let mut s = Scene::new(800, 600, scale).unwrap();
+                let mut outer = fixed(300., 200.);
+                if !inline {
+                    outer.display = Display::Block;
+                }
+                let parent = s.append(s.root(), outer.clone(), Visual::Empty).unwrap();
+                if inline {
+                    s.set_inline_context(parent, Some(InlineStyle::default()))
+                        .unwrap();
+                }
+                let mut row = Style {
+                    box_sizing: sizing,
+                    margin: Rect {
+                        left: length(5.),
+                        right: length(3.),
+                        top: length(0.),
+                        bottom: length(0.),
+                    },
+                    padding: Rect {
+                        left: length(9.),
+                        right: length(3.),
+                        top: length(0.),
+                        bottom: length(0.),
+                    },
+                    ..Default::default()
+                };
+                row.size.width = Dimension::fit_content();
+                let item = s.append(parent, row.clone(), Visual::Empty).unwrap();
+                let text = s
+                    .append(item, Style::default(), label("Alpha beta gamma"))
+                    .unwrap();
+                s.set_text_style(
+                    text,
+                    TextStyle {
+                        wrap: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                s.render().unwrap();
+                let initial = s.layout_boxes(item).unwrap().unwrap().border_size;
+                assert!(initial[0] > 104. && initial[0] < 292.);
+                for width in [112., 300., 28., 112.] {
+                    outer.size.width = length(width);
+                    s.apply(vec![Change::Layout(parent, Box::new(outer.clone()))])
+                        .unwrap();
+                    s.render().unwrap();
+                    let actual = s.layout_boxes(item).unwrap().unwrap().border_size;
+                    if width == 300. {
+                        assert_eq!(actual, initial);
+                    } else if width == 28. {
+                        // A normal word remains wider than the 20px left by the margins.
+                        assert!(
+                            actual[0] > 20. && actual[0] < 104.,
+                            "min {actual:?}, inline={inline}"
+                        );
+                    } else {
+                        assert_eq!(actual[0], 104., "inline={inline}, scale={scale}");
+                        assert!(actual[1] > initial[1]);
+                    }
+                }
+                row.size.width = length(160.);
+                s.apply(vec![Change::Layout(item, Box::new(row))]).unwrap();
+                s.render().unwrap();
+                let expected = if sizing == BoxSizing::BorderBox {
+                    160.
+                } else {
+                    172.
+                };
+                assert_eq!(
+                    s.layout_boxes(item).unwrap().unwrap().border_size[0],
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn atomic_baseline_counts_nested_content_origin_once() {
     for scale in [1., 1.25, 2.] {
         for nested_line in [false, true] {

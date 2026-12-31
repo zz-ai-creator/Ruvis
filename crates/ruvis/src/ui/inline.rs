@@ -96,6 +96,8 @@ pub(super) struct Projection {
     inline: Vec<NodeId>,
     table_tracks: Vec<fixed_table::Tracks>,
     intrinsic: Vec<(NodeId, NodeId)>,
+    fit_rows: Vec<NodeId>,
+    measuring_min: Vec<(NodeId, f32, f32)>,
     prepared: bool,
     stale: HashSet<NodeId>,
 }
@@ -377,6 +379,19 @@ impl Scene {
         };
         for &item in self.nodes.keys() {
             let s = self.layout.style(item).unwrap();
+            if s.size.width == Dimension::fit_content()
+                && !matches!(s.position, Position::Absolute | Position::Fixed)
+                && !self.formatting.sizes.contains_key(&item)
+                && self.layout.parent(item).is_some_and(|parent| {
+                    let inline = self.formatting.lines.contains_key(&parent);
+                    (s.display == Display::Flex
+                        && !column(s)
+                        && (inline || self.layout.style(parent).unwrap().display == Display::Block))
+                        || (inline && s.display == Display::Block)
+                })
+            {
+                p.fit_rows.push(item);
+            }
             if s.flex_basis != Dimension::length(0.)
                 || s.flex_grow <= 0.
                 || s.position == Position::Absolute
@@ -426,6 +441,9 @@ impl Scene {
                 node = parent;
             }
         }
+        // Resolve enclosing widths before measuring nested lines.
+        p.fit_rows
+            .sort_by_key(|&k| std::cmp::Reverse(self.depth_of_box(k)));
         for &(item, _) in &p.intrinsic {
             let mut s = self.layout.style(item).unwrap().clone();
             s.flex_basis = Dimension::auto();
@@ -471,6 +489,53 @@ impl Scene {
             self.projected_style(node, p, s);
         }
     }
+    // A single flex line can return its full flex basis even under a
+    // definite fit-content constraint. Ask the layout engine for the lower
+    // bound only when that line actually exceeds its containing block.
+    fn fit_rows(&mut self, p: &mut Projection) -> bool {
+        if !p.measuring_min.is_empty() {
+            for (item, available, upper) in std::mem::take(&mut p.measuring_min) {
+                let mut style = self.layout.style(item).unwrap().clone();
+                let layout = self.layout.layout(item).unwrap();
+                let min = if style.box_sizing == BoxSizing::ContentBox {
+                    layout.content_box_width()
+                } else {
+                    layout.size.width
+                };
+                let width = available.max(min).min(upper);
+                style.size.width = Dimension::length(width);
+                self.layout.set_style(item, style).unwrap();
+            }
+            return true;
+        }
+        let mut measuring_depth = None;
+        while let Some(&item) = p.fit_rows.last() {
+            let depth = self.depth_of_box(item);
+            if measuring_depth.is_some_and(|d| d != depth) {
+                break;
+            }
+            p.fit_rows.pop();
+            let parent = self.layout.parent(item).unwrap();
+            let container = self.layout.layout(parent).unwrap();
+            let l = self.layout.layout(item).unwrap();
+            let available = container.content_box_width() - l.margin.left - l.margin.right;
+            if available >= l.size.width {
+                continue;
+            }
+            let mut style = self.layout.style(item).unwrap().clone();
+            let inset = if style.box_sizing == BoxSizing::ContentBox {
+                l.size.width - l.content_box_width()
+            } else {
+                0.
+            };
+            measuring_depth = Some(depth);
+            p.measuring_min
+                .push((item, available - inset, l.size.width - inset));
+            style.size.width = Dimension::min_content();
+            self.projected_style(item, p, style);
+        }
+        !p.measuring_min.is_empty()
+    }
     pub(super) fn next_projection(&mut self, p: &mut Projection) -> bool {
         if let Some(&(_, _, _, depth)) = p.isolated.last() {
             while p.isolated.last().is_some_and(|(_, _, _, d)| *d == depth) {
@@ -497,6 +562,9 @@ impl Scene {
             return true;
         }
         if !p.table_tracks.is_empty() && self.resolve_table_tracks(p) {
+            return true;
+        }
+        if (p.prepared || p.inline.is_empty()) && self.fit_rows(p) {
             return true;
         }
         if p.inline.is_empty() {
