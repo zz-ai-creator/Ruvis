@@ -1,6 +1,6 @@
 # 原生展示、数据所有权与字体底座审计
 
-本轮实现更新。应用通过 Typeface::from_bytes 移交 Vec<u8>，索引固定为 0。Scene 在挂载前、Canvas2D、Drawing 和 DocumentFonts 可分别注册共享句柄，各自维护别名与字体集合。字体预热尚未结束时 Scene 拒绝注册。Inter Variable 的正文和编辑器命中 Text，Canvas 的光学尺寸可选到 Display。只在相同轴设置下比较度量。尚无运行期撤销与布局重新失效承诺。下文保留实现前的审计基线。
+本轮实现更新。应用通过 Typeface::from_bytes 移交 Vec<u8>，索引固定为 0。Scene（可动态注册和撤销）、Canvas2D、Drawing 和 DocumentFonts 可分别注册共享句柄，各自维护别名与字体集合。字体集合变更时 Scene 丢弃待完成的预热结果。Inter Variable 的正文和编辑器命中 Text，Canvas 的光学尺寸可选到 Display。只在相同轴设置下比较度量。Scene 按别名和字体身份撤销，同时清理字体、保留绘制、布局和编辑器缓存。下文保留实现前的审计基线。
 
 适用 `standard-api` 的 `3b02d29cf0c031ddc13fd299b2c531d270d6070c`，对应 Ruvue `85e3d504`。只读核对与临时实验，不改变公开能力。遵循[渲染策略](rendering-policy.md)。Windows x64，desktop feature，Skia Safe 0.157.0，debug。Ruvue 内置的 crates/ruvis/src 与本树对应路径各 116 个 Rust 文件，按路径逐一统一 CRLF 为 LF 后内容相同。不推断其他依赖、编译参数或二进制相同。
 
