@@ -515,8 +515,8 @@ pub struct DocumentFonts(crate::ui::text::FontContext);
 
 impl DocumentFonts {
     /// Register a family for this document before laying out the next viewport.
-    pub fn register(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), Error> {
-        self.0.register(family, bytes)
+    pub fn register(&mut self, family: &str, face: &crate::ui::Typeface) -> Result<(), Error> {
+        self.0.register(family, face)
     }
 }
 

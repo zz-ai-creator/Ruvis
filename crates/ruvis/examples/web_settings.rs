@@ -247,9 +247,16 @@ mod browser {
     ) -> (Scene, Settings) {
         let mut model = Settings::default();
         let mut scene = Scene::new(w, h, 1.).unwrap();
-        scene.register_web_font("Inter Variable", font).unwrap();
+        scene
+            .register_font(
+                "Inter Variable",
+                &ruvis::ui::Typeface::from_bytes(font).unwrap(),
+            )
+            .unwrap();
         if let Some((name, data)) = extra {
-            scene.register_web_font(&name, data).unwrap();
+            scene
+                .register_font(&name, &ruvis::ui::Typeface::from_bytes(data).unwrap())
+                .unwrap();
         }
         let s = &mut scene;
         let root = s.root();

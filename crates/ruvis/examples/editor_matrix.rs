@@ -12,9 +12,12 @@ fn fixture() -> (Scene, Handle) {
     let (rows, window) = CONFIG.get();
     let mut s = Scene::new(640, 320, 1.).unwrap();
     #[cfg(target_arch = "wasm32")]
-    s.register_web_font(
+    s.register_font(
         "Inter Variable",
-        include_bytes!("../../../tools/settings/InterVariable.ttf").to_vec(),
+        &ruvis::ui::Typeface::from_bytes(
+            include_bytes!("../../../tools/settings/InterVariable.ttf").to_vec(),
+        )
+        .unwrap(),
     )
     .unwrap();
     let h = s

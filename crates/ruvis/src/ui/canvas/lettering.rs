@@ -53,10 +53,10 @@ pub struct Metrics {
 }
 impl Canvas2D {
     /// Register font data with this context, including on browser targets.
-    pub fn register_font(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), Error> {
+    pub fn register_font(&mut self, family: &str, face: &crate::ui::Typeface) -> Result<(), Error> {
         self.fonts
             .get_or_insert_with(text::FontSystem::new)
-            .register(family, bytes)
+            .register(family, face)
     }
     fn lettering(
         &mut self,

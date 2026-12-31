@@ -620,7 +620,10 @@ fn variable_canvas_text_submits_real_runs_or_explicit_images() {
         drawing
             .register_font(
                 "Inter Variable",
-                include_bytes!("../../../tools/settings/InterVariable.ttf").to_vec(),
+                &ruvis::ui::Typeface::from_bytes(
+                    include_bytes!("../../../tools/settings/InterVariable.ttf").to_vec(),
+                )
+                .unwrap(),
             )
             .unwrap();
         for (id, stroke) in [(1, false), (2, true)] {

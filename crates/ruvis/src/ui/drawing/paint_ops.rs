@@ -134,7 +134,7 @@ impl Graphic {
 impl Drawing {
     /// Register a font before retaining text. Changing fonts while text is
     /// indexed would invalidate the stored outline and selection bounds.
-    pub fn register_font(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), Error> {
+    pub fn register_font(&mut self, family: &str, face: &crate::ui::Typeface) -> Result<(), Error> {
         if self.items.values().any(|i| {
             matches!(
                 i.paint.as_deref().map(|p| &p.source),
@@ -147,7 +147,7 @@ impl Drawing {
         cache
             .fonts
             .get_or_insert_with(text::FontSystem::new)
-            .register(family, bytes)
+            .register(family, face)
     }
     /// Measure a line with the same font collection used to index text.
     pub fn measure_text(&self, font: &canvas::Font, value: &str) -> Result<canvas::Metrics, Error> {

@@ -239,9 +239,17 @@ mod web {
         canvas: Canvas2D,
     }
     thread_local! {static HOST:std::cell::RefCell<Option<Host>>=const{std::cell::RefCell::new(None)};}
+    thread_local! {static FACE:std::cell::RefCell<Option<ruvis::ui::Typeface>>=const{std::cell::RefCell::new(None)};}
+    fn face() -> ruvis::ui::Typeface {
+        FACE.with_borrow_mut(|slot| {
+            slot.get_or_insert_with(|| ruvis::ui::Typeface::from_bytes(FONT.take()).unwrap())
+                .clone()
+        })
+    }
     thread_local! {static FONT:std::cell::RefCell<Vec<u8>>=const{std::cell::RefCell::new(Vec::new())};}
     #[unsafe(no_mangle)]
     pub extern "C" fn font_buffer(len: usize) -> *mut u8 {
+        FACE.set(None);
         FONT.with_borrow_mut(|v| {
             v.resize(len, 0);
             v.as_mut_ptr()
@@ -270,9 +278,7 @@ mod web {
             )
             .unwrap();
         let mut canvas = Canvas2D::new(w, h).unwrap();
-        canvas
-            .register_font("Inter Variable", FONT.with_borrow(Clone::clone))
-            .unwrap();
+        canvas.register_font("Inter Variable", &face()).unwrap();
         HOST.set(Some(Host {
             size: [width, height],
             scale,
@@ -313,7 +319,7 @@ mod web {
                     next.drawing = previous.drawing;
                 } else {
                     next.drawing
-                        .register_font("Inter Variable", FONT.take())
+                        .register_font("Inter Variable", &face())
                         .unwrap();
                 }
                 host.retained = Some(next);

@@ -774,6 +774,27 @@ impl Fonts {
     }
 }
 impl Scene {
+    /// Install an application face on an empty scene before attaching content.
+    /// Existing layout or editor caches must never outlive a change of fonts.
+    pub fn register_font(
+        &mut self,
+        family: &str,
+        face: &super::Typeface,
+    ) -> Result<(), super::Error> {
+        if self.nodes.len() != 1 || !self.fonts.shapes.is_empty() || !self.fonts.metrics.is_empty()
+        {
+            return Err(super::Error::Invalid);
+        }
+        #[cfg(feature = "window")]
+        if self.fonts.pending.is_some() {
+            return Err(super::Error::Invalid);
+        }
+        self.fonts
+            .system
+            .get_or_insert_with(FontSystem::new)
+            .register(family, face)
+    }
+
     /// Start discovery while the native host is opening. Empty windows stay lazy.
     #[cfg(feature = "window")]
     pub(crate) fn warm_fonts(&mut self) {

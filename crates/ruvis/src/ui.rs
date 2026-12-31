@@ -147,6 +147,7 @@ pub use runs::TextRun;
 /// Flex and grid style types, using logical pixels.
 pub use taffy;
 pub use taffy::Style;
+pub use text::Typeface;
 /// Opaque node identity scoped to one scene. Removed handles stay invalid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handle(u64, NodeId);
