@@ -3605,6 +3605,82 @@ fn borderless_disk_clips_inset_to_the_circle() {
 }
 
 #[test]
+fn straight_border_sides_share_the_square_inner_clip_under_a_rounded_outer_edge() {
+    // A half-pixel inner edge is clipped by both the hole and the side.
+    // Adjacent equal colors overlap, unlike a split between two colors.
+    for (z, corner, inside, line) in [(1., 202, 240, 240), (1.25, 228, 196, 222)] {
+        let mut s = Scene::with_page_grid(48, 48, z).unwrap();
+        let root = s
+            .append(s.root(), at(0., 0., 32., 32.), panel(0xffffff))
+            .unwrap();
+        let h = s
+            .append(
+                root,
+                Style {
+                    border: Rect::length(2.),
+                    ..at(4., 4., 20., 24.)
+                },
+                panel(0xf0f0f0),
+            )
+            .unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                radii: [2.; 4],
+                border: Some(Ink::Rgb(0xa8a8a8)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let colors = [0xa8a8a8, 0x545454, 0x545454, 0xa8a8a8].map(Ink::Rgb);
+        s.set_border_colors(h, Some(colors)).unwrap();
+        s.render().unwrap();
+        let start = (4. * z) as usize;
+        for (x, y, want) in [(0, 0, corner), (2, 2, inside), (6, 2, line), (2, 6, line)] {
+            let p = s.pixels()[(start + y) * 48 + start + x] & 255;
+            assert!(p.abs_diff(want) <= 1, "scale {z}, ({x},{y}): {p} vs {want}");
+        }
+    }
+}
+
+#[test]
+fn fractional_strip_end_uses_the_nearest_edge_once() {
+    let mut s = Scene::with_page_grid(72, 60, 1.5).unwrap();
+    let bg = s
+        .append(s.root(), at(0., 0., 48., 40.), panel(0xfcf7ea))
+        .unwrap();
+    let item = s
+        .append(
+            bg,
+            Style {
+                border: Rect::length(1.),
+                ..at(4., 4., 33., 25.)
+            },
+            panel(0xfcf7ea),
+        )
+        .unwrap();
+    s.set_decoration(
+        item,
+        Decoration {
+            border: Some(Ink::Rgb(0x102050)),
+            radii: [1.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.set_border_colors(
+        item,
+        Some([0x102050, 0x102050, 0x102050, 0xc01020].map(Ink::Rgb)),
+    )
+    .unwrap();
+    s.render().unwrap();
+    // Right edge at x=55.5, inner top at y=7.5. Each side covers a
+    // quarter after clipping, for a total alpha of 7/16.
+    let red = (s.pixels()[7 * 72 + 55] >> 16) & 255;
+    assert!(red.abs_diff(149) <= 1, "{red}");
+}
+
+#[test]
 fn inset_clip_resolves_small_arcs_and_tangents_on_device_quads() {
     let mut s = Scene::with_page_grid(48, 40, 1.).unwrap();
     let bg = s

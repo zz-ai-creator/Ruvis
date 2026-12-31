@@ -50,6 +50,7 @@ std::thread_local! {
         uniform float3 bottom;
         uniform float3 left;
         uniform float scale;
+        uniform float stripWidth;
 
         half4 main(float2 p) {
             float4 margin = float4(p - box.xy, box.zw - p);
@@ -57,6 +58,21 @@ std::thread_local! {
             float3 h = margin.y < margin.w ? top : bottom;
             float3 v = margin.x < margin.z ? left : right;
             float cover = rim.eval(p).a;
+            if (stripWidth > 0) {
+                // A square hole clips all four straight strips. Keep its
+                // coverage distinct from the AA of each strip's own edge.
+                float2 strip = clamp(stripWidth + 0.5 - d, 0, 1);
+                cover *= 1 - (1 - strip.x) * (1 - strip.y);
+                // Each rectangle has one AA ramp at its nearest boundary,
+                // including where a strip end meets a fractional outer edge.
+                strip = min(strip, float2(max(0, min(d.x, d.y) + 0.5)));
+                // Horizontal strips run under vertical ones. Only the
+                // latter need a diagonal cut, and only if the colors differ.
+                float miter = h == v ? 1 : clamp(0.5 + (d.y - d.x) * inversesqrt(2.), 0, 1);
+                float vertical = cover * min(strip.x, miter);
+                float horizontal = cover * strip.y * (1 - vertical);
+                return half4(float4(h * horizontal + v * vertical, horizontal + vertical));
+            }
             // Independently colored sides are drawn through the outer
             // rectangle and the rounded border clip. A miter contributes
             // another AA edge. A shared join uses a hard side scissor.
@@ -263,16 +279,26 @@ pub(super) fn sides(
     {
         return false;
     }
-    let Some(alpha) = mask(shape, 1., Coverage::Distance, width) else {
+    let square = shape
+        .radii_ref()
+        .iter()
+        .all(|r| r.x <= width && r.y <= width);
+    let Some(alpha) = mask(
+        shape,
+        1.,
+        Coverage::Distance,
+        if square { 0. } else { width },
+    ) else {
         return false;
     };
     let b = shape.rect();
-    let mut uniforms = [0.; 17];
+    let mut uniforms = [0.; 18];
     uniforms[..4].copy_from_slice(&[b.left, b.top, b.right, b.bottom]);
     for (color, dst) in colors.iter().zip(uniforms[4..].as_chunks_mut::<3>().0) {
         dst.copy_from_slice(&[color.r(), color.g(), color.b()].map(|x| f32::from(x) / 255.));
     }
     uniforms[16] = scale;
+    uniforms[17] = if square { width } else { 0. };
     let Some(shader) = MITER.with(|effect| {
         effect.as_ref()?.make_shader(
             sk::Data::new_copy(bytemuck::cast_slice(&uniforms)),
