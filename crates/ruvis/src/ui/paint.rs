@@ -877,13 +877,13 @@ impl Scene {
     // backgrounds can join that foreground. A rounded overflow clip splits
     // child ink from its fill, so it can only use the retained opaque backing.
     #[cfg(all(windows, feature = "text-input"))]
-    fn clipped_caret_labels(&mut self, start: usize, mut bounds: Rect, budget: f64) {
+    fn clipped_caret_labels(&mut self, start: usize, end: usize, mut bounds: Rect, budget: f64) {
         let mut backing: Option<(Rect, u64)> = None;
         let prefer_lcd = self.prefers_lcd();
         let mut uncovered = false;
         let first = self.overlay_labels.len();
         let mut skip = start;
-        for (i, d) in self.list.iter().enumerate().skip(start) {
+        for (i, d) in self.list[..end].iter().enumerate().skip(start) {
             if i < skip {
                 continue;
             }
@@ -1573,12 +1573,6 @@ impl Scene {
                 leading: bool,
                 trailing: bool,
             }
-            let viewport = |visual: &Visual| match visual {
-                Visual::Vector(_) => true,
-                #[cfg(feature = "svg")]
-                Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
-                _ => false,
-            };
             // A shared fractional translation rounds both draw bounds outward.
             // Touching boxes then overlap by one pixel in the damage grid but
             // remain disjoint on the layer. Never compare different grids.
@@ -1613,7 +1607,7 @@ impl Scene {
                     && n.inline_flow.is_none()
                     && n.runs.iter().all(|run| run.text.is_empty())
                     && !self.formatting.lines.contains_key(&cmd.node.1);
-                let vector = viewport(&n.visual);
+                let vector = Self::vector_viewport(&n.visual);
                 if !text && !(collect && (vector || n.positioned_paint)) {
                     continue;
                 }
@@ -1911,7 +1905,7 @@ impl Scene {
                                 continue;
                             }
                             let item = self.nodes.get(&child)?;
-                            let viewport = viewport(&item.visual);
+                            let viewport = Self::vector_viewport(&item.visual);
                             if viewport && (!separate_ends || item.visible) {
                                 vectors += 1;
                                 if vectors > 1 + usize::from(separate_ends) {
@@ -2147,6 +2141,76 @@ impl Scene {
     }
 
     #[cfg(windows)]
+    fn vector_viewport(visual: &Visual) -> bool {
+        match visual {
+            Visual::Vector(_) => true,
+            #[cfg(feature = "svg")]
+            Visual::Picture(image) => matches!(image.0.as_ref(), Source::Vector(..)),
+            _ => false,
+        }
+    }
+    #[cfg(all(windows, feature = "text-input"))]
+    fn caret_line(
+        fonts: &mut Fonts,
+        scale: f32,
+        n: &Node,
+        cmd: &Draw,
+        clip: Rect,
+    ) -> Option<(Rect, Rect)> {
+        let e = n.editor.as_ref()?;
+        if e.multi || e.is_password() || e.composing() {
+            return None;
+        }
+        let text = if e.text().is_empty() {
+            e.placeholder.as_ref().map_or("", |v| v.0.as_str())
+        } else {
+            e.text()
+        };
+        let (size, weight) = e.font();
+        let [l, t, r, b] = cmd.bounds.edges();
+        let [pl, pt, pr, pb] = e.padding(scale);
+        if text.is_empty() {
+            return None;
+        }
+        let buf = fonts.field_runs(
+            &n.typography,
+            text,
+            size * scale,
+            weight,
+            &n.text_style,
+            None,
+            e,
+            scale,
+        );
+        if let Some(run) = buf.layout_runs().next() {
+            let w = run.line_w;
+            let h = n
+                .text_style
+                .line_height
+                .map_or(run.line_height, |h| h * scale);
+            let x = l as f32 + pl + e.offset(n.text_style.align, (r - l) as f32 - pl - pr, w)
+                - e.scroll;
+            let y = t as f32 + pt + ((b - t) as f32 - pt - pb - h) * 0.5;
+
+            let line = Rect::new(
+                (l as f32 + pl).floor() as i32,
+                y.floor() as i32,
+                (r as f32 - pr).ceil() as i32,
+                (y + h).ceil() as i32,
+            )?
+            .intersection(clip)?;
+            let ink = Rect::new(
+                x.floor() as i32,
+                y.floor() as i32,
+                (x + w).ceil() as i32,
+                (y + h).ceil() as i32,
+            )?
+            .intersection(clip)?;
+            return Some((ink, line));
+        }
+        None
+    }
+    #[cfg(windows)]
     #[cfg(feature = "text-input")]
     pub(super) fn refresh_caret_overlay(&mut self, layout_changed: bool) {
         // A blinking caret is composited independently. An outline painted
@@ -2199,6 +2263,7 @@ impl Scene {
             opaque: f64,
             lcd: Option<bool>,
         }
+        let mut continuations = Vec::new();
         let mut groups = Vec::new();
         if let Some((_, bounds)) = start {
             groups.push(Group {
@@ -2216,6 +2281,7 @@ impl Scene {
         // At high density the merged editors share one pending foreground.
         // An uncovered later run also disqualifies the earlier glyphs.
         let mut retain_lcd = !prefer_lcd;
+        let fits = |a: Rect, b: Rect| area(a.bounding_box(b)) - area(a) - area(b) <= budget;
         for (i, cmd) in self.list.iter().enumerate() {
             let n = &self.nodes[&cmd.node.1];
             let Some(e) = &n.editor else { continue };
@@ -2275,11 +2341,71 @@ impl Scene {
                         .contains(skia_safe::Rect::new(l, t, r, b))
                 });
                 for g in groups.iter_mut().rev() {
-                    let merged = g.bounds.bounding_box(guest);
-                    if area(merged) - area(g.bounds) - area(guest) > budget {
-                        continue;
+                    if !fits(g.bounds, guest) {
+                        // If the panel stays below the caret, later pieces can
+                        // still join its transparent foreground independently.
+                        let Some(owner) = backing.and_then(|p| p.draw).map(|d| d.node) else {
+                            continue;
+                        };
+                        if g.lcd != Some(false)
+                            || !opaque
+                            || e.multi
+                            || !self.can_defer_editor_lcd(cmd.node)
+                            || clip != cmd.bounds
+                            || self.compositing_hints.contains(&cmd.node)
+                            || self.compositing_hints.contains(&owner)
+                            || self.has_fields(owner)
+                        {
+                            continue;
+                        }
+                        let Some((ink, line)) =
+                            Self::caret_line(&mut self.fonts, self.scale, n, cmd, clip)
+                        else {
+                            continue;
+                        };
+                        // The preceding vector viewport is painted separately from
+                        // both the panel and the field. Keep sibling order.
+                        if let Some(first) = self.list[..i].iter().rposition(|d| d.node == owner) {
+                            for prev in &self.list[first + 1..i] {
+                                let v = &self.nodes[&prev.node.1];
+                                if Self::vector_viewport(&v.visual)
+                                    && !v.transformed
+                                    && v.opacity == 1.
+                                    && !self.compositing_hints.contains(&prev.node)
+                                    && !self.has_fields(prev.node)
+                                    && self.layout.parent(prev.node.1) == Some(owner.1)
+                                    && let Some(rect) = prev.bounds.intersection(prev.clip)
+                                    && fits(g.bounds, rect)
+                                {
+                                    g.bounds = g.bounds.bounding_box(rect);
+                                }
+                            }
+                        }
+                        // A placeholder has a separate text fragment before the empty
+                        // editable line. A value paints as part of the line itself.
+                        let fragment = if e.text().is_empty() { ink } else { line };
+                        if !fits(g.bounds, fragment) {
+                            continue;
+                        }
+                        self.overlay_editors.push(i);
+                        retain_lcd = false;
+                        g.bounds = g.bounds.bounding_box(fragment);
+                        if fits(g.bounds, line) {
+                            g.bounds = g.bounds.bounding_box(line);
+                        } else {
+                            // The line overlaps its placeholder but is too sparse to join it.
+                            // Later panels and clipped labels see the new foreground.
+                            continuations.push((i + 1, line));
+                            groups.push(Group {
+                                bounds: line,
+                                with_labels: None,
+                                opaque: 0.,
+                                lcd: None,
+                            });
+                        }
+                        break;
                     }
-                    g.bounds = merged;
+                    g.bounds = g.bounds.bounding_box(guest);
                     let covered = opaque && area(guest) > g.opaque;
                     if covered {
                         g.opaque = area(guest);
@@ -2301,49 +2427,8 @@ impl Scene {
                     let gray = if prefer_lcd && g.lcd == Some(true) && !covered {
                         // Splitting the glyphs from the background protects
                         // earlier LCD text. Only the ink run joins the new layer.
-                        let mut bounds = clip;
-                        if !e.multi && !e.is_password() && !e.composing() {
-                            let text = if e.text().is_empty() {
-                                e.placeholder.as_ref().map_or("", |v| v.0.as_str())
-                            } else {
-                                e.text()
-                            };
-                            let (size, weight) = e.font();
-                            let [l, t, r, b] = cmd.bounds.edges();
-                            let [pl, pt, pr, pb] = e.padding(self.scale);
-                            let buf = self.fonts.field_runs(
-                                &n.typography,
-                                text,
-                                size * self.scale,
-                                weight,
-                                &n.text_style,
-                                None,
-                                e,
-                                self.scale,
-                            );
-                            if let Some(run) = buf.layout_runs().next() {
-                                let w = run.line_w;
-                                let h = n
-                                    .text_style
-                                    .line_height
-                                    .map_or(run.line_height, |h| h * self.scale);
-                                let x = l as f32
-                                    + pl
-                                    + e.offset(n.text_style.align, (r - l) as f32 - pl - pr, w)
-                                    - e.scroll;
-                                let y = t as f32 + pt + ((b - t) as f32 - pt - pb - h) * 0.5;
-                                if let Some(rect) = Rect::new(
-                                    x.floor() as i32,
-                                    y.floor() as i32,
-                                    (x + w).ceil() as i32,
-                                    (y + h).ceil() as i32,
-                                )
-                                .and_then(|v| v.intersection(clip))
-                                {
-                                    bounds = rect;
-                                }
-                            }
-                        }
+                        let bounds = Self::caret_line(&mut self.fonts, self.scale, n, cmd, clip)
+                            .map_or(clip, |(ink, _)| ink);
                         groups.push(Group {
                             bounds,
                             with_labels: None,
@@ -2377,7 +2462,12 @@ impl Scene {
         }
 
         let Some((end, bounds)) = start else { return };
-        self.clipped_caret_labels(end, bounds, budget);
+        let mut last = (end, bounds);
+        for (idx, rect) in continuations {
+            self.clipped_caret_labels(last.0, idx, last.1, budget);
+            last = (idx, rect);
+        }
+        self.clipped_caret_labels(last.0, self.list.len(), last.1, budget);
         // A positioned text run after the last editor may share the foreground
         // even if it has no backing of its own.
         let Some(focus) = self.focused() else { return };

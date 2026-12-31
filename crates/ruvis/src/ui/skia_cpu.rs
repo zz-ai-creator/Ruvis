@@ -998,6 +998,8 @@ pub(super) fn field(
     let mut batch = FieldBatch {
         #[cfg(windows)]
         subpixel: n.editor.as_ref()?.subpixel,
+        #[cfg(windows)]
+        caret_group: n.editor.as_ref()?.grayscale_layer,
         ..Default::default()
     };
     fonts.field(n, scale, focused, accent, border, &mut |g, bounds, col| {
@@ -1028,6 +1030,8 @@ struct FieldOp {
 #[cfg(feature = "text-input")]
 #[derive(Default)]
 struct FieldBatch {
+    #[cfg(windows)]
+    caret_group: bool,
     #[cfg(windows)]
     subpixel: bool,
     ops: Vec<FieldOp>,
@@ -1108,6 +1112,23 @@ impl FieldBatch {
                 c.clip_rect(op.clip, None, false);
                 let ids = &self.ids[op.glyphs.clone()];
                 let points = &self.points[op.glyphs.clone()];
+                #[cfg(windows)]
+                if self.caret_group && !lcd && op.color.a() == 255 {
+                    // A separate caret foreground is transparent. Draw the same
+                    // spatial samples as a label into a neutral layer.
+                    font.set_edging(edging(true));
+                    c.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&op.clip));
+                    c.clear(sk::Color::TRANSPARENT);
+                    c.draw_glyphs_at(
+                        ids,
+                        points,
+                        (0., 0.),
+                        &font,
+                        &strikes::opaque_strike(op.color),
+                    );
+                    c.restore_to_count(mark);
+                    continue;
+                }
                 if cfg!(windows)
                     && opaque_lcd
                     && let Some(layers) = strikes::lcd_layers(&font, ids, points)

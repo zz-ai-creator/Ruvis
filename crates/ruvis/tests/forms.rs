@@ -189,6 +189,64 @@ fn controls_skia_gpu() {
 }
 
 #[test]
+fn button_theme_preserves_backdrop_and_updates_retained_shape() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let w = (96. * scale) as u32;
+        let h = (32. * scale) as u32;
+        let mut s = Scene::with_page_grid(w, h, scale).unwrap();
+        s.apply(vec![Change::Visual(
+            s.root(),
+            Visual::Panel(Ink::Rgb(0x292929), 0.),
+        )])
+        .unwrap();
+        let handle = s
+            .append(
+                s.root(),
+                Style {
+                    size: Size {
+                        width: length(96.),
+                        height: length(32.),
+                    },
+                    border: Rect::length(1.),
+                    ..Default::default()
+                },
+                Visual::Panel(Ink::Rgb(0xefefef), 0.),
+            )
+            .unwrap();
+        s.control(handle, "Example", Role::Button).unwrap();
+        s.set_decoration(
+            handle,
+            Decoration {
+                border: Some(Ink::Rgb(0x767676)),
+                radii: [2.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut frame = |themed, disabled| {
+            s.set_button_theme(handle, themed).unwrap();
+            s.set_disabled(handle, disabled).unwrap();
+            s.render().unwrap();
+            s.pixels().to_vec()
+        };
+        let authored = frame(false, false);
+        let normal = frame(true, false);
+        let disabled = frame(true, true);
+        let middle = (w * h / 2 + w / 2) as usize;
+        assert_ne!(authored, normal);
+        assert_eq!(normal[middle], 0xefefef);
+        assert!((disabled[middle] & 255).abs_diff(119) <= 1);
+        if scale == 1. {
+            assert!((normal[0] & 255).abs_diff(54) <= 1);
+            assert!((disabled[(w / 2) as usize] & 255).abs_diff(93) <= 1);
+        }
+        assert_eq!(normal, frame(true, false));
+        assert_eq!(authored, frame(false, false));
+        assert_eq!(authored, frame(false, true));
+    }
+}
+
+#[test]
 fn disabled_button_solid_rim_keeps_its_border_color() {
     for scale in [1, 2] {
         let width = 80 * scale;

@@ -51,6 +51,7 @@ struct Key {
     visual: Visual,
     decoration: Decoration,
     widths: [f32; 4],
+    button_theme: Option<ButtonTheme>,
     fill_insets: [f32; 4],
     shadows: Vec<Shadow>,
     shadow_clip: Option<Rect>,
@@ -554,6 +555,30 @@ fn inset_fill(c: &sk::Canvas, shape: &sk::RRect, insets: [f32; 4], ink: sk::Colo
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ButtonTheme {
+    Normal,
+    Disabled,
+}
+
+impl ButtonTheme {
+    fn from_node(n: &Node) -> Option<Self> {
+        if !n.themed_button
+            || n.gradient.is_some()
+            || n.border_colors.is_some()
+            || n.border_pattern != OutlinePattern::Solid
+            || n.background_image.is_some()
+        {
+            return None;
+        }
+        Some(if n.disabled {
+            Self::Disabled
+        } else {
+            Self::Normal
+        })
+    }
+}
+
 // Drawing the same opaque outer edge twice would accumulate AA coverage.
 fn panel_decoration(n: &Node, accent: u32) -> Decoration {
     let mut decoration = n.decoration.clone();
@@ -705,7 +730,16 @@ impl Key {
             }
             c.clip_rrect(mask, None, true);
         }
-        let radii = self.resolved_radii();
+        let mut radii = self.resolved_radii();
+        // The native theme supplies the radius of the path being stroked.
+        // The generic contour code consumes the outer edge of that stroke.
+        let native_button = self.button_theme.is_some()
+            && self.decoration.border.is_some()
+            && self.widths == [self.widths[0]; 4]
+            && self.widths[0] > 0.;
+        if native_button {
+            radii = radii.map(|r| if r > 0. { r + self.widths[0] * 0.5 } else { r });
+        }
         let shape = Clip(
             self.fill_edges
                 .unwrap_or([r.left, r.top, r.right, r.bottom]),
@@ -784,7 +818,21 @@ impl Key {
                     let shared_edge = !shape.is_rect()
                         && matches!(self.gradient, Some(GradientFill::Background(_)))
                         && paint::alpha(*ink) != 0;
-                    if !shared_edge
+                    let disabled = native_button
+                        && self.button_theme == Some(ButtonTheme::Disabled)
+                        && centerline;
+                    if disabled {
+                        // Skia draws the disabled system backing and face separately.
+                        // Preserve the backdrop at every coverage, including the center.
+                        let face =
+                            inner_border(&shape, self.widths.map(|w| w * 0.5)).unwrap_or(shape);
+                        for rgba in [0xa9a9a933, 0xefefef4d] {
+                            brush.set_color(color(Ink::Rgba(rgba), self.accent));
+                            if !contour::fill(c, face, brush.color()) {
+                                c.draw_rrect(face, &brush);
+                            }
+                        }
+                    } else if !shared_edge
                         && !matches!(self.gradient, Some(GradientFill::Linear(_)))
                         && paint::alpha(*ink) != 0
                     {
@@ -828,7 +876,8 @@ impl Key {
                         }
                     }
                     if let Some(ink) = self.decoration.border {
-                        solid_border(c, shape, self.widths, ink, self.accent);
+                        let rim = if disabled { Ink::Rgba(0x7676764d) } else { ink };
+                        solid_border(c, shape, self.widths, rim, self.accent);
                     }
                 }
             }
@@ -1049,6 +1098,7 @@ fn compile(
                     n.visual.clone()
                 },
                 decoration: panel_decoration(n, s.accent),
+                button_theme: ButtonTheme::from_node(n),
                 widths: paint::widths(s.layout.layout(d.node.1).ok()?.border, s.scale),
                 fill_insets: n.fill_insets.as_deref().copied().unwrap_or_default(),
                 shadows: n.shadows().to_vec(),
@@ -1398,6 +1448,7 @@ impl Retained {
                 }
                 (Visual::Panel(_, a), Visual::Panel(ink, b)) if a == b => {
                     key.decoration = panel_decoration(n, s.accent);
+                    key.button_theme = ButtonTheme::from_node(n);
                     key.accent = if n.decoration.border.is_some() || *ink == Ink::Accent {
                         s.accent
                     } else {

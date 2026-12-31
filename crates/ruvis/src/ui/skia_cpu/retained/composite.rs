@@ -1052,6 +1052,7 @@ fn begin(
         accent: s.accent,
         visual: n.visual.clone(),
         decoration: panel_decoration(n, s.accent),
+        button_theme: ButtonTheme::from_node(n),
         fill_insets: n.fill_insets.as_deref().copied().unwrap_or_default(),
         widths: paint::widths(
             s.layout.layout(h.1).map_err(|_| "border layout")?.border,

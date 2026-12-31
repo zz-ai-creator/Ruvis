@@ -1205,7 +1205,11 @@ impl Scene {
             if disabled {
                 self.blur_on_disable(h);
             }
-            if self.nodes[&h.1].native {
+            let node = self.nodes.get_mut(&h.1).unwrap();
+            if node.themed_button {
+                node.clear_layer();
+            }
+            if node.native || node.themed_button {
                 self.invalidate_control(Some(h));
             }
             self.reconcile();

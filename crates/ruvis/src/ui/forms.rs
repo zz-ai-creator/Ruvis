@@ -45,13 +45,14 @@ impl Role {
     }
 }
 impl Scene {
-    /// Enable the system button's layered disabled paint while the host
+    /// Use the system button's centerline radius and layered disabled paint when the host
     /// is using user-agent colors. Turn it off for author-specified paint.
     pub fn set_button_theme(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
         self.check(h)?;
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.themed_button != enabled {
             n.themed_button = enabled;
+            n.clear_layer();
             self.invalidate_control(Some(h));
         }
         Ok(())

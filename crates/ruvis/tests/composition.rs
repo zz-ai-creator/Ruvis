@@ -7346,3 +7346,128 @@ fn static_depth_keeps_fully_backed_text_but_outer_shadow_extends_the_layer() {
         assert!(lcd(&mut scene));
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn caret_foreground_admits_independent_editor_fragments() {
+    // Chrome 159. The field's background is beyond the sparse merge budget.
+    // Its leading vector can still admit a placeholder and then the value line.
+    let icon=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="8" cy="8" r="5"/></svg>"#).unwrap();
+    for (z, near, mid, far) in [(1usize, 302, 358, 372), (2, 643, 699, 713)] {
+        for (x, vector, placeholder_lcd, typed_lcd) in [
+            (near, false, false, true),
+            (mid, false, true, true),
+            (mid, true, false, z == 1),
+            (far, true, true, true),
+        ] {
+            let mut s = Scene::with_page_grid((1000 * z) as _, (160 * z) as _, z as f32).unwrap();
+            let root = s
+                .append(s.root(), at(0., 0., 1000., 160.), panel(0xffffff))
+                .unwrap();
+            let box_ = || Visual::Panel(Ink::Rgb(0xffffff), 4.);
+            let first = s.append(root, at(12., 48., 264., 24.), box_()).unwrap();
+            let focus = s
+                .append(first, at(13., 1., 238., 22.), Visual::Empty)
+                .unwrap();
+            s.text_field(focus, "First", "").unwrap();
+            let second = s.append(root, at(12., 84., 264., 50.), box_()).unwrap();
+            let notes = s
+                .append(second, at(1., 1., 262., 46.), Visual::Empty)
+                .unwrap();
+            s.text_area(notes, "Notes", "Notes").unwrap();
+            let mut style = at(x as f32, 56., 264., 32.);
+            style.border = Rect::length(1.);
+            style.padding.left = length(12.);
+            let third = s.append(root, style, box_()).unwrap();
+            s.set_border_colors(third, Some([Ink::Rgb(0xd1d1d1); 4]))
+                .unwrap();
+            if vector {
+                let pic = Style {
+                    align_self: Some(AlignItems::CENTER),
+                    size: Size {
+                        width: length(20.),
+                        height: length(20.),
+                    },
+                    ..Default::default()
+                };
+                s.append(third, pic, Visual::Picture(icon.clone())).unwrap();
+            }
+            let edit = Style {
+                padding: Rect {
+                    left: length(if vector { 10. } else { 30. }),
+                    ..Rect::length(0.)
+                },
+                size: Size {
+                    width: length(0.),
+                    height: auto(),
+                },
+                flex_grow: 1.,
+                align_self: Some(AlignItems::STRETCH),
+                ..Default::default()
+            };
+            let field = s.append(third, edit, Visual::Empty).unwrap();
+            s.text_field(field, "Query", "").unwrap();
+            s.set_text_style(
+                field,
+                TextStyle {
+                    line_height: Some(20.),
+                    ..lcd_style()
+                },
+            )
+            .unwrap();
+            s.set_editor_font(field, 14., 400).unwrap();
+            s.set_editor_color(field, Ink::Rgb(0x616161)).unwrap();
+            s.set_editor_metrics(field, None, 1, false, false).unwrap();
+            s.set_editor_placeholder(field, Some("Find".into()), Ink::Rgb(0x707070))
+                .unwrap();
+            for h in [focus, notes, field] {
+                s.set_editor_layout_padding(h, true).unwrap();
+                s.set_editor_subpixel(h, true).unwrap();
+                s.set_focus_ring(h, false).unwrap();
+            }
+            s.focus_preserving_modality(focus).unwrap();
+            let mut check = |value: &str, outline: bool, lcd: bool| {
+                s.set_outer_outline(first, outline.then_some((2., Ink::Rgba(0))))
+                    .unwrap();
+                s.set_editor_value(field, value).unwrap();
+                s.render().unwrap();
+                let px = s.pixels();
+                let mut runs = px
+                    .chunks_exact(1000 * z)
+                    .skip(58 * z)
+                    .take(28 * z)
+                    .flat_map(|row| &row[(x + 40) * z..(x + 100) * z]);
+                assert!(runs.clone().any(|p| p & 255 < 140));
+                assert_eq!(
+                    runs.any(|p| (p & 255).abs_diff((p >> 16) & 255) > 3),
+                    lcd,
+                    "{z}x {x} vector={vector} {value:?}"
+                );
+                if !lcd && value.is_empty() {
+                    // The first partially covered stem samples a neutral layer,
+                    // distinct from a direct grayscale strike.
+                    let (dx, dy, tone) = if z == 1 {
+                        (44, 67, 156)
+                    } else {
+                        (101, 133, 245)
+                    };
+                    assert!((px[dy * 1000 * z + x * z + dx] & 255).abs_diff(tone) <= 1);
+                }
+                let cached = px.to_vec();
+                let mut full = vec![0; cached.len()];
+                s.render_into_xrgb(&mut full, false).unwrap();
+                assert!(
+                    cached
+                        .iter()
+                        .zip(full)
+                        .all(|(a, b)| (a ^ b) & 0xffffff == 0)
+                );
+            };
+            check("", false, true);
+            check("", true, placeholder_lcd);
+            check("Find", true, typed_lcd);
+            check("", true, placeholder_lcd);
+            check("", false, true);
+        }
+    }
+}
