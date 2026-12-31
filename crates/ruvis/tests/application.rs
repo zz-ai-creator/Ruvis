@@ -25,6 +25,81 @@ fn panel() -> Visual {
     Visual::Panel(Ink::Rgb(0), 0.)
 }
 #[test]
+fn theme_frame_leaves_corners_clear_without_changing_author_borders() {
+    let mut scene = Scene::new(100, 32, 1.).unwrap();
+    let h = scene
+        .append(
+            scene.root(),
+            Style {
+                border: Rect::length(1.),
+                ..at(0., 0., 100., 32.)
+            },
+            Visual::Panel(Ink::Rgb(0xffffff), 1.),
+        )
+        .unwrap();
+    scene.text_field(h, "Field", "").unwrap();
+    scene
+        .set_decoration(
+            h,
+            Decoration {
+                radii: [1.; 4],
+                border: Some(Ink::Rgb(0x767676)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for native in [true, false, true] {
+        scene
+            .set_editor_metrics(h, Some(20), 1, false, native)
+            .unwrap();
+        scene.render().unwrap();
+        for i in [0, 99, 3100, 3199] {
+            assert_eq!(scene.pixels()[i] == 0xffffff, native);
+        }
+        assert_eq!(scene.pixels()[1], 0x767676);
+    }
+}
+
+#[test]
+fn rounded_stroke_quantizes_premultiplied_color_before_composition() {
+    let mut scene = Scene::new(120, 48, 1.).unwrap();
+    let h = scene
+        .append(
+            scene.root(),
+            Style {
+                border: Rect::length(4.),
+                ..at(0., 0., 120., 48.)
+            },
+            Visual::Panel(Ink::Rgba(0), 16.),
+        )
+        .unwrap();
+    scene
+        .set_decoration(
+            h,
+            Decoration {
+                radii: [16.; 4],
+                border: Some(Ink::Rgb(0x195db1)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    scene.render().unwrap();
+    for y in 0..16 {
+        for x in 0..16 {
+            let r = (15.5 - x as f32).hypot(15.5 - y as f32);
+            let t = (16.5 - r).clamp(0., 1.) - (12.5 - r).clamp(0., 1.);
+            let [a, b, c] =
+                [25., 93., 177.].map(|v| 255 - (255. * t).round() as u32 + (v * t).round() as u32);
+            assert_eq!(
+                scene.pixels()[y * 120 + x],
+                (a << 16) | (b << 8) | c,
+                "{x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
 fn multiline_visual_navigation_and_ime() {
     let mut s = Scene::new(220, 160, 1.).unwrap();
     let h = s

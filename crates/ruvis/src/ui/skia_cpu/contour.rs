@@ -93,6 +93,7 @@ std::thread_local! {
         uniform float implicitClip;
         uniform float width;
         uniform float2 rasterScale;
+        uniform float4 strokeInk;
 
         half4 main(float2 p) {
             float4 margin = float4(p - box.xy, box.zw - p);
@@ -139,18 +140,21 @@ std::thread_local! {
             }
             float mask = clamp(0.5 - d * scale, 0, 1);
             if (width > 0) mask -= clamp(0.5 - (d + width) * scale, 0, 1);
+            // Resolve opaque stroke coverage to premultiplied N32 before
+            // blending, matching the order used by mixed-radius chords.
+            if (strokeInk.a > 0) return half4(floor(strokeInk * mask + 0.5) / 255.);
             return half4(mask);
         }
         "#, None).ok();
 }
 
 fn mask(shape: sk::RRect, scale: f32, implicit: bool, width: f32) -> Option<sk::Shader> {
-    mask_at(shape, scale, implicit, width, [0.; 2])
+    mask_at(shape, scale, implicit, width, [0.; 2], [0.; 4])
 }
 
 pub(super) fn scaled(shape: sk::RRect, c: &sk::Canvas) -> Option<sk::Shader> {
     let m = c.local_to_device_as_3x3();
-    mask_at(shape, 1., false, 0., [m.scale_x(), m.scale_y()])
+    mask_at(shape, 1., false, 0., [m.scale_x(), m.scale_y()], [0.; 4])
 }
 
 fn mask_at(
@@ -159,6 +163,7 @@ fn mask_at(
     implicit: bool,
     width: f32,
     raster: [f32; 2],
+    ink: [f32; 4],
 ) -> Option<sk::Shader> {
     if shape.is_empty() || shape.radii_ref().iter().any(|r| r.x != r.y) {
         return None;
@@ -181,6 +186,10 @@ fn mask_at(
             width,
             raster[0],
             raster[1],
+            ink[0],
+            ink[1],
+            ink[2],
+            ink[3],
         ],
     )
 }
@@ -329,10 +338,21 @@ pub(super) fn stroke(c: &sk::Canvas, shape: sk::RRect, color: sk::Color, width: 
     if width <= 0. || shape.is_rect() || !c.local_to_device_as_3x3().is_translate() {
         return false;
     }
+    let bounds = shape.rect().with_outset((0.5, 0.5));
+    if color.a() == 255 && width > 1. {
+        let ink = [color.r(), color.g(), color.b(), color.a()].map(f32::from);
+        let Some(shader) = mask_at(shape, 1., false, width, [0.; 2], ink) else {
+            return false;
+        };
+        let mut paint = sk::Paint::default();
+        paint.set_shader(shader);
+        c.draw_rect(bounds, &paint);
+        return true;
+    }
     let Some(alpha) = mask(shape, 1., false, width) else {
         return false;
     };
-    shade(c, shape.rect().with_outset((0.5, 0.5)), color, alpha);
+    shade(c, bounds, color, alpha);
     true
 }
 

@@ -1843,6 +1843,32 @@ fn border(
                 return Ok(());
             }
             if cols.iter().all(|ink| *ink == cols[0]) {
+                // The unstyled single-pixel editor frame leaves the four
+                // corner pixels unpainted. Author borders use normal AA.
+                #[cfg(feature = "text-input")]
+                if n.editor
+                    .as_ref()
+                    .and_then(|e| e.web_rows)
+                    .is_some_and(|(_, _, native)| native)
+                    && w == [1.; 4]
+                    && rr.radii_ref().iter().all(|p| p.x == 1. && p.y == 1.)
+                    && r.width() >= 2.
+                    && r.height() >= 2.
+                    && c.local_to_device_as_3x3().is_translate()
+                    && [r.left, r.top, r.right, r.bottom]
+                        .iter()
+                        .all(|v| v.fract() == 0.)
+                {
+                    let mut paint = sk::Paint::default();
+                    paint.set_color(color(cols[0], s.accent));
+                    for y in [r.top, r.bottom - 1.] {
+                        c.draw_rect(sk::Rect::new(r.left + 1., y, r.right - 1., y + 1.), &paint);
+                    }
+                    for x in [r.left, r.right - 1.] {
+                        c.draw_rect(sk::Rect::new(x, r.top + 1., x + 1., r.bottom - 1.), &paint);
+                    }
+                    return Ok(());
+                }
                 solid_border(c, rr, w, cols[0], s.accent);
                 return Ok(());
             }
