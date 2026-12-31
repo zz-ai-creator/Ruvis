@@ -147,6 +147,7 @@ pub const CAPABILITIES: &[(&str, u16)] = &[
     ("scroll-chain-axes", 1),
     ("visibility", 1),
     ("inline-context", 1),
+    ("inline-text-box", 1),
     ("inline-middle", 1),
     ("gpu-effects", 1),
     ("gpu-startup", 2),

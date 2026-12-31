@@ -60,6 +60,7 @@ Enable `ui` and check `CONTRACT_VERSION` and the requested entries of `CAPABILIT
 | inline-prefix-sources | 1 | `set_inline_prefix_sources` | [Density-aware prefix images](inline.md#text-with-a-leading-image) |
 | inline-prefix | 1 | `set_inline_prefix` | [Text with a leading image](inline.md#text-with-a-leading-image) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [Horizontal lines and baselines](inline.md) |
+| inline-text-box | 1 | `set_inline_text_box` | [Inline text edges and leading](inline.md) |
 | display-contents | 1 | `set_display_contents` | [Box tree projection](inline.md) |
 | size-containment | 1 | `set_size_containment` | [Intrinsic sizing isolation](inline.md) |
 | paragraph-style | 1 | `set_paragraph_style, clear_paragraph_style` | [Spacing and wrapping](inline.md) |

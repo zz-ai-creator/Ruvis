@@ -621,7 +621,7 @@ impl Fonts {
     }
     // A max-content box must enclose the shaped advance. Use the next
     // 1/64 logical pixel, leaving glyph positions and metrics untouched.
-    fn intrinsic_width(advance: f32) -> f32 {
+    pub(super) fn intrinsic_width(advance: f32) -> f32 {
         (advance * 64.).ceil() / 64.
     }
     #[allow(clippy::too_many_arguments)]

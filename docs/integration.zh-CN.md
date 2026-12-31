@@ -55,6 +55,7 @@
 | skia-gpu | 1 | `Scene::prefer_skia_gpu`、`SkiaGpuRenderer` | [Vulkan 呈现和读回](skia-gpu.zh-CN.md) |
 | top-layer | 1 | `set_top_layer`, `top_layers` | [图层效果](effects.zh-CN.md) |
 | inline-context | 1 | `set_inline_context, set_inline_baseline, font_strut, inline_lines` | [水平行内格式化与基线](inline.zh-CN.md) |
+| inline-text-box | 1 | `set_inline_text_box` | [行内文字盒与行距](inline.zh-CN.md) |
 | display-contents | 1 | `set_display_contents` | [透明布局包装盒](inline.zh-CN.md) |
 | size-containment | 1 | `set_size_containment` | [隔离固有尺寸](inline.zh-CN.md) |
 | paragraph-style | 1 | `set_paragraph_style, clear_paragraph_style` | [词距与换行策略](inline.zh-CN.md) |

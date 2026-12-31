@@ -14,6 +14,110 @@ fn label(t: &str) -> Visual {
     Visual::Text(t.into(), 16., 400, Ink::Rgb(0))
 }
 #[test]
+fn inline_text_box_keeps_leading_outside_the_padded_glyph_box() {
+    for scale in [1., 1.25, 2.] {
+        let mut s = Scene::new(420, 380, scale).unwrap();
+        let line = s.append(s.root(), fixed(160., 84.), Visual::Empty).unwrap();
+        let mut style = Style::default();
+        style.padding.left = length(4.);
+        let h = s
+            .append(
+                line,
+                style,
+                Visual::Text("Text".into(), 14., 400, Ink::Rgb(0)),
+            )
+            .unwrap();
+        let mut spec = InlineStyle {
+            size: 14.,
+            ..Default::default()
+        };
+        spec.text.families = vec!["Segoe UI".into()];
+        let mut results = vec![];
+        for line_height in [20., 28., 12.] {
+            spec.text.line_height = Some(line_height);
+            s.set_inline_context(line, Some(spec.clone())).unwrap();
+            s.set_text_style(h, spec.text.clone()).unwrap();
+            s.render().unwrap();
+            let atomic = s.layout_bounds(h).unwrap().unwrap();
+            let pixels = s.pixels().to_vec();
+            assert_eq!(atomic[3], line_height);
+            s.set_inline_text_box(h, true).unwrap();
+            s.render().unwrap();
+            let b = s.layout_bounds(h).unwrap().unwrap();
+            assert_eq!(b[2], atomic[2]);
+            assert_eq!(s.inline_lines(line).unwrap()[0].height, line_height);
+            assert!(s.pixels() == pixels);
+            results.push(b);
+            s.set_inline_text_box(h, false).unwrap();
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(h).unwrap().unwrap(), atomic);
+        }
+        assert_eq!(results[1][1] - results[0][1], 4.);
+        assert_eq!(results[2][1] - results[0][1], -4.);
+        assert!(results.iter().all(|r| r[3] == results[0][3]));
+    }
+}
+#[test]
+fn inline_text_wraps_padded_fragments_and_leaves_atomic_controls_intact() {
+    for dir in [InlineDirection::Ltr, InlineDirection::Rtl] {
+        for scale in [1., 2.] {
+            let mut s = Scene::new(560, 360, scale).unwrap();
+            let line = s
+                .append(s.root(), fixed(120., 146.), Visual::Empty)
+                .unwrap();
+            let mut spec = InlineStyle::default();
+            spec.text.line_height = Some(32.);
+            s.set_inline_context(line, Some(spec.clone())).unwrap();
+            s.set_inline_direction(line, Some(dir)).unwrap();
+            let mut item = Style::default();
+            item.padding.left = length(4.);
+            item.padding.top = length(2.);
+            item.border.bottom = length(1.);
+            if dir == InlineDirection::Rtl {
+                item.direction = taffy::Direction::Rtl;
+            }
+            let h = s.append(line, item, label("Name\nName")).unwrap();
+            s.set_text_style(h, spec.text.clone()).unwrap();
+            s.set_inline_text_box(h, true).unwrap();
+            let tail = s.append(line, fixed(8., 8.), Visual::Empty).unwrap();
+            s.render().unwrap();
+            let b = s.layout_bounds(h).unwrap().unwrap();
+            let rows = s.inline_lines(line).unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].height, 32.);
+            assert_eq!(rows[1].height, 32.);
+            // Physical left padding is on the first LTR or last RTL fragment.
+            let left = usize::from(dir == InlineDirection::Rtl);
+            let widths = [rows[0].width, rows[1].width - 8.];
+            assert_eq!(widths[left], widths[1 - left] + 4.);
+            assert_eq!(s.layout_bounds(tail).unwrap().unwrap()[2..], [8., 8.]);
+            s.apply(vec![Change::Visual(h, label("Name"))]).unwrap();
+            s.render().unwrap();
+            let single = s.layout_bounds(h).unwrap().unwrap();
+            assert_eq!(single[3] + 32., b[3]);
+            let no_edges = Style {
+                direction: if dir == InlineDirection::Rtl {
+                    taffy::Direction::Rtl
+                } else {
+                    taffy::Direction::Ltr
+                },
+                ..Default::default()
+            };
+            s.apply(vec![Change::Layout(h, Box::new(no_edges))])
+                .unwrap();
+            s.render().unwrap();
+            let unpadded = s.layout_bounds(h).unwrap().unwrap();
+            assert_eq!(unpadded[1], single[1] + 2.);
+            assert_eq!(unpadded[2] + 4., single[2]);
+            assert_eq!(unpadded[3] + 3., single[3]);
+            s.apply(vec![Change::Layout(h, Box::new(fixed(25., 21.)))])
+                .unwrap();
+            s.render().unwrap();
+            assert_eq!(s.layout_bounds(h).unwrap().unwrap()[2..], [25., 21.]);
+        }
+    }
+}
+#[test]
 fn inline_flex_uses_first_in_flow_item_baseline() {
     for scale in [1., 2.] {
         let mut s = Scene::new(480, 480, scale).unwrap();

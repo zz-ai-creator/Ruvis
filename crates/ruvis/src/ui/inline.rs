@@ -64,6 +64,7 @@ pub enum InlineAlignment {
 pub(super) struct Formatting {
     tables: HashMap<NodeId, usize>,
     fragments: HashSet<NodeId>,
+    text_boxes: HashSet<NodeId>,
     contents: HashSet<NodeId>,
     sizes: HashMap<NodeId, SizeContainment>,
     pub(super) lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
@@ -78,6 +79,7 @@ impl Formatting {
     pub fn remove(&mut self, k: NodeId) {
         self.tables.remove(&k);
         self.fragments.remove(&k);
+        self.text_boxes.remove(&k);
         self.contents.remove(&k);
         self.sizes.remove(&k);
         self.lines.remove(&k);
@@ -161,6 +163,20 @@ impl Scene {
                 self.formatting.lines.remove(&h.1);
             }
             self.formatting_changed(h)
+        }
+        Ok(())
+    }
+    /// Use the font box of a non-replaced inline text child. Leading affects
+    /// the line, not the painted box. Atomic children keep their own sizes.
+    pub fn set_inline_text_box(&mut self, h: Handle, enabled: bool) -> Result<(), Error> {
+        self.check(h)?;
+        let changed = if enabled {
+            self.formatting.text_boxes.insert(h.1)
+        } else {
+            self.formatting.text_boxes.remove(&h.1)
+        };
+        if changed {
+            self.formatting_changed(h);
         }
         Ok(())
     }
@@ -666,6 +682,9 @@ struct Item {
     width: f32,
     height: f32,
     text: Option<std::ops::Range<usize>>,
+    // Signed leading above and below the font box, and inline start inset.
+    leading: [f32; 2],
+    inset: f32,
     line: usize,
 }
 impl Scene {
@@ -756,13 +775,21 @@ impl Scene {
             let l = *self.layout.layout(c).unwrap();
             let n = &self.nodes[&c];
             let margin = l.margin;
+            let font_box = self.formatting.text_boxes.contains(&c);
+            let edges = l.padding + l.border;
             if let Visual::Text(text, size, weight, _) = &n.visual
                 && cs.size.width.is_auto()
                 && cs.size.height.is_auto()
                 && !n.has_editor()
                 && !self.formatting.alignments.contains_key(&c)
-                && l.padding.horizontal_axis_sum() + l.border.horizontal_axis_sum() == 0.
+                && (font_box || edges.horizontal_axis_sum() == 0.)
             {
+                let rtl = cs.direction == taffy::Direction::Rtl;
+                let (start_edge, end_edge) = if rtl {
+                    (edges.right + margin.right, edges.left + margin.left)
+                } else {
+                    (edges.left + margin.left, edges.right + margin.right)
+                };
                 let mut style = n.text_style.clone();
                 style.wrap = spec.text.wrap;
                 style.align = TextAlign::Left;
@@ -773,7 +800,12 @@ impl Scene {
                     }
                     let mut rest = paragraph;
                     loop {
-                        let available = (limit - pen).max(0.);
+                        let start_space = if font_box && start == 0 {
+                            start_edge
+                        } else {
+                            0.
+                        };
+                        let available = (limit - pen - start_space).max(0.);
                         let runs = flow::fragments(&n.runs, text, rest);
                         let mut shape = flow::slice_styles(n, text, rest);
                         // A new formatting context uses normal word boundaries unless
@@ -797,10 +829,6 @@ impl Scene {
                         let mut consumed = 0;
                         let partial = pen > 0.;
                         while let Some(line) = shaped.next() {
-                            if spec.text.wrap && pen > 0. && pen + line.line_w > limit {
-                                finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
-                                break;
-                            }
                             let end = shaped
                                 .peek()
                                 .and_then(|r| r.clusters.iter().map(|g| g.start).min())
@@ -818,14 +846,41 @@ impl Scene {
                             };
                             let ascent = line.line_y - line.line_top;
                             let height = line.line_height;
+                            let first = font_box && start + consumed == 0;
+                            let last = font_box && start + end == text.len();
+                            let advance = if font_box {
+                                paint::Fonts::intrinsic_width(advance)
+                                    + if first { start_edge } else { 0. }
+                                    + if last { end_edge } else { 0. }
+                            } else {
+                                advance
+                            };
+                            let fit = if font_box { advance } else { line.line_w };
+                            if spec.text.wrap && pen > 0. && pen + fit > limit {
+                                finish(&mut lines, &mut pen, &mut up, &mut down, &mut y);
+                                break;
+                            }
+                            let (left, right) = if rtl { (last, first) } else { (first, last) };
+                            let left_margin = if left { margin.left } else { 0. };
+                            let right_margin = if right { margin.right } else { 0. };
+                            let leading = if font_box {
+                                [
+                                    ascent - line.max_ascent.round(),
+                                    height - ascent - line.max_descent.round(),
+                                ]
+                            } else {
+                                [0.; 2]
+                            };
                             items.push(Item {
                                 key: c,
-                                x: pen,
+                                x: pen + left_margin,
                                 advance,
-                                left: 0.,
+                                left: left_margin,
                                 ascent,
-                                width: advance,
+                                width: advance - left_margin - right_margin,
                                 height,
+                                leading,
+                                inset: if left { edges.left } else { 0. },
                                 text: Some(start + consumed..start + end),
                                 line: lines.len(),
                             });
@@ -891,6 +946,8 @@ impl Scene {
                 width,
                 height,
                 text: None,
+                leading: [0.; 2],
+                inset: 0.,
                 line: lines.len(),
             });
             up = up.max(ascent + margin.top);
@@ -916,16 +973,22 @@ impl Scene {
             let top = |i: &Item| lines[i.line].baseline - i.ascent;
             let left = group.iter().map(|i| i.x).fold(f32::INFINITY, f32::min);
             let right = group.iter().map(|i| i.x + i.width).fold(left, f32::max);
-            let first = top(&group[0]);
+            let layout = self.layout.layout(c).unwrap();
+            let edges = if group[0].text.is_some() && self.formatting.text_boxes.contains(&c) {
+                layout.padding + layout.border
+            } else {
+                taffy::Rect::default()
+            };
+            let first = top(&group[0]) + group[0].leading[0];
             let last = group.last().unwrap();
-            let bottom = top(last) + last.height;
+            let bottom = top(last) + last.height - last.leading[1];
             let mut s = self.layout.style(c).unwrap().clone();
             s.position = Position::Absolute;
             let defaults: Style = Default::default();
             s.margin = defaults.margin;
             s.inset = taffy::Rect {
                 left: taffy::LengthPercentageAuto::length(parent.padding.left + left),
-                top: taffy::LengthPercentageAuto::length(parent.padding.top + first),
+                top: taffy::LengthPercentageAuto::length(parent.padding.top + first - edges.top),
                 ..defaults.inset
             };
             s.inset.right = taffy::LengthPercentageAuto::auto();
@@ -933,22 +996,25 @@ impl Scene {
             s.box_sizing = BoxSizing::BorderBox;
             s.size = Size {
                 width: Dimension::length(right - left),
-                height: Dimension::length(bottom - first),
+                height: Dimension::length(bottom - first + edges.vertical_axis_sum()),
             };
             if group[0].text.is_some() {
                 let n = self.nodes.get_mut(&c).unwrap();
                 let mut used = 0.;
                 let mut parts = Vec::new();
                 for i in group {
-                    parts.push((i.text.clone().unwrap(), [i.x - left, top(i) - first - used]));
+                    parts.push((
+                        i.text.clone().unwrap(),
+                        [i.x + i.inset - left - edges.left, top(i) - first - used],
+                    ));
                     used += i.height;
                 }
                 let next = flow::Flow::inline(
                     n,
                     parts,
-                    right - left,
+                    right - left - edges.horizontal_axis_sum(),
                     bottom - first,
-                    group[0].ascent,
+                    group[0].ascent - group[0].leading[0],
                     top(last) - first + last.ascent,
                 );
                 if n.inline_flow.as_deref() != Some(&next) {
