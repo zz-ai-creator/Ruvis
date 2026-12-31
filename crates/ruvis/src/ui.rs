@@ -1768,6 +1768,60 @@ impl Scene {
         true
     }
 
+    // Taffy writes order zero and a fresh origin when solving a subtree
+    // as a root. Certify an identical containing block before doing so.
+    fn resize_boundary(&self, key: NodeId, next: &Style) -> Option<NodeId> {
+        use taffy::{Dimension, Display, Overflow, Position, TraversePartialTree};
+        if self.dirty
+            || !self.prune_clipped
+            || self.layout.child_count(key) != 0
+            || !self.top_layers.is_empty()
+            || !self.wrapped.is_empty()
+            || !self.formatting.lines.is_empty()
+            || !self.formatting.contents.is_empty()
+            || !matches!(next.position, Position::Static | Position::Relative)
+            || next.display == Display::None
+        {
+            return None;
+        }
+        let old = self.layout.style(key).ok()?;
+        if old.size == next.size {
+            return None;
+        }
+        let mut resized = old.clone();
+        resized.size = next.size;
+        if resized != *next {
+            return None;
+        }
+        let parent = self.layout.parent(key)?;
+        if self.layout.parent(parent) != Some(self.root) {
+            return None;
+        }
+        let style = self.layout.style(parent).ok()?;
+        let l = self.layout.layout(parent).ok()?;
+        let length = Dimension::length(0.).tag();
+        (style.position == Position::Absolute
+            && style.display == Display::Flex
+            && style.size.width.tag() == length
+            && style.size.height.tag() == length
+            && style.overflow.x == Overflow::Clip
+            && style.overflow.y == Overflow::Clip
+            && l.order == 0
+            && l.location.x == 0.
+            && l.location.y == 0.
+            && self.layout.style(self.root).ok()?.display == Display::Flex
+            && self.nodes[&parent].grid_box.is_none()
+            && !self.scrolls.contains_key(&Handle(self.id, parent))
+            && self.layout.child_ids(parent).all(|id| {
+                self.layout.child_count(id) == 0
+                    && self
+                        .layout
+                        .style(id)
+                        .is_ok_and(|s| matches!(s.position, Position::Static | Position::Relative))
+            }))
+        .then_some(parent)
+    }
+
     fn apply_changes(&mut self, changes: Vec<Change>, fixed_row: bool) -> Result<(), Error> {
         for op in &changes {
             match op {
@@ -1808,8 +1862,10 @@ impl Scene {
                     if self.layout.style(h.1).unwrap().border != style.border {
                         self.invalidate_style(h);
                     }
+                    let scope = self.resize_boundary(h.1, &style);
                     self.wake_branch(h.1);
                     self.layout.set_style(h.1, *style).unwrap();
+                    self.layout.pending_root = scope;
                     self.dirty = true;
                 }
                 Change::Visual(h, v) => {
@@ -2485,6 +2541,51 @@ impl Scene {
             };
             key = parent;
         }
+    }
+
+    // An empty paint clip does not remove a scroll descendant from the
+    // keyboard sequence. Reuse only retired, plain leaves. Their current
+    // logical coordinates come from placed_layout, including for reveal.
+    fn retain_clipped_navigation(&mut self, key: NodeId) -> bool {
+        use taffy::TraversePartialTree;
+        let start = self.navigation.len();
+        let parent_visible = self.nodes[&key].visible;
+        for child in self.layout.child_ids(key) {
+            let h = Handle(self.id, child);
+            let n = &self.nodes[&child];
+            let l = self.layout.layout(child).unwrap();
+            if !n.clipped_branch
+                || n.draw.is_some()
+                || !n.has_layout_box
+                || n.visible != n.visibility.unwrap_or(parent_visible)
+                || self.layout.child_count(child) != 0
+                || n.grid_box.is_some()
+                || l.size.width <= 0.
+                || l.size.height <= 0.
+                || !matches!(n.visual, Visual::Text(..) | Visual::Empty)
+                || n.matrix.is_some()
+                || n.affine != Affine::default()
+                || n.translate_fraction != 0.
+                || n.has_editor()
+                || n.native
+                || n.selected_break
+                || self.motions.geometry(h).is_some()
+                || self.top_layers.contains(&h)
+                || self.scrolls.contains_key(&h)
+                || self.surfaces.contains_key(&h)
+                || n.outer_outline.is_some()
+                || !n.shadows().is_empty()
+                || self.transparent_box(child)
+                || self.layout.style(child).unwrap().display == taffy::Display::None
+            {
+                self.navigation.truncate(start);
+                return false;
+            }
+            if n.visible {
+                self.navigation.push(h);
+            }
+        }
+        true
     }
 
     fn collect(
@@ -3223,10 +3324,10 @@ impl Scene {
                     || overflow.y == taffy::Overflow::Hidden
             });
         if clipped
-            && !in_scroll
             && node.clipped_branch
             && self.layout.child_count(key) > 0
             && child_clip.is_none_or(outside)
+            && (!in_scroll || self.retain_clipped_navigation(key))
         {
             if self.render_timing {
                 self.culled += 1;
@@ -3503,7 +3604,10 @@ impl Scene {
                 let mut projection = self.project_boxes();
                 // Scroll offsets and paint transforms can require collection
                 // without invalidating any Taffy measurements.
+                let mut local = self.layout.pending_root.take();
                 while self.layout.dirty(self.root).unwrap() {
+                    let solve = local.take().unwrap_or(self.root);
+                    let previous = *self.layout.layout(solve).unwrap();
                     self.centered_rows.get_mut().clear();
                     self.shrink_rows.get_mut().clear();
                     if phase.is_some() {
@@ -3511,7 +3615,7 @@ impl Scene {
                     }
                     self.layout
                         .compute_layout_with_measure(
-                            self.root,
+                            solve,
                             size.map(AvailableSpace::Definite),
                             |input, key, _, style| {
                                 let text_start = (self.render_timing
@@ -3703,6 +3807,17 @@ impl Scene {
                             },
                         )
                         .unwrap();
+                    if solve != self.root {
+                        // Clip contains all child overflow. If any other field
+                        // changed, solve the normal root before exposing geometry.
+                        let mut current = *self.layout.layout(solve).unwrap();
+                        current.scrollable_overflow_rect = previous.scrollable_overflow_rect;
+                        if current == previous {
+                            break;
+                        }
+                        self.layout.mark_dirty(solve).unwrap();
+                        continue;
+                    }
                     if !self.next_projection(&mut projection) {
                         break;
                     }

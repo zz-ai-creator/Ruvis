@@ -64,7 +64,7 @@ pub enum InlineAlignment {
 pub(super) struct Formatting {
     tables: HashMap<NodeId, usize>,
     fragments: HashSet<NodeId>,
-    contents: HashSet<NodeId>,
+    pub(super) contents: HashSet<NodeId>,
     sizes: HashMap<NodeId, SizeContainment>,
     pub(super) lines: HashMap<NodeId, (InlineStyle, Vec<InlineLine>)>,
     bidi: HashMap<NodeId, InlineBidi>,
