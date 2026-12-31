@@ -362,27 +362,30 @@ fn first_row_widths_are_shared_across_groups_and_resolved_after_resize() {
             let [w, h] = s.physical_size();
             let stride = w as usize;
             assert_eq!(stride, (width * scale).round() as usize);
-            for edge in [33., 66.] {
-                let y = (edge * scale).round() as usize - 1;
-                if scale.fract() == 0. {
-                    assert!(
-                        s.pixels()[y * stride..(y + 1) * stride]
-                            .iter()
-                            .all(|v| v & 0xffffff == 0x123456)
-                    );
-                    continue;
-                }
-                // Compare both antialiased edges to an independent single
-                // panel. A fractional bottom pixel need not be opaque.
-                let mut reference = Scene::new(w, h, scale).unwrap();
+            // Independent flex groups reproduce the row clips, including
+            // the half-rule reserved on each side of the shared boundary.
+            let mut reference = Scene::new(w, h, scale).unwrap();
+            let mut column = Style::default();
+            column.flex_direction = FlexDirection::Column;
+            column.size = Size {
+                width: length(width),
+                height: length(66.),
+            };
+            let container = reference
+                .append(reference.root(), column, Visual::Empty)
+                .unwrap();
+            for height in [32.5, 33.] {
+                let mut group = Style::default();
+                group.size.height = length(height);
+                let parent = reference.append(container, group, Visual::Empty).unwrap();
                 let mut style = Style::default();
                 style.size = Size {
                     width: length(width),
-                    height: length(edge),
+                    height: length(height),
                 };
                 style.border.bottom = length(1.);
                 let panel = reference
-                    .append(reference.root(), style, Visual::Panel(Ink::Rgba(0), 0.))
+                    .append(parent, style, Visual::Panel(Ink::Rgba(0), 0.))
                     .unwrap();
                 reference
                     .set_decoration(
@@ -393,14 +396,25 @@ fn first_row_widths_are_shared_across_groups_and_resolved_after_resize() {
                         },
                     )
                     .unwrap();
-                reference.render().unwrap();
+            }
+            reference.render().unwrap();
+            for edge in [33., 66.] {
+                let y = (edge * scale).round() as usize - 1;
                 let band = (y - 2) * stride..(y + 3) * stride;
+                let expected = &reference.pixels()[band.clone()];
                 assert!(
-                    reference.pixels()[band.clone()]
-                        .iter()
-                        .any(|p| *p != reference.pixels()[0])
+                    expected
+                        .chunks_exact(stride)
+                        .any(|line| line.iter().all(|v| v & 0xffffff != 0xffffff))
                 );
-                assert_eq!(&s.pixels()[band.clone()], &reference.pixels()[band]);
+                if scale.fract() == 0. {
+                    assert!(
+                        expected
+                            .chunks_exact(stride)
+                            .any(|line| line.iter().all(|v| v & 0xffffff == 0x123456))
+                    );
+                }
+                assert_eq!(&s.pixels()[band], expected, "scale={scale} edge={edge}");
             }
         };
         verify(&mut s, [44., 188., 188., 188.]);
