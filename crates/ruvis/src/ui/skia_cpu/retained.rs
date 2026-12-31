@@ -487,7 +487,7 @@ fn solid_border(c: &sk::Canvas, outer: sk::RRect, widths: [f32; 4], ink: Ink, ac
     p.set_color(color(ink, accent)).set_anti_alias(true);
     if !outer.is_rect()
         && widths == [widths[0]; 4]
-        && if widths[0] <= 1. || outer.is_simple() || outer.is_oval() {
+        && if widths[0] < 1. || outer.is_simple() || outer.is_oval() {
             contour::stroke(c, outer, p.color(), widths[0])
         } else {
             chord::stroke(c, outer, p.color(), widths[0])

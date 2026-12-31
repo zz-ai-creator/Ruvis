@@ -1,13 +1,33 @@
-//! A thick, mixed-radius border is stroked along its centerline. Build
-//! the beveled chord mesh once when recording, with a one-device-pixel
-//! interpolation strip on either side. Skia rasterizes the same triangles
-//! and interpolates the same coverage on raster and Ganesh surfaces.
+//! Record mixed-radius borders along the stroke centerline. A hairline
+//! keeps independent end caps and conics. Wider strokes use beveled chords
+//! with an interpolation strip on each side. Both use Skia on CPU and GPU.
 use super::{contour, sk};
 use sk::Point as P;
 use std::f32::consts::{FRAC_PI_2, SQRT_2};
 use std::{vec, vec::Vec};
 
 std::thread_local! {
+    // Screen-space distance to the circular conic F = x² + y² - r²
+    // using the gradient of F, as for a one-pixel implicit curve.
+    static CONIC: Option<sk::RuntimeEffect> = sk::RuntimeEffect::make_for_shader(
+        r#"
+        uniform float4 circle;
+        half4 main(float2 p) {
+            float2 v = p - circle.xy;
+            // Intersect the outer tangents of the four conic pieces. The
+            // two axis-aligned planes are already covered by the box.
+            float2 a = abs(v);
+            float2 ordered = float2(max(a.x,a.y), min(a.x,a.y));
+            float angle = radians(22.5);
+            if (a.x + a.y >= circle.w ||
+                dot(ordered, float2(cos(angle),sin(angle))) > circle.z + 1) {
+                return half4(0);
+            }
+            float d = dot(v,v);
+            float distance = abs(d - circle.z * circle.z) / (2 * sqrt(max(d, 1e-8)));
+            return half4(clamp(1 - distance, 0, 1));
+        }
+        "#, None).ok();
     static INK: Option<sk::RuntimeEffect> = sk::RuntimeEffect::make_for_shader(
         r#"
         uniform float4 rgba;
@@ -64,12 +84,49 @@ struct Mesh {
     positions: Vec<P>,
     weights: Vec<P>,
 }
+fn snap(x: f32) -> f32 {
+    (x * 256.).round_ties_even() / 256.
+}
+
 impl Mesh {
+    fn draw(&self, c: &sk::Canvas, paint: &sk::Paint) {
+        if self.positions.is_empty() {
+            return;
+        }
+        let vertices = sk::Vertices::new_copy(
+            sk::vertices::VertexMode::Triangles,
+            &self.positions,
+            &self.weights,
+            &vec![sk::Color::WHITE; self.positions.len()],
+            None,
+        );
+        c.draw_vertices(&vertices, sk::BlendMode::Src, paint);
+    }
+
+    // A one-pixel segment has two independent AA caps. On segments
+    // shorter than a pixel the two ramps meet at the length of the line.
+    fn segment(&mut self, from: P, to: P) {
+        let length = (to - from).length();
+        if length <= 0. {
+            return;
+        }
+        let tangent = (to - from) * length.recip();
+        let n = P::new(-tangent.y, tangent.x);
+        let h = length.min(1.);
+        let a = from - tangent * 0.5;
+        let b = to + tangent * 0.5;
+        let (p, q) = (a + tangent * h, b - tangent * h);
+        for side in [n, -n] {
+            self.tri(a + side, b + side, p, [0., 0., h]);
+            self.tri(p, b + side, q, [h, 0., h]);
+        }
+        self.tri(p, a + n, a - n, [h, 0., 0.]);
+        self.tri(q, b + n, b - n, [h, 0., 0.]);
+    }
+
     fn tri(&mut self, a: P, b: P, c: P, alpha: [f32; 3]) {
-        self.positions.extend([a, b, c].map(|p| {
-            let snap = |x: f32| (x * 256.).round_ties_even() / 256.;
-            P::new(snap(p.x), snap(p.y))
-        }));
+        self.positions
+            .extend([a, b, c].map(|p| P::new(snap(p.x), snap(p.y))));
         self.weights.extend(alpha.map(|a| P::new(a, 1.)));
     }
     fn arc(&mut self, radius: f32, width: f32) {
@@ -112,9 +169,112 @@ impl Mesh {
     }
 }
 
+// Nonuniform radii are stroked as a path. At hairline width Ganesh
+// chops each quarter circle at its curvature midpoint twice, then
+// linearizes a conic if its control point lies within 1/4 px of the chord.
+fn hairline(c: &sk::Canvas, rr: sk::RRect, color: sk::Color) -> bool {
+    let b = rr.rect();
+    let matrix = c.local_to_device_as_3x3();
+    if color.a() != 255
+        || !matrix.is_translate()
+        || rr.width().min(rr.height()) <= 2.
+        || [
+            b.left,
+            b.top,
+            b.right,
+            b.bottom,
+            matrix.translate_x(),
+            matrix.translate_y(),
+        ]
+        .iter()
+        .any(|v| v.fract() != 0.)
+        || rr
+            .radii_ref()
+            .iter()
+            .any(|p| p.x != p.y || (p.x > 0. && p.x < 1.))
+    {
+        return false;
+    }
+
+    let args = [color.r(), color.g(), color.b(), color.a()].map(f32::from);
+    let Some(shader) = contour::shader(&INK, &args) else {
+        return false;
+    };
+    let mut mesh = Mesh::default();
+    let mut curves = Vec::new();
+    let axes = [
+        P::new(-1., 0.),
+        P::new(0., -1.),
+        P::new(1., 0.),
+        P::new(0., 1.),
+    ];
+    let mut first = None;
+    let mut previous = None;
+    let half = FRAC_PI_2 / 8.;
+    for (i, corner) in rr.radii_ref().iter().enumerate() {
+        // Both straight sides of a square corner end at the inset vertex.
+        let radius = corner.x.max(0.5);
+        let r = radius - 0.5;
+        let u = axes[i];
+        let v = axes[(i + 1) % 4];
+        let outer = P::new(
+            if i == 0 || i == 3 { b.left } else { b.right },
+            if i < 2 { b.top } else { b.bottom },
+        );
+        let center = outer - (u + v) * radius;
+        let start = center + u * r;
+        first.get_or_insert(start);
+        if let Some(last) = previous {
+            mesh.segment(last, start);
+        }
+        previous = Some(center + v * r);
+        if r == 0. {
+            continue;
+        }
+        if r * half.tan() * half.sin() < 0.25 {
+            let mut last = start;
+            for k in 1..=8 {
+                let (sin, cos) = (k as f32 * half).sin_cos();
+                let distance = if k % 2 == 1 { r / half.cos() } else { r };
+                let point = center + (u * cos + v * sin) * distance;
+                mesh.segment(last, point);
+                last = point;
+            }
+        } else {
+            // The conic ends on the normal through the tangent point.
+            // Assign a sample on that boundary using the top-left fill rule.
+            let edge = |x: f32| (x - 0.5).ceil();
+            let rect = sk::Rect::new(
+                edge(center.x.min(outer.x)),
+                edge(center.y.min(outer.y)),
+                edge(center.x.max(outer.x)),
+                edge(center.y.max(outer.y)),
+            );
+            // The two middle arcs share the 45-degree vertex. Use the
+            // same subpixel grid as the straight segments for its tangent.
+            let diagonal = 2. * snap((r + 1.) / SQRT_2);
+            let Some(mask) = contour::shader(&CONIC, &[center.x, center.y, r, diagonal]) else {
+                return false;
+            };
+            curves.push((rect, mask));
+        }
+    }
+    if let (Some(last), Some(start)) = (previous, first) {
+        mesh.segment(last, start);
+    }
+    mesh.draw(c, sk::Paint::default().set_shader(shader));
+    for (rect, mask) in curves {
+        contour::shade(c, rect, color, mask);
+    }
+    true
+}
+
 pub(super) fn stroke(c: &sk::Canvas, rr: sk::RRect, color: sk::Color, width: f32) -> bool {
+    if width == 1. {
+        return hairline(c, rr, color) || contour::stroke(c, rr, color, width);
+    }
     let radii = rr.radii_ref();
-    if width <= 1.
+    if width < 1.
         || color.a() != 255
         || !c.local_to_device_as_3x3().is_translate()
         || radii
@@ -161,16 +321,9 @@ pub(super) fn stroke(c: &sk::Canvas, rr: sk::RRect, color: sk::Color, width: f32
         for p in &mut mesh.positions {
             *p = map(*p);
         }
-        let vertices = sk::Vertices::new_copy(
-            sk::vertices::VertexMode::Triangles,
-            &mesh.positions,
-            &mesh.weights,
-            &vec![sk::Color::WHITE; mesh.positions.len()],
-            None,
-        );
         let save = c.save();
         c.clip_rect(clip, None, false);
-        c.draw_vertices(&vertices, sk::BlendMode::Src, &paint);
+        mesh.draw(c, &paint);
         c.restore_to_count(save);
         c.clip_rect(clip, sk::ClipOp::Difference, false);
     }
