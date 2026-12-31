@@ -134,12 +134,13 @@ pub(super) fn inset(
     layers: &[Shadow],
     scale: f32,
     accent: u32,
+    direct: bool,
 ) -> Option<()> {
     // The rounded padding conic has a fractional fringe at its leading
     // edges. Keep that fringe even when the border itself is transparent.
     if !padding.is_rect()
         && c.local_to_device_as_3x3().is_identity()
-        && let Some(mask) = contour::conic(padding)
+        && let Some(mask) = contour::inset_clip(padding, direct)
     {
         c.clip_shader(mask, None);
     } else {

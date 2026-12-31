@@ -1802,7 +1802,15 @@ fn background_layers(
                     contour::clip(c, padding);
                 }
             }
-            shadows::inset(c, padding, &n.inset_shadows, s.scale, s.accent)
+            // Only a direct clip shares the device derivative grid. A
+            // translucent rim can isolate its background in a local layer.
+            let direct = w == [0.; 4]
+                || (n.border_pattern == OutlinePattern::Solid
+                    && n.border_colors.map_or_else(
+                        || n.decoration.border.is_some_and(|v| paint::alpha(v) == 255),
+                        |colors| colors.iter().all(|&v| paint::alpha(v) == 255),
+                    ));
+            shadows::inset(c, padding, &n.inset_shadows, s.scale, s.accent, direct)
                 .ok_or("inset shadow")?;
         }
         c.restore_to_count(save);

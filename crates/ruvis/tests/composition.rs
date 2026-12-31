@@ -3605,6 +3605,52 @@ fn borderless_disk_clips_inset_to_the_circle() {
 }
 
 #[test]
+fn inset_clip_resolves_small_arcs_and_tangents_on_device_quads() {
+    let mut s = Scene::with_page_grid(48, 40, 1.).unwrap();
+    let bg = s
+        .append(s.root(), at(0., 0., 48., 40.), panel(0xffffff))
+        .unwrap();
+    for (x, y, corner, top, right) in [
+        (4, 4, 93, 48, 48),
+        (4, 5, 89, 0, 48),
+        (5, 4, 89, 48, 0),
+        (5, 5, 76, 0, 0),
+    ] {
+        let style = Style {
+            border: Rect::length(1.),
+            ..at(x as f32, y as f32, 32., 24.)
+        };
+        let h = s.append(bg, style, panel(0xffffff)).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgb(0)),
+                radii: [2.; 4],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_inset_shadows(h, &[(1., Ink::Rgb(0))]).unwrap();
+        s.render().unwrap();
+        // One physical pixel of padding radius, measured on a white surface.
+        for (i, j, expected) in [
+            (1, 1, corner),
+            (30, 22, corner),
+            (2, 1, 0),
+            (1, 21, 0),
+            (29, 1, top),
+            (29, 22, top),
+            (30, 21, right),
+            (2, 2, 255),
+        ] {
+            let c = s.pixels()[(y + j) * 48 + x + i] & 255;
+            assert!(c.abs_diff(expected) <= 1, "{x} {y} {i} {j}: {c}");
+        }
+        s.remove(h).unwrap();
+    }
+}
+
+#[test]
 fn rounded_inset_keeps_square_hole_beyond_corner_radius() {
     let mut s = Scene::new(28, 28, 1.).unwrap();
     let bg = s

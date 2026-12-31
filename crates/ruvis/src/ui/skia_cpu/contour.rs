@@ -95,6 +95,16 @@ std::thread_local! {
         uniform float2 rasterScale;
         uniform float4 strokeInk;
 
+        bool arc(float2 edge, float r, bool right, bool bottom) {
+            if (implicitClip < 2) return max(edge.x, edge.y) < r;
+            // The inset clip has a solid central octagon. At tangencies
+            // the left/top edges of the adjacent primitive own the sample.
+            if (right ? edge.x > r : edge.x >= r) return false;
+            if (bottom ? edge.y > r : edge.y >= r) return false;
+            float sum = edge.x + edge.y;
+            return right ? sum <= r + 0.5 : sum < r + 0.5;
+        }
+
         half4 main(float2 p) {
             float4 margin = float4(p - box.xy, box.zw - p);
             float2 nearEdge = min(margin.xy, margin.zw);
@@ -103,16 +113,16 @@ std::thread_local! {
             // four actual corner squares, never the four box quadrants.
             float2 v = float2(0);
             float r = 0;
-            if (max(margin.x, margin.y) < radii.x) {
+            if (arc(margin.xy, radii.x, false, false)) {
                 r = radii.x;
                 v = margin.xy - r;
-            } else if (max(margin.z, margin.y) < radii.y) {
+            } else if (arc(margin.zy, radii.y, true, false)) {
                 r = radii.y;
                 v = float2(r - margin.z, margin.y - r);
-            } else if (max(margin.z, margin.w) < radii.z) {
+            } else if (arc(margin.zw, radii.z, true, true)) {
                 r = radii.z;
                 v = r - margin.zw;
-            } else if (max(margin.x, margin.w) < radii.w) {
+            } else if (arc(margin.xw, radii.w, false, true)) {
                 r = radii.w;
                 v = float2(margin.x - r, r - margin.w);
             }
@@ -148,19 +158,32 @@ std::thread_local! {
         "#, None).ok();
 }
 
-fn mask(shape: sk::RRect, scale: f32, implicit: bool, width: f32) -> Option<sk::Shader> {
+enum Coverage {
+    Distance,
+    Conic,
+    Inset,
+}
+
+fn mask(shape: sk::RRect, scale: f32, implicit: Coverage, width: f32) -> Option<sk::Shader> {
     mask_at(shape, scale, implicit, width, [0.; 2], [0.; 4])
 }
 
 pub(in crate::ui) fn scaled(shape: sk::RRect, c: &sk::Canvas) -> Option<sk::Shader> {
     let m = c.local_to_device_as_3x3();
-    mask_at(shape, 1., false, 0., [m.scale_x(), m.scale_y()], [0.; 4])
+    mask_at(
+        shape,
+        1.,
+        Coverage::Distance,
+        0.,
+        [m.scale_x(), m.scale_y()],
+        [0.; 4],
+    )
 }
 
 fn mask_at(
     shape: sk::RRect,
     scale: f32,
-    implicit: bool,
+    implicit: Coverage,
     width: f32,
     raster: [f32; 2],
     ink: [f32; 4],
@@ -169,7 +192,18 @@ fn mask_at(
         return None;
     }
     let b = shape.rect();
-    let [tl, tr, br, bl] = shape.radii_ref().map(|r| r.x);
+    let mut radii = shape.radii_ref().map(|r| r.x);
+    if matches!(implicit, Coverage::Inset) {
+        // A device-space arc needs a 1.5 pixel footprint. Round shorter
+        // radii to the nearer of a square corner and the minimum arc, but
+        // never grow a corner into its neighbour.
+        let adjusted = radii.map(|r| if r < 0.75 { 0. } else { r.max(1.5) });
+        let [tl, tr, br, bl] = adjusted;
+        if (tl + tr).max(bl + br) <= b.width() && (tl + bl).max(tr + br) <= b.height() {
+            radii = adjusted;
+        }
+    }
+    let [tl, tr, br, bl] = radii;
     shader(
         &CONTOUR,
         &[
@@ -182,7 +216,7 @@ fn mask_at(
             br,
             bl,
             scale,
-            f32::from(implicit),
+            implicit as u8 as f32,
             width,
             raster[0],
             raster[1],
@@ -195,11 +229,25 @@ fn mask_at(
 }
 
 pub(super) fn conic(shape: sk::RRect) -> Option<sk::Shader> {
-    mask(shape, 1., true, 0.)
+    mask(shape, 1., Coverage::Conic, 0.)
+}
+
+pub(super) fn inset_clip(shape: sk::RRect, direct: bool) -> Option<sk::Shader> {
+    // A fractional scissor also contributes edge coverage. Keep its
+    // continuous conic instead of snapping the fringe to a device quad.
+    let b = shape.rect();
+    if !direct
+        || [b.left, b.top, b.right, b.bottom]
+            .iter()
+            .any(|v| v.fract() != 0.)
+    {
+        return conic(shape);
+    }
+    mask(shape, 1., Coverage::Inset, 0.)
 }
 
 pub(super) fn distance(shape: sk::RRect) -> Option<sk::Shader> {
-    mask(shape, 1., false, 0.)
+    mask(shape, 1., Coverage::Distance, 0.)
 }
 
 pub(super) fn sides(
@@ -215,7 +263,7 @@ pub(super) fn sides(
     {
         return false;
     }
-    let Some(alpha) = mask(shape, 1., false, width) else {
+    let Some(alpha) = mask(shape, 1., Coverage::Distance, width) else {
         return false;
     };
     let b = shape.rect();
@@ -324,7 +372,7 @@ pub(super) fn fill_source(
     let Some(scale) = m.map_radius(1.).filter(|s| *s > 0.) else {
         return false;
     };
-    let Some(alpha) = mask(shape, scale, false, 0.) else {
+    let Some(alpha) = mask(shape, scale, Coverage::Distance, 0.) else {
         return false;
     };
     // The transformed support quad is itself rasterized without AA.
@@ -341,7 +389,7 @@ pub(super) fn stroke(c: &sk::Canvas, shape: sk::RRect, color: sk::Color, width: 
     let bounds = shape.rect().with_outset((0.5, 0.5));
     if color.a() == 255 && width > 1. {
         let ink = [color.r(), color.g(), color.b(), color.a()].map(f32::from);
-        let Some(shader) = mask_at(shape, 1., false, width, [0.; 2], ink) else {
+        let Some(shader) = mask_at(shape, 1., Coverage::Distance, width, [0.; 2], ink) else {
             return false;
         };
         let mut paint = sk::Paint::default();
@@ -349,7 +397,7 @@ pub(super) fn stroke(c: &sk::Canvas, shape: sk::RRect, color: sk::Color, width: 
         c.draw_rect(bounds, &paint);
         return true;
     }
-    let Some(alpha) = mask(shape, 1., false, width) else {
+    let Some(alpha) = mask(shape, 1., Coverage::Distance, width) else {
         return false;
     };
     shade(c, bounds, color, alpha);
