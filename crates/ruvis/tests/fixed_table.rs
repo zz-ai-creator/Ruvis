@@ -365,11 +365,13 @@ fn first_row_widths_are_shared_across_groups_and_resolved_after_resize() {
             // Independent flex groups reproduce the row clips, including
             // the half-rule reserved on each side of the shared boundary.
             let mut reference = Scene::new(w, h, scale).unwrap();
-            let mut column = Style::default();
-            column.flex_direction = FlexDirection::Column;
-            column.size = Size {
-                width: length(width),
-                height: length(66.),
+            let column = Style {
+                flex_direction: FlexDirection::Column,
+                size: Size {
+                    width: length(width),
+                    height: length(66.),
+                },
+                ..Default::default()
             };
             let container = reference
                 .append(reference.root(), column, Visual::Empty)
@@ -378,10 +380,12 @@ fn first_row_widths_are_shared_across_groups_and_resolved_after_resize() {
                 let mut group = Style::default();
                 group.size.height = length(height);
                 let parent = reference.append(container, group, Visual::Empty).unwrap();
-                let mut style = Style::default();
-                style.size = Size {
-                    width: length(width),
-                    height: length(height),
+                let mut style = Style {
+                    size: Size {
+                        width: length(width),
+                        height: length(height),
+                    },
+                    ..Default::default()
                 };
                 style.border.bottom = length(1.);
                 let panel = reference
