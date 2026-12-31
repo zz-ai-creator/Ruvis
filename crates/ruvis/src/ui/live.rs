@@ -413,7 +413,7 @@ impl Scene {
                 let (Some(x), Some(y)) = (coord(&request["x"]), coord(&request["y"])) else {
                     return error("coordinates");
                 };
-                if self.dirty || self.damage.pending().is_some() {
+                if self.dirty.pending() || self.damage.pending().is_some() {
                     return error("pending");
                 }
                 json!(self.inspect_pick(x, y).map(id))

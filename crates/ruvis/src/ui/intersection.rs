@@ -61,7 +61,7 @@ impl Scene {
         if !margin.iter().all(|v| v.is_finite()) {
             return Err(Error::Invalid);
         }
-        if self.dirty || root == Some(target) {
+        if self.dirty.pending() || root == Some(target) {
             return Ok(None);
         }
         let mut root_box = root.is_none().then_some(Edges(

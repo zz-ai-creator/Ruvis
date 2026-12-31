@@ -249,7 +249,7 @@ impl Scene {
                 self.top_layers.retain(|&v| v != h)
             }
             self.wake_branch(h.1);
-            self.dirty = true;
+            self.dirty.invalidate();
             self.invalidate_layers();
         }
         Ok(())

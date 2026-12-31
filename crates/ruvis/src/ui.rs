@@ -1141,6 +1141,23 @@ fn node_storage_reserves_slots_and_reuses_paint_payloads() {
     assert_eq!(slots(&scene), (None, None));
 }
 
+// Geometry can be invalidated independently of Taffy (scroll, transforms,
+// visibility). Only an isolated resize may reuse the previous draw order.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Geometry {
+    Clean,
+    Resize,
+    Full,
+}
+impl Geometry {
+    pub(crate) fn pending(self) -> bool {
+        self != Self::Clean
+    }
+    fn invalidate(&mut self) {
+        *self = Self::Full;
+    }
+}
+
 /// Retained UI state and its CPU backing store. Own on the UI thread.
 pub struct Scene {
     #[cfg(all(
@@ -1220,7 +1237,7 @@ pub struct Scene {
     culled: usize,
     lifecycle: [u64; 2],
     visited: usize,
-    pub(crate) dirty: bool,
+    pub(crate) dirty: Geometry,
     damage: Regions,
     accent: u32,
     pixels: Vec<u32>,
@@ -1387,7 +1404,7 @@ impl Scene {
             culled: 0,
             lifecycle: [0; 2],
             visited: 0,
-            dirty: true,
+            dirty: Geometry::Full,
             damage: Regions::default(),
             accent: 0x16655d,
             pixels: vec![],
@@ -1484,7 +1501,7 @@ impl Scene {
         }
         self.damage
             .reset(Rect::new(0, 0, w as i32, h as i32).unwrap());
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
     fn resize_backing(&mut self) {
@@ -1520,7 +1537,7 @@ impl Scene {
         self.wake_branch(parent.1);
         self.layout.add_child(parent.1, key).unwrap();
         self.nodes.insert(key, node);
-        self.dirty = true;
+        self.dirty.invalidate();
         let h = Handle(self.id, key);
         self.lifecycle[0] = self.lifecycle[0].wrapping_add(1);
         self.record(Event::Mount(h));
@@ -1582,7 +1599,7 @@ impl Scene {
         // Ancestor clips and stacking can change even for identical layout boxes.
         self.damage
             .invalidate(Rect::new(0, 0, self.width as i32, self.height as i32).unwrap());
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
 
@@ -1627,7 +1644,7 @@ impl Scene {
         }
         self.wake_branch(parent.1);
         self.layout.set_children(parent.1, &ids).unwrap();
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
 
@@ -1714,7 +1731,7 @@ impl Scene {
                 closed(h);
             }
         }
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
     /// Validate the complete batch before applying any writes. Later writes win.
@@ -1772,7 +1789,7 @@ impl Scene {
     // as a root. Certify an identical containing block before doing so.
     fn resize_boundary(&self, key: NodeId, next: &Style) -> Option<NodeId> {
         use taffy::{Dimension, Display, Overflow, Position, TraversePartialTree};
-        if self.dirty
+        if self.dirty.pending()
             || !self.prune_clipped
             || self.layout.child_count(key) != 0
             || !self.top_layers.is_empty()
@@ -1866,7 +1883,11 @@ impl Scene {
                     self.wake_branch(h.1);
                     self.layout.set_style(h.1, *style).unwrap();
                     self.layout.pending_root = scope;
-                    self.dirty = true;
+                    self.dirty = if scope.is_some() {
+                        Geometry::Resize
+                    } else {
+                        Geometry::Full
+                    };
                 }
                 Change::Visual(h, v) => {
                     if self.nodes[&h.1].native && !matches!(v, Visual::Panel(..) | Visual::Empty) {
@@ -1884,13 +1905,17 @@ impl Scene {
                     if n.visual == v {
                         continue;
                     }
+                    // Paint-only checks below assume pending geometry covers this face.
+                    if self.dirty == Geometry::Resize {
+                        self.dirty.invalidate();
+                    }
                     if (n.selected_text.is_some() || self.devices.selection.endpoint(h))
                         && !matches!((&n.visual,&v),(Visual::Text(a,..),Visual::Text(b,..)) if a==b)
                     {
                         self.clear_text_selection();
                     }
                     let stretched = sparse
-                        && !self.dirty
+                        && !self.dirty.pending()
                         && !fixed_row
                         && self.paint_only_updates
                         && matches!(&v, Visual::Text(..))
@@ -1909,7 +1934,7 @@ impl Scene {
                     let stable = !independent
                         && self.paint_only_updates
                         && !fixed_row
-                        && !self.dirty
+                        && !self.dirty.pending()
                         && taffy::TraversePartialTree::child_count(&self.layout, h.1) == 0
                         && !self.formatting.lines.contains_key(&h.1)
                         && n.stable_label(
@@ -1922,7 +1947,7 @@ impl Scene {
                     let same_metrics = matches!((&n.visual,&v),(Visual::Text(a,s,w,_),Visual::Text(b,t,q,_)) if a==b&&s==t&&w==q);
                     if let Some(old) = n.draw {
                         if self.paint_only_updates
-                            && !self.dirty
+                            && !self.dirty.pending()
                             && (matches!((&n.visual, &v), (Visual::Panel(_, a), Visual::Panel(_, b)) if a == b)
                                 || stable
                                 || independent
@@ -1950,7 +1975,7 @@ impl Scene {
                                 self.layout.mark_dirty(h.1).unwrap();
                             }
                             if !stable {
-                                self.dirty = true;
+                                self.dirty.invalidate();
                             }
                         }
                     }
@@ -1971,14 +1996,14 @@ impl Scene {
                     // both paint states have the same (absent) fractional frame.
                     let border = (!self.device_grid
                         && self.scale.fract() != 0.
-                        && !self.dirty
+                        && !self.dirty.pending()
                         && n.draw.is_some()
                         && matches!(n.visual, Visual::Panel(..) | Visual::Empty))
                     .then(|| self.layout.layout(h.1).unwrap().border);
                     let face = border.is_some_and(|b| n.fractional_face(b));
                     n.visual = v;
                     if previous_fringe != n.vector_fringe().or_else(|| n.disk_envelope()) {
-                        self.dirty = true;
+                        self.dirty.invalidate();
                     } else if face != border.is_some_and(|b| n.fractional_face(b)) {
                         let old_clip = n.shadow_clip;
                         if self.paint_only_updates
@@ -1991,7 +2016,7 @@ impl Scene {
                                 self.damage.invalidate(r)
                             }
                         } else {
-                            self.dirty = true;
+                            self.dirty.invalidate();
                         }
                     }
                     if previous_fringe.is_some()
@@ -2454,7 +2479,7 @@ impl Scene {
             }
         }
         self.document_order = ranks;
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
 
@@ -2588,11 +2613,84 @@ impl Scene {
         true
     }
 
+    // resize_boundary certified a fixed, clipped first-level flex box with
+    // leaf children. Retain navigation and paint order only if every slot
+    // still contributes one draw. A failed attempt falls through to the
+    // regular walk with the damage accumulated so far.
+    fn recollect_resize(&mut self, key: NodeId) -> bool {
+        use taffy::TraversePartialTree;
+        let root = &self.nodes[&self.root];
+        if self.dirty != Geometry::Resize
+            || !self.popup.is_empty()
+            || self.hint.is_some()
+            || !self.stacking.raised.is_empty()
+            || !self.top_layers.is_empty()
+            || !self.scrolls.is_empty()
+            || !self.grids.is_empty()
+            || root.affine != Affine::default()
+            || root.matrix.is_some()
+            || self.motions.geometry(Handle(self.id, self.root)).is_some()
+            || root.draw.is_none()
+            || root.ordered_children != 0
+        {
+            return false;
+        }
+        let group = &self.nodes[&key];
+        if group.layout_bounds[..2] != [0.; 2] {
+            return false;
+        }
+        let end = group.end;
+        let count = self.layout.child_count(key) + 1;
+        let Some(start) = end.checked_sub(count) else {
+            return false;
+        };
+        let Some(slots) = self.list.get(start..end) else {
+            return false;
+        };
+        for (slot, id) in slots
+            .iter()
+            .zip(std::iter::once(key).chain(self.layout.child_ids(key)))
+        {
+            let n = &self.nodes[&id];
+            if slot.node.1 != id
+                || n.draw != Some(*slot)
+                || n.ordered_children != 0
+                || n.positioned_paint
+                || n.stacking_auto
+                || n.grid_box.is_some()
+                || !matches!(n.visual, Visual::Empty | Visual::Panel(..))
+                || n.affine != Affine::default()
+                || n.matrix.is_some()
+                || self.motions.geometry(slot.node).is_some()
+                || n.disk_envelope().is_some()
+            {
+                return false;
+            }
+        }
+        let clip = group.effect_clip;
+        let disks = self.disk_damage.len();
+        self.collect(key, [0.; 2], true, clip, [0.; 2], None);
+        if self.disk_damage.len() != disks
+            || self.list[start..end]
+                .iter()
+                .any(|slot| self.nodes[&slot.node.1].draw.is_none())
+        {
+            return false;
+        }
+        for slot in &mut self.list[start..end] {
+            let draw = self.nodes[&slot.node.1].draw.unwrap();
+            if *slot != draw {
+                *slot = draw;
+            }
+        }
+        true
+    }
+
     fn collect(
         &mut self,
         key: NodeId,
-        x: f32,
-        y: f32,
+        [x, y]: [f32; 2],
+        patch: bool,
         parent: Option<Rect>,
         grid: [f32; 2],
         navigation: Option<(bool, Option<Rect>)>,
@@ -3187,18 +3285,20 @@ impl Scene {
         } else {
             None
         };
-        if let Some(d) = draw {
-            self.list.push(d);
-            self.navigation.push(d.node);
-        } else if visible
-            && !transparent
-            && inverse.is_some()
-            && (in_scroll
-                || layout_draw.is_some()
-                || (parent.is_some() && (l.size.width == 0. || l.size.height == 0.)))
-            && self.layout.style(key).unwrap().display != taffy::Display::None
-        {
-            self.navigation.push(Handle(self.id, key));
+        if !patch {
+            if let Some(d) = draw {
+                self.list.push(d);
+                self.navigation.push(d.node);
+            } else if visible
+                && !transparent
+                && inverse.is_some()
+                && (in_scroll
+                    || layout_draw.is_some()
+                    || (parent.is_some() && (l.size.width == 0. || l.size.height == 0.)))
+                && self.layout.style(key).unwrap().display != taffy::Display::None
+            {
+                self.navigation.push(Handle(self.id, key));
+            }
         }
         // Reserve the same gutter for child paint and hit testing as for layout.
         let axes = self.nodes[&key].visible_axes;
@@ -3323,7 +3423,8 @@ impl Scene {
                     || overflow.x == taffy::Overflow::Hidden
                     || overflow.y == taffy::Overflow::Hidden
             });
-        if clipped
+        if !patch
+            && clipped
             && node.clipped_branch
             && self.layout.child_count(key) > 0
             && child_clip.is_none_or(outside)
@@ -3386,8 +3487,8 @@ impl Scene {
                 let before = self.navigation.len();
                 clipped &= self.collect(
                     child,
-                    x,
-                    y,
+                    [x, y],
+                    patch,
                     child_clip,
                     snap_origin,
                     Some((in_scroll, navigation_clip)),
@@ -3396,6 +3497,10 @@ impl Scene {
                     ranges[source] = before..self.navigation.len();
                 }
             }
+        }
+        if patch {
+            self.nodes.get_mut(&key).unwrap().clipped_branch = clipped;
+            return clipped;
         }
         // Record overflow ancestors separately: the box is not a hit or
         // navigation target merely because one of its children is visible.
@@ -3437,8 +3542,8 @@ impl Scene {
                 }
                 self.collect(
                     child,
-                    0.,
-                    0.,
+                    [0.; 2],
+                    false,
                     if visible {
                         Rect::new(0, 0, self.width as i32, self.height as i32)
                     } else {
@@ -3451,8 +3556,8 @@ impl Scene {
             }
             self.collect(
                 child,
-                x,
-                y,
+                [x, y],
+                false,
                 Rect::new(0, 0, self.width as i32, self.height as i32),
                 [0.; 2],
                 None,
@@ -3576,7 +3681,7 @@ impl Scene {
     }
 
     fn resolve_layout(&mut self, stats: &mut Stats) -> Result<(), Error> {
-        if self.dirty {
+        if self.dirty.pending() {
             let size = Size {
                 width: self.width as f32 / self.scale,
                 height: self.height as f32 / self.scale,
@@ -3605,6 +3710,7 @@ impl Scene {
                 // Scroll offsets and paint transforms can require collection
                 // without invalidating any Taffy measurements.
                 let mut local = self.layout.pending_root.take();
+                let mut resized = None;
                 while self.layout.dirty(self.root).unwrap() {
                     let solve = local.take().unwrap_or(self.root);
                     let previous = *self.layout.layout(solve).unwrap();
@@ -3813,6 +3919,7 @@ impl Scene {
                         let mut current = *self.layout.layout(solve).unwrap();
                         current.scrollable_overflow_rect = previous.scrollable_overflow_rect;
                         if current == previous {
+                            resized = Some(solve);
                             break;
                         }
                         self.layout.mark_dirty(solve).unwrap();
@@ -3846,25 +3953,28 @@ impl Scene {
                 }
                 let phase = self.render_timing.then(std::time::Instant::now);
                 let motion = self.damage.motion.take();
-                let previous = std::mem::take(&mut self.stacking.raised);
-                self.list.clear();
-                self.disk_damage.clear();
-                self.navigation.clear();
-                self.semantic_overflow.clear();
-                self.collect(
-                    self.root,
-                    0.,
-                    0.,
-                    Rect::new(0, 0, self.width as i32, self.height as i32),
-                    [0.; 2],
-                    None,
-                );
-                self.finish_stacking(previous);
-                if !self.document_order.is_empty() {
-                    self.navigation
-                        .sort_by_key(|h| self.document_order.get(h).copied().unwrap_or(usize::MAX));
+                if !resized.is_some_and(|id| self.recollect_resize(id)) {
+                    let previous = std::mem::take(&mut self.stacking.raised);
+                    self.list.clear();
+                    self.disk_damage.clear();
+                    self.navigation.clear();
+                    self.semantic_overflow.clear();
+                    self.collect(
+                        self.root,
+                        [0.; 2],
+                        false,
+                        Rect::new(0, 0, self.width as i32, self.height as i32),
+                        [0.; 2],
+                        None,
+                    );
+                    self.finish_stacking(previous);
+                    if !self.document_order.is_empty() {
+                        self.navigation.sort_by_key(|h| {
+                            self.document_order.get(h).copied().unwrap_or(usize::MAX)
+                        });
+                    }
+                    self.order_overlay_navigation();
                 }
-                self.order_overlay_navigation();
                 self.damage.motion = motion;
                 if let Some(t) = phase {
                     stats.collect_time += t.elapsed();
@@ -3909,7 +4019,7 @@ impl Scene {
                 stats.reconcile_time += t.elapsed();
             }
             self.layout_scale = self.scale;
-            self.dirty = false;
+            self.dirty = Geometry::Clean;
             self.trim_retired_nodes();
         }
         Ok(())
@@ -3934,7 +4044,7 @@ impl Scene {
             self.visited = 0;
             self.fonts.measure_work = Some(Default::default());
         }
-        let layout_changed = self.dirty;
+        let layout_changed = self.dirty.pending();
         let layout = self.resolve_layout(&mut stats);
         if let Some(work) = self.fonts.measure_work.take() {
             stats.collected = self.visited;
@@ -3985,7 +4095,7 @@ impl Scene {
         }
         if let Some(area) = self.damage.pending() {
             stats.damage = Some(area);
-            if layout_changed || self.dirty || !self.paint_only_updates {
+            if layout_changed || self.dirty.pending() || !self.paint_only_updates {
                 self.damage.visuals.clear();
             }
             let parts = self.damage.take();

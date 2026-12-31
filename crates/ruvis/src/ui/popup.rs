@@ -333,7 +333,7 @@ impl Scene {
         let options = self.overlay_options_mut(h)?;
         if options.placement != placement {
             options.placement = placement;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -362,7 +362,7 @@ impl Scene {
             state.shift = shift;
             state.selected = None;
             state.geometry = None;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -416,7 +416,7 @@ impl Scene {
             .ok_or(Error::Invalid)?;
         if popup.pixel_snap != enabled {
             popup.pixel_snap = enabled;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -435,7 +435,7 @@ impl Scene {
             .ok_or(Error::Invalid)?;
         if p.cross_offset != offset {
             p.cross_offset = offset;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -450,7 +450,7 @@ impl Scene {
             .ok_or(Error::Invalid)?;
         if p.tab_anchor != enabled {
             p.tab_anchor = enabled;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -490,7 +490,7 @@ impl Scene {
         let options = self.overlay_options_mut(h)?;
         if options.gap != gap {
             options.gap = gap;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -566,7 +566,7 @@ impl Scene {
             .ok_or(Error::Invalid)?;
         if p.point != point {
             p.point = point;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -602,7 +602,7 @@ impl Scene {
             }
             style.size.height = length(height.min(limit));
             self.layout.set_style(h.1, style).unwrap();
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
@@ -805,7 +805,7 @@ impl Scene {
         visual: Visual,
     ) -> Result<Handle, Error> {
         // Both hints and overlays may mount before the anchor's first frame.
-        if self.bounds(owner)?.is_none() && self.dirty {
+        if self.bounds(owner)?.is_none() && self.dirty.pending() {
             self.resolve_layout(&mut Stats::default())?;
         }
         self.bounds(owner)?.ok_or(Error::Invalid)?;

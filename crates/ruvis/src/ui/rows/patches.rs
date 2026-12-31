@@ -470,7 +470,7 @@ impl Scene {
         let extent = table.extent;
         offset = offset.clamp(0., (extent - scroll.view).max(0.));
         let skip = scroll.view > 0.
-            && !self.dirty
+            && !self.dirty.pending()
             && !scroll.bars
             && offset == scroll.offset
             && r.parked.is_empty()

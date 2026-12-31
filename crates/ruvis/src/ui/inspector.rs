@@ -40,7 +40,7 @@ impl Scene {
     /// Pick the frontmost raw pointer target in physical client pixels, including
     /// non-controls. Returns None for pending frames or a miss. Never dispatches.
     pub fn inspect_pick(&self, x: i32, y: i32) -> Option<Handle> {
-        if self.dirty || self.damage.pending().is_some() {
+        if self.dirty.pending() || self.damage.pending().is_some() {
             return None;
         }
         self.raw_hit([x.into(), y.into()])
@@ -57,7 +57,7 @@ impl Scene {
     /// layout or paint returns None. Events require [Scene::trace] beforehand.
     /// Timing requires [Scene::set_render_timing]. No rendering is initiated.
     pub fn inspect(&self, frame: &Stats, images: Option<&ImageCache>) -> Option<Value> {
-        if self.dirty || self.damage.pending().is_some() {
+        if self.dirty.pending() || self.damage.pending().is_some() {
             return None;
         }
         let mut queue = std::collections::VecDeque::from([(self.root(), None::<Handle>, 0usize)]);

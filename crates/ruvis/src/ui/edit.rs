@@ -1205,7 +1205,7 @@ impl Scene {
             .ok_or(Error::Invalid)?;
         if e.layout_padding != enabled {
             e.layout_padding = enabled;
-            self.dirty = true;
+            self.dirty.invalidate();
             e.stops.clear();
             self.refresh_field(h);
         }

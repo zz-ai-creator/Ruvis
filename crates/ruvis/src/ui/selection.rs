@@ -91,7 +91,7 @@ impl Scene {
     }
     fn reset_ranges(&mut self) {
         if !self.devices.selection.selected.is_empty() {
-            self.dirty = true
+            self.dirty.invalidate()
         }
         for h in std::mem::take(&mut self.devices.selection.selected) {
             let n = self.nodes.get_mut(&h.1).unwrap();
@@ -171,7 +171,9 @@ impl Scene {
                 let n = self.nodes.get_mut(&h.1).unwrap();
                 n.selected_text = Some(start..end);
                 n.selected_break = n.document_text.is_some() && k < last;
-                self.dirty |= n.selected_break;
+                if n.selected_break {
+                    self.dirty.invalidate();
+                }
                 self.devices.selection.selected.push(h);
                 self.invalidate_paint(h);
             }

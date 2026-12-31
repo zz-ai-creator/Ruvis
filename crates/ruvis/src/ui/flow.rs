@@ -483,7 +483,7 @@ impl Scene {
             self.wrapped.remove(&h.1);
         }
         self.layout.mark_dirty(h.1).unwrap();
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
 

@@ -666,18 +666,23 @@ impl Scene {
             |_| serde_json::json!({"kind":"invalidateStyle","node":super::inspector::id(h)}),
         );
         self.wake_branch(h.1);
-        self.dirty = true;
+        self.dirty.invalidate();
         self.invalidate_paint(h);
     }
     // Collection caches the unsnapped contour. Only changing whether that
     // contour is used needs a new collection, not a color-only repaint.
     fn update_face(&mut self, h: Handle, update: impl FnOnce(&mut Node)) {
+        if self.dirty == super::Geometry::Resize {
+            self.dirty.invalidate();
+        }
         let n = self.nodes.get_mut(&h.1).unwrap();
         // Page-grid edges are snapped before scaling. At integral scales
         // both paint states have the same (absent) fractional frame.
-        let border =
-            (!self.device_grid && self.scale.fract() != 0. && !self.dirty && n.draw.is_some())
-                .then(|| self.layout.layout(h.1).unwrap().border);
+        let border = (!self.device_grid
+            && self.scale.fract() != 0.
+            && !self.dirty.pending()
+            && n.draw.is_some())
+        .then(|| self.layout.layout(h.1).unwrap().border);
         let before = border.is_some_and(|b| n.fractional_face(b));
         let simple = border.is_some()
             && n.inset_shadows.is_empty()
@@ -720,7 +725,9 @@ impl Scene {
         {
             self.damage.invalidate(r)
         }
-        self.dirty |= !self.paint_only_updates;
+        if !self.paint_only_updates {
+            self.dirty.invalidate();
+        }
     }
     /// Set the local stacking level. Equal levels retain insertion order.
     /// Each subtree stays together. The active popup stays above its siblings.
@@ -755,7 +762,7 @@ impl Scene {
         self.invalidate_overflow(h);
         let p = self.nodes.get_mut(&parent).unwrap();
         p.ordered_children = p.ordered_children - usize::from(old != 0) + usize::from(value != 0);
-        self.dirty = true;
+        self.dirty.invalidate();
         Ok(())
     }
     /// Paint a zero-offset, zero-blur inset shadow above the panel background
@@ -1131,7 +1138,9 @@ impl Scene {
         let n = self.nodes.get_mut(&h.1).unwrap();
         if n.positioned_paint != enabled {
             n.positioned_paint = enabled;
-            self.dirty |= n.stacking_auto || n.z_index > 0 && n.pointer_excluded;
+            if n.stacking_auto || n.z_index > 0 && n.pointer_excluded {
+                self.dirty.invalidate();
+            }
             self.invalidate_paint(h);
         }
         Ok(())
@@ -1150,7 +1159,9 @@ impl Scene {
                 self.compositing_hints.remove(&h)
             };
             if changed {
-                self.dirty |= self.nodes[&h.1].stacking_auto;
+                if self.nodes[&h.1].stacking_auto {
+                    self.dirty.invalidate();
+                }
                 self.invalidate_paint(h);
             }
         }

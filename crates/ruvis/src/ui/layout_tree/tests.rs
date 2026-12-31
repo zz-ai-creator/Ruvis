@@ -264,8 +264,20 @@ fn fixed_clip_solves_real_resizes_locally_and_cancels_on_mutation() {
     };
     let (mut s, p, a, b, other) = make(true);
     let (mut reference, rp, ra, rb, rother) = make(false);
-    for (i, w) in [32., 115., 17., 44.].into_iter().enumerate() {
+    for (i, w) in [32., 115., 17., 44., 0., 35., 88., 71., 42., 64., 52.]
+        .into_iter()
+        .enumerate()
+    {
         for (scene, h, o) in [(&mut s, a, other), (&mut reference, ra, rother)] {
+            if i == 10 {
+                let mut style = scene.layout.style(scene.root).unwrap().clone();
+                style.position = Position::Relative;
+                style.inset.left = length(10.);
+                scene
+                    .apply(vec![Change::Layout(scene.root(), Box::new(style))])
+                    .unwrap();
+                scene.render().unwrap();
+            }
             let mut style = Style::default();
             style.size.width = length(w);
             scene
@@ -274,7 +286,32 @@ fn fixed_clip_solves_real_resizes_locally_and_cancels_on_mutation() {
             if i == 3 {
                 scene.append(o, Style::default(), Visual::Empty).unwrap();
             }
-            scene.render().unwrap();
+            if i == 6 {
+                scene.set_visibility(o, Some(false)).unwrap();
+            }
+            if i == 7 {
+                scene
+                    .apply(vec![Change::Visual(
+                        o,
+                        Visual::Panel(Ink::Rgb(0x111111), 0.),
+                    )])
+                    .unwrap();
+            }
+            if i == 8 {
+                scene.set_visibility(o, None).unwrap();
+            }
+            if i == 9 {
+                scene
+                    .set_border_colors(o, Some([Ink::Rgb(0x333333); 4]))
+                    .unwrap();
+            }
+            let stats = scene.render().unwrap();
+            if scene.prune_clipped && i >= 4 && i != 10 {
+                assert!(stats.collected > 3);
+            }
+            if scene.prune_clipped && (i == 1 || i == 2) {
+                assert_eq!(stats.collected, 3);
+            }
         }
         assert_eq!(
             s.scroll_width(p).unwrap(),
@@ -292,7 +329,19 @@ fn fixed_clip_solves_real_resizes_locally_and_cancels_on_mutation() {
             s.layout_bounds(b).unwrap(),
             reference.layout_bounds(rb).unwrap()
         );
-        assert_eq!(s.layout_bounds(a).unwrap().unwrap()[2], w);
+        if w > 0. {
+            assert_eq!(s.layout_bounds(a).unwrap().unwrap()[2], w);
+        }
+        for x in [2, 33, 77, 150] {
+            assert_eq!(
+                s.hit_test(x, 12) == Some(a),
+                reference.hit_test(x, 12) == Some(ra)
+            );
+        }
+        assert_eq!(
+            s.navigation.iter().position(|h| *h == b),
+            reference.navigation.iter().position(|h| *h == rb)
+        );
         assert!(s.pixels() == reference.pixels());
         assert_eq!(
             s.layout.dirty(s.root).unwrap(),

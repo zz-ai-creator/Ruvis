@@ -184,7 +184,9 @@ impl Scene {
             self.invalidate_overflow(h);
             self.invalidate_paint(h);
             let n = self.nodes.get_mut(&h.1).unwrap();
-            self.dirty |= n.stacking_auto && (n.opacity == 1. || value == 1.);
+            if n.stacking_auto && (n.opacity == 1. || value == 1.) {
+                self.dirty.invalidate();
+            }
             n.opacity = value;
         }
         Ok(())
@@ -239,7 +241,7 @@ impl Scene {
             self.invalidate_overflow(h);
             self.invalidate_style(h);
             self.nodes.get_mut(&h.1).unwrap().clip_children = enabled;
-            self.dirty = true;
+            self.dirty.invalidate();
         }
         Ok(())
     }
