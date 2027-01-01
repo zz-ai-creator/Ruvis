@@ -1060,6 +1060,7 @@ fn begin(
         ),
         shadows: Vec::new(),
         shadow_clip: None,
+        full_disk: full_disk(n),
         gradient: n.gradient.as_deref().copied(),
         gradient_dither: n.gradient_dither,
         blur: 0.,

@@ -59,6 +59,7 @@ struct Key {
     fill_insets: [f32; 4],
     shadows: Vec<Shadow>,
     shadow_clip: Option<Rect>,
+    full_disk: bool,
     gradient: Option<GradientFill>,
     gradient_dither: bool,
     blur: f32,
@@ -604,6 +605,16 @@ fn panel_decoration(n: &Node, accent: u32) -> Decoration {
     decoration
 }
 
+// A clipped footprint requires the conic clip. Derive this from the
+// ancestor scissor even when a composited plane owns shadow painting.
+fn full_disk(n: &Node) -> bool {
+    !n.transformed
+        && n.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
+        && n.round_bounds().is_some_and(|bounds| {
+            n.effect_clip.and_then(|clip| bounds.intersection(clip)) == Some(bounds)
+        })
+}
+
 impl Key {
     fn resolved_radii(&self) -> [f32; 4] {
         let radius = match self.visual {
@@ -869,7 +880,7 @@ impl Key {
                             && normalized == [shape.width() * 0.5; 4]
                             && self.widths.iter().any(|&v| v > 0.)
                             && self.decoration.border.is_some_and(|b| paint::alpha(b) == 0)
-                            && let Some(alpha) = contour::conic(shape)
+                            && let Some(alpha) = contour::disk(shape, self.full_disk)
                         {
                             contour::shade(c, r.with_outset((1., 1.)), brush.color(), alpha);
                         } else if face.is_rect()
@@ -1129,6 +1140,7 @@ fn compile(
                 fill_insets: n.fill_insets.as_deref().copied().unwrap_or_default(),
                 shadows: n.shadows().to_vec(),
                 shadow_clip: n.shadow_clip,
+                full_disk: full_disk(n),
                 gradient: n.gradient.as_deref().copied(),
                 gradient_dither: n.gradient_dither,
                 blur,

@@ -112,7 +112,7 @@ std::thread_local! {
         uniform float4 strokeInk;
 
         bool arc(float2 edge, float r, bool right, bool bottom) {
-            if (implicitClip < 2) return max(edge.x, edge.y) < r;
+            if (implicitClip != 2) return max(edge.x, edge.y) < r;
             // The inset clip has a solid central octagon. At tangencies
             // the left/top edges of the adjacent primitive own the sample.
             if (right ? edge.x > r : edge.x >= r) return false;
@@ -165,6 +165,15 @@ std::thread_local! {
                 }
             }
             float mask = clamp(0.5 - d * scale, 0, 1);
+            // A clipped disk can be rasterized as an implicit conic or as
+            // a distance-AA fill. Inside the primitive, the midpoint of
+            // their coverages minimizes the worst absolute coverage error
+            // without depending on the damage scissor or paint history.
+            // Only the conic clip owns samples outside the primitive.
+            if (implicitClip == 3 && r > 0 && min(nearEdge.x, nearEdge.y) >= 0) {
+                float fill = clamp(0.5 + r - length(v), 0, 1);
+                mask = (mask + fill) * 0.5;
+            }
             if (width > 0) mask -= clamp(0.5 - (d + width) * scale, 0, 1);
             // Resolve opaque stroke coverage to premultiplied N32 before
             // blending, matching the order used by mixed-radius chords.
@@ -178,6 +187,7 @@ enum Coverage {
     Distance,
     Conic,
     Inset,
+    Disk,
 }
 
 fn mask(shape: sk::RRect, scale: f32, implicit: Coverage, width: f32) -> Option<sk::Shader> {
@@ -242,6 +252,13 @@ fn mask_at(
             ink[3],
         ],
     )
+}
+
+pub(super) fn disk(shape: sk::RRect, full: bool) -> Option<sk::Shader> {
+    if !full {
+        return conic(shape);
+    }
+    mask(shape, 1., Coverage::Disk, 0.)
 }
 
 pub(super) fn conic(shape: sk::RRect) -> Option<sk::Shader> {
