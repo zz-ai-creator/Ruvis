@@ -2086,6 +2086,23 @@ impl Scene {
                         .vector
                         .filter(|_| !chunk.leading && !chunk.labels.is_empty())
                 };
+                // The positioned pass resolves separate foreground chunks.
+                // A completed timeline must not flatten that decision again.
+                if anchored.contains(&owner)
+                    && panel.opacity == 1.
+                    && !mixed_streams.contains(&owner)
+                    && stream.iter().all(|k| {
+                        let row = &backings[k];
+                        !row.unproven
+                            && !row.complex
+                            && row.ink.is_some_and(|ink| {
+                                row.vector.is_none_or(|v| v.intersection(ink).is_none())
+                                    && row.prefix.is_none_or(|v| v.intersection(ink).is_none())
+                            })
+                    })
+                {
+                    proven_surfaces.insert(Handle(self.id, owner));
+                }
                 let mut independent = false;
                 let mut opaque = vector_row.leading;
                 let mut split_seen = false;
@@ -2517,8 +2534,13 @@ impl Scene {
                         {
                             continue;
                         }
+                        // The placeholder paints as an independent text fragment.
+                        // It seeds the unbacked foreground with its ink bounds,
+                        // while a filled editor contributes its full editable line.
                         let bounds = Self::caret_line(&mut self.fonts, self.scale, n, cmd, clip)
-                            .map_or(clip, |(_, line)| line);
+                            .map_or(clip, |(ink, line)| {
+                                if e.text().is_empty() { ink } else { line }
+                            });
                         groups.push(Group {
                             bounds,
                             with_labels: None,

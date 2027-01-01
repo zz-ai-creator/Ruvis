@@ -5427,6 +5427,17 @@ fn vector_viewports_before_and_after_text_split_later_opaque_chunks() {
 #[cfg(all(windows, feature = "svg"))]
 #[test]
 fn positioned_slide_splits_text_after_a_trailing_vector() {
+    check_positioned_vectors(false);
+}
+
+#[cfg(all(windows, feature = "svg"))]
+#[test]
+fn settled_slide_preserves_separate_vector_chunks() {
+    check_positioned_vectors(true);
+}
+
+#[cfg(all(windows, feature = "svg"))]
+fn check_positioned_vectors(multiple: bool) {
     use MotionProperty as P;
     use MotionValue as V;
     let image=Image::svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#).unwrap();
@@ -5455,7 +5466,7 @@ fn positioned_slide_splits_text_after_a_trailing_vector() {
         .unwrap();
         let mut labels = vec![];
         for (i, y) in [5., 37., 69., 120., 152.].into_iter().enumerate() {
-            let (parent, top) = if i == 2 {
+            let (parent, top) = if !multiple && i == 2 {
                 let wrapper = s.append(host, at(5., y, 150., 32.), Visual::Empty).unwrap();
                 s.set_positioned_paint(wrapper, positioned).unwrap();
                 s.set_overflow_visible(wrapper, true, true).unwrap();
@@ -5471,16 +5482,20 @@ fn positioned_slide_splits_text_after_a_trailing_vector() {
                 )
                 .unwrap();
             s.set_positioned_paint(row, true).unwrap();
+            if multiple && i == 3 {
+                s.append(row, at(2., 8., 16., 16.), Visual::Picture(image.clone()))
+                    .unwrap();
+            }
             let label = s
                 .append(
                     row,
-                    at(8., 6., 96., 20.),
+                    at(if multiple { 24. } else { 8. }, 6., 96., 20.),
                     Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0)),
                 )
                 .unwrap();
             s.set_text_style(label, lcd_style()).unwrap();
             labels.push(label);
-            if i == 2 {
+            if (multiple && i < 3) || (!multiple && i == 2) {
                 s.append(row, at(126., 8., 16., 16.), Visual::Picture(image.clone()))
                     .unwrap();
             }
@@ -5529,6 +5544,14 @@ fn positioned_slide_splits_text_after_a_trailing_vector() {
                         .any(|&v| v & 255 != (v >> 16) & 255)
                 })
                 .collect::<Vec<_>>();
+            if multiple {
+                if ms == 200 {
+                    // Chrome on Windows: trailing SVGs end backed runs. A leading
+                    // SVG separates the following glyphs from their own fill.
+                    assert_eq!(colors, [z == 1, z == 1, z == 1, false, z == 1]);
+                }
+                continue;
+            }
             assert_eq!(
                 colors,
                 [false, false, positioned && z == 1, z == 1, z == 1],
@@ -7775,12 +7798,14 @@ fn caret_foreground_splits_at_the_editable_line_not_the_value_width() {
     // Chrome 159. An opaque panel follows the focused field. The next
     // transparent field splits its text from that backing. At a 27px gap
     // the following panel no longer fits the foreground's sparse area budget.
-    for (gap, value, lcd) in [
-        (12., "125", false),
-        (12., "", true),
-        (26., "125", false),
-        (27., "125", true),
-        (26., "125125125125", false),
+    for (gap, value, placeholder, lcd) in [
+        (12., "125", "", false),
+        (12., "", "", true),
+        (26., "125", "", false),
+        (26., "", "Hint", true),
+        (26., "", "WWWWWWWWWWWWWWWW", false),
+        (27., "125", "", true),
+        (26., "125125125125", "", false),
     ] {
         let mut s = Scene::with_page_grid(840, 432, 1.).unwrap();
         let root = s
@@ -7828,6 +7853,10 @@ fn caret_foreground_splits_at_the_editable_line_not_the_value_width() {
                 s.focus_preserving_modality(field).unwrap();
             }
             if i == 2 {
+                if !placeholder.is_empty() {
+                    s.set_editor_placeholder(field, Some(placeholder.into()), Ink::Rgb(0x616161))
+                        .unwrap();
+                }
                 s.set_disabled(field, true).unwrap();
             }
         }
@@ -7845,7 +7874,7 @@ fn caret_foreground_splits_at_the_editable_line_not_the_value_width() {
             color |= r.abs_diff(g) > 3 || g.abs_diff(b) > 3 || r.abs_diff(b) > 3;
         }
         assert!(visible);
-        assert_eq!(color, lcd, "gap={gap}, value={value}");
+        assert_eq!(color, lcd, "gap={gap}, value={value}, placeholder={placeholder}");
     }
 }
 
@@ -8011,5 +8040,79 @@ fn asymmetric_border_face_uses_conic_clip() {
         let sample = s.pixels()[48 + 38] & 255;
         let reference = if split { 78 } else { 77 };
         assert!(sample.abs_diff(reference) <= 8, "split={split}: {sample}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn retained_rotation_merges_clipped_positive_stacking_levels_in_logical_area() {
+    // Chrome: a flex child at positive z paints after the rotating sibling
+    // and the positioned row. At 2x the sparse pair shares a foreground.
+    for z in [1, 2] {
+        let mut scene = Scene::new(500 * z, 400 * z, z as f32).unwrap();
+        let t = Instant::now();
+        scene.set_clock_time(Some(t));
+        let root = scene.root();
+        let first = scene
+            .append(root, at(0., 0., 104., 32.), panel(0xffffff))
+            .unwrap();
+        scene.set_overflow_visible(first, false, false).unwrap();
+        let icon = scene.append(root, at(0., 32., 20., 20.), panel(0)).unwrap();
+        let second = scene
+            .append(
+                root,
+                at(0., 148., 240., 40.),
+                Visual::Panel(Ink::Rgb(0xeeeeee), 4.),
+            )
+            .unwrap();
+        scene.set_positioned_paint(second, true).unwrap();
+        for row in [first, second] {
+            scene
+                .append(
+                    row,
+                    at(12., 6., 72., 20.),
+                    Visual::Text("Sample".into(), 14., 400, Ink::Rgb(0x333333)),
+                )
+                .unwrap();
+        }
+        scene
+            .play_motion(
+                icon,
+                &[MotionTrack {
+                    property: MotionProperty::Rotate,
+                    frames: [std::f32::consts::PI, 0.]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, r)| MotionKey {
+                            offset: i as f64,
+                            value: MotionValue::Scalar(r),
+                            easing: Easing::Linear,
+                        })
+                        .collect(),
+                }],
+                MotionTiming {
+                    duration: Duration::from_millis(150),
+                    fill: MotionFill::Forwards,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene.tick(t + Duration::from_millis(175));
+        for level in [0, 1] {
+            if level != 0 {
+                scene.set_z_index(first, level).unwrap();
+            }
+            scene.render().unwrap();
+            for top in [0, 148] {
+                let lcd = scene
+                    .pixels()
+                    .chunks_exact((500 * z) as usize)
+                    .skip((top * z) as usize)
+                    .take((32 * z) as usize)
+                    .flatten()
+                    .any(|&p| p & 255 != (p >> 16) & 255);
+                assert_eq!(lcd, level == 0 || z == 1, "{z}x z-index={level} y={top}");
+            }
+        }
     }
 }
