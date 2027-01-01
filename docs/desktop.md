@@ -41,3 +41,7 @@ After 30 seconds minimized, the host releases the software presentation surface.
 Run `cargo run -p ruvis --features desktop --example restore` on an interactive Windows desktop. The [two-window check](../crates/ruvis/examples/restore.rs) exercises timers, redraw suppression, a background change, restoration and resizing. For Vulkan, enable `skia-gpu` and pass a decimal DXGI adapter LUID after `--`. Without the LUID the example uses software. This check enables readback to verify pixels.
 
 [Platform backends and runtime checks](platforms.md) · [Pointer, keyboard and focus](input.md) · [Damage, caches and presentation](rendering.md)
+
+## Platform responsibilities
+
+Ruvis owns a common native interface for operations, capabilities and replies. It selects the backend, manages platform resources and classifies system errors. Reuse existing window support and isolate platform differences in drivers. Reject unsupported operations before queueing them. Distinguish missing observations from unsupported operations. Callers should not dispatch by OS. Ruvue owns Web and Electron semantics.

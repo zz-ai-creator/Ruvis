@@ -37,3 +37,7 @@ Windows 可在开窗时并行准备设备。`set_skia_gpu_prewarm(false)` 会关
 在交互式 Windows 桌面运行 `cargo run -p ruvis --features desktop --example restore`。[双窗口检查](../crates/ruvis/examples/restore.rs)覆盖定时器、暂停重绘、后台内容变化、还原和调整尺寸。验证 Vulkan 时启用 `skia-gpu`，在 `--` 后传入十进制 DXGI 适配器 LUID。省略 LUID 时示例使用软件渲染。该检查开启回读以验证像素。
 
 [平台后端与运行检查](platforms.zh-CN.md) · [指针、键盘与焦点](input.zh-CN.md) · [损伤、缓存与呈现](rendering.zh-CN.md)
+
+## 跨平台职责
+
+Ruvis 向上提供统一的原生操作、能力查询和回执。平台选择、窗口系统差异、资源生命周期和系统错误归类在 Ruvis 内完成。优先复用已有窗口后端，差异部分才交给平台驱动。未适配的操作在入队前明确报告不支持，已支持但尚无观测值时保留未知状态。上层无需按操作系统分派。Web 与 Electron 标准语义由 Ruvue 维护。
