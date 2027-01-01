@@ -872,7 +872,13 @@ impl Key {
                             && let Some(alpha) = contour::conic(shape)
                         {
                             contour::shade(c, r.with_outset((1., 1.)), brush.color(), alpha);
-                        } else if face.is_rect() || !contour::fill(c, face, brush.color()) {
+                        } else if face.is_rect()
+                            || !(if centerline {
+                                rounded_fill(c, face, brush.color())
+                            } else {
+                                contour::fill(c, face, brush.color())
+                            })
+                        {
                             c.draw_rrect(face, &brush);
                         }
                     }
