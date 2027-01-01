@@ -1,0 +1,11 @@
+[alias]
+ui-dev = "build --locked -p ruvis --features desktop"
+ui-debug = "build --locked --profile dev-debug -p ruvis --features desktop"
+
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.dev-debug]
+inherits = "dev"
+debug = 2

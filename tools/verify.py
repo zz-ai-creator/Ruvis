@@ -133,6 +133,10 @@ def main():
     env = {k: os.getenv(k) for k in ("RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_BUILD_TARGET",
            "CARGO_ENCODED_RUSTFLAGS", "RUVIS_ALLOW_SOFTWARE_VULKAN", "RUVIS_DISABLE_VULKAN",
            "RUVIS_SKIA_GPU_TRACE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "ImageVersion")}
+    env.update({k: value for k, value in os.environ.items()
+                if k.startswith("CARGO_PROFILE_") or k in {
+                    "CARGO_INCREMENTAL", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR",
+                    "CARGO_BUILD_BUILD_DIR", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"}})
     env.update(system=platform.platform(), rust=subprocess.check_output(["rustc","-vV"],text=True),
                cargo=subprocess.check_output(["cargo","-V"],text=True))
     key = fingerprint(jobs, git("-c","core.quotePath=false","ls-files","--cached","--others","--exclude-standard").splitlines(), env)
