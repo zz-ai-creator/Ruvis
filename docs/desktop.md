@@ -45,3 +45,9 @@ Run `cargo run -p ruvis --features desktop --example restore` on an interactive 
 ## Platform responsibilities
 
 Ruvis owns a common native interface for operations, capabilities and replies. It selects the backend, manages platform resources and classifies system errors. Reuse existing window support and isolate platform differences in drivers. Reject unsupported operations before queueing them. Distinguish missing observations from unsupported operations. Callers should not dispatch by OS. Ruvue owns Web and Electron semantics.
+
+## Desktop capability matrix
+
+The pinned `desktop::capabilities()` declaration controls popup, tray, frame, cursor and work_area. Only Windows currently implements those five operations. Menu data construction and theme observations are independent. Logical ownership and modal input isolation are portable. Windows also applies native ownership and disables blocked owners.
+
+Future title and resizability observations must distinguish missing values from unsupported queries. Existing size limits refer to client dimensions. Frame constraints require inset conversion and scale updates. Assess icons, stacking, taskbar visibility and opacity independently. X11 and Wayland require session checks in addition to compile target checks.
