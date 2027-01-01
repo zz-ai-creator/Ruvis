@@ -69,6 +69,7 @@ struct Active {
     tray: Option<u32>,
     post: Post,
     selection: Option<u32>,
+    highlighted: Option<usize>,
 }
 thread_local! {static ACTIVE:RefCell<Option<Active>>=const{RefCell::new(None)};}
 fn retire(hwnd: HWND, tray: Option<u32>, notify: bool) {
@@ -86,9 +87,7 @@ fn retire(hwnd: HWND, tray: Option<u32>, notify: bool) {
         // before EndMenu, which can synchronously notify the owner.
         unsafe {
             RemoveWindowSubclass(hwnd, Some(menu_proc), SUBCLASS);
-            if !notify {
-                EndMenu();
-            }
+            EndMenu();
             DestroyMenu(old.menu);
         }
         if notify {
@@ -98,6 +97,15 @@ fn retire(hwnd: HWND, tray: Option<u32>, notify: bool) {
 }
 fn cancel(hwnd: HWND, tray: Option<u32>) {
     retire(hwnd, tray, false)
+}
+fn dismiss(hwnd: HWND) {
+    let active = ACTIVE.with_borrow(|a| a.as_ref().filter(|v| v.owner == hwnd).map(|v| v.menu));
+    if let Some(menu) = active {
+        // SAFETY: only an active owner can schedule teardown on this UI thread.
+        unsafe {
+            PostMessageW(hwnd, FINISH, menu as usize, 0);
+        }
+    }
 }
 unsafe extern "system" fn menu_proc(
     hwnd: HWND,
@@ -110,8 +118,49 @@ unsafe extern "system" fn menu_proc(
     let handled = std::panic::catch_unwind(|| {
         match msg {
             WM_NCDESTROY => cancel(hwnd, None),
+            WM_CANCELMODE | WM_ACTIVATEAPP if msg == WM_CANCELMODE || w == 0 => {
+                dismiss(hwnd);
+            }
+            WM_KEYDOWN if matches!(w, 0x1b | 0x26 | 0x28 | 0x0d) => {
+                let action = ACTIVE.with_borrow_mut(|a| {
+                    let active = a.as_mut().filter(|v| v.owner == hwnd)?;
+                    let count = active.items.len();
+                    if w == 0x26 || w == 0x28 {
+                        let down = w == 0x28;
+                        let start = active
+                            .highlighted
+                            .unwrap_or(if down { count - 1 } else { 0 });
+                        let index = (1..=count)
+                            .map(|i| {
+                                if down {
+                                    (start + i) % count
+                                } else {
+                                    (start + count - i) % count
+                                }
+                            })
+                            .find(|i| active.items[*i].2 && active.items[*i].0 != 0)?;
+                        active.highlighted = Some(index);
+                        return Some((active.menu, Some(index)));
+                    }
+                    if w == 0x0d {
+                        active.selection = Some(active.items[active.highlighted?].0);
+                    }
+                    Some((active.menu, None))
+                });
+                if let Some((menu, index)) = action {
+                    if let Some(index) = index {
+                        // SAFETY: the active menu owns this position.
+                        unsafe {
+                            HiliteMenuItem(hwnd, menu, index as u32, MF_BYPOSITION | MF_HILITE);
+                        }
+                    } else {
+                        dismiss(hwnd);
+                    }
+                    return true;
+                }
+            }
             WM_MENUCOMMAND => {
-                return ACTIVE.with_borrow_mut(|a| {
+                let matched = ACTIVE.with_borrow_mut(|a| {
                     let Some(active) = a
                         .as_mut()
                         .filter(|v| v.owner == hwnd && v.menu as isize == l)
@@ -125,6 +174,10 @@ unsafe extern "system" fn menu_proc(
                     }
                     true
                 });
+                if matched {
+                    dismiss(hwnd);
+                }
+                return matched;
             }
             WM_UNINITMENUPOPUP => {
                 // The selection may be dispatched during teardown. Defer release
@@ -209,6 +262,7 @@ fn schedule(hwnd: HWND, items: Items, tray: Option<u32>, post: Post) {
                 tray,
                 post: post.clone(),
                 selection: None,
+                highlighted: None,
             })
         });
         SetForegroundWindow(hwnd);
