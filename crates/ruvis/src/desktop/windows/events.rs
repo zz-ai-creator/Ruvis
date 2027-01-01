@@ -86,7 +86,6 @@ pub enum DesktopEvent {
     /// Released after owned descendants and pending surface leases.
     Closed,
     /// Native popup or notification-area interaction.
-    #[cfg(windows)]
     Shell(ShellEvent),
 }
 

@@ -13,8 +13,32 @@ use win_access as platform_access;
 #[cfg(windows)]
 mod targets;
 mod windows;
-#[cfg(windows)]
-pub use ruvis_surface_win::shell::{Command as ShellCommand, Event as ShellEvent};
+/// Target capabilities for a native multi-window loop. Individual observations may
+/// still be absent, and accepted requests can fail asynchronously.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopCapabilities {
+    /// Native context menu at the pointer.
+    pub popup: bool,
+    /// Notification area icons.
+    pub tray: bool,
+    /// Physical outer frame placement.
+    pub frame: bool,
+    /// Global cursor observations.
+    pub cursor: bool,
+    /// Monitor work area observations.
+    pub work_area: bool,
+}
+/// Capabilities of the selected window driver.
+pub const fn capabilities() -> DesktopCapabilities {
+    DesktopCapabilities {
+        popup: cfg!(windows),
+        tray: cfg!(windows),
+        frame: cfg!(windows),
+        cursor: cfg!(windows),
+        work_area: cfg!(windows),
+    }
+}
+pub use ruvis_surface_win::messages::{Command as ShellCommand, Event as ShellEvent};
 pub use windows::{
     CloseDecision, DesktopEvent, MonitorInfo, WindowCommand, WindowSpec, WindowState, run_windows,
     run_windows_with_events,
@@ -99,9 +123,16 @@ impl Wake {
             && self.send(Message::Wheel(Instant::now(), point, delta))
     }
     /// Request a native shell operation for a window in a multi-window loop.
-    #[cfg(windows)]
     pub fn shell(&self, command: ShellCommand) -> bool {
-        self.1.is_some() && self.send(Message::Shell(command))
+        #[cfg(windows)]
+        {
+            self.1.is_some() && self.send(Message::Shell(command))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = command;
+            false
+        }
     }
     fn send(&self, m: Message) -> bool {
         self.0
@@ -143,6 +174,9 @@ impl Wake {
     }
     /// Request a native window operation.
     pub fn command(&self, op: WindowCommand) -> bool {
+        if matches!(op, WindowCommand::Frame(..)) && !capabilities().frame {
+            return false;
+        }
         self.send(Message::Command(op))
     }
     /// Queue synthetic input through the same router used by native input.

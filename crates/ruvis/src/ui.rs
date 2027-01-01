@@ -4286,3 +4286,6 @@ impl Node {
         offset
     }
 }
+
+/// Whether a secondary pointer button triggers the native context menu on release.
+pub const CONTEXT_MENU_ON_RELEASE: bool = cfg!(windows);

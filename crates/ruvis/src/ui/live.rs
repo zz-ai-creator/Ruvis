@@ -173,6 +173,31 @@ fn listen(listener: TcpListener, key: String, wake: Wake, closed: Arc<AtomicBool
 }
 
 impl Scene {
+    /// Open a one-use local inspector credential sink without allowing a path.
+    /// The launcher supplies a restricted application tag and a random 128-bit nonce.
+    pub fn inspector_sink(tag: &str, nonce: &str) -> io::Result<std::fs::File> {
+        if tag.is_empty()
+            || tag.len() > 32
+            || !tag.bytes().all(|c| c.is_ascii_alphanumeric())
+            || nonce.len() != 32
+            || !nonce.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .security_qos_flags(0)
+                .open(format!(r"\\.\pipe\{tag}-inspector-{nonce}"))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     #[cfg(any(feature = "text-input", test))]
     pub(super) fn live_active(&self) -> bool {
         self.live.as_ref().is_some_and(|l| l.active)

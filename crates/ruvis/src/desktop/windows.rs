@@ -5,7 +5,6 @@ pub enum WindowCommand {
     /// Begin a system drag during a pointer press.
     Drag,
     /// Physical outer frame origin and/or dimensions. Windows only.
-    #[cfg(windows)]
     Frame(Option<[i32; 2]>, Option<[u32; 2]>),
     /// Change the window title.
     Title(String),
@@ -36,6 +35,8 @@ impl WindowCommand {
             }
             #[cfg(windows)]
             Self::Frame(p, s) => ruvis_surface_win::set_frame(w, p, s),
+            #[cfg(not(windows))]
+            Self::Frame(..) => unreachable!("rejected by Wake::command"),
             Self::Title(s) => w.set_title(&s),
             Self::Decorations(b) => w.set_decorations(b),
             Self::Minimize(b) => w.set_minimized(b),
