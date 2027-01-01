@@ -7748,6 +7748,61 @@ fn asymmetric_shadow_masks_and_layer_rounding() {
 }
 
 #[test]
+fn transparent_disk_bounds_both_raster_paths_across_redraws() {
+    for (left, size) in [(8usize, 24usize), (9, 32), (12, 39)] {
+        let mut s = Scene::new(64, 64, 1.).unwrap();
+        s.append(s.root(), at(0., 0., 64., 64.), panel(0)).unwrap();
+        let mut style = at(left as f32, 8., size as f32, size as f32);
+        style.border = Rect::length(1.);
+        let disk = Visual::Panel(Ink::Rgb(0xffffff), 10000.);
+        let h = s.append(s.root(), style, disk.clone()).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                border: Some(Ink::Rgba(0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.render().unwrap();
+        let first = s.pixels().to_vec();
+        let radius = size as f64 / 2.;
+        let squared = |x: usize, y: usize| {
+            let u = x as f64 - left as f64 + 0.5 - radius;
+            let v = y as f64 - 7.5 - radius;
+            u * u + v * v
+        };
+        for y in 8..8 + size {
+            for x in left..left + size {
+                let r2 = squared(x, y);
+                let width = (squared(x ^ 1, y) - r2).abs() + (squared(x, y ^ 1) - r2).abs();
+                // At a tangent the central strip is a straight edge.
+                if 2 * (x - left) + 1 == size || 2 * (y - 8) + 1 == size {
+                    assert_eq!(first[y * 64 + x] & 255, 255);
+                    continue;
+                }
+                if width == 0. {
+                    continue;
+                }
+                let clip = (0.5 - (r2 - radius * radius) / width).clamp(0., 1.);
+                let fill = (0.5 + radius - r2.sqrt()).clamp(0., 1.);
+                let actual = f64::from(first[y * 64 + x] & 255) / 255.;
+                let error = (clip - actual).abs().max((fill - actual).abs());
+                assert!(
+                    error <= (clip - fill).abs() / 2. + 1. / 255.,
+                    "{size} {x} {y}"
+                );
+            }
+        }
+        s.apply(vec![Change::Visual(h, panel(0))]).unwrap();
+        s.render().unwrap();
+        s.apply(vec![Change::Visual(h, disk)]).unwrap();
+        s.render().unwrap();
+        assert_eq!(s.pixels(), first);
+    }
+}
+
+#[test]
 fn transparent_border_disk_respects_clip_and_retires_fringe() {
     for (z, red) in [(1usize, 9u32), (2, 5)] {
         let mut s = Scene::new((64 * z) as _, (64 * z) as _, z as f32).unwrap();
