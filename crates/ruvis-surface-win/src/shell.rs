@@ -61,114 +61,119 @@ thread_local! {static ICONS:RefCell<HashMap<HWND,Icon>>=RefCell::new(HashMap::ne
 const CALLBACK: u32 = WM_APP + 0x317;
 const SUBCLASS: usize = 0x5256;
 
-const OPEN: u32 = WM_APP + 0x318;
-struct Pending {
+const FINISH: u32 = WM_APP + 0x318;
+struct Active {
     owner: HWND,
+    menu: HMENU,
     items: Items,
     tray: Option<u32>,
     post: Post,
+    selection: Option<u32>,
 }
-thread_local! {
-    static PENDING:RefCell<Option<Pending>>=const{RefCell::new(None)};
-    static ACTIVE:std::cell::Cell<Option<(HWND,Option<u32>)>>=const{std::cell::Cell::new(None)};
-}
-fn cancel(hwnd: HWND, tray: Option<u32>) {
-    if ACTIVE
-        .get()
-        .is_some_and(|(owner, key)| owner == hwnd && (tray.is_none() || tray == key))
-    {
-        // SAFETY: only the thread tracking this exact owner can reach here.
-        unsafe {
-            EndMenu();
-        }
-    }
-    let pending = PENDING.with_borrow_mut(|p| {
-        if p.as_ref()
-            .is_some_and(|v| v.owner == hwnd && (tray.is_none() || tray == v.tray))
+thread_local! {static ACTIVE:RefCell<Option<Active>>=const{RefCell::new(None)};}
+fn retire(hwnd: HWND, tray: Option<u32>, notify: bool) {
+    let old = ACTIVE.with_borrow_mut(|a| {
+        if a.as_ref()
+            .is_some_and(|v| v.owner == hwnd && (tray.is_none() || v.tray == tray))
         {
-            p.take()
+            a.take()
         } else {
             None
         }
     });
-    if pending.is_some() {
-        // SAFETY: the subclass was installed by schedule on this thread.
+    if let Some(old) = old {
+        // SAFETY: the event thread owns the menu. Release the registry borrow
+        // before EndMenu, which can synchronously notify the owner.
         unsafe {
-            RemoveWindowSubclass(hwnd, Some(open_menu), SUBCLASS);
+            RemoveWindowSubclass(hwnd, Some(menu_proc), SUBCLASS);
+            if !notify {
+                EndMenu();
+            }
+            DestroyMenu(old.menu);
+        }
+        if notify {
+            (old.post)(Event::Closed(old.tray, old.selection));
         }
     }
 }
-
-unsafe extern "system" fn open_menu(
+fn cancel(hwnd: HWND, tray: Option<u32>) {
+    retire(hwnd, tray, false)
+}
+unsafe extern "system" fn menu_proc(
     hwnd: HWND,
     msg: u32,
     w: usize,
     l: isize,
-    id: usize,
+    _id: usize,
     _: usize,
 ) -> isize {
-    if msg == OPEN || msg == WM_NCDESTROY {
-        // SAFETY: called on the owning thread before destruction.
-        unsafe {
-            RemoveWindowSubclass(hwnd, Some(open_menu), id);
-        }
-        let pending = PENDING.with_borrow_mut(|p| {
-            if p.as_ref().is_some_and(|v| v.owner == hwnd) {
-                p.take()
-            } else {
-                None
+    let handled = std::panic::catch_unwind(|| {
+        match msg {
+            WM_NCDESTROY => cancel(hwnd, None),
+            WM_MENUCOMMAND => {
+                return ACTIVE.with_borrow_mut(|a| {
+                    let Some(active) = a
+                        .as_mut()
+                        .filter(|v| v.owner == hwnd && v.menu as isize == l)
+                    else {
+                        return false;
+                    };
+                    if let Some((id, _, true)) = active.items.get(w)
+                        && *id != 0
+                    {
+                        active.selection = Some(*id);
+                    }
+                    true
+                });
             }
-        });
-        if msg == OPEN {
-            if let Some(p) = pending {
-                ACTIVE.set(Some((hwnd, p.tray)));
-                let outcome = popup(hwnd, &p.items, p.tray);
-                ACTIVE.set(None);
-                (p.post)(outcome);
+            WM_UNINITMENUPOPUP => {
+                // The selection may be dispatched during teardown. Defer release
+                // and identify the menu so a stale completion cannot close a replacement.
+                if ACTIVE.with_borrow(|a| {
+                    a.as_ref()
+                        .is_some_and(|v| v.owner == hwnd && v.menu as usize == w)
+                }) {
+                    // SAFETY: scalar token only. FINISH never dereferences the supplied value.
+                    unsafe {
+                        PostMessageW(hwnd, FINISH, w, 0);
+                    }
+                }
             }
-            return 0;
+            FINISH => {
+                if ACTIVE.with_borrow(|a| {
+                    a.as_ref()
+                        .is_some_and(|v| v.owner == hwnd && v.menu as usize == w)
+                }) {
+                    retire(hwnd, None, true);
+                }
+                return true;
+            }
+            _ => {}
         }
+        false
+    })
+    .unwrap_or(false);
+    if handled {
+        return 0;
     }
-    // SAFETY: forward the original subclass parameters.
+    // SAFETY: unhandled messages continue on the owner subclass chain.
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 fn schedule(hwnd: HWND, items: Items, tray: Option<u32>, post: Post) {
-    // Defer the nested menu loop until the winit event handler has returned.
-    if ACTIVE.get().is_some() || PENDING.with_borrow(Option::is_some) {
-        return post(Event::PopupFailed(tray));
-    }
-    // SAFETY: window and static subclass live on this thread. No pointers are posted.
-    unsafe {
-        if SetWindowSubclass(hwnd, Some(open_menu), SUBCLASS, 0) == 0 {
-            return post(Event::PopupFailed(tray));
-        }
-        PENDING.with_borrow_mut(|p| {
-            *p = Some(Pending {
-                owner: hwnd,
-                items,
-                tray,
-                post: post.clone(),
-            })
-        });
-        if PostMessageW(hwnd, OPEN, 0, 0) == 0 {
-            cancel(hwnd, None);
-            post(Event::PopupFailed(tray));
-        }
-    }
-}
-
-fn popup(hwnd: HWND, items: &Items, tray: Option<u32>) -> Event {
     let failed = Event::PopupFailed(tray);
-    // SAFETY: live owner, strings are NUL-terminated, menu is local and
-    // destroyed on both assembly failure and completion of the modal loop.
+    if ACTIVE.with_borrow(Option::is_some) {
+        return post(failed);
+    }
+    // SAFETY: all handles are owned by this UI thread. TrackPopupMenu returns
+    // immediately in modeless mode; the menu remains owned until uninitialization.
     unsafe {
         let mut pt = POINT::default();
         if items.is_empty() || IsWindowEnabled(hwnd) == 0 || GetCursorPos(&mut pt) == 0 {
-            return failed;
+            return post(failed);
         }
         let menu = CreatePopupMenu();
         if menu.is_null() {
-            return failed;
+            return post(failed);
         }
         for (id, label, enabled) in items.iter() {
             let flags = if *id == 0 {
@@ -181,22 +186,36 @@ fn popup(hwnd: HWND, items: &Items, tray: Option<u32>) -> Event {
             let text: Vec<u16> = label.replace('&', "&&").encode_utf16().chain([0]).collect();
             if AppendMenuW(menu, flags, *id as usize, text.as_ptr()) == 0 {
                 DestroyMenu(menu);
-                return failed;
+                return post(failed);
             }
         }
+        let info = MENUINFO {
+            cbSize: size_of::<MENUINFO>() as u32,
+            fMask: MIM_STYLE,
+            dwStyle: MNS_MODELESS | MNS_NOTIFYBYPOS,
+            ..Default::default()
+        };
+        if SetMenuInfo(menu, &info) == 0
+            || SetWindowSubclass(hwnd, Some(menu_proc), SUBCLASS, 0) == 0
+        {
+            DestroyMenu(menu);
+            return post(failed);
+        }
+        ACTIVE.with_borrow_mut(|a| {
+            *a = Some(Active {
+                owner: hwnd,
+                menu,
+                items,
+                tray,
+                post: post.clone(),
+                selection: None,
+            })
+        });
         SetForegroundWindow(hwnd);
-        let selection = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            std::ptr::null(),
-        );
-        DestroyMenu(menu);
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-        Event::Closed(tray, (selection != 0).then_some(selection as u32))
+        if TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null()) == 0 {
+            cancel(hwnd, tray);
+            post(failed)
+        }
     }
 }
 
