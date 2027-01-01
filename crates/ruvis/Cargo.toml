@@ -184,6 +184,7 @@ scroll-events = 1
 frame-callbacks = 1
 desktop-events = 1
 desktop-frame = 1
+desktop-shell = 1
 
 [package.metadata.docs.rs]
 all-features = true

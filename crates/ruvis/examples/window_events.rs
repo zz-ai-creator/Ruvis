@@ -148,6 +148,8 @@ fn main() {
                 }
                 step += 1;
             }
+            #[cfg(windows)]
+            Shell(_) => {}
             Closed => {
                 println!("closed {i}");
                 closed.push(i);

@@ -141,6 +141,19 @@ struct Windows {
     clients: Vec<Option<Client>>,
     error: Option<String>,
 }
+#[cfg(windows)]
+impl Drop for Windows {
+    fn drop(&mut self) {
+        for w in self
+            .clients
+            .iter()
+            .flatten()
+            .filter_map(|c| c.window.as_ref())
+        {
+            ruvis_surface_win::shell::detach(w.as_ref());
+        }
+    }
+}
 impl Windows {
     /// A software controller can open its first GPU window long after launch.
     /// Prefer a live display over a worker. Skia GPU reserves the whole event thread,
@@ -307,6 +320,9 @@ impl Windows {
         }
         #[cfg(windows)]
         if let Some(c) = self.clients[i].as_mut() {
+            if let Some(w) = c.window.as_ref() {
+                ruvis_surface_win::shell::detach(w.as_ref());
+            }
             c.targets.close();
             if !c.targets.ready() || self.clients.iter().flatten().any(|p| p.owner == Some(i)) {
                 return;
@@ -456,6 +472,37 @@ impl ApplicationHandler<Message> for Windows {
             Message::ResolveClose(request, allow) => {
                 if self.events.resolve(i, request) && allow {
                     self.close(i);
+                }
+                return;
+            }
+            #[cfg(windows)]
+            Message::Shell(cmd) => {
+                if let Some(client) = &self.clients[i]
+                    && !client.targets.closing
+                    && let Some(w) = client.window.as_ref()
+                {
+                    let wake = client.wake.clone();
+                    let post = std::sync::Arc::new(move |ev| {
+                        wake.send(Message::ShellReply(ev));
+                    });
+                    if self.blocked(i) && matches!(cmd, ShellCommand::Popup(_)) {
+                        post(ShellEvent::PopupFailed(None));
+                    } else {
+                        ruvis_surface_win::shell::apply(w.as_ref(), cmd, post);
+                    }
+                }
+                return;
+            }
+            #[cfg(windows)]
+            Message::ShellReply(ev) => {
+                if self.blocked(i) && matches!(ev, ShellEvent::Click(_)) {
+                    return;
+                }
+                if let Some(client) = &self.clients[i]
+                    && !client.targets.closing
+                    && let Some(handler) = self.events.handler.as_mut()
+                {
+                    handler(&client.wake, DesktopEvent::Shell(ev));
                 }
                 return;
             }
@@ -784,5 +831,5 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
         error: None,
     };
     events.run_app(&mut windows).map_err(|e| e.to_string())?;
-    windows.error.map_or(Ok(()), Err)
+    windows.error.take().map_or(Ok(()), Err)
 }

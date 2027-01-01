@@ -85,6 +85,9 @@ pub enum DesktopEvent {
     CloseRequested(u64),
     /// Released after owned descendants and pending surface leases.
     Closed,
+    /// Native popup or notification-area interaction.
+    #[cfg(windows)]
+    Shell(ShellEvent),
 }
 
 type Handler = Box<dyn FnMut(&Wake, DesktopEvent) -> CloseDecision>;

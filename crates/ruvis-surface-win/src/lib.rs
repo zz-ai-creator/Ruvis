@@ -1,6 +1,9 @@
 //! The event thread owns each child. Only the numeric identifier crosses threads.
 #![cfg(windows)]
 
+#[cfg(feature="native")]
+pub mod shell;
+
 /// First language in the user's display preference list. Independent of
 /// number/date formatting and shared by offscreen and windowed text layout.
 pub fn ui_language() -> Option<&'static str> {

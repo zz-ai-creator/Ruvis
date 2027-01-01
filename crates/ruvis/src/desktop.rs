@@ -13,6 +13,8 @@ use win_access as platform_access;
 #[cfg(windows)]
 mod targets;
 mod windows;
+#[cfg(windows)]
+pub use ruvis_surface_win::shell::{Command as ShellCommand, Event as ShellEvent};
 pub use windows::{
     CloseDecision, DesktopEvent, MonitorInfo, WindowCommand, WindowSpec, WindowState, run_windows,
     run_windows_with_events,
@@ -57,6 +59,10 @@ enum Message {
     Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
     Target(usize, Box<Message>),
     Command(WindowCommand),
+    #[cfg(windows)]
+    Shell(ShellCommand),
+    #[cfg(windows)]
+    ShellReply(ShellEvent),
     QueryWindow,
     RequestClose,
     ResolveClose(u64, bool),
@@ -91,6 +97,11 @@ impl Wake {
     pub fn wheel(&self, point: [i32; 2], delta: [f64; 2]) -> bool {
         delta.iter().all(|v| v.is_finite())
             && self.send(Message::Wheel(Instant::now(), point, delta))
+    }
+    /// Request a native shell operation for a window in a multi-window loop.
+    #[cfg(windows)]
+    pub fn shell(&self, command: ShellCommand) -> bool {
+        self.1.is_some() && self.send(Message::Shell(command))
     }
     fn send(&self, m: Message) -> bool {
         self.0
@@ -853,6 +864,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     w.request_redraw();
                 }
             }
+            #[cfg(windows)]
+            Message::Shell(_) | Message::ShellReply(_) => {}
             Message::Target(..)
             | Message::Open(..)
             | Message::QueryWindow
