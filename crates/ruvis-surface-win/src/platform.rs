@@ -82,6 +82,52 @@ pub fn cursor_position() -> Option<[i32; 2]> {
     (unsafe { GetPhysicalCursorPos(&mut point) } != 0).then_some([point.x, point.y])
 }
 
+/// Non-client pixels for a normal window, including while minimized.
+/// Match winit's WM_GETMINMAXINFO adjustment for undecorated windows.
+#[cfg(feature = "native")]
+pub fn frame_insets(window: &impl HasWindowHandle, decorated: bool) -> Option<[u32; 2]> {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
+    };
+    let RawWindowHandle::Win32(native) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let hwnd = native.hwnd.get() as _;
+    let mut r = RECT::default();
+    // SAFETY: the window is borrowed and r is a writable stack rectangle.
+    unsafe {
+        let mut style = GetWindowLongW(hwnd, GWL_STYLE) as u32 & !(WS_MINIMIZE | WS_MAXIMIZE);
+        if !decorated {
+            style &= !(WS_CAPTION | WS_SIZEBOX);
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let dpi = GetDpiForWindow(hwnd);
+        if dpi == 0
+            || AdjustWindowRectExForDpi(&mut r, style, i32::from(!GetMenu(hwnd).is_null()), ex, dpi)
+                == 0
+        {
+            return None;
+        }
+    }
+    Some([r.right.abs_diff(r.left), r.bottom.abs_diff(r.top)])
+}
+
+/// Observe the actual extended window style, independent of the requested level.
+#[cfg(feature = "native")]
+pub fn is_topmost(window: &impl HasWindowHandle) -> Option<bool> {
+    let RawWindowHandle::Win32(native) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: the borrowed window remains alive for this synchronous query.
+    unsafe {
+        use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+        SetLastError(0);
+        let style = GetWindowLongW(native.hwnd.get() as _, GWL_EXSTYLE);
+        (style != 0 || GetLastError() == 0).then_some(style as u32 & WS_EX_TOPMOST != 0)
+    }
+}
+
 /// Apply the outer frame in physical desktop coordinates, without activation.
 #[cfg(feature = "native")]
 pub fn set_frame(
@@ -633,6 +679,6 @@ fn picker_filter_and_unicode_selection() {
     );
 }
 
-#[cfg(feature="native")]
-#[path="shell.rs"]
+#[cfg(feature = "native")]
+#[path = "shell.rs"]
 pub mod shell;

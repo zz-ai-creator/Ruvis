@@ -41,6 +41,12 @@ pub struct WindowState {
     pub visible: Option<bool>,
     /// Minimized state, when available.
     pub minimized: Option<bool>,
+    /// Observed title on supported systems.
+    pub title: Option<String>,
+    /// Native resize policy.
+    pub resizable: Option<bool>,
+    /// Observed native topmost flag.
+    pub topmost: Option<bool>,
     /// Dark window theme, if known.
     pub dark: Option<bool>,
     /// Outer frame origin in physical desktop pixels, where supported.
@@ -200,6 +206,12 @@ impl Windows {
             fullscreen: w.fullscreen().is_some(),
             visible: w.is_visible(),
             minimized: w.is_minimized(),
+            title: capabilities().properties.then(|| w.title()),
+            resizable: capabilities().properties.then(|| w.is_resizable()),
+            #[cfg(windows)]
+            topmost: ruvis_surface_win::is_topmost(w.as_ref()),
+            #[cfg(not(windows))]
+            topmost: None,
             dark: w.theme().map(|t| t == winit::window::Theme::Dark),
             position: w.outer_position().ok().map(Into::into),
             outer_size: w.outer_size().into(),

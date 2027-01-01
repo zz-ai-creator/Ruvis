@@ -27,6 +27,14 @@ pub struct DesktopCapabilities {
     pub cursor: bool,
     /// Monitor work area observations.
     pub work_area: bool,
+    /// Reliable window title and resize policy observations.
+    pub properties: bool,
+    /// Native topmost readback and window level changes.
+    pub topmost: bool,
+    /// Per-window RGBA icon.
+    pub icon: bool,
+    /// Per-window taskbar exclusion.
+    pub taskbar: bool,
 }
 /// Capabilities of the selected window driver.
 pub const fn capabilities() -> DesktopCapabilities {
@@ -36,6 +44,10 @@ pub const fn capabilities() -> DesktopCapabilities {
         frame: cfg!(windows),
         cursor: cfg!(windows),
         work_area: cfg!(windows),
+        properties: cfg!(windows) || cfg!(target_os = "macos"),
+        topmost: cfg!(windows),
+        icon: cfg!(windows),
+        taskbar: cfg!(windows),
     }
 }
 pub use ruvis_surface_win::messages::{Command as ShellCommand, Event as ShellEvent};
@@ -174,7 +186,7 @@ impl Wake {
     }
     /// Request a native window operation.
     pub fn command(&self, op: WindowCommand) -> bool {
-        if matches!(op, WindowCommand::Frame(..)) && !capabilities().frame {
+        if !op.supported() {
             return false;
         }
         self.send(Message::Command(op))
@@ -335,6 +347,7 @@ struct Host<F, G> {
     #[cfg(windows)]
     targets: targets::Targets,
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
+    frame_limits: [Option<[u32; 2]>; 2],
     window: Option<Arc<Window>>,
     wake: Wake,
     picker_busy: std::sync::Weak<()>,
@@ -910,7 +923,21 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     #[cfg(windows)]
                     let visibility =
                         matches!(op, WindowCommand::Visible(_) | WindowCommand::Minimize(_));
+                    match &op {
+                        WindowCommand::FrameLimits(pair) => self.frame_limits = *pair,
+                        WindowCommand::Limits(..) => self.frame_limits = [None; 2],
+                        _ => {}
+                    }
+                    let refresh = matches!(
+                        op,
+                        WindowCommand::Decorations(_)
+                            | WindowCommand::Fullscreen(_)
+                            | WindowCommand::Resizable(_)
+                    );
                     op.apply(w);
+                    if refresh && self.frame_limits != [None; 2] {
+                        windows::apply_frame_limits(w, self.frame_limits);
+                    }
                     #[cfg(windows)]
                     if visibility {
                         if w.is_visible() == Some(false) || w.is_minimized() == Some(true) {
@@ -1199,6 +1226,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if matches!(event, WindowEvent::ScaleFactorChanged { .. })
+                    && self.frame_limits != [None; 2]
+                {
+                    windows::apply_frame_limits(self.window.as_ref().unwrap(), self.frame_limits);
+                }
                 self.presentation.invalidate();
                 let w = self.window.as_ref().unwrap();
                 let size = w.inner_size();
@@ -1368,6 +1400,7 @@ fn run_frame_loop(
         visibility: Default::default(),
         presentation: SoftwarePresentation::default(),
         surface: None,
+        frame_limits: [None; 2],
         window: None,
         wake: Wake(events.create_proxy(), None),
         picker_busy: Default::default(),

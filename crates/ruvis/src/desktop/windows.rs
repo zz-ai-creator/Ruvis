@@ -26,10 +26,56 @@ pub enum WindowCommand {
     Limits(Option<[u32; 2]>, Option<[u32; 2]>),
     /// Enable native interactive resizing.
     Resizable(bool),
+    /// Logical outer frame constraints (minimum, maximum).
+    FrameLimits([Option<[u32; 2]>; 2]),
+    /// Toggle native topmost level.
+    Topmost(bool),
+    /// Toggle taskbar exclusion.
+    SkipTaskbar(bool),
+    /// 32x32 straight RGBA8.
+    Icon(Vec<u8>),
 }
 impl WindowCommand {
+    pub(super) fn supported(&self) -> bool {
+        let c = capabilities();
+        match self {
+            Self::Frame(..) => c.frame,
+            Self::FrameLimits([min, max]) => {
+                c.frame
+                    && min.iter().chain(max).all(|s| !s.contains(&0))
+                    && min
+                        .zip(*max)
+                        .is_none_or(|(a, b)| a[0] <= b[0] && a[1] <= b[1])
+            }
+            Self::Topmost(_) => c.topmost,
+            Self::SkipTaskbar(_) => c.taskbar,
+            Self::Icon(p) => c.icon && p.len() == 4096,
+            _ => true,
+        }
+    }
     pub(super) fn apply(self, w: &Window) {
         match self {
+            Self::Topmost(on) => {
+                use winit::window::WindowLevel;
+                w.set_window_level(if on {
+                    WindowLevel::AlwaysOnTop
+                } else {
+                    WindowLevel::Normal
+                });
+            }
+            #[cfg(windows)]
+            Self::SkipTaskbar(on) => {
+                use winit::platform::windows::WindowExtWindows;
+                w.set_skip_taskbar(on);
+            }
+            #[cfg(not(windows))]
+            Self::SkipTaskbar(_) => {}
+            Self::Icon(p) => {
+                if let Ok(icon) = winit::window::Icon::from_rgba(p, 32, 32) {
+                    w.set_window_icon(Some(icon));
+                }
+            }
+            Self::FrameLimits(pair) => apply_frame_limits(w, pair),
             Self::Drag => {
                 let _ = w.drag_window();
             }
@@ -72,6 +118,65 @@ impl WindowCommand {
             }
         }
     }
+}
+fn client_limit(size: [u32; 2], scale: f64, outer: [u32; 2], inner: [u32; 2]) -> [u32; 2] {
+    std::array::from_fn(|i| {
+        ((f64::from(size[i]) * scale).round() as u32)
+            .saturating_sub(outer[i].saturating_sub(inner[i]))
+            .max(1)
+    })
+}
+pub(super) fn apply_frame_limits(w: &Window, pair: [Option<[u32; 2]>; 2]) {
+    use winit::dpi::PhysicalSize;
+    #[cfg(windows)]
+    let insets = ruvis_surface_win::frame_insets(w, w.is_decorated());
+    #[cfg(not(windows))]
+    let insets: Option<[u32; 2]> = None;
+    let (outer, inner) = insets
+        .map(|v| (v, [0; 2]))
+        .unwrap_or_else(|| (w.outer_size().into(), w.inner_size().into()));
+    let [min, max] = pair.map(|size| {
+        size.map(|s| PhysicalSize::<u32>::from(client_limit(s, w.scale_factor(), outer, inner)))
+    });
+    w.set_min_inner_size(None::<PhysicalSize<u32>>);
+    w.set_max_inner_size(max);
+    w.set_min_inner_size(min);
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "Requires an interactive Windows desktop and a dedicated event loop"]
+#[allow(deprecated)]
+fn native_frame_controls() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+    let w = events
+        .create_window(WindowAttributes::default().with_visible(false))
+        .unwrap();
+    WindowCommand::Title("Window 测试".into()).apply(&w);
+    assert_eq!(w.title(), "Window 测试");
+    for flag in [false, true] {
+        WindowCommand::Resizable(flag).apply(&w);
+        assert_eq!(w.is_resizable(), flag);
+        WindowCommand::Topmost(flag).apply(&w);
+        assert_eq!(ruvis_surface_win::is_topmost(&w), Some(flag));
+        assert!(ruvis_surface_win::frame_insets(&w, true).is_some());
+        WindowCommand::FrameLimits([Some([300, 200]), Some([900, 600])]).apply(&w);
+        WindowCommand::SkipTaskbar(flag).apply(&w);
+    }
+    WindowCommand::Icon(vec![255; 4096]).apply(&w);
+    WindowCommand::FrameLimits([None; 2]).apply(&w);
+}
+#[test]
+fn frame_constraints_follow_dpi_and_decorations() {
+    assert_eq!(
+        client_limit([400, 300], 1.5, [620, 490], [600, 450]),
+        [580, 410]
+    );
+    assert_eq!(
+        client_limit([400, 300], 2., [820, 640], [800, 600]),
+        [780, 560]
+    );
+    assert_eq!(client_limit([1, 1], 1., [20, 30], [10, 10]), [1, 1]);
 }
 pub(super) fn owned(attrs: WindowAttributes, parent: Option<&Window>) -> WindowAttributes {
     #[cfg(target_os = "windows")]
@@ -764,6 +869,7 @@ fn make_client(
         visibility: Default::default(),
         presentation: Default::default(),
         surface: None,
+        frame_limits: [None; 2],
         window: None,
         wake: Wake(proxy, Some(i)),
         picker_busy: Default::default(),
