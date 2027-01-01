@@ -2538,9 +2538,12 @@ impl Scene {
                         // It seeds the unbacked foreground with its ink bounds,
                         // while a filled editor contributes its full editable line.
                         let bounds = Self::caret_line(&mut self.fonts, self.scale, n, cmd, clip)
-                            .map_or(clip, |(ink, line)| {
-                                if e.text().is_empty() { ink } else { line }
-                            });
+                            .map_or(
+                                clip,
+                                |(ink, line)| {
+                                    if e.text().is_empty() { ink } else { line }
+                                },
+                            );
                         groups.push(Group {
                             bounds,
                             with_labels: None,

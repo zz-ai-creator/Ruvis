@@ -7874,7 +7874,10 @@ fn caret_foreground_splits_at_the_editable_line_not_the_value_width() {
             color |= r.abs_diff(g) > 3 || g.abs_diff(b) > 3 || r.abs_diff(b) > 3;
         }
         assert!(visible);
-        assert_eq!(color, lcd, "gap={gap}, value={value}, placeholder={placeholder}");
+        assert_eq!(
+            color, lcd,
+            "gap={gap}, value={value}, placeholder={placeholder}"
+        );
     }
 }
 
