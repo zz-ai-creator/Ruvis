@@ -4,6 +4,10 @@ use std::collections::HashMap;
 /// An output as enumerated by the window system at one instant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonitorInfo {
+    /// Identity within this event loop, independent of enumeration order.
+    pub id: u64,
+    /// Physical work area edges (left, top, right, bottom), when available.
+    pub work_area: Option<[i32; 4]>,
     /// Optional platform name.
     pub name: Option<String>,
     /// Physical desktop origin, possibly negative.
@@ -41,6 +45,12 @@ pub struct WindowState {
     pub dark: Option<bool>,
     /// Outer frame origin in physical desktop pixels, where supported.
     pub position: Option<[i32; 2]>,
+    /// Physical outer frame dimensions, including decorations.
+    pub outer_size: [u32; 2],
+    /// Physical client origin if known.
+    pub client_position: Option<[i32; 2]>,
+    /// Pointer sampled at observation time when supported.
+    pub cursor: Option<[i32; 2]>,
     /// Client size in physical pixels.
     pub size: [u32; 2],
     /// Native system scale.
@@ -84,6 +94,8 @@ pub(super) struct Events {
     states: HashMap<usize, WindowState>,
     pending: HashMap<usize, u64>,
     serial: u64,
+    outputs: std::collections::BTreeMap<winit::monitor::MonitorHandle, u64>,
+    next_output: u64,
 }
 impl Events {
     pub(super) fn new(handler: impl FnMut(&Wake, DesktopEvent) -> CloseDecision + 'static) -> Self {
@@ -149,6 +161,7 @@ impl Windows {
         let current = w.current_monitor();
         let primary = w.primary_monitor();
         let mut current_monitor = None;
+        let mut previous = std::mem::take(&mut self.events.outputs);
         let monitors = w
             .available_monitors()
             .enumerate()
@@ -156,7 +169,17 @@ impl Windows {
                 if current.as_ref() == Some(&m) {
                     current_monitor = Some(index);
                 }
+                let id = previous.remove(&m).unwrap_or_else(|| {
+                    self.events.next_output += 1;
+                    self.events.next_output
+                });
+                self.events.outputs.insert(m.clone(), id);
                 MonitorInfo {
+                    id,
+                    #[cfg(windows)]
+                    work_area: ruvis_surface_win::monitor_work_area(m.position().into()),
+                    #[cfg(not(windows))]
+                    work_area: None,
                     name: m.name(),
                     position: m.position().into(),
                     size: m.size().into(),
@@ -177,11 +200,21 @@ impl Windows {
             minimized: w.is_minimized(),
             dark: w.theme().map(|t| t == winit::window::Theme::Dark),
             position: w.outer_position().ok().map(Into::into),
+            outer_size: w.outer_size().into(),
+            client_position: w.inner_position().ok().map(Into::into),
+            #[cfg(windows)]
+            cursor: ruvis_surface_win::cursor_position(),
+            #[cfg(not(windows))]
+            cursor: None,
             size: w.inner_size().into(),
             scale: w.scale_factor(),
             current_monitor,
             monitors,
         };
+        // Pointer motion alone must not turn a state check into a Changed event.
+        if let Some(old) = self.events.states.get_mut(&i) {
+            old.cursor = state.cursor;
+        }
         let old = self.events.states.get(&i);
         let event = if query {
             DesktopEvent::Snapshot(state.clone())

@@ -183,6 +183,7 @@ web-svg = 1
 scroll-events = 1
 frame-callbacks = 1
 desktop-events = 1
+desktop-frame = 1
 
 [package.metadata.docs.rs]
 all-features = true

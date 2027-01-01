@@ -49,6 +49,81 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+/// Physical work area for a monitor containing this desktop point.
+#[cfg(feature = "native")]
+pub fn monitor_work_area(point: [i32; 2]) -> Option<[i32; 4]> {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint},
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: both calls use value inputs and a correctly sized output record.
+    unsafe {
+        let m = MonitorFromPoint(
+            POINT {
+                x: point[0],
+                y: point[1],
+            },
+            MONITOR_DEFAULTTONULL,
+        );
+        if m.is_null() || GetMonitorInfoW(m, &mut info) == 0 {
+            return None;
+        }
+    }
+    let r = info.rcWork;
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
+/// Current physical pointer position on the input desktop.
+#[cfg(feature = "native")]
+pub fn cursor_position() -> Option<[i32; 2]> {
+    let mut point = windows_sys::Win32::Foundation::POINT::default();
+    // SAFETY: point is writable for the duration of the call.
+    (unsafe { GetPhysicalCursorPos(&mut point) } != 0).then_some([point.x, point.y])
+}
+
+/// Apply the outer frame in physical desktop coordinates, without activation.
+#[cfg(feature = "native")]
+pub fn set_frame(
+    window: &impl HasWindowHandle,
+    position: Option<[i32; 2]>,
+    size: Option<[u32; 2]>,
+) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(native) = handle.as_raw() else {
+        return;
+    };
+    let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+    if size.is_none() {
+        flags |= SWP_NOSIZE;
+    }
+    if position.is_none() {
+        flags |= SWP_NOMOVE;
+    }
+    let [x, y] = position.unwrap_or_default();
+    let [w, h] = size.unwrap_or_default();
+    if size.is_some() && (w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32) {
+        return;
+    }
+    // SAFETY: handle is borrowed from the live window on its event thread.
+    unsafe {
+        SetWindowPos(
+            native.hwnd.get() as HWND,
+            null_mut(),
+            x,
+            y,
+            w as i32,
+            h as i32,
+            flags,
+        );
+    }
+}
+
 /// Native client surface. HWND is a raw pointer, keeping the owner thread-affine.
 #[cfg(feature = "native")]
 pub struct Child {
