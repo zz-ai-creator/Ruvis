@@ -133,7 +133,9 @@ impl Scene {
                 skip = n.end;
                 continue;
             }
-            if !n.positioned_paint || n.z_index != 0 || n.gradient.is_some() {
+            // Positive stacking levels also participate for non-positioned
+            // flex and grid children. Their paint comes after normal flow.
+            if n.z_index < 0 || (!n.positioned_paint && n.z_index == 0) || n.gradient.is_some() {
                 continue;
             }
             let Visual::Panel(ink, radius) = n.visual else {
@@ -146,7 +148,7 @@ impl Scene {
                 continue;
             };
             labels.clear();
-            let mut split = false;
+            let mut split = n.z_index > 0 && n.visible_axes == [false; 2];
             let mut separate = false;
             let mut extent = d.bounds;
             let mut cursor = i + 1;
@@ -177,12 +179,13 @@ impl Scene {
             if labels.is_empty() {
                 continue;
             }
-            // Limit sparse overlap groups by the unused area in CSS pixels.
+            // Physical area includes the device scale on both axes in addition
+            // to the compositor’s DPR-squared allowance in logical pixels.
             if (prefer && separate)
                 || stream.bounds.is_some_and(|r| {
                     r.intersection(extent).is_some()
                         || (area(r.bounding_box(extent)) - area(r) - area(extent)) as f32
-                            > 10_000. * self.scale * self.scale
+                            > 10_000. * self.scale.powi(4)
                 })
             {
                 stream.finish(prefer, gray);
