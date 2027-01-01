@@ -35,6 +35,8 @@ pub struct DesktopCapabilities {
     pub icon: bool,
     /// Per-window taskbar exclusion.
     pub taskbar: bool,
+    /// Can deliver a first frame before the window becomes visible.
+    pub hidden_frame: bool,
 }
 /// Capabilities of the selected window driver.
 pub const fn capabilities() -> DesktopCapabilities {
@@ -48,6 +50,7 @@ pub const fn capabilities() -> DesktopCapabilities {
         topmost: cfg!(windows),
         icon: cfg!(windows),
         taskbar: cfg!(windows),
+        hidden_frame: cfg!(windows),
     }
 }
 pub use ruvis_surface_win::messages::{Command as ShellCommand, Event as ShellEvent};
@@ -347,6 +350,7 @@ struct Host<F, G> {
     #[cfg(windows)]
     targets: targets::Targets,
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
+    initially_visible: bool,
     frame_limits: [Option<[u32; 2]>; 2],
     window: Option<Arc<Window>>,
     wake: Wake,
@@ -494,7 +498,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             ruvis_surface_win::watch_environment(window.as_ref());
             self.scene.refresh_environment(true);
         }
-        window.set_visible(true);
+        if self.initially_visible {
+            window.set_visible(true);
+        }
         // Allocate a software surface only on the first actual software draw.
         self.surface = None;
         self.scene.set_appearance(appearance(
@@ -1400,6 +1406,7 @@ fn run_frame_loop(
         visibility: Default::default(),
         presentation: SoftwarePresentation::default(),
         surface: None,
+        initially_visible: true,
         frame_limits: [None; 2],
         window: None,
         wake: Wake(events.create_proxy(), None),

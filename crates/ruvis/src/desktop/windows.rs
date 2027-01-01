@@ -209,6 +209,8 @@ pub struct WindowSpec {
     pub modal: bool,
     /// Native title bar and border.
     pub decorated: bool,
+    /// Show on creation. Hidden windows still receive their first presentation.
+    pub initially_visible: bool,
     /// Request a transparent native window. The software buffer still supplies RGB.
     pub transparent: bool,
     /// Synchronous activation handler.
@@ -226,6 +228,7 @@ impl WindowSpec {
             scene,
             owner: None,
             modal: false,
+            initially_visible: true,
             decorated: true,
             transparent: false,
             activate: Box::new(|_, _| {}),
@@ -466,12 +469,21 @@ impl Windows {
 }
 impl ApplicationHandler<Message> for Windows {
     fn resumed(&mut self, e: &ActiveEventLoop) {
+        let mut hidden = Vec::new();
         for i in 0..self.clients.len() {
             let (parents, tail) = self.clients.split_at_mut(i);
             if let Some(c) = &mut tail[0]
                 && c.window.is_none()
             {
                 let owner = c.owner.and_then(|p| parents[p].as_ref()?.window.as_deref());
+                if !c.initially_visible {
+                    if !capabilities().hidden_frame || c.modal {
+                        self.error = Some("unsupported hidden window configuration".into());
+                        e.exit();
+                        return;
+                    }
+                    hidden.push(i);
+                }
                 if let Err(err) = c.open(e, owner) {
                     self.error = Some(err);
                     e.exit();
@@ -483,6 +495,17 @@ impl ApplicationHandler<Message> for Windows {
         if self.events.handler.is_some() {
             for i in 0..self.clients.len() {
                 self.observe(i, false);
+            }
+        }
+        // Hidden HWNDs need not receive WM_PAINT. Deliver Opened first, then
+        // use the normal presentation path exactly once without showing them.
+        for i in hidden {
+            if let Some(c) = &mut self.clients[i]
+                && let Err(err) = c.draw()
+            {
+                self.error = Some(err);
+                e.exit();
+                return;
             }
         }
     }
@@ -503,6 +526,14 @@ impl ApplicationHandler<Message> for Windows {
                 let lease = prepared.map(|d| std::rc::Rc::new(d.attach()));
                 for c in self.clients.iter_mut().flatten() {
                     c.startup.ready(&c.scene, lease.clone());
+                    if !c.initially_visible && c.gate.last.is_none() && c.window.is_some() {
+                        if let Err(err) = c.draw() {
+                            self.error = Some(err);
+                            e.exit();
+                            return;
+                        }
+                        continue;
+                    }
                     if c.scene.startup_skia_gpu().is_some()
                         && let Some(w) = &c.window
                     {
@@ -841,6 +872,7 @@ fn make_client(
         #[cfg(all(windows, feature = "vulkan"))]
         startup,
         fixed_scale: None,
+        initially_visible: s.initially_visible,
         decorated: s.decorated,
         transparent: s.transparent,
         owner: s.owner,
