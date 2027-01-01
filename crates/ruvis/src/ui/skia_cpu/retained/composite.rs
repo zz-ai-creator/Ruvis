@@ -1223,7 +1223,7 @@ fn begin(
         && let Visual::Panel(ink, _) = n.visual
     {
         let face = inner_border(&rr, widths.map(|w| w * 0.5)).unwrap_or(rr);
-        if !contour::fill(c, face, color(ink, s.accent)) {
+        if !rounded_fill(c, face, color(ink, s.accent)) {
             c.draw_rrect(face, &brush(ink, s.accent));
         }
     } else if n.continuous_panel()

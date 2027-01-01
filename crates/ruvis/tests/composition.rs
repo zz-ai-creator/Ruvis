@@ -7982,3 +7982,34 @@ fn caret_foreground_orders_editor_siblings() {
         }
     }
 }
+
+// A mixed-radius background is clipped to the border centerline. Browser
+// reference: 48x32 black boxes, 1px black rim, square left corners, 16px
+// right corners. Varying the opposite border must preserve the curved face.
+#[test]
+fn asymmetric_border_face_uses_conic_clip() {
+    for split in [false, true] {
+        let mut s = Scene::with_page_grid(48, 32, 1.).unwrap();
+        let mut style = at(0., 0., 48., 32.);
+        style.border = Rect::length(1.);
+        let h = s.append(s.root(), style, panel(0)).unwrap();
+        s.set_decoration(
+            h,
+            Decoration {
+                radii: [0., 16., 16., 0.],
+                border: Some(Ink::Rgb(0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.set_separate_border_paint(h, true).unwrap();
+        if split {
+            s.set_border_colors(h, Some([0xff0000, 0, 0, 0].map(Ink::Rgb)))
+                .unwrap();
+        }
+        s.render().unwrap();
+        let sample = s.pixels()[48 + 38] & 255;
+        let reference = if split { 78 } else { 77 };
+        assert!(sample.abs_diff(reference) <= 8, "split={split}: {sample}");
+    }
+}
