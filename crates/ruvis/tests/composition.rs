@@ -8218,6 +8218,21 @@ fn overflow_ink_frames(mut render: impl FnMut(&mut Scene) -> Stats) {
                     [0, 0, 640, 360],
                     "{scale}/{step}"
                 );
+                if local.gpu_renderer.is_some() {
+                    let [_, _, right, bottom] = local.damage.unwrap().edges();
+                    let pixels: i32 = local
+                        .regions
+                        .iter()
+                        .map(|r| {
+                            let [x, y, a, b] = r.edges();
+                            (a - x) * (b - y)
+                        })
+                        .sum();
+                    assert!(
+                        pixels < right * bottom,
+                        "expanded to origin at {scale}/{step}"
+                    );
+                }
                 assert_eq!(local.layout_passes, 0);
             }
             scene.set_multiscale_blur(true);
@@ -8247,4 +8262,37 @@ fn overflow_ink_matches_full_redraw_gpu() {
         assert!(!stats.skia_fallback && stats.gpu_fallback.is_none());
         stats
     });
+}
+
+#[cfg(all(windows, feature = "skia-gpu"))]
+#[test]
+#[ignore = "requires Vulkan hardware"]
+fn overflow_damage_preserves_rounded_origin() {
+    let mut gpu = SkiaGpuRenderer::new(None).unwrap();
+    let mut s = Scene::new(240, 180, 1.25).unwrap();
+    let corner = s
+        .append(s.root(), at(0., 0., 20., 20.), panel(0x558888))
+        .unwrap();
+    s.set_decoration(
+        corner,
+        Decoration {
+            radii: [2.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let h = s
+        .append(s.root(), at(60., 60., 40., 20.), panel(0xff0000))
+        .unwrap();
+    s.set_overflow_visible(h, true, true).unwrap();
+    s.set_opacity(h, 0.75).unwrap();
+    gpu.render(&mut s, true).unwrap();
+    s.apply(vec![Change::Visual(h, panel(0x0088ff))]).unwrap();
+    let stats = gpu.render(&mut s, true).unwrap();
+    assert_eq!(stats.damage.unwrap().edges(), [0, 0, 240, 180]);
+    let pixels = s.pixels().to_vec();
+    s.set_multiscale_blur(true);
+    s.set_multiscale_blur(false);
+    gpu.render(&mut s, true).unwrap();
+    assert!(pixels == s.pixels());
 }

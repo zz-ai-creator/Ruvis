@@ -149,12 +149,20 @@ fn label_runs(
             if runs.last().is_none_or(|a| {
                 (a.0, a.1, a.2) != (key.font_id, key.font_size_bits, glyph.ink.unwrap_or(ink))
             }) {
+                // Most labels fit a single short run. Reserve only once,
+                // never once per font or tint change in a mixed line.
+                let count = if runs.is_empty() {
+                    runs.reserve_exact(1);
+                    line.glyphs.len().min(32)
+                } else {
+                    0
+                };
                 runs.push((
                     key.font_id,
                     key.font_size_bits,
                     glyph.ink.unwrap_or(ink),
-                    Vec::new(),
-                    Vec::new(),
+                    Vec::with_capacity(count),
+                    Vec::with_capacity(count),
                 ));
             }
             let row = runs.last_mut().unwrap();
