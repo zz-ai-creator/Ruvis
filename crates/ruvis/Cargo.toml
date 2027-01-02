@@ -183,6 +183,9 @@ web-svg = 1
 scroll-events = 1
 frame-callbacks = 1
 desktop-events = 1
+desktop-frame = 1
+desktop-shell = 1
+desktop-capabilities = 1
 
 [package.metadata.docs.rs]
 all-features = true
@@ -234,7 +237,6 @@ sha2 = { version = "0.10", optional = true }
 [target.'cfg(windows)'.dependencies]
 sha2 = { version = "0.10", optional = true }
 clipboard-win = { version = "5.5", features = ["std"], optional = true }
-ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.2", optional = true, default-features = false }
 accesskit_windows = { package = "ruvis-accesskit-windows", path = "../../vendor/accesskit_windows", version = "=0.35.3", optional = true }
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 ruvis-skia = { path = "../ruvis-skia", version = "=0.1.0", optional = true }
@@ -243,6 +245,7 @@ ruvis-skia = { path = "../ruvis-skia", version = "=0.1.0", optional = true }
 getrandom = { version = "0.4", optional = true }
 
 [dependencies]
+ruvis-surface-win = { path = "../ruvis-surface-win", version = "=0.1.2", optional = true, default-features = false }
 skia-safe = { version = "=0.157.0", optional = true, default-features = false, features = ["binary-cache", "pdf"] }
 bytemuck = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }

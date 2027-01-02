@@ -16,11 +16,16 @@ fn main() {
     let opened = Rc::new(Cell::new(false));
     let ready = opened.clone();
     let mut main = window("Window events");
+    let hidden = std::env::args().any(|a| a == "--hidden");
+    main.initially_visible = !hidden;
     let mut started = false;
     main.presented = Box::new(move |_, _, w| {
         assert!(ready.get());
         if !started {
             started = true;
+            if hidden {
+                assert!(w.command(WindowCommand::Visible(true)));
+            }
             if native {
                 println!("awaiting native close");
             } else {
@@ -41,6 +46,9 @@ fn main() {
         match event {
             Opened(s) => {
                 assert_eq!(i, s.index);
+                if hidden && i == 0 {
+                    assert_eq!(s.visible, Some(false));
+                }
                 println!("opened {s:?}");
                 assert!(s.scale > 0.);
                 if let Some(k) = s.current_monitor {
@@ -148,6 +156,7 @@ fn main() {
                 }
                 step += 1;
             }
+            Shell(_) => {}
             Closed => {
                 println!("closed {i}");
                 closed.push(i);

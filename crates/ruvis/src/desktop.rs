@@ -13,6 +13,47 @@ use win_access as platform_access;
 #[cfg(windows)]
 mod targets;
 mod windows;
+/// Target capabilities for a native multi-window loop. Individual observations may
+/// still be absent, and accepted requests can fail asynchronously.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopCapabilities {
+    /// Native context menu at the pointer.
+    pub popup: bool,
+    /// Notification area icons.
+    pub tray: bool,
+    /// Physical outer frame placement.
+    pub frame: bool,
+    /// Global cursor observations.
+    pub cursor: bool,
+    /// Monitor work area observations.
+    pub work_area: bool,
+    /// Reliable window title and resize policy observations.
+    pub properties: bool,
+    /// Native topmost readback and window level changes.
+    pub topmost: bool,
+    /// Per-window RGBA icon.
+    pub icon: bool,
+    /// Per-window taskbar exclusion.
+    pub taskbar: bool,
+    /// Can deliver a first frame before the window becomes visible.
+    pub hidden_frame: bool,
+}
+/// Capabilities of the selected window driver.
+pub const fn capabilities() -> DesktopCapabilities {
+    DesktopCapabilities {
+        popup: cfg!(windows),
+        tray: cfg!(windows),
+        frame: cfg!(windows),
+        cursor: cfg!(windows),
+        work_area: cfg!(windows),
+        properties: cfg!(windows) || cfg!(target_os = "macos"),
+        topmost: cfg!(windows),
+        icon: cfg!(windows),
+        taskbar: cfg!(windows),
+        hidden_frame: cfg!(windows),
+    }
+}
+pub use ruvis_surface_win::messages::{Command as ShellCommand, Event as ShellEvent};
 pub use windows::{
     CloseDecision, DesktopEvent, MonitorInfo, WindowCommand, WindowSpec, WindowState, run_windows,
     run_windows_with_events,
@@ -57,6 +98,10 @@ enum Message {
     Open(Box<dyn FnOnce() -> WindowSpec + Send>, bool, bool),
     Target(usize, Box<Message>),
     Command(WindowCommand),
+    #[cfg(windows)]
+    Shell(ShellCommand),
+    #[cfg(windows)]
+    ShellReply(ShellEvent),
     QueryWindow,
     RequestClose,
     ResolveClose(u64, bool),
@@ -91,6 +136,18 @@ impl Wake {
     pub fn wheel(&self, point: [i32; 2], delta: [f64; 2]) -> bool {
         delta.iter().all(|v| v.is_finite())
             && self.send(Message::Wheel(Instant::now(), point, delta))
+    }
+    /// Request a native shell operation for a window in a multi-window loop.
+    pub fn shell(&self, command: ShellCommand) -> bool {
+        #[cfg(windows)]
+        {
+            self.1.is_some() && self.send(Message::Shell(command))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = command;
+            false
+        }
     }
     fn send(&self, m: Message) -> bool {
         self.0
@@ -132,6 +189,9 @@ impl Wake {
     }
     /// Request a native window operation.
     pub fn command(&self, op: WindowCommand) -> bool {
+        if !op.supported() {
+            return false;
+        }
         self.send(Message::Command(op))
     }
     /// Queue synthetic input through the same router used by native input.
@@ -290,6 +350,8 @@ struct Host<F, G> {
     #[cfg(windows)]
     targets: targets::Targets,
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
+    initially_visible: bool,
+    frame_limits: [Option<[u32; 2]>; 2],
     window: Option<Arc<Window>>,
     wake: Wake,
     picker_busy: std::sync::Weak<()>,
@@ -436,7 +498,9 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
             ruvis_surface_win::watch_environment(window.as_ref());
             self.scene.refresh_environment(true);
         }
-        window.set_visible(true);
+        if self.initially_visible {
+            window.set_visible(true);
+        }
         // Allocate a software surface only on the first actual software draw.
         self.surface = None;
         self.scene.set_appearance(appearance(
@@ -853,6 +917,8 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     w.request_redraw();
                 }
             }
+            #[cfg(windows)]
+            Message::Shell(_) | Message::ShellReply(_) => {}
             Message::Target(..)
             | Message::Open(..)
             | Message::QueryWindow
@@ -863,7 +929,21 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> ApplicationH
                     #[cfg(windows)]
                     let visibility =
                         matches!(op, WindowCommand::Visible(_) | WindowCommand::Minimize(_));
+                    match &op {
+                        WindowCommand::FrameLimits(pair) => self.frame_limits = *pair,
+                        WindowCommand::Limits(..) => self.frame_limits = [None; 2],
+                        _ => {}
+                    }
+                    let refresh = matches!(
+                        op,
+                        WindowCommand::Decorations(_)
+                            | WindowCommand::Fullscreen(_)
+                            | WindowCommand::Resizable(_)
+                    );
                     op.apply(w);
+                    if refresh && self.frame_limits != [None; 2] {
+                        windows::apply_frame_limits(w, self.frame_limits);
+                    }
                     #[cfg(windows)]
                     if visibility {
                         if w.is_visible() == Some(false) || w.is_minimized() == Some(true) {
@@ -1152,6 +1232,11 @@ impl<F: FnMut(&Scene, &Stats, &Wake), G: FnMut(&mut Scene, Handle)> Host<F, G> {
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if matches!(event, WindowEvent::ScaleFactorChanged { .. })
+                    && self.frame_limits != [None; 2]
+                {
+                    windows::apply_frame_limits(self.window.as_ref().unwrap(), self.frame_limits);
+                }
                 self.presentation.invalidate();
                 let w = self.window.as_ref().unwrap();
                 let size = w.inner_size();
@@ -1321,6 +1406,8 @@ fn run_frame_loop(
         visibility: Default::default(),
         presentation: SoftwarePresentation::default(),
         surface: None,
+        initially_visible: true,
+        frame_limits: [None; 2],
         window: None,
         wake: Wake(events.create_proxy(), None),
         picker_busy: Default::default(),

@@ -4,6 +4,8 @@ use winit::window::WindowAttributes;
 pub enum WindowCommand {
     /// Begin a system drag during a pointer press.
     Drag,
+    /// Physical outer frame origin and/or dimensions. Windows only.
+    Frame(Option<[i32; 2]>, Option<[u32; 2]>),
     /// Change the window title.
     Title(String),
     /// Toggle decorations.
@@ -24,13 +26,63 @@ pub enum WindowCommand {
     Limits(Option<[u32; 2]>, Option<[u32; 2]>),
     /// Enable native interactive resizing.
     Resizable(bool),
+    /// Logical outer frame constraints (minimum, maximum).
+    FrameLimits([Option<[u32; 2]>; 2]),
+    /// Toggle native topmost level.
+    Topmost(bool),
+    /// Toggle taskbar exclusion.
+    SkipTaskbar(bool),
+    /// 32x32 straight RGBA8.
+    Icon(Vec<u8>),
 }
 impl WindowCommand {
+    pub(super) fn supported(&self) -> bool {
+        let c = capabilities();
+        match self {
+            Self::Frame(..) => c.frame,
+            Self::FrameLimits([min, max]) => {
+                c.frame
+                    && min.iter().chain(max).all(|s| !s.contains(&0))
+                    && min
+                        .zip(*max)
+                        .is_none_or(|(a, b)| a[0] <= b[0] && a[1] <= b[1])
+            }
+            Self::Topmost(_) => c.topmost,
+            Self::SkipTaskbar(_) => c.taskbar,
+            Self::Icon(p) => c.icon && p.len() == 4096,
+            _ => true,
+        }
+    }
     pub(super) fn apply(self, w: &Window) {
         match self {
+            Self::Topmost(on) => {
+                use winit::window::WindowLevel;
+                w.set_window_level(if on {
+                    WindowLevel::AlwaysOnTop
+                } else {
+                    WindowLevel::Normal
+                });
+            }
+            #[cfg(windows)]
+            Self::SkipTaskbar(on) => {
+                use winit::platform::windows::WindowExtWindows;
+                w.set_skip_taskbar(on);
+            }
+            #[cfg(not(windows))]
+            Self::SkipTaskbar(_) => {}
+            Self::Icon(p) => {
+                if let Ok(icon) = winit::window::Icon::from_rgba(p, 32, 32) {
+                    w.set_window_icon(Some(icon));
+                }
+            }
+            Self::FrameLimits(pair) => apply_frame_limits(w, pair),
             Self::Drag => {
                 let _ = w.drag_window();
             }
+            #[cfg(windows)]
+            Self::Frame(p, s) => ruvis_surface_win::set_frame(w, p, s),
+            #[cfg(not(windows))]
+            Self::Frame(..) => unreachable!("rejected by Wake::command"),
             Self::Title(s) => w.set_title(&s),
             Self::Decorations(b) => w.set_decorations(b),
             Self::Minimize(b) => w.set_minimized(b),
@@ -67,6 +119,65 @@ impl WindowCommand {
         }
     }
 }
+fn client_limit(size: [u32; 2], scale: f64, outer: [u32; 2], inner: [u32; 2]) -> [u32; 2] {
+    std::array::from_fn(|i| {
+        ((f64::from(size[i]) * scale).round() as u32)
+            .saturating_sub(outer[i].saturating_sub(inner[i]))
+            .max(1)
+    })
+}
+pub(super) fn apply_frame_limits(w: &Window, pair: [Option<[u32; 2]>; 2]) {
+    use winit::dpi::PhysicalSize;
+    #[cfg(windows)]
+    let insets = ruvis_surface_win::frame_insets(w, w.is_decorated());
+    #[cfg(not(windows))]
+    let insets: Option<[u32; 2]> = None;
+    let (outer, inner) = insets
+        .map(|v| (v, [0; 2]))
+        .unwrap_or_else(|| (w.outer_size().into(), w.inner_size().into()));
+    let [min, max] = pair.map(|size| {
+        size.map(|s| PhysicalSize::<u32>::from(client_limit(s, w.scale_factor(), outer, inner)))
+    });
+    w.set_min_inner_size(None::<PhysicalSize<u32>>);
+    w.set_max_inner_size(max);
+    w.set_min_inner_size(min);
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "Requires an interactive Windows desktop and a dedicated event loop"]
+#[allow(deprecated)]
+fn native_frame_controls() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+    let w = events
+        .create_window(WindowAttributes::default().with_visible(false))
+        .unwrap();
+    WindowCommand::Title("Window 测试".into()).apply(&w);
+    assert_eq!(w.title(), "Window 测试");
+    for flag in [false, true] {
+        WindowCommand::Resizable(flag).apply(&w);
+        assert_eq!(w.is_resizable(), flag);
+        WindowCommand::Topmost(flag).apply(&w);
+        assert_eq!(ruvis_surface_win::is_topmost(&w), Some(flag));
+        assert!(ruvis_surface_win::frame_insets(&w, true).is_some());
+        WindowCommand::FrameLimits([Some([300, 200]), Some([900, 600])]).apply(&w);
+        WindowCommand::SkipTaskbar(flag).apply(&w);
+    }
+    WindowCommand::Icon(vec![255; 4096]).apply(&w);
+    WindowCommand::FrameLimits([None; 2]).apply(&w);
+}
+#[test]
+fn frame_constraints_follow_dpi_and_decorations() {
+    assert_eq!(
+        client_limit([400, 300], 1.5, [620, 490], [600, 450]),
+        [580, 410]
+    );
+    assert_eq!(
+        client_limit([400, 300], 2., [820, 640], [800, 600]),
+        [780, 560]
+    );
+    assert_eq!(client_limit([1, 1], 1., [20, 30], [10, 10]), [1, 1]);
+}
 pub(super) fn owned(attrs: WindowAttributes, parent: Option<&Window>) -> WindowAttributes {
     #[cfg(target_os = "windows")]
     if let Some(p) = parent {
@@ -98,6 +209,8 @@ pub struct WindowSpec {
     pub modal: bool,
     /// Native title bar and border.
     pub decorated: bool,
+    /// Show on creation. Hidden windows still receive their first presentation.
+    pub initially_visible: bool,
     /// Request a transparent native window. The software buffer still supplies RGB.
     pub transparent: bool,
     /// Synchronous activation handler.
@@ -115,6 +228,7 @@ impl WindowSpec {
             scene,
             owner: None,
             modal: false,
+            initially_visible: true,
             decorated: true,
             transparent: false,
             activate: Box::new(|_, _| {}),
@@ -135,6 +249,19 @@ struct Windows {
     transfer: Option<(usize, usize, [i32; 2], u64)>,
     clients: Vec<Option<Client>>,
     error: Option<String>,
+}
+#[cfg(windows)]
+impl Drop for Windows {
+    fn drop(&mut self) {
+        for w in self
+            .clients
+            .iter()
+            .flatten()
+            .filter_map(|c| c.window.as_ref())
+        {
+            ruvis_surface_win::shell::detach(w.as_ref());
+        }
+    }
 }
 impl Windows {
     /// A software controller can open its first GPU window long after launch.
@@ -302,6 +429,9 @@ impl Windows {
         }
         #[cfg(windows)]
         if let Some(c) = self.clients[i].as_mut() {
+            if let Some(w) = c.window.as_ref() {
+                ruvis_surface_win::shell::detach(w.as_ref());
+            }
             c.targets.close();
             if !c.targets.ready() || self.clients.iter().flatten().any(|p| p.owner == Some(i)) {
                 return;
@@ -339,12 +469,21 @@ impl Windows {
 }
 impl ApplicationHandler<Message> for Windows {
     fn resumed(&mut self, e: &ActiveEventLoop) {
+        let mut hidden = Vec::new();
         for i in 0..self.clients.len() {
             let (parents, tail) = self.clients.split_at_mut(i);
             if let Some(c) = &mut tail[0]
                 && c.window.is_none()
             {
                 let owner = c.owner.and_then(|p| parents[p].as_ref()?.window.as_deref());
+                if !c.initially_visible {
+                    if !capabilities().hidden_frame || c.modal {
+                        self.error = Some("unsupported hidden window configuration".into());
+                        e.exit();
+                        return;
+                    }
+                    hidden.push(i);
+                }
                 if let Err(err) = c.open(e, owner) {
                     self.error = Some(err);
                     e.exit();
@@ -356,6 +495,17 @@ impl ApplicationHandler<Message> for Windows {
         if self.events.handler.is_some() {
             for i in 0..self.clients.len() {
                 self.observe(i, false);
+            }
+        }
+        // Hidden HWNDs need not receive WM_PAINT. Deliver Opened first, then
+        // use the normal presentation path exactly once without showing them.
+        for i in hidden {
+            if let Some(c) = &mut self.clients[i]
+                && let Err(err) = c.draw()
+            {
+                self.error = Some(err);
+                e.exit();
+                return;
             }
         }
     }
@@ -376,6 +526,14 @@ impl ApplicationHandler<Message> for Windows {
                 let lease = prepared.map(|d| std::rc::Rc::new(d.attach()));
                 for c in self.clients.iter_mut().flatten() {
                     c.startup.ready(&c.scene, lease.clone());
+                    if !c.initially_visible && c.gate.last.is_none() && c.window.is_some() {
+                        if let Err(err) = c.draw() {
+                            self.error = Some(err);
+                            e.exit();
+                            return;
+                        }
+                        continue;
+                    }
                     if c.scene.startup_skia_gpu().is_some()
                         && let Some(w) = &c.window
                     {
@@ -454,6 +612,37 @@ impl ApplicationHandler<Message> for Windows {
                 }
                 return;
             }
+            #[cfg(windows)]
+            Message::Shell(cmd) => {
+                if let Some(client) = &self.clients[i]
+                    && !client.targets.closing
+                    && let Some(w) = client.window.as_ref()
+                {
+                    let wake = client.wake.clone();
+                    let post = std::sync::Arc::new(move |ev| {
+                        wake.send(Message::ShellReply(ev));
+                    });
+                    if self.blocked(i) && matches!(cmd, ShellCommand::Popup(_)) {
+                        post(ShellEvent::PopupFailed(None));
+                    } else {
+                        ruvis_surface_win::shell::apply(w.as_ref(), cmd, post);
+                    }
+                }
+                return;
+            }
+            #[cfg(windows)]
+            Message::ShellReply(ev) => {
+                if self.blocked(i) && matches!(ev, ShellEvent::Click(_)) {
+                    return;
+                }
+                if let Some(client) = &self.clients[i]
+                    && !client.targets.closing
+                    && let Some(handler) = self.events.handler.as_mut()
+                {
+                    handler(&client.wake, DesktopEvent::Shell(ev));
+                }
+                return;
+            }
             Message::QueryWindow => {
                 self.observe(i, true);
                 return;
@@ -465,14 +654,8 @@ impl ApplicationHandler<Message> for Windows {
             if let Message::Pick(job) = msg {
                 return job.fail("owner blocked");
             }
-            match &msg {
-                Message::Input(..) => return,
-                #[cfg(feature = "accessibility")]
-                Message::Access(platform_access::Event {
-                    window_event: platform_access::WindowEvent::ActionRequested(_),
-                    ..
-                }) => return,
-                _ => {}
+            if is_blocked_input(&msg) {
+                return;
             }
         }
         if let Some(c) = &mut self.clients[i] {
@@ -689,6 +872,7 @@ fn make_client(
         #[cfg(all(windows, feature = "vulkan"))]
         startup,
         fixed_scale: None,
+        initially_visible: s.initially_visible,
         decorated: s.decorated,
         transparent: s.transparent,
         owner: s.owner,
@@ -717,6 +901,7 @@ fn make_client(
         visibility: Default::default(),
         presentation: Default::default(),
         surface: None,
+        frame_limits: [None; 2],
         window: None,
         wake: Wake(proxy, Some(i)),
         picker_busy: Default::default(),
@@ -779,5 +964,29 @@ fn run(specs: Vec<WindowSpec>, observer: events::Events) -> Result<(), String> {
         error: None,
     };
     events.run_app(&mut windows).map_err(|e| e.to_string())?;
-    windows.error.map_or(Ok(()), Err)
+    windows.error.take().map_or(Ok(()), Err)
+}
+
+fn is_blocked_input(message: &Message) -> bool {
+    #[cfg(feature = "accessibility")]
+    if matches!(
+        message,
+        Message::Access(platform_access::Event {
+            window_event: platform_access::WindowEvent::ActionRequested(_),
+            ..
+        })
+    ) {
+        return true;
+    }
+    matches!(message, Message::Input(..) | Message::Wheel(..))
+}
+
+#[test]
+fn modal_blocks_synthetic_wheel_but_allows_snapshots() {
+    assert!(is_blocked_input(&Message::Wheel(
+        Instant::now(),
+        [4, 6],
+        [0., 120.]
+    )));
+    assert!(!is_blocked_input(&Message::QueryWindow));
 }
