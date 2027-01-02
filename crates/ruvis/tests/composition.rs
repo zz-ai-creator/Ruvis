@@ -8209,3 +8209,125 @@ fn retained_rotation_merges_clipped_positive_stacking_levels_in_logical_area() {
         }
     }
 }
+
+#[cfg(windows)]
+fn overflow_ink_frames(mut render: impl FnMut(&mut Scene) -> Stats) {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut scene = Scene::new(640, 360, scale).unwrap();
+        scene.set_render_timing(true);
+        let group = scene
+            .append(scene.root(), at(43.25, 29.5, 160., 66.), panel(0xeaeaea))
+            .unwrap();
+        let label = |color| Visual::Text("Ågj 任务 ffi".into(), 17., 400, Ink::Rgb(color));
+        let h = scene
+            .append(group, at(13.25, 8.5, 116., 16.), label(0))
+            .unwrap();
+        scene.set_text_style(h, lcd_style()).unwrap();
+        for node in [group, h] {
+            scene.set_overflow_visible(node, true, true).unwrap();
+        }
+        scene.set_opacity(group, 0.75).unwrap();
+        render(&mut scene);
+        for step in 0..6 {
+            let previous = scene.pixels().to_vec();
+            match step {
+                0 | 3 => scene
+                    .apply(vec![Change::Visual(
+                        h,
+                        label(if step == 0 { 0xd90000 } else { 0 }),
+                    )])
+                    .unwrap(),
+                1 | 4 => scene
+                    .set_opacity(group, if step == 1 { 0.5 } else { 0.75 })
+                    .unwrap(),
+                _ => scene
+                    .set_opacity(h, if step == 2 { 0.5 } else { 1. })
+                    .unwrap(),
+            }
+            let local = render(&mut scene);
+            let pixels = scene.pixels().to_vec();
+            assert!(previous != pixels, "unchanged {scale}/{step}");
+            if matches!(step, 0 | 1 | 4) {
+                assert_ne!(
+                    local.damage.unwrap().edges(),
+                    [0, 0, 640, 360],
+                    "{scale}/{step}"
+                );
+                if local.gpu_renderer.is_some() {
+                    let [_, _, right, bottom] = local.damage.unwrap().edges();
+                    let pixels: i32 = local
+                        .regions
+                        .iter()
+                        .map(|r| {
+                            let [x, y, a, b] = r.edges();
+                            (a - x) * (b - y)
+                        })
+                        .sum();
+                    assert!(
+                        pixels < right * bottom,
+                        "expanded to origin at {scale}/{step}"
+                    );
+                }
+                assert_eq!(local.layout_passes, 0);
+            }
+            scene.set_multiscale_blur(true);
+            scene.set_multiscale_blur(false);
+            assert_eq!(render(&mut scene).damage.unwrap().edges(), [0, 0, 640, 360]);
+            assert!(
+                pixels == scene.pixels(),
+                "partial redraw diverged at {scale}/{step}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn overflow_ink_matches_full_redraw() {
+    overflow_ink_frames(|s| s.render().unwrap());
+}
+
+#[cfg(all(windows, feature = "skia-gpu"))]
+#[test]
+#[ignore = "requires Vulkan hardware"]
+fn overflow_ink_matches_full_redraw_gpu() {
+    let mut gpu = SkiaGpuRenderer::new(None).unwrap();
+    overflow_ink_frames(|s| {
+        let stats = gpu.render(s, true).unwrap();
+        assert!(!stats.skia_fallback && stats.gpu_fallback.is_none());
+        stats
+    });
+}
+
+#[cfg(all(windows, feature = "skia-gpu"))]
+#[test]
+#[ignore = "requires Vulkan hardware"]
+fn overflow_damage_preserves_rounded_origin() {
+    let mut gpu = SkiaGpuRenderer::new(None).unwrap();
+    let mut s = Scene::new(240, 180, 1.25).unwrap();
+    let corner = s
+        .append(s.root(), at(0., 0., 20., 20.), panel(0x558888))
+        .unwrap();
+    s.set_decoration(
+        corner,
+        Decoration {
+            radii: [2.; 4],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let h = s
+        .append(s.root(), at(60., 60., 40., 20.), panel(0xff0000))
+        .unwrap();
+    s.set_overflow_visible(h, true, true).unwrap();
+    s.set_opacity(h, 0.75).unwrap();
+    gpu.render(&mut s, true).unwrap();
+    s.apply(vec![Change::Visual(h, panel(0x0088ff))]).unwrap();
+    let stats = gpu.render(&mut s, true).unwrap();
+    assert_eq!(stats.damage.unwrap().edges(), [0, 0, 240, 180]);
+    let pixels = s.pixels().to_vec();
+    s.set_multiscale_blur(true);
+    s.set_multiscale_blur(false);
+    gpu.render(&mut s, true).unwrap();
+    assert!(pixels == s.pixels());
+}

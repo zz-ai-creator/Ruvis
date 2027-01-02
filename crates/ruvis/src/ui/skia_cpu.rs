@@ -149,12 +149,20 @@ fn label_runs(
             if runs.last().is_none_or(|a| {
                 (a.0, a.1, a.2) != (key.font_id, key.font_size_bits, glyph.ink.unwrap_or(ink))
             }) {
+                // Most labels fit a single short run. Reserve only once,
+                // never once per font or tint change in a mixed line.
+                let count = if runs.is_empty() {
+                    runs.reserve_exact(1);
+                    line.glyphs.len().min(32)
+                } else {
+                    0
+                };
                 runs.push((
                     key.font_id,
                     key.font_size_bits,
                     glyph.ink.unwrap_or(ink),
-                    Vec::new(),
-                    Vec::new(),
+                    Vec::with_capacity(count),
+                    Vec::with_capacity(count),
                 ));
             }
             let row = runs.last_mut().unwrap();
@@ -236,6 +244,65 @@ fn document_highlight(
         }
     }
     Some(path.detach())
+}
+
+// The Windows overflow scissor can be as large as the viewport. Keep it
+// for painting, but bound stable, untransformed text edits by the same
+// positioned Skia strikes as draw_label. Never truncate to the line box.
+pub(super) fn ink_damage(n: &Node, d: Draw, fonts: &mut paint::Fonts, scale: f32) -> Rect {
+    #[cfg(windows)]
+    if let Visual::Text(_, _, _, ink) = n.visual
+        && paint::alpha(ink) == 255
+        && n.world.is_identity()
+        && !n.transformed
+        && n.paint_shift == 0.
+        && n.typography.as_ref().is_none_or(|t| t.spans.is_empty())
+        && !n.has_editor()
+        && n.selected_text.is_none()
+        && !n.selected_break
+        && n.text_shadows.is_none()
+        && n.surface_base.is_none()
+        && n.shadow_clip.is_none()
+        && n.visible_axes != [false; 2]
+        && d.bounds.intersection(d.clip) != Some(d.clip)
+    {
+        let buf = n.label_buffer(fonts, scale, n.label_width(scale));
+        if buf.lines.iter().any(|l| !l.underlines.is_empty()) {
+            return d.clip;
+        }
+        let [x, y, _, _] = d.bounds.edges();
+        let [l, t, _] = n.text_insets.map(|v| (v * scale).round());
+        let mut extent = d.bounds;
+        for (id, size, tint, ids, positions) in label_runs(n, &buf, scale, scale, ink, false) {
+            let Some(face) = fonts.system.as_ref().and_then(|s| s.faces.get(id)) else {
+                return d.clip;
+            };
+            let Some(blob) = fonts.sk_runs.blob(
+                face,
+                size,
+                label_lcd(n) && paint::alpha(tint) == 255,
+                ids,
+                positions,
+            ) else {
+                return d.clip;
+            };
+            let b = blob.bounds();
+            // Include fractional strike phase and the horizontal LCD fringe.
+            let Some(area) = Rect::new(
+                (x as f32 + l + b.left - 2.).floor() as i32,
+                (y as f32 + t + b.top - 2.).floor() as i32,
+                (x as f32 + l + b.right + 2.).ceil() as i32,
+                (y as f32 + t + b.bottom + 2.).ceil() as i32,
+            ) else {
+                return d.clip;
+            };
+            extent = extent.bounding_box(area);
+        }
+        return extent.intersection(d.clip).unwrap_or(d.clip);
+    }
+    #[cfg(not(windows))]
+    let _ = (n, fonts, scale);
+    d.clip
 }
 
 #[allow(clippy::too_many_arguments)]

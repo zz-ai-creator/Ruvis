@@ -2031,7 +2031,19 @@ impl Scene {
                                 // style and layout. Ink alone cannot move a glyph.
                                 || (same_metrics && !n.has_editor()))
                         {
-                            self.damage.invalidate_visual(h, n.panel_clip(old.clip));
+                            let clip = if same_metrics
+                                && matches!(v,Visual::Text(_,_,_,ink) if paint::alpha(ink)==255)
+                            {
+                                n.panel_clip(skia_cpu::ink_damage(
+                                    n,
+                                    old,
+                                    &mut self.fonts,
+                                    self.scale,
+                                ))
+                            } else {
+                                n.panel_clip(old.clip)
+                            };
+                            self.damage.invalidate_visual(h, clip);
                         } else {
                             self.damage.invalidate(n.panel_clip(old.clip));
                         }

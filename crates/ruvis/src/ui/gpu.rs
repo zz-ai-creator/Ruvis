@@ -340,16 +340,92 @@ impl RenderBackend for Graphics {
         // The driver retains the target between presents. A backdrop filter
         // is a non-local reader and needs pixels outside the dirty rectangles.
         let viewport = Rect::new(0, 0, s.width as i32, s.height as i32).ok_or(Error::Surface)?;
-        let all = [viewport];
-        let parts = if s.effects.values().any(|f| f.backdrop_blur > 0.) {
-            &all[..]
+        let mut parts = Vec::with_capacity(frame.regions.len() + 1);
+        let mut covered = 0;
+        if s.effects.values().any(|f| f.backdrop_blur > 0.) {
+            parts.push(viewport);
+        } else if let Some(area) = frame.regions.iter().copied().reduce(Rect::bounding_box)
+            && cfg!(windows)
+            && area != viewport
+            && frame.commands.iter().enumerate().any(|(i, d)| {
+                if i < covered {
+                    return false;
+                }
+                let n = &s.nodes[&d.node.1];
+                if n.opacity >= 1. || n.visible_axes == [false; 2] {
+                    return false;
+                }
+                // paint_region includes all overflow descendants for square
+                // groups. Avoid visiting nested subtrees a second time.
+                if n.clip_radius == 0. && !s.effects.contains_key(&d.node) {
+                    covered = n.end;
+                }
+                let region = s.paint_region(frame.commands, i);
+                frame
+                    .regions
+                    .iter()
+                    .any(|r| region.intersection(*r).is_some())
+            })
+        {
+            // A translated Skia saveLayer can round antialiased coverage
+            // differently from the same group on the full target. Preserve
+            // the device origin when replaying translucent overflow.
+            // A single disjoint device pixel keeps the same clip origin
+            // without replaying the entire bridge to the damaged region.
+            let [l, t, _, _] = area.edges();
+            let origin = Rect::new(0, 0, 1, 1).unwrap();
+            let anchor = l > 0 || t > 0;
+            // The scene has already expanded damage. An isolated fringe or
+            // a filtered pixel cannot be introduced after that pass.
+            if anchor
+                && (s
+                    .disk_damage
+                    .iter()
+                    .any(|r| r.intersection(origin).is_some())
+                    || frame.commands.iter().enumerate().any(|(i, d)| {
+                        let n = &s.nodes[&d.node.1];
+                        if s.effects.contains_key(&d.node)
+                            || s.has_fields(d.node)
+                            || !n.shadows().is_empty()
+                            || !n.inset_shadows.is_empty()
+                        {
+                            return s
+                                .paint_region(frame.commands, i)
+                                .intersection(origin)
+                                .is_some();
+                        }
+                        if d.clip.intersection(origin).is_none() {
+                            return false;
+                        }
+                        if matches!(n.visual, Visual::Text(..)) {
+                            return skia_cpu::ink_damage(n, *d, &mut s.fonts, s.scale)
+                                .intersection(origin)
+                                .is_some();
+                        }
+                        d.bounds.intersection(origin).is_some()
+                            && (n.transformed
+                                || n.clip_radius != 0.
+                                || n.gradient.is_some()
+                                || n.decoration.border.is_some()
+                                || n.decoration.radii != [0.; 4]
+                                || n.side_frame.is_some()
+                                || !matches!(n.visual, Visual::Empty | Visual::Panel(_, 0.)))
+                    }))
+            {
+                parts.push(viewport);
+            } else {
+                if anchor {
+                    parts.push(origin);
+                }
+                parts.extend_from_slice(frame.regions);
+            }
         } else {
-            frame.regions
-        };
+            parts.extend_from_slice(frame.regions);
+        }
         self.driver
             .submit(|canvas| {
                 let mark = canvas.save();
-                skia_cpu::retained::clip_damage(canvas, parts);
+                skia_cpu::retained::clip_damage(canvas, &parts);
                 let result =
                     skia_cpu::retained::composite::render(s, frame.commands, canvas, stats);
                 canvas.restore_to_count(mark);
@@ -358,7 +434,7 @@ impl RenderBackend for Graphics {
             .map_err(|_| Error::Surface)??;
         stats.gpu_scratch_bytes = self.driver.scratch_bytes();
         stats.damage = parts.iter().copied().reduce(Rect::bounding_box);
-        stats.regions = parts.to_vec();
+        stats.regions = parts;
         Ok(())
     }
 }

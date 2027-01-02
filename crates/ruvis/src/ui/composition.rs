@@ -181,8 +181,8 @@ impl Scene {
             return Ok(());
         }
         if self.nodes[&h.1].opacity != value {
-            self.invalidate_overflow(h);
-            self.invalidate_paint(h);
+            self.invalidate_descendants(h, true);
+            self.invalidate_paint_area(h, true);
             let n = self.nodes.get_mut(&h.1).unwrap();
             if n.stacking_auto && (n.opacity == 1. || value == 1.) {
                 self.dirty.invalidate();

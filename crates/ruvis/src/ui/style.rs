@@ -647,13 +647,21 @@ impl Scene {
         false
     }
     pub(super) fn invalidate_overflow(&mut self, h: Handle) {
+        self.invalidate_descendants(h, false)
+    }
+    pub(super) fn invalidate_descendants(&mut self, h: Handle, opacity: bool) {
         let node = &self.nodes[&h.1];
         if node.visible_axes == [false; 2] {
             return;
         }
         if let Some(start) = self.list.iter().position(|d| d.node == h) {
             for d in self.list.iter().take(node.end).skip(start + 1) {
-                self.damage.invalidate(d.clip);
+                let clip = if opacity && !self.dirty.pending() {
+                    skia_cpu::ink_damage(&self.nodes[&d.node.1], *d, &mut self.fonts, self.scale)
+                } else {
+                    d.clip
+                };
+                self.damage.invalidate(clip);
                 if let Some(sh) = self.nodes.get(&d.node.1).and_then(|n| n.shadow_clip) {
                     self.damage.invalidate(sh);
                 }
@@ -713,16 +721,23 @@ impl Scene {
     // Keep any pending layout work. The node's layout inputs, clip,
     // stacking order and effect extents must all be unchanged.
     pub(super) fn invalidate_paint(&mut self, h: Handle) {
+        self.invalidate_paint_area(h, false)
+    }
+    pub(super) fn invalidate_paint_area(&mut self, h: Handle, opacity: bool) {
         #[cfg(all(feature = "inspector-live", not(target_arch = "wasm32")))]
         self.live_event(
             |_| serde_json::json!({"kind":"invalidatePaint","node":super::inspector::id(h)}),
         );
         let n = self.nodes.get_mut(&h.1).unwrap();
         n.clear_layer();
-        for r in [n.shadow_clip, n.draw.map(|d| d.clip)]
-            .into_iter()
-            .flatten()
-        {
+        let clip = n.draw.map(|d| {
+            if opacity && !self.dirty.pending() {
+                skia_cpu::ink_damage(n, d, &mut self.fonts, self.scale)
+            } else {
+                d.clip
+            }
+        });
+        for r in [n.shadow_clip, clip].into_iter().flatten() {
             self.damage.invalidate(r)
         }
         if !self.paint_only_updates {
