@@ -223,7 +223,7 @@ impl Command {
         let [x, y, _, _] = self.key.bounds.edges();
         let label = self.key.text.as_ref().unwrap();
         let [l, t, _] = label.insets.map(|v| (v * self.key.scale).round());
-        (x as f32 + l + text::strike_x(label.offset[0]), y as f32 + t)
+        (x as f32 + l + self.key.replay_shift(label), y as f32 + t)
     }
     fn primitive(&self) -> Primitive<'_> {
         let (ink, body) = match (&self.recording, &self.key.visual) {
@@ -628,6 +628,18 @@ impl Key {
         }
         .map(|v| v * self.scale)
     }
+    fn replay_shift(&self, label: &TextKey) -> f32 {
+        // LCD partitioning rounds glyph bounds out to device pixels. A
+        // fractional origin must be present when those bounds are tested,
+        // just as it is when drawing the same text in a composited plane.
+        let shift = text::strike_x(label.offset[0]);
+        if cfg!(windows) && self.lcd {
+            shift.trunc()
+        } else {
+            shift
+        }
+    }
+
     fn single_run(
         &self,
         n: &Node,
@@ -643,10 +655,8 @@ impl Key {
             return None;
         }
         let (id, size, _, ids, mut positions) = runs.pop()?;
-        // Keep the shared quarter-pixel translation in the replay origin,
-        // not the glyph cache key. Positions have already been quantized;
-        // subtracting the same strike leaves the per-glyph residual intact.
-        let shift = text::strike_x(self.text.as_ref()?.offset[0]);
+        // Share translations only when they preserve the strike partition.
+        let shift = self.replay_shift(self.text.as_ref()?);
         if shift != 0. {
             for p in &mut positions {
                 p.x -= shift;

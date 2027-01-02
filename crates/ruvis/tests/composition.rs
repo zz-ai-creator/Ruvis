@@ -3308,6 +3308,41 @@ fn label_device_phase_survives_a_one_pixel_move_across_logical_grid_lines() {
 
 #[cfg(windows)]
 #[test]
+fn lcd_layer_partition_matches_scoped_replay_at_fractional_origins() {
+    for x in [41., 42., 43., 44.] {
+        let render = |scoped: bool| {
+            let mut s = Scene::new(280, 72, 1.25).unwrap();
+            let root = s.root();
+            s.apply(vec![Change::Visual(root, panel(0x176da5))])
+                .unwrap();
+            let label = s
+                .append(
+                    root,
+                    at(x, 12., 160., 28.),
+                    Visual::Text("Create Rotate".into(), 14., 600, Ink::Rgb(0xffffff)),
+                )
+                .unwrap();
+            s.set_text_style(label, lcd_style()).unwrap();
+            if scoped {
+                // A separate outline requires scoped paint without changing
+                // the background, font or position of the label.
+                let sibling = s.append(root, at(2., 2., 8., 8.), Visual::Empty).unwrap();
+                s.set_outer_outline(sibling, Some((1., Ink::Rgba(0))))
+                    .unwrap();
+            }
+            s.render().unwrap();
+            s.pixels().to_vec()
+        };
+        let a = render(false);
+        let b = render(true);
+        assert!(a.iter().any(|px| *px != a[0]));
+        let changed = a.iter().zip(&b).filter(|(l, r)| l != r).count();
+        assert_eq!(changed, 0, "logical x={x}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn overlay_line_tops_follow_the_snapped_origin_on_resize_and_reposition() {
     let mut s = Scene::new(420, 310, 1.25).unwrap();
     let root = s.root();
