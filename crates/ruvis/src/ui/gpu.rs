@@ -341,8 +341,39 @@ impl RenderBackend for Graphics {
         // is a non-local reader and needs pixels outside the dirty rectangles.
         let viewport = Rect::new(0, 0, s.width as i32, s.height as i32).ok_or(Error::Surface)?;
         let all = [viewport];
+        let anchored;
+        let mut covered = 0;
         let parts = if s.effects.values().any(|f| f.backdrop_blur > 0.) {
             &all[..]
+        } else if let Some(area) = frame.regions.iter().copied().reduce(Rect::bounding_box)
+            && cfg!(windows)
+            && area != viewport
+            && frame.commands.iter().enumerate().any(|(i, d)| {
+                if i < covered {
+                    return false;
+                }
+                let n = &s.nodes[&d.node.1];
+                if n.opacity >= 1. || n.visible_axes == [false; 2] {
+                    return false;
+                }
+                // paint_region includes all overflow descendants for square
+                // groups. Avoid visiting nested subtrees a second time.
+                if n.clip_radius == 0. && !s.effects.contains_key(&d.node) {
+                    covered = n.end;
+                }
+                let region = s.paint_region(frame.commands, i);
+                frame
+                    .regions
+                    .iter()
+                    .any(|r| region.intersection(*r).is_some())
+            })
+        {
+            // A translated Skia saveLayer can round antialiased coverage
+            // differently from the same group on the full target. Preserve
+            // the device origin when replaying translucent overflow.
+            let [_, _, x, y] = area.edges();
+            anchored = [Rect::new(0, 0, x, y).unwrap_or(viewport)];
+            &anchored[..]
         } else {
             frame.regions
         };
